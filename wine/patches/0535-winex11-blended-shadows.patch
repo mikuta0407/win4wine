@@ -1,0 +1,74 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11.drv: menu and tooltip shadows with win4wine's compositor
+
+Purpose: the shadows of menus and tooltips on Aero desktops.
+Windows behavior: a shadow darkens what is behind it at the time.
+Wine before: it copied what was below the window as it opened, unless another compositor
+runs. A shadow over a video, or a tooltip that changed its size, kept the old picture.
+Change: with win4wine's compositor too the shadow is a translucent window; one whose
+window changes its size or shape is made again.
+Evidence: tooltips and menus in Windows Vista, over a window that changes.
+Scope: sessions of win4wine with composition.
+---
+ dlls/winex11.drv/window.c | 20 +++++++++++++++++---
+ 1 file changed, 17 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 02d0141..8d06f63 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1595,7 +1595,7 @@ static void stack_and_map_shadow( Display *display, Window window, Window above,
+ }
+ 
+ /* A rootless X server (Xwayland) cannot read the root window back; its
+- * compositor blends a translucent black shadow instead. */
++ * compositor blends a translucent black shadow instead. So does win4wine's own. */
+ static Window create_alpha_shadow( Display *display, Window above, int part, const struct shadow_shape *shape,
+                                    int x, int y, int width, int height )
+ {
+@@ -1649,6 +1649,10 @@ static Window create_shadow( Display *display, Window above, int part, const str
+     double bias;
+     GC gc;
+ 
++    /* a compositor blends the shadow with whatever comes below it */
++    if (is_composited() && (window = create_alpha_shadow( display, above, part, shape, x, y, width, height )))
++        return window;
++
+     /* only the part on the screen can be read back */
+     cx = min( x + width, DisplayWidth( display, screen ) ) - max( x, 0 );
+     cy = min( y + height, DisplayHeight( display, screen ) ) - max( y, 0 );
+@@ -1707,6 +1711,16 @@ static void destroy_drop_shadow( struct x11drv_win_data *data )
+     data->shadow_pending = FALSE;
+ }
+ 
++/* The window's place, size or region changes while it is shown. A shadow with a copy
++ * of what was under it is gone; a blended one is made again for the new shape. */
++static void outdate_drop_shadow( struct x11drv_win_data *data )
++{
++    BOOL again = is_composited() && (data->shadows[0] || data->shadows[1] || data->shadow_pending);
++
++    destroy_drop_shadow( data );
++    data->shadow_pending = again;
++}
++
+ /* 'above' is the already mapped window to stack the shadow under, if any */
+ static void create_drop_shadow( struct x11drv_win_data *data, Window above )
+ {
+@@ -1772,8 +1786,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+     data->desired_state.above = above;
+     if (!data->whole_window) return; /* no window, nothing to update */
+     if (EqualRect( old_rect, new_rect ) && (old_above || !above || data->managed)) return; /* rects are the same, no need to be raised, nothing to update */
+-    /* a shadow copies what was under the window where it was shown */
+-    if (!EqualRect( old_rect, new_rect )) destroy_drop_shadow( data );
++    if (!EqualRect( old_rect, new_rect )) outdate_drop_shadow( data );
+     if (window_needs_config_change_delay( data ))
+     {
+         TRACE( "window %p/%lx is updating _NET_WM_STATE/_MOTIF_WM_HINTS, delaying request\n", data->hwnd, data->whole_window );
+@@ -4420,6 +4433,7 @@ void X11DRV_SetWindowRgn( HWND hwnd, HRGN hrgn, BOOL redraw )
+     if ((data = get_win_data( hwnd )))
+     {
+         sync_window_region( data, hrgn );
++        if (is_composited()) outdate_drop_shadow( data );  /* the window's changed frame brings it back */
+         release_win_data( data );
+     }
+     else if (X11DRV_get_whole_window( hwnd ))

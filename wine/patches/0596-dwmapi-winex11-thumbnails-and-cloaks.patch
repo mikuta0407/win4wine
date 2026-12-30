@@ -1,0 +1,826 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwmapi, winex11: thumbnails of hidden windows, splash screens, cloaked windows
+
+Purpose: the lists of Win+Tab and Alt+Tab, the taskbar's previews and the moves between
+apps.
+Wine before: a hidden window had no picture; the transitions that the shell waits for
+never ended.
+Change: a cloaked window is unmapped but keeps its last picture for the compositor
+(bridge-wm/glass.c). Thumbnails of windows and of the desktop, splash pictures and the
+ends of transitions are told to it and to the shell.
+Evidence: side by side view and switching in Windows 8.1.
+Scope: sessions with the compositor; cloaking for windows that ask for it.
+---
+ dlls/dwmapi/dwmapi.spec        |  16 +--
+ dlls/dwmapi/dwmapi_main.c      | 229 ++++++++++++++++++++++++++++++++++++++---
+ dlls/winex11.drv/bitblt.c      |   3 +-
+ dlls/winex11.drv/event.c       |   9 ++
+ dlls/winex11.drv/init.c        |   2 +
+ dlls/winex11.drv/window.c      | 159 +++++++++++++++++++++++++++-
+ dlls/winex11.drv/x11drv.h      |  13 +++
+ dlls/winex11.drv/x11drv_main.c |   1 +
+ include/wine/glass.h           |  10 ++
+ 9 files changed, 413 insertions(+), 29 deletions(-)
+
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index 570e723..725dd1f 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -40,7 +40,7 @@
+ 137 stub DwmpFreeSecurityDescriptor
+ 138 stdcall -noname DwmpBeginTransition(long)
+ 139 stdcall -noname DwmpSetTransitionWindow(long long)
+-140 stdcall -noname DwmpEndTransition()
++140 stdcall -noname DwmpEndTransition(long)
+ 141 stdcall -noname DwmpMoveTransition(long long ptr ptr long long)
+ 142 stdcall -noname DwmpUpdateDesktopThumbnail(long ptr ptr long long)
+ 143 stub DwmpEnableDDASupport
+@@ -48,19 +48,19 @@
+ 145 stdcall -noname DwmpGetTransition(long ptr)
+ 146 stub @
+ 147 stdcall -noname DwmpCreateSharedThumbnailVisual(long long long ptr ptr ptr ptr)
+-148 stub @
+-150 stub @
+-151 stub @
+-152 stub @
++148 stdcall -noname DwmpBeginTransitionRequest(long)
++150 stdcall -noname DwmpBeginAnimation(ptr long long)
++151 stdcall -noname DwmpPrepareAnimation(ptr ptr)
++152 stdcall -noname DwmpTriggerAnimation(ptr)
+ 153 stub @
+-154 stub @
++154 stdcall -noname DwmpEndAnimation(ptr long)
+ 155 stub @
+ 156 stub DwmTetherTextContact
+ 157 stub @
+ 158 stub @
+ 159 stdcall -noname DwmpUpdateAccentBlurRect(long ptr)
+-160 stub @
+-161 stub @
++160 stdcall -noname DwmpSetWindowSplash(long long long long)
++161 stdcall -noname DwmpClearWindowSplash(long)
+ 162 stub @
+ 163 stub @
+ 164 stub @
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index ba8f511..fce6f6d 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -254,6 +254,8 @@ struct thumbnail
+     BYTE opacity;
+     BOOL visible, client;
+     BOOL framed;
++    void *visual;            /* DwmpCreateSharedThumbnailVisual: dcomp draws it instead */
++    IUnknown *content;
+     BOOL desktop;            /* one of the windows of a small desktop (DwmpUpdateDesktopThumbnail) */
+ };
+ 
+@@ -299,7 +301,7 @@ static void send_thumbnails(HWND dest)
+     {
+         struct thumbnail_item *item = params->items + params->count;
+ 
+-        if (thumbnail->dest != dest || !thumbnail->visible || IsRectEmpty(&thumbnail->rect)) continue;
++        if (thumbnail->dest != dest || thumbnail->visual || !thumbnail->visible || IsRectEmpty(&thumbnail->rect)) continue;
+         item->source = HandleToUlong(thumbnail->source);
+         item->native = native_window(thumbnail->source);
+         item->dest = thumbnail->rect;
+@@ -354,14 +356,25 @@ static BOOL window_size(HWND hwnd, BOOL client, SIZE *size)
+     return TRUE;
+ }
+ 
+-static HRESULT register_thumbnail(HWND dest, HWND source, BOOL visible, HTHUMBNAIL *id)
++static HRESULT (WINAPI *pcreate_thumbnail)(void *, HWND, UINT, void **, IUnknown **);
++static HRESULT (WINAPI *pset_thumbnail)(void *, IUnknown *, const RECT *, const RECT *, UINT, BOOL, BOOL);
++
++/* with thumbnails_cs held */
++static void show_thumbnail(struct thumbnail *thumbnail)
++{
++    if (thumbnail->visual) pset_thumbnail(thumbnail->visual, thumbnail->content, &thumbnail->rect, &thumbnail->part,
++                                          thumbnail->opacity, thumbnail->visible, thumbnail->client);
++    else send_thumbnails(thumbnail->dest);
++}
++
++static HRESULT register_thumbnail(HWND dest, HWND source, BOOL desktop, BOOL visible, HTHUMBNAIL *id)
+ {
+     static ULONG_PTR last;
+     struct thumbnail *thumbnail;
+     DWORD process;
+ 
+     if (!win4wine_composited()) return DWM_E_COMPOSITIONDISABLED;
+-    if (!id || !IsWindow(dest) || !IsWindow(source) || dest == source) return E_INVALIDARG;
++    if (!id || !IsWindow(dest) || (!IsWindow(source) && !desktop) || dest == source) return E_INVALIDARG;
+     GetWindowThreadProcessId(dest, &process);
+     if (process != GetCurrentProcessId()) return E_INVALIDARG;
+     if (!(thumbnail = calloc(1, sizeof(*thumbnail)))) return E_OUTOFMEMORY;
+@@ -388,7 +401,12 @@ HRESULT WINAPI DwmUnregisterThumbnail(HTHUMBNAIL id)
+     if ((thumbnail = find_thumbnail(id)))
+     {
+         list_remove(&thumbnail->entry);
+-        if (IsWindow(thumbnail->dest)) send_thumbnails(thumbnail->dest);
++        if (thumbnail->visual)
++        {
++            IUnknown_Release(thumbnail->content);
++            IUnknown_Release((IUnknown *)thumbnail->visual);
++        }
++        else if (IsWindow(thumbnail->dest)) send_thumbnails(thumbnail->dest);
+         free(thumbnail);
+     }
+     LeaveCriticalSection(&thumbnails_cs);
+@@ -572,7 +590,7 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
+ HRESULT WINAPI DwmRegisterThumbnail(HWND dest, HWND src, PHTHUMBNAIL thumbnail_id)
+ {
+     TRACE("%p %p %p\n", dest, src, thumbnail_id);
+-    return register_thumbnail(dest, src, FALSE, thumbnail_id);
++    return register_thumbnail(dest, src, FALSE, FALSE, thumbnail_id);
+ }
+ 
+ static int get_display_frequency(void)
+@@ -691,7 +709,7 @@ HRESULT WINAPI DwmUpdateThumbnailProperties(HTHUMBNAIL id, const DWM_THUMBNAIL_P
+         if (props->dwFlags & DWM_TNP_VISIBLE) thumbnail->visible = props->fVisible;
+         if (props->dwFlags & TNP_FRAMED) thumbnail->framed = TRUE;
+         if (props->dwFlags & DWM_TNP_SOURCECLIENTAREAONLY) thumbnail->client = props->fSourceClientAreaOnly;
+-        send_thumbnails(thumbnail->dest);
++        show_thumbnail(thumbnail);
+     }
+     LeaveCriticalSection(&thumbnails_cs);
+     return thumbnail ? S_OK : E_INVALIDARG;
+@@ -910,7 +928,7 @@ HRESULT WINAPI DwmpGetGlobalState(void)
+ HRESULT WINAPI DwmpRegisterThumbnail(HWND dest, HWND src, DWORD arg3, DWORD arg4, HTHUMBNAIL *id)
+ {
+     TRACE("%p %p %#lx %#lx %p\n", dest, src, arg3, arg4, id);
+-    return register_thumbnail(dest, src, TRUE, id);
++    return register_thumbnail(dest, src, FALSE, TRUE, id);
+ }
+ 
+ /**********************************************************************
+@@ -922,27 +940,99 @@ HRESULT WINAPI DwmShowContact(DWORD pointer, DWORD show)
+     return S_OK;
+ }
+ 
+-/* The animations of Windows 8's immersive shell: windows appear at once */
++/* The animations of Windows 8's immersive shell: windows appear at once.  But the shell waits for
++ * the message that tells a window of its animation's end, to finish what it began: the taskbar is
++ * hidden until then. */
++
++#define WM_DWMTRANSITIONSTATECHANGED 0x032a
++#define TRANSITION_FINISHED 4   /* also what the shell sends itself where there is no animation */
++
++static struct transition
++{
++    DWORD thread;            /* that is describing it, 0 if none */
++    DWORD id;
++    unsigned int count;
++    HWND windows[8];
++} transitions[8];
++
++/* Called with thumbnails_cs held */
++static struct transition *current_transition(void)
++{
++    DWORD thread = GetCurrentThreadId();
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(transitions); i++) if (transitions[i].thread == thread) return &transitions[i];
++    return NULL;
++}
++
++static void begin_transition(DWORD id)
++{
++    struct transition *transition;
++    unsigned int i;
++
++    EnterCriticalSection(&thumbnails_cs);
++    if (!(transition = current_transition()))
++        for (i = 0; i < ARRAY_SIZE(transitions) && !transition; i++)
++            if (!transitions[i].thread) transition = &transitions[i];
++    if (!transition) transition = &transitions[0];
++    transition->thread = GetCurrentThreadId();
++    transition->id = id;
++    transition->count = 0;
++    LeaveCriticalSection(&thumbnails_cs);
++}
++
++static void add_transition_window(HWND hwnd)
++{
++    struct transition *transition;
++    unsigned int i;
++
++    if (!hwnd) return;
++    EnterCriticalSection(&thumbnails_cs);
++    if ((transition = current_transition()))
++    {
++        for (i = 0; i < transition->count; i++) if (transition->windows[i] == hwnd) break;
++        if (i == transition->count && i < ARRAY_SIZE(transition->windows)) transition->windows[transition->count++] = hwnd;
++    }
++    LeaveCriticalSection(&thumbnails_cs);
++}
+ 
+ HRESULT WINAPI DwmpBeginTransition(DWORD id)
+ {
+     TRACE("%lu\n", id);
++    begin_transition(id);
+     return S_OK;
+ }
+ 
+ HRESULT WINAPI DwmpSetTransitionWindow(HWND hwnd, DWORD target)
+ {
+-    TRACE("%p %lu\n", hwnd, target);
++    TRACE("%p %#lx\n", hwnd, target);
++    add_transition_window(hwnd);
+     return S_OK;
+ }
+ 
+-HRESULT WINAPI DwmpEndTransition(void)
++HRESULT WINAPI DwmpEndTransition(DWORD id)
+ {
++    struct transition *transition, ended = {0};
++    unsigned int i;
++
++    EnterCriticalSection(&thumbnails_cs);
++    if ((transition = current_transition()))
++    {
++        ended = *transition;
++        transition->thread = 0;
++    }
++    LeaveCriticalSection(&thumbnails_cs);
++
++    TRACE("%lu, %u windows\n", id, ended.count);
++    for (i = 0; i < ended.count; i++)
++        PostMessageW(ended.windows[i], WM_DWMTRANSITIONSTATECHANGED, ended.id, TRANSITION_FINISHED);
+     return S_OK;
+ }
+ 
+ HRESULT WINAPI DwmpMoveTransition(HWND hwnd, DWORD target, const RECT *from, const RECT *to, DWORD arg5, DWORD arg6)
+ {
++    TRACE("%p %#lx\n", hwnd, target);
++    add_transition_window(hwnd);
+     return S_OK;
+ }
+ 
+@@ -1034,6 +1124,9 @@ HRESULT WINAPI DwmpUpdateDesktopThumbnail(HWND dest, const RECT *rect, const REC
+ 
+ HRESULT WINAPI DwmpTransitionWindows(HWND from, HWND to, DWORD target, const RECT *source, const RECT *destination)
+ {
++    TRACE("%p %p %#lx\n", from, to, target);
++    add_transition_window(from);
++    add_transition_window(to);
+     return S_OK;
+ }
+ 
+@@ -1046,6 +1139,78 @@ HRESULT WINAPI DwmpUpdateAccentBlurRect(HWND hwnd, const RECT *rect)
+ HRESULT WINAPI DwmpGetTransition(DWORD id, const void *arg)
+ {
+     TRACE("%lu\n", id);
++    begin_transition(id);
++    return S_OK;
++}
++
++/* Windows 8.1 has exports without a name for its storyboards, which are known by a GUID; the names
++ * here say what the shell uses them for.  What they would move is where it belongs at once. */
++
++/***********************************************************************
++ *           DwmpBeginTransitionRequest   (dwmapi.148)
++ */
++HRESULT WINAPI DwmpBeginTransitionRequest(DWORD id)
++{
++    TRACE("%lu\n", id);
++    return S_OK;
++}
++
++/***********************************************************************
++ *           DwmpBeginAnimation   (dwmapi.150)
++ */
++HRESULT WINAPI DwmpBeginAnimation(const GUID *id, DWORD timeout, BOOL wait)
++{
++    TRACE("%s %lu %d\n", debugstr_guid(id), timeout, wait);
++    return S_OK;
++}
++
++/***********************************************************************
++ *           DwmpPrepareAnimation   (dwmapi.151)
++ */
++HRESULT WINAPI DwmpPrepareAnimation(const GUID *id, void *arg)
++{
++    TRACE("%s %p\n", debugstr_guid(id), arg);
++    return S_OK;
++}
++
++/***********************************************************************
++ *           DwmpTriggerAnimation   (dwmapi.152)
++ */
++HRESULT WINAPI DwmpTriggerAnimation(const GUID *id)
++{
++    TRACE("%s\n", debugstr_guid(id));
++    return S_OK;
++}
++
++/***********************************************************************
++ *           DwmpEndAnimation   (dwmapi.154)
++ */
++HRESULT WINAPI DwmpEndAnimation(const GUID *id, DWORD flags)
++{
++    TRACE("%s %lu\n", debugstr_guid(id), flags);
++    return S_OK;
++}
++
++/***********************************************************************
++ *           DwmpSetWindowSplash   (dwmapi.160)
++ *
++ * A picture in the middle of a color, in place of a window that has not drawn anything yet.
++ */
++HRESULT WINAPI DwmpSetWindowSplash(HWND hwnd, HBITMAP bitmap, COLORREF color, DWORD size)
++{
++    TRACE("%p %p %#lx %lu\n", hwnd, bitmap, color, size);
++    /* for pictures of a window that hasn't been on the screen yet (dcomp's thumbnail_update()) */
++    SetPropW(hwnd, L"Win4WineSplash", ULongToHandle(0xff000000 | RGB(GetBValue(color), GetGValue(color), GetRValue(color))));
++    return S_OK;
++}
++
++/***********************************************************************
++ *           DwmpClearWindowSplash   (dwmapi.161)
++ */
++HRESULT WINAPI DwmpClearWindowSplash(HWND hwnd)
++{
++    TRACE("%p\n", hwnd);
++    RemovePropW(hwnd, L"Win4WineSplash");
+     return S_OK;
+ }
+ 
+@@ -1076,6 +1241,12 @@ HRESULT WINAPI DwmQueryThumbnailSourceSize(HTHUMBNAIL thumbnail, SIZE *size)
+             size->cy = found->part.bottom - found->part.top;
+             hr = S_OK;
+         }
++        else if (!found->source)
++        {
++            size->cx = GetSystemMetrics(SM_CXSCREEN);
++            size->cy = GetSystemMetrics(SM_CYSCREEN);
++            hr = S_OK;
++        }
+         else if (window_size(found->source, found->client, size)) hr = S_OK;
+     }
+     LeaveCriticalSection(&thumbnails_cs);
+@@ -1104,11 +1275,39 @@ HRESULT WINAPI DwmpQueryThumbnailType( HTHUMBNAIL thumbnail, DWORD *type )
+ /**********************************************************************
+  *           DwmpCreateSharedThumbnailVisual  (DWMAPI.147)
+  *
+- * A thumbnail for DirectComposition, which is not there.
++ * A thumbnail as a visual of DirectComposition: Windows 8's shell moves and
++ * scales the pictures of its apps with it. Without a source it is the desktop
++ * with all its windows.
+  */
+-HRESULT WINAPI DwmpCreateSharedThumbnailVisual(HWND dst, HWND src, DWORD flags, const void *props, void *device,
+-                                               void **visual, HTHUMBNAIL *thumbnail)
++HRESULT WINAPI DwmpCreateSharedThumbnailVisual(HWND dst, HWND src, DWORD flags, const DWM_THUMBNAIL_PROPERTIES *props,
++                                               IUnknown *device, void **visual, HTHUMBNAIL *id)
+ {
+-    TRACE("%p %p %#lx\n", dst, src, flags);
+-    return E_NOTIMPL;
++    HMODULE dcomp = GetModuleHandleW(L"dcomp.dll");
++    struct thumbnail *thumbnail;
++    IUnknown *content;
++    HRESULT hr;
++
++    TRACE("%p %p %#lx %p %p\n", dst, src, flags, props, device);
++    if (!visual || !id || !device) return E_INVALIDARG;
++    *visual = NULL;
++    *id = NULL;
++    if (!dcomp || !(pset_thumbnail = (void *)GetProcAddress(dcomp, "wine_dcomp_set_thumbnail")) ||
++        !(pcreate_thumbnail = (void *)GetProcAddress(dcomp, "wine_dcomp_create_thumbnail"))) return E_NOTIMPL;
++    if (FAILED(hr = pcreate_thumbnail(device, src, native_window(src), visual, &content))) return hr;
++    if (FAILED(hr = register_thumbnail(dst, src, !src, FALSE, id)))
++    {
++        IUnknown_Release(content);
++        IUnknown_Release((IUnknown *)*visual);
++        *visual = NULL;
++        return hr;
++    }
++    EnterCriticalSection(&thumbnails_cs);
++    if ((thumbnail = find_thumbnail(*id)))
++    {
++        thumbnail->visual = *visual;
++        thumbnail->content = content;
++        IUnknown_AddRef((IUnknown *)*visual);
++    }
++    LeaveCriticalSection(&thumbnails_cs);
++    return props ? DwmUpdateThumbnailProperties(*id, props) : S_OK;
+ }
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index 69727d0..ea53b79 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1929,7 +1929,8 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+     if (shape_changed)
+     {
+ #ifdef HAVE_LIBXSHAPE
+-        if (!shape_bits)
++        if (is_picture_window( window_surface->hwnd )) ; /* sync_window_region() has set the window's region */
++        else if (!shape_bits)
+             XShapeCombineMask( gdi_display, surface->window, ShapeBounding, 0, 0, None, ShapeSet );
+         else
+         {
+diff --git a/dlls/winex11.drv/event.c b/dlls/winex11.drv/event.c
+index daa43b3..1d376b0 100644
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -1122,6 +1122,7 @@ static BOOL X11DRV_ConfigureNotify( HWND hwnd, XEvent *xev )
+     struct x11drv_win_data *data;
+     RECT rect;
+     POINT pos = {event->x, event->y};
++    BOOL grown;
+ 
+     if (!hwnd) return FALSE;
+     if (!(data = get_win_data( hwnd ))) return FALSE;
+@@ -1140,10 +1141,18 @@ static BOOL X11DRV_ConfigureNotify( HWND hwnd, XEvent *xev )
+     pos = root_to_virtual_screen( pos.x, pos.y );
+     if (size.cx == 1 && size.cy == 1 && IsRectEmpty( &data->rects.window )) size.cx = size.cy = 0;
+     SetRect( &rect, pos.x, pos.y, pos.x + size.cx, pos.y + size.cy );
++    grown = rect.right - rect.left > data->current_state.rect.right - data->current_state.rect.left ||
++            rect.bottom - rect.top > data->current_state.rect.bottom - data->current_state.rect.top;
+     window_configure_notify( data, event->serial, &rect );
+ 
+     release_win_data( data );
+ 
++    /* win4wine: what was painted in the new size before the X window had it is lost, and an
++     * app of Windows 8, which has its whole picture painted by then, does not paint again */
++    if (grown && win4wine_external_shell() &&
++        (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_NOREDIRECTIONBITMAP))
++        NtUserExposeWindowSurface( hwnd, 0, NULL, NtUserGetWinMonitorDpi( hwnd, MDT_RAW_DPI ) );
++
+     return NtUserPostMessage( hwnd, WM_WINE_WINDOW_STATE_CHANGED, 0, 0 );
+ }
+ 
+diff --git a/dlls/winex11.drv/init.c b/dlls/winex11.drv/init.c
+index 0b96828..bbc8f6c 100644
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -586,6 +586,8 @@ static INT X11DRV_ExtEscape( PHYSDEV dev, INT escape, INT in_count, LPCVOID in_d
+                 return X11DRV_set_glass_edge( in_data, in_count );
+             case X11DRV_SET_GLASS_GLOW:
+                 return X11DRV_set_glass_glow( in_data, in_count );
++            case X11DRV_GET_PICTURE:
++                return X11DRV_get_picture( in_data, in_count, out_data, out_count );
+             case X11DRV_START_EXPOSURES:
+                 XSetGraphicsExposures( gdi_display, physDev->gc, True );
+                 physDev->exposures = 0;
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 1cb566f..58f1612 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -48,6 +48,7 @@
+ #define WIN32_NO_STATUS
+ 
+ #include "x11drv.h"
++#include "xcomposite.h"
+ #include "wingdi.h"
+ #include "winuser.h"
+ 
+@@ -100,6 +101,7 @@ XContext winContext = 0;
+ static XContext win_data_context = 0;
+ static XContext host_window_context = 0;
+ 
++static const WCHAR band_prop[] = {'W','i','n','4','W','i','n','e','B','a','n','d',0};
+ static const WCHAR whole_window_prop[] =
+     {'_','_','w','i','n','e','_','x','1','1','_','w','h','o','l','e','_','w','i','n','d','o','w',0};
+ static const WCHAR clip_window_prop[] =
+@@ -465,6 +467,11 @@ static BOOL is_window_managed( HWND hwnd, UINT swp_flags, BOOL fullscreen )
+     style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
+     if ((style & (WS_CHILD|WS_POPUP)) == WS_CHILD) return FALSE;
+     if (is_windows7_tray_layered( hwnd )) return FALSE;
++    /* the layers that Windows 8's shell lays over everything, even with the keyboard's focus (the choice of
++     * a side for an app): their order is Win32's */
++    ex_style = NtUserGetWindowLongW( hwnd, GWL_EXSTYLE );
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && NtUserGetProp( hwnd, band_prop ) &&
++        !(~ex_style & (WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP))) return FALSE;
+     /* activated windows are managed */
+     if (!(swp_flags & (SWP_NOACTIVATE|SWP_HIDEWINDOW))) return TRUE;
+     if (hwnd == get_active_window()) return TRUE;
+@@ -633,6 +640,13 @@ static void sync_empty_window_shape( struct x11drv_win_data *data, struct window
+ #endif
+ }
+ 
++/* The mouse finds all of a window that shows DirectComposition's pictures, not only where they are, less
++ * what the window's region leaves out; the compositor leaves out the rest of what isn't painted. */
++BOOL is_picture_window( HWND hwnd )
++{
++    return is_composited() && (NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_NOREDIRECTIONBITMAP);
++}
++
+ /***********************************************************************
+  *              sync_window_region
+  *
+@@ -644,7 +658,7 @@ static void sync_window_region( struct x11drv_win_data *data, HRGN win_region )
+     HRGN hrgn = win_region;
+ 
+     if (!data->whole_window) return;
+-    if (client_side_graphics) return; /* use surface shape instead */
++    if (client_side_graphics && !is_picture_window( data->hwnd )) return; /* use surface shape instead */
+     data->shaped = FALSE;
+ 
+     if (hrgn == (HRGN)1)  /* hack: win_region == 1 means retrieve region from server */
+@@ -1791,7 +1805,9 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+     data->desired_state.rect = *new_rect;
+     data->desired_state.above = above;
+     if (!data->whole_window) return; /* no window, nothing to update */
+-    if (EqualRect( old_rect, new_rect ) && (old_above || !above || data->managed)) return; /* rects are the same, no need to be raised, nothing to update */
++    /* a window of the shell's bands (user32's CreateWindowInBand) is raised here, not by the window manager */
++    if (EqualRect( old_rect, new_rect ) && !(above && data->managed && data->band) &&
++        (old_above || !above || data->managed)) return; /* rects are the same, no need to be raised, nothing to update */
+     if (!EqualRect( old_rect, new_rect )) outdate_drop_shadow( data );
+     if (window_needs_config_change_delay( data ))
+     {
+@@ -1953,6 +1969,39 @@ static BOOL foreground_is_ours( HWND hwnd )
+     return pid == HandleToULong( NtCurrentTeb()->ClientId.UniqueProcess );
+ }
+ 
++static int picture_error( Display *display, XErrorEvent *event, void *arg )
++{
++    return 1;
++}
++
++/* The shell of Windows 8 shows live pictures of apps that it has hidden (cloaked), in the list of
++ * apps and while one is dragged. An X window has no picture once it is unmapped, but the pixmap
++ * that it had stays for as long as it has a name. */
++static void keep_window_picture( struct x11drv_win_data *data, BOOL keep )
++{
++#ifdef SONAME_LIBXCOMPOSITE
++    unsigned long pixmap;
++
++    if (data->kept_picture)
++    {
++        XFreePixmap( data->display, data->kept_picture );
++        data->kept_picture = 0;
++        if (data->whole_window) XDeleteProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_PICTURE) );
++    }
++    if (!keep || !usexcomposite || !data->whole_window || !is_composited()) return;
++
++    X11DRV_expect_error( data->display, picture_error, NULL );
++    pixmap = pXCompositeNameWindowPixmap( data->display, data->whole_window );
++    XSync( data->display, False );
++    if (X11DRV_check_error()) return;
++    data->kept_picture = pixmap;
++    XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_PICTURE), XA_PIXMAP,
++                     32, PropModeReplace, (unsigned char *)&pixmap, 1 );
++#endif
++}
++
++static BOOL is_window_cloaked( HWND hwnd );
++
+ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, BOOL activate )
+ {
+     UINT old_state = data->pending_state.wm_state;
+@@ -2018,6 +2067,10 @@ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, B
+     TRACE( "window %p/%lx, requesting WM_STATE %#x -> %#x serial %lu, foreground %p, activate %u\n", data->hwnd, data->whole_window,
+            old_state, new_state, data->wm_state_serial, NtUserGetForegroundWindow(), activate );
+ 
++    if (new_state == NormalState) keep_window_picture( data, FALSE );
++    else if (new_state == WithdrawnState && old_state == NormalState && is_window_cloaked( data->hwnd ))
++        keep_window_picture( data, TRUE );
++
+     switch (MAKELONG(old_state, new_state))
+     {
+     case MAKELONG(WithdrawnState, IconicState):
+@@ -2575,7 +2628,6 @@ static void sync_window_cloak( struct x11drv_win_data *data, BOOL cloaked )
+  */
+ static void sync_window_band( struct x11drv_win_data *data )
+ {
+-    static const WCHAR band_prop[] = {'W','i','n','4','W','i','n','e','B','a','n','d',0};
+     unsigned long band = 0;
+     HWND hwnd = data->hwnd;
+ 
+@@ -2599,7 +2651,8 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+     DWORD style = NtUserGetWindowLongW( data->hwnd, GWL_STYLE );
+     DWORD ex_style = NtUserGetWindowLongW( data->hwnd, GWL_EXSTYLE );
+     RECT new_rect, window_rect;
+-    BOOL above = FALSE;
++    BOOL above = FALSE, below = FALSE;
++    XWindowChanges changes;
+ 
+     /* win4wine: a window that is restored from an icon to another rectangle than
+      * it had (maximized, or a tile of Windows 1.0) has to ask for it; the
+@@ -2611,9 +2664,18 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+     {
+         /* find window that this one must be after */
+         HWND prev = NtUserGetWindowRelative( data->hwnd, GW_HWNDPREV );
+-        while (prev && (!(NtUserGetWindowLongW( prev, GWL_STYLE ) & WS_VISIBLE) || is_window_cloaked( prev )))
++        /* the window manager keeps the shell's bands apart: only the windows of its own count */
++        while (prev && (!(NtUserGetWindowLongW( prev, GWL_STYLE ) & WS_VISIBLE) || is_window_cloaked( prev ) ||
++                        (data->managed && data->band && HandleToULong( NtUserGetProp( prev, band_prop ) ) != data->band)))
+             prev = NtUserGetWindowRelative( prev, GW_HWNDPREV );
+         if (!prev) above = TRUE;  /* top child */
++        /* the order of the shell's own layers counts */
++        else if (!data->managed && data->band && !(swp_flags & SWP_NOZORDER) &&
++                 (changes.sibling = (Window)NtUserGetProp( prev, whole_window_prop )))
++        {
++            changes.stack_mode = Below;
++            below = data->whole_window != 0;
++        }
+         /* should use stack_mode Below but most window managers don't get it right */
+         /* and Above with a sibling doesn't work so well either, so we ignore it */
+     }
+@@ -2630,6 +2692,7 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+                                         window_rect.top - old_rects->window.top );
+ 
+     window_set_config( data, new_rect, above );
++    if (below) XConfigureWindow( data->display, data->whole_window, CWSibling | CWStackMode, &changes );
+ }
+ 
+ 
+@@ -3026,6 +3089,11 @@ static void destroy_whole_window( struct x11drv_win_data *data, BOOL already_des
+ {
+     TRACE( "win %p xwin %lx/%lx\n", data->hwnd, data->whole_window, data->client_window );
+ 
++    if (data->kept_picture)
++    {
++        XFreePixmap( data->display, data->kept_picture );
++        data->kept_picture = 0;
++    }
+     if (!data->whole_window)
+     {
+         if (data->embedded) return;
+@@ -3283,6 +3351,86 @@ INT X11DRV_set_thumbnails( const struct x11drv_escape_set_thumbnails *params, IN
+     return 1;
+ }
+ 
++static Pixmap get_kept_picture( Display *display, Window window, XWindowAttributes *attr )
++{
++    unsigned long count, remaining, *data = NULL;
++    unsigned int width, height, border, depth;
++    Pixmap pixmap = 0;
++    int format, x, y;
++    Window root;
++    Atom type;
++
++    if (XGetWindowProperty( display, window, x11drv_atom(_WIN4WINE_PICTURE), 0, 1, False, XA_PIXMAP,
++                            &type, &format, &count, &remaining, (unsigned char **)&data ) || !data) return 0;
++    if (type == XA_PIXMAP && format == 32 && count == 1) pixmap = *data;
++    XFree( data );
++    if (!pixmap || !XGetGeometry( display, pixmap, &root, &x, &y, &width, &height, &border, &depth )) return 0;
++    attr->width = width;
++    attr->height = height;
++    attr->depth = depth;
++    attr->border_width = 0;
++    return pixmap;
++}
++
++/* X11DRV_GET_PICTURE: what the window shows, also where others are over it. The
++ * compositor (bridge-wm/glass.c) has all windows redirected, which gives them a
++ * pixmap for as long as they are mapped. */
++INT X11DRV_get_picture( const struct x11drv_escape_get_picture *params, INT size, void *bits, INT bits_size )
++{
++#ifdef SONAME_LIBXCOMPOSITE
++    Window window, top, parent, root, *children;
++    Display *display = gdi_display;
++    XWindowAttributes attr;
++    unsigned int count;
++    XImage *image = NULL;
++    Pixmap pixmap = 0, kept = 0;
++    int x = 0, y, width, height, row, left = 0, up = 0;
++
++    if (size < sizeof(*params) || !params->width || !params->height || params->width > 32767 || params->height > 32767) return 0;
++    if (bits_size / 4 / params->width < params->height || !is_composited() || !usexcomposite) return 0;
++    if (!(window = params->native ? params->native : X11DRV_get_whole_window( UlongToHandle( params->hwnd ) ))) return 0;
++
++    X11DRV_expect_error( display, picture_error, NULL );
++    for (top = window;; top = parent)
++    {
++        if (!XQueryTree( display, top, &root, &parent, &children, &count )) break;
++        if (children) XFree( children );
++        if (parent == root || !parent) break;
++    }
++    if (XGetWindowAttributes( display, top, &attr ) &&
++        (attr.map_state == IsViewable || (kept = get_kept_picture( display, top, &attr ))) && attr.depth >= 24)
++    {
++        if (top != window) XTranslateCoordinates( display, window, top, 0, 0, &left, &up, &parent );
++        left += attr.border_width;
++        up += attr.border_width;
++        width = min( params->width, attr.width + 2 * attr.border_width - left );
++        height = min( params->height, attr.height + 2 * attr.border_width - up );
++        pixmap = kept ? kept : pXCompositeNameWindowPixmap( display, top );
++        if (left >= 0 && up >= 0 && width > 0 && height > 0)
++            image = XGetImage( display, pixmap, left, up, width, height, AllPlanes, ZPixmap );
++        if (!kept) XFreePixmap( display, pixmap );
++        XSync( display, False );
++    }
++    if (X11DRV_check_error() || !image || image->bits_per_pixel != 32)
++    {
++        if (image) XDestroyImage( image );
++        return 0;
++    }
++    memset( bits, 0, params->width * params->height * 4 );
++    for (y = 0; y < height; y++)
++    {
++        UINT *dst = (UINT *)bits + y * params->width;
++
++        memcpy( dst, image->data + y * image->bytes_per_line, width * 4 );
++        if (attr.depth == 24) for (x = 0, row = width; x < row; x++) dst[x] |= 0xff000000;
++    }
++    XDestroyImage( image );
++    return 1;
++#else
++    return 0;
++#endif
++}
++
+ /* What a picture of the window's client area shows: also of a minimized
+  * window, whose rectangles stay the restored ones here. */
+ static void sync_window_client( struct x11drv_win_data *data )
+@@ -4431,6 +4579,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+ #ifdef HAVE_LIBXSHAPE
+         if (IsRectEmpty( &old_rects.window ) != IsRectEmpty( &new_rects->window ))
+             sync_empty_window_shape( data, surface );
++            if (is_picture_window( hwnd ) && !IsRectEmpty( &data->rects.window )) sync_window_region( data, (HRGN)1 );
+         if (data->shaped)
+         {
+             int old_x_offset = old_rects.window.left - old_rects.visible.left;
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 94471a9..3393bf0 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -351,6 +351,7 @@ enum x11drv_escape_codes
+     X11DRV_SET_THUMBNAILS,   /* win4wine: the pictures of other windows in a window (dwmapi) */
+     X11DRV_SET_GLASS_EDGE,   /* win4wine: the top of a frame that is larger than its window (uxtheme) */
+     X11DRV_SET_GLASS_GLOW,   /* win4wine: the light round a title bar button (uxtheme) */
++    X11DRV_GET_PICTURE,      /* win4wine: the pixels of any window, also of another process (dcomp) */
+ };
+ 
+ /* win4wine: with WIN4WINE_COMPOSITION, the session's compositor (bridge-wm/glass.c)
+@@ -410,6 +411,14 @@ struct x11drv_escape_set_drawable
+     XVisualInfo              visual;       /* X visual used by drawable, may be unspecified if no change is needed */
+ };
+ 
++struct x11drv_escape_get_picture
++{
++    UINT code;               /* X11DRV_GET_PICTURE */
++    UINT hwnd;
++    UINT native;             /* or else an X window */
++    UINT width, height;      /* of the picture that is returned: 32 bits, the top row first */
++};
++
+ struct x11drv_escape_get_drawable
+ {
+     enum x11drv_escape_codes code;         /* escape code (X11DRV_GET_DRAWABLE) */
+@@ -422,7 +431,9 @@ extern INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT s
+ extern INT X11DRV_set_thumbnails( const struct x11drv_escape_set_thumbnails *params, INT size );
+ extern INT X11DRV_set_glass_edge( const struct x11drv_escape_set_glass_edge *params, INT size );
+ extern INT X11DRV_set_glass_glow( const struct x11drv_escape_set_glass_glow *params, INT size );
++extern INT X11DRV_get_picture( const struct x11drv_escape_get_picture *params, INT size, void *bits, INT bits_size );
+ extern BOOL is_composited(void);
++extern BOOL is_picture_window( HWND hwnd );
+ extern BOOL get_glass_opaque_rect( HWND hwnd, RECT *opaque );
+ extern void set_dc_drawable( HDC hdc, Drawable drawable, const RECT *rect, int mode );
+ extern Drawable get_dc_drawable( HDC hdc, RECT *rect );
+@@ -597,6 +608,7 @@ enum x11drv_atoms
+     XATOM__WIN4WINE_BEHIND,
+     XATOM__WIN4WINE_CLIENT,
+     XATOM__WIN4WINE_CLOAKED,
++    XATOM__WIN4WINE_PICTURE,
+     XATOM__WIN4WINE_COMPOSITION,
+     XATOM__WIN4WINE_MAGNIFICATION,
+     XATOM__WIN4WINE_GLASS,
+@@ -755,6 +767,7 @@ struct x11drv_win_data
+     UINT        plain_alpha : 1; /* the compositor knows that the window has alpha but no glass */
+     UINT        band;           /* Windows 8's band that the window manager knows, 0 for the desktop's */
+     UINT        behind;         /* one of the shell's windows behind all others: 1, or 2 for the lower one */
++    Pixmap      kept_picture;   /* what a hidden app of Windows 8 showed last, for the previews of it */
+     RECT        told_client;    /* the client area that the compositor knows */
+     Window      embedder;       /* window id of embedder */
+     Pixmap         icon_pixmap;
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index 82b496d..1ac7d33 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -158,6 +158,7 @@ const char * const X11DRV_atom_names[NB_XATOMS - FIRST_XATOM] =
+     "_WIN4WINE_BEHIND",
+     "_WIN4WINE_CLIENT",
+     "_WIN4WINE_CLOAKED",
++    "_WIN4WINE_PICTURE",
+     "_WIN4WINE_COMPOSITION",
+     "_WIN4WINE_MAGNIFICATION",
+     "_WIN4WINE_GLASS",
+diff --git a/include/wine/glass.h b/include/wine/glass.h
+index 30ca814..63758a6 100644
+--- a/include/wine/glass.h
++++ b/include/wine/glass.h
+@@ -22,6 +22,7 @@
+ #define GLASS_X11DRV_SET_THUMBNAILS 5
+ #define GLASS_X11DRV_SET_EDGE 6
+ #define GLASS_X11DRV_SET_GLOW 7
++#define GLASS_X11DRV_GET_PICTURE 8
+ 
+ #define GLASS_SET_FRAME   1
+ #define GLASS_SET_MARGINS 2
+@@ -68,6 +69,15 @@ struct set_glass
+     RECT rects[1];
+ };
+ 
++/* The pixels of any window, which are returned: 32 bits, the top row first */
++struct get_picture
++{
++    UINT code;
++    UINT hwnd;
++    UINT native;            /* or else an X window */
++    UINT width, height;
++};
++
+ /* The top of such a frame, above the window: what Wine draws there itself */
+ struct set_edge
+ {

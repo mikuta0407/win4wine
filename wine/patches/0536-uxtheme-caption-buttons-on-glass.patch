@@ -1,0 +1,278 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme, winex11.drv: title bar buttons on glass, held and lit
+
+Purpose: the title bar buttons of Windows Vista and 7 while they are held down.
+Windows behavior: all states are pictures of the theme's class DWMWindow, and a light goes
+round the button that the mouse is on, held or not, over its neighbours and the window's
+edge (9, 8, 8 and 7 pixels wide).
+Wine before: a held button was drawn as in Windows 7 Basic, larger and with a border all
+round; there was no light.
+Change: a held button is drawn with the frame. While it is held no other one is lit. The
+property _WIN4WINE_GLASS_GLOW gives the button and the theme's picture of the light to
+win4wine's compositor (bridge-wm/glass.c), which draws it.
+Evidence: the three buttons, with the mouse on them, held, and held with the mouse
+elsewhere, next to Windows Vista SP2 x64; the light fits its pixels to 0.5 of 255.
+Scope: Windows Vista and 7 with composition. The light of a tool window's small button is
+as wide as the theme's margins say; it was not compared.
+---
+ dlls/uxtheme/window.c          | 42 ++++++++++++++++++++++++++++++++++++++--
+ dlls/winex11.drv/init.c        |  2 ++
+ dlls/winex11.drv/window.c      | 44 ++++++++++++++++++++++++++++++++++++++++++
+ dlls/winex11.drv/x11drv.h      | 11 +++++++++++
+ dlls/winex11.drv/x11drv_main.c |  1 +
+ include/wine/glass.h           | 10 ++++++++++
+ 6 files changed, 108 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index 188a7af..35e9b25 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -292,6 +292,13 @@ static void uxtheme_draw_menu_button(HTHEME theme, HWND hwnd, HDC hdc, enum NONC
+     DrawThemeBackground(theme, hdc, part, state, &rect, NULL);
+ }
+ 
++static BOOL composited_frame(HWND hwnd, DWORD style, DWORD exstyle);
++static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle);
++
++/* The title bar button that the mouse button went down on, until it goes up */
++static HWND held_window;
++static int held_button;
++
+ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTON_TYPE type,
+                                         RECT rect, BOOL down, BOOL grayed)
+ {
+@@ -314,6 +321,7 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
+         RECT caption, buttons[3];
+         POINT cursor;
+         int part, hit, expected, index, state;
++        DWORD style, exstyle;
+         if (!win4wine_external_shell())
+         {
+             user_api.pNonClientButtonDraw(hwnd, hdc, type, rect, down, grayed);
+@@ -332,6 +340,12 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
+                 ? WP_RESTOREBUTTON : WP_MAXBUTTON;
+             expected = HTMAXBUTTON; index = 1;
+         }
++        /* the buttons on glass are of another class, and drawn with the frame */
++        style = GetWindowLongW(hwnd, GWL_STYLE);
++        exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
++        if (down) held_window = hwnd, held_button = index;
++        else if (GetKeyState(VK_LBUTTON) >= 0) held_window = NULL;
++        if (composited_frame(hwnd, style, exstyle) && draw_glass_frame(hwnd, style, exstyle)) break;
+         GetCursorPos(&cursor);
+         hit = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(cursor.x, cursor.y));
+         state = grayed ? CBS_DISABLED : down ? CBS_PUSHED : hit == expected ? CBS_HOT : CBS_NORMAL;
+@@ -388,7 +402,8 @@ enum
+     DWM_MAX = 3, DWM_MAX_INACTIVE = 4, DWM_MIN = 5, DWM_MIN_INACTIVE = 6, DWM_CLOSE = 7,
+     DWM_CLOSE_INACTIVE = 8, DWM_CLOSE_ALONE = 9, DWM_CLOSE_ALONE_INACTIVE = 10, DWM_CLOSE_GLYPH = 12,
+     DWM_HELP_GLYPH = 17, DWM_MAX_GLYPH = 21, DWM_MIN_GLYPH = 25, DWM_RESTORE_GLYPH = 29,
+-    VISTA_SMALL_CLOSE = 46, VISTA_SMALL_CLOSE_GLYPH = 49, VISTA_TEXT_GLOW = 56,
++    DWM_CLOSE_GLOW = 11, DWM_BUTTON_GLOW = 16,
++    VISTA_SMALL_CLOSE = 46, VISTA_SMALL_CLOSE_GLOW = 48, VISTA_SMALL_CLOSE_GLYPH = 49, VISTA_TEXT_GLOW = 56,
+     /* the symbols at 96 DPI in Windows 8's, whose groups begin with them */
+     WIN8_HELP_GLYPH = 16, WIN8_MAX_GLYPH = 20, WIN8_MIN_GLYPH = 24, WIN8_RESTORE_GLYPH = 28,
+     WIN8_SMALL_CLOSE_GLYPH = 39,
+@@ -1137,6 +1152,23 @@ static void draw_glass_edge(HWND hwnd, HDC dc, const struct glass_theme *glass,
+     DeleteDC(memory);
+ }
+ 
++/* The light round the button that the mouse is on, also while it is held down.
++ * It goes on over the window's edge: the compositor draws it. */
++static void set_button_glow(HWND hwnd, HDC dc, const struct glass_theme *glass, const struct glass_frame *frame)
++{
++    struct set_glow glow = {GLASS_X11DRV_SET_GLOW, HandleToUlong(hwnd)};
++    int i;
++
++    for (i = 0; i < 3 && !glass->flat && !glow.part; i++)
++    {
++        if ((frame->states[i] != 2 && frame->states[i] != 3) || IsRectEmpty(&frame->buttons[i])) continue;
++        if (frame->tool) glow.part = VISTA_SMALL_CLOSE_GLOW - !glass->vista;
++        else glow.part = i ? DWM_BUTTON_GLOW : DWM_CLOSE_GLOW;
++        glow.rect = frame->buttons[i];
++    }
++    ExtEscape(dc, GLASS_X11DRV_ESCAPE, sizeof(glow), (const char *)&glow, 0, NULL);
++}
++
+ /* What dwmapi's DWMWA_EXTENDED_FRAME_BOUNDS is: OUTSET pixels outside of the
+  * window, but for the BORDER of Windows 10 that is not seen, which is not above */
+ static void set_frame_bounds(HWND hwnd, int outset, int border)
+@@ -1215,7 +1247,12 @@ static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle)
+     GetCursorPos(&cursor);
+     if (style & WS_SYSMENU) hit = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(cursor.x, cursor.y));
+     for (i = 0; i < 3; i++)
+-        frame.states[i] = hit == button_hits[i] || (i == 1 && hit == HTHELP) ? (GetKeyState(VK_LBUTTON) < 0 ? 3 : 2) : 1;
++    {
++        BOOL over = hit == button_hits[i] || (i == 1 && hit == HTHELP), pressed = GetKeyState(VK_LBUTTON) < 0;
++        /* while one is held the others stay as they are */
++        if (pressed && held_window == hwnd && held_button != i) over = FALSE;
++        frame.states[i] = over ? (pressed ? 3 : 2) : 1;
++    }
+     if (style & WS_SYSMENU)
+     {
+         UINT close = GetMenuState(GetSystemMenu(hwnd, FALSE), SC_CLOSE, MF_BYCOMMAND);
+@@ -1282,6 +1319,7 @@ static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle)
+         SetRect(&side, 0, frame.inside.bottom, frame.window.right, frame.window.bottom);
+         draw_glass_side(dc, &glass, &frame, side);
+         if (outset) draw_glass_edge(hwnd, dc, &glass, &frame);
++        set_button_glow(hwnd, dc, &glass, &frame);
+         ReleaseDC(hwnd, dc);
+     }
+     if (frame.font) DeleteObject(frame.font);
+diff --git a/dlls/winex11.drv/init.c b/dlls/winex11.drv/init.c
+index 614efb9..e273102 100644
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -584,6 +584,8 @@ static INT X11DRV_ExtEscape( PHYSDEV dev, INT escape, INT in_count, LPCVOID in_d
+                 return X11DRV_set_thumbnails( in_data, in_count );
+             case X11DRV_SET_GLASS_EDGE:
+                 return X11DRV_set_glass_edge( in_data, in_count );
++            case X11DRV_SET_GLASS_GLOW:
++                return X11DRV_set_glass_glow( in_data, in_count );
+             case X11DRV_START_EXPOSURES:
+                 XSetGraphicsExposures( gdi_display, physDev->gc, True );
+                 physDev->exposures = 0;
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 8d06f63..5697ea3 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -3050,6 +3050,8 @@ struct glass
+     UINT blur, tint, transition, frame_tint, frame_state, count, accent, accent_tint, accent_blur, outset, edge;
+     RECT *rects;
+     RECT opaque;            /* relative to the visible rectangle */
++    UINT glow;
++    RECT glow_rect;         /* the same */
+ };
+ 
+ static struct list glass_list = LIST_INIT( glass_list );
+@@ -3374,6 +3376,48 @@ INT X11DRV_set_glass_edge( const struct x11drv_escape_set_glass_edge *params, IN
+     return 1;
+ }
+ 
++/* X11DRV_SET_GLASS_GLOW: _WIN4WINE_GLASS_GLOW, the part of the theme and the button it goes round */
++INT X11DRV_set_glass_glow( const struct x11drv_escape_set_glass_glow *params, INT size )
++{
++    HWND hwnd;
++    struct x11drv_win_data *data;
++    struct glass *glass;
++    BOOL changed = FALSE;
++    unsigned long values[5];
++    RECT rect;
++
++    if (!is_composited() || size < sizeof(*params)) return 0;
++    hwnd = UlongToHandle( params->hwnd );
++    if (!(data = get_win_data( hwnd ))) return 0;
++    rect = params->rect;
++    OffsetRect( &rect, data->rects.window.left - data->rects.visible.left, data->rects.window.top - data->rects.visible.top );
++    if (!params->part) SetRectEmpty( &rect );
++    pthread_mutex_lock( &glass_mutex );
++    if ((glass = find_glass( hwnd )) && data->whole_window &&
++        (glass->glow != params->part || !EqualRect( &glass->glow_rect, &rect )))
++    {
++        glass->glow = params->part;
++        glass->glow_rect = rect;
++        changed = TRUE;
++    }
++    pthread_mutex_unlock( &glass_mutex );
++    if (changed)
++    {
++        values[0] = params->part;
++        values[1] = rect.left & 0xffffffff;
++        values[2] = rect.top & 0xffffffff;
++        values[3] = max( 0, rect.right - rect.left );
++        values[4] = max( 0, rect.bottom - rect.top );
++        if (params->part)
++            XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_GLASS_GLOW), XA_CARDINAL, 32,
++                             PropModeReplace, (unsigned char *)values, ARRAY_SIZE(values) );
++        else XDeleteProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_GLASS_GLOW) );
++        XFlush( data->display );
++    }
++    release_win_data( data );
++    return 1;
++}
++
+ /* X11DRV_SET_GLASS: 1 when the window shows glass, else 0 (it cannot now);
+  * and 2 when that is not what it had */
+ INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT size )
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 819084c..3ba4fb5 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -349,6 +349,7 @@ enum x11drv_escape_codes
+     X11DRV_SET_GLASS,        /* win4wine: which parts of a window are glass (dwmapi, uxtheme) */
+     X11DRV_SET_THUMBNAILS,   /* win4wine: the pictures of other windows in a window (dwmapi) */
+     X11DRV_SET_GLASS_EDGE,   /* win4wine: the top of a frame that is larger than its window (uxtheme) */
++    X11DRV_SET_GLASS_GLOW,   /* win4wine: the light round a title bar button (uxtheme) */
+ };
+ 
+ /* win4wine: with WIN4WINE_COMPOSITION, the session's compositor (bridge-wm/glass.c)
+@@ -376,6 +377,14 @@ struct x11drv_escape_set_glass_edge
+     DWORD pixels[1];         /* premultiplied ARGB */
+ };
+ 
++struct x11drv_escape_set_glass_glow
++{
++    UINT code;               /* X11DRV_SET_GLASS_GLOW */
++    UINT hwnd;
++    UINT part;               /* the theme's picture, 0: none */
++    RECT rect;               /* what it goes round, in the window */
++};
++
+ struct x11drv_escape_set_thumbnails
+ {
+     UINT code;               /* X11DRV_SET_THUMBNAILS */
+@@ -411,6 +420,7 @@ extern BOOL needs_offscreen_rendering( HWND hwnd );
+ extern INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT size );
+ extern INT X11DRV_set_thumbnails( const struct x11drv_escape_set_thumbnails *params, INT size );
+ extern INT X11DRV_set_glass_edge( const struct x11drv_escape_set_glass_edge *params, INT size );
++extern INT X11DRV_set_glass_glow( const struct x11drv_escape_set_glass_glow *params, INT size );
+ extern BOOL is_composited(void);
+ extern BOOL get_glass_opaque_rect( HWND hwnd, RECT *opaque );
+ extern void set_dc_drawable( HDC hdc, Drawable drawable, const RECT *rect, int mode );
+@@ -587,6 +597,7 @@ enum x11drv_atoms
+     XATOM__WIN4WINE_MAGNIFICATION,
+     XATOM__WIN4WINE_GLASS,
+     XATOM__WIN4WINE_GLASS_EDGE,
++    XATOM__WIN4WINE_GLASS_GLOW,
+     XATOM__WIN4WINE_THUMBNAILS,
+     XATOM__NET_WM_WINDOW_TYPE,
+     XATOM__NET_WM_WINDOW_TYPE_DIALOG,
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index 6778caa..56dcbd4 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -160,6 +160,7 @@ const char * const X11DRV_atom_names[NB_XATOMS - FIRST_XATOM] =
+     "_WIN4WINE_MAGNIFICATION",
+     "_WIN4WINE_GLASS",
+     "_WIN4WINE_GLASS_EDGE",
++    "_WIN4WINE_GLASS_GLOW",
+     "_WIN4WINE_THUMBNAILS",
+     "_NET_WM_WINDOW_TYPE",
+     "_NET_WM_WINDOW_TYPE_DIALOG",
+diff --git a/include/wine/glass.h b/include/wine/glass.h
+index 2e5aa43..7b1b6f5 100644
+--- a/include/wine/glass.h
++++ b/include/wine/glass.h
+@@ -21,6 +21,7 @@
+ #define GLASS_X11DRV_SET_GLASS 4
+ #define GLASS_X11DRV_SET_THUMBNAILS 5
+ #define GLASS_X11DRV_SET_EDGE 6
++#define GLASS_X11DRV_SET_GLOW 7
+ 
+ #define GLASS_SET_FRAME   1
+ #define GLASS_SET_MARGINS 2
+@@ -76,6 +77,15 @@ struct set_edge
+     DWORD pixels[1];        /* premultiplied ARGB, from the top */
+ };
+ 
++/* The light round a title bar button under the mouse: the compositor draws it, over the edge of the window */
++struct set_glow
++{
++    UINT code;
++    UINT hwnd;
++    UINT part;              /* of the theme's class DWMWindow, or 0 for none */
++    RECT rect;              /* the button, in the window */
++};
++
+ /* The live pictures of other windows that a window shows, all of them at once */
+ struct set_thumbnails
+ {

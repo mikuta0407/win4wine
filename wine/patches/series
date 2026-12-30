@@ -401,6 +401,10 @@
 0402-uxtheme-class-without-base.patch
 0403-shlwapi-unexpand-env-strings-for-user.patch
 0405-slwga-ndfapi-new-dlls.patch
+0406-winex11-glass.patch
+0407-dwmapi-composition.patch
+0408-uxtheme-glass-frames.patch
+0409-win32u-glass-edit-tray.patch
 0424-user32-windows-nt-4.0-enumdisplaydevices.patch
 0425-mpr-windows-nt-4.0-file-manager.patch
 0426-winhlp32-help-folder.patch
@@ -415,8 +419,11 @@
 0444-win32u-win2k-taskbar-minimize.patch
 0445-conhost-win2k-raster-fonts.patch
 0446-user32-windows-nt-3.51-enumdisplaydevices.patch
+0447-dwmapi-winex11-live-composition-switch-and-previews.patch
+0448-user32-opaque-wallpaper-bitmap.patch
 0449-win32u-window-placement-of-other-processes.patch
 0450-conhost-windows-7-raster-fonts-and-icon.patch
+0451-uxtheme-one-alpha-for-text-on-glass.patch
 0452-gdiplus-path-gradient-blend-and-focus.patch
 0453-server-foreground-through-attachthreadinput.patch
 0454-win32u-font-cache-family-names.patch
@@ -435,6 +442,7 @@
 0476-xmllite-streams-that-give-pieces.patch
 0477-comctl32-aero-wizards.patch
 0478-comctl32-v6-link-colour.patch
+0479-uxtheme-cleartype-weight-of-text-on-glass.patch
 0480-user32-comctl32-edit-margins-of-every-font.patch
 0481-urlmon-actions-of-downloaded-files.patch
 0482-win32u-popup-menu-layout-from-vista-on.patch
@@ -482,6 +490,8 @@
 0528-win32u-window-menu-symbols-from-the-style.patch
 0533-comctl32-v6-opaque-edit-background.patch
 0534-win32u-tooltips-of-topmost-owners.patch
+0535-winex11-blended-shadows.patch
+0536-uxtheme-caption-buttons-on-glass.patch
 0537-include-windows-me-and-before.patch
 0538-ntdll-private-sections-of-windows-9x-dlls.patch
 0539-ntdll-wow64-data-segments-of-16-bit-code.patch
@@ -506,8 +516,10 @@
 0575-winex11-file-names-for-other-programs.patch
 0576-ole32-winex11-drags-to-other-programs.patch
 0577-comdlg32-places-bar-old-icons.patch
+0596-dwmapi-winex11-thumbnails-and-cloaks.patch
 0603-wineboot-update-before-a-logon.patch
 0604-shell32-known-folders-of-windows.patch
+0605-win32u-title-bars-in-reach-and-aero-shake.patch
 0611-ntdll-kernelbase-server-upstream-fixes.patch
 0612-user32-win32u-winex11-upstream-fixes.patch
 0613-conhost-rundll32-upstream-fixes.patch
@@ -515,9 +527,16 @@
 0615-uxtheme-dwmapi-upstream-fixes.patch
 0616-gdi-text-and-pictures-upstream-fixes.patch
 0617-sound-printing-ole-upstream-fixes.patch
+0618-pictures-in-menus-and-folders.patch
+0619-window-transitions.patch
+0620-borderless-glass.patch
+0622-peek-flip-snap.patch
 0623-control-panel-items-by-name.patch
 0639-avrt-task-indexes.patch
+0641-glass-partial-repaint.patch
+0647-glyph-named-as-background.patch
 0648-no-moveresize-by-the-session-wm.patch
 0649-items-of-a-folder.patch
+0651-second-taskbar-and-layered-glass.patch
 0652-hidden-tabs.patch
 0653-uri-proxies.patch

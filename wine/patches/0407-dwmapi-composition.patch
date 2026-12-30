@@ -1,0 +1,281 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwmapi: desktop composition in a session with a compositor
+
+Purpose: the Aero look of the Windows 7 and Windows Vista sessions.
+Windows behavior: DwmIsCompositionEnabled is TRUE with Aero;
+DwmExtendFrameIntoClientArea and DwmEnableBlurBehindWindow make glass of parts
+of a window; the colour of the glass is in the user's registry.
+Wine before: composition was always off, and the functions did nothing.
+Ordinals 104, 105, 107 and 131, which the shells call with composition on,
+raised an exception, and the session stayed at its Welcome screen.
+Change: with WIN4WINE_COMPOSITION=1 the functions answer and act as Windows'.
+A window is painted again only when its glass changed: Vista's Explorer calls
+DwmExtendFrameIntoClientArea each time it paints. The ordinals that would set
+the colour succeed without doing anything.
+Evidence: both shells' taskbar, Start menu and folder windows have glass.
+Scope: sessions with WIN4WINE_COMPOSITION=1, but for the added ordinals. The
+colour cannot be changed in the Window Color page.
+---
+ dlls/dwmapi/Makefile.in   |   2 +-
+ dlls/dwmapi/dwmapi.spec   |  12 ++--
+ dlls/dwmapi/dwmapi_main.c | 147 ++++++++++++++++++++++++++++++++++++++++++----
+ 3 files changed, 144 insertions(+), 17 deletions(-)
+
+diff --git a/dlls/dwmapi/Makefile.in b/dlls/dwmapi/Makefile.in
+index 7df79cf..18e9a0f 100644
+--- a/dlls/dwmapi/Makefile.in
++++ b/dlls/dwmapi/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dwmapi.dll
+-IMPORTS   = user32
++IMPORTS   = user32 gdi32 advapi32
+ IMPORTLIB = dwmapi
+ 
+ SOURCES = \
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index cfdf59b..4147f01 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -3,10 +3,13 @@
+ 102 stdcall DwmEnableComposition(long)
+ 103 stdcall -noname -arch=win64 DwmpRestartComposition()
+ 103 stub -noname -arch=win32 DwmpRestartComposition
+-104 stub -noname DwmpSetColorizationColor
+-105 stub -noname DwmpStartOrStopFlip3D
++104 stdcall -noname -arch=win64 DwmpSetColorizationColor(long long long)
++104 stub -noname -arch=win32 DwmpSetColorizationColor
++105 stdcall -noname -arch=win64 DwmpStartOrStopFlip3D()
++105 stub -noname -arch=win32 DwmpStartOrStopFlip3D
+ 106 stdcall -noname DwmpIsCompositionCapable(ptr ptr)
+-107 stub -noname DwmpGetGlobalState
++107 stdcall -noname -arch=win64 DwmpGetGlobalState()
++107 stub -noname -arch=win32 DwmpGetGlobalState
+ 108 stub -noname DwmpEnableRedirection
+ 109 stub -noname DwmpOpenGraphicsStream
+ 110 stub -noname DwmpCloseGraphicsStream
+@@ -28,7 +31,8 @@
+ 128 stub DwmpDxgiIsThreadDesktopComposited
+ 129 stub -noname DwmpDxgiDisableRedirection
+ 130 stub -noname DwmpDxgiEnableRedirection
+-131 stub -noname DwmpSetColorizationParameters
++131 stdcall -noname -arch=win64 DwmpSetColorizationParameters(ptr long)
++131 stub -noname -arch=win32 DwmpSetColorizationParameters
+ 132 stub -noname DwmpGetCompositionTimingInfoEx
+ 133 stub DwmpDxUpdateWindowRedirectionBltSurface
+ 134 stub -noname DwmpDxSetContentHostingInformation
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index ff30642..84ba14b 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -29,7 +29,9 @@
+ #include "winuser.h"
+ #include "dwmapi.h"
+ #include "wine/debug.h"
+-#include "wine/win4wine.h"
++#include "wingdi.h"
++#include "winreg.h"
++#include "wine/glass.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
+ 
+@@ -52,6 +54,14 @@ static BOOL win7_shell_process(void)
+     return shell;
+ }
+ 
++/* Windows Vista's shell rather than Windows 7's */
++static BOOL vista_shell(void)
++{
++    WCHAR version[16];
++    return GetEnvironmentVariableW( L"WIN4WINE_SHELL_VERSION", version, ARRAY_SIZE(version) ) == 5 &&
++           !wcsicmp( version, L"vista" );
++}
++
+ /**********************************************************************
+  *           DwmIsCompositionEnabled         (DWMAPI.@)
+  */
+@@ -64,8 +74,8 @@ HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
+     if (!enabled)
+         return E_INVALIDARG;
+ 
+-    *enabled = FALSE;
+-    if (win7_shell_process())
++    *enabled = win4wine_composited();
++    if (*enabled || win7_shell_process())
+         return S_OK;
+     version.dwOSVersionInfoSize = sizeof(version);
+     if (!RtlGetVersion(&version))
+@@ -89,8 +99,26 @@ HRESULT WINAPI DwmEnableComposition(UINT uCompositionAction)
+  */
+ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
+ {
+-    FIXME("(%p, %p) stub\n", hwnd, margins);
++    struct set_glass glass = {0};
+ 
++    if (!win4wine_composited())
++    {
++        FIXME("(%p, %p) stub\n", hwnd, margins);
++        return S_OK;
++    }
++    if (!margins) return E_INVALIDARG;
++    TRACE("%p, %d %d %d %d\n", hwnd, margins->cxLeftWidth, margins->cyTopHeight, margins->cxRightWidth,
++          margins->cyBottomHeight);
++    if (!IsWindow(hwnd)) return E_HANDLE;
++    glass.set = GLASS_SET_MARGINS;
++    glass.margins[0] = margins->cxLeftWidth;
++    glass.margins[1] = margins->cyTopHeight;
++    glass.margins[2] = margins->cxRightWidth;
++    glass.margins[3] = margins->cyBottomHeight;
++    /* What was opaque is drawn again with its own alpha. Windows Vista's
++     * Explorer calls this whenever it paints: only after a change. */
++    if (win4wine_set_glass(hwnd, &glass, sizeof(glass)) & 2)
++        RedrawWindow(hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
+     return S_OK;
+ }
+ 
+@@ -99,9 +127,14 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
+  */
+ HRESULT WINAPI DwmGetColorizationColor(DWORD *colorization, BOOL *opaque_blend)
+ {
+-    FIXME("(%p, %p) stub\n", colorization, opaque_blend);
+-
+-    return E_NOTIMPL;
++    if (!win4wine_composited())
++    {
++        FIXME("(%p, %p) stub\n", colorization, opaque_blend);
++        return E_NOTIMPL;
++    }
++    if (!colorization || !opaque_blend) return E_INVALIDARG;
++    *colorization = win4wine_colorization(opaque_blend);
++    return S_OK;
+ }
+ 
+ /**********************************************************************
+@@ -183,9 +216,45 @@ HRESULT WINAPI DwmGetGraphicsStreamTransformHint(UINT uIndex, MilMatrix3x2D *pTr
+  */
+ HRESULT WINAPI DwmEnableBlurBehindWindow(HWND hWnd, const DWM_BLURBEHIND *pBlurBuf)
+ {
+-    FIXME("%p %p\n", hWnd, pBlurBuf);
++    struct set_glass *glass;
++    RGNDATA *data = NULL;
++    DWORD size = 0, count = 0;
++    INT ret;
+ 
+-    return E_NOTIMPL;
++    if (!win4wine_composited())
++    {
++        FIXME("%p %p\n", hWnd, pBlurBuf);
++        return E_NOTIMPL;
++    }
++    if (!pBlurBuf) return E_INVALIDARG;
++    TRACE("%p flags %#lx, enable %d, region %p\n", hWnd, pBlurBuf->dwFlags, pBlurBuf->fEnable, pBlurBuf->hRgnBlur);
++    if (!IsWindow(hWnd)) return E_HANDLE;
++    if (!(pBlurBuf->dwFlags & DWM_BB_ENABLE)) return S_OK;
++
++    if (pBlurBuf->fEnable && (pBlurBuf->dwFlags & DWM_BB_BLURREGION) && pBlurBuf->hRgnBlur &&
++        (size = GetRegionData(pBlurBuf->hRgnBlur, 0, NULL)) && (data = malloc(size)) &&
++        GetRegionData(pBlurBuf->hRgnBlur, size, data))
++        count = min(data->rdh.nCount, 256);
++    if (!(glass = calloc(1, offsetof(struct set_glass, rects[count + 1]))))
++    {
++        free(data);
++        return E_OUTOFMEMORY;
++    }
++    glass->set = GLASS_SET_BLUR;
++    if (pBlurBuf->fEnable)
++    {
++        glass->blur = count ? 2 : 1;
++        glass->count = count;
++        if (count) memcpy(glass->rects, data->Buffer, count * sizeof(RECT));
++        /* Windows 7 colours this glass as the frames'; Vista leaves it to the window */
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !vista_shell())
++            glass->tint = win4wine_premultiply(win4wine_colorization(NULL), 100);
++    }
++    ret = win4wine_set_glass(hWnd, glass, offsetof(struct set_glass, rects[count + 1]));
++    free(glass);
++    free(data);
++    if (ret & 2) RedrawWindow(hWnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
++    return S_OK;
+ }
+ 
+ /**********************************************************************
+@@ -402,7 +471,7 @@ HRESULT WINAPI DwmpIsCompositionCapable(void *reserved, BOOL *capable)
+ 
+     if (!capable)
+         return E_INVALIDARG;
+-    *capable = FALSE;
++    *capable = win4wine_composited();
+     return S_OK;
+ }
+ 
+@@ -411,8 +480,24 @@ HRESULT WINAPI DwmpIsCompositionCapable(void *reserved, BOOL *capable)
+  */
+ HRESULT WINAPI DwmpGetColorizationParameters(void *params)
+ {
+-    FIXME("(%p) stub\n", params);
+-    return E_NOTIMPL;
++    DWORD *values = params;
++
++    if (!win4wine_composited())
++    {
++        FIXME("(%p) stub\n", params);
++        return E_NOTIMPL;
++    }
++    if (!params) return E_INVALIDARG;
++    /* the colour, that of the afterglow, the balances of both and of the
++     * blur, the reflection's strength, and whether glass is opaque */
++    TRACE("%p\n", params);
++    values[0] = values[1] = win4wine_colorization(NULL);
++    values[2] = 8;
++    values[3] = 43;
++    values[4] = 49;
++    values[5] = 50;
++    values[6] = 0;
++    return S_OK;
+ }
+ 
+ /**********************************************************************
+@@ -451,6 +536,44 @@ HRESULT WINAPI DwmpSetAssessmentUsage(void)
+     return S_OK;
+ }
+ 
++/**********************************************************************
++ *           DwmpSetColorizationColor         (DWMAPI.104)
++ *           DwmpSetColorizationParameters         (DWMAPI.131)
++ *
++ * Windows Vista's Explorer sets the window colour of its theme with the first
++ * when it starts, Windows 7's themeui.dll with the second. The colour stays the one of the user's settings here. No public
++ * description; 64-bit only, as DwmpActivateLivePreview.
++ */
++HRESULT WINAPI DwmpSetColorizationColor(DWORD color, DWORD arg2, DWORD arg3)
++{
++    TRACE( "%#lx, %#lx, %#lx\n", color, arg2, arg3 );
++    return S_OK;
++}
++
++HRESULT WINAPI DwmpSetColorizationParameters(const void *params, DWORD arg2)
++{
++    TRACE( "%p, %#lx\n", params, arg2 );
++    return S_OK;
++}
++
++/**********************************************************************
++ *           DwmpStartOrStopFlip3D         (DWMAPI.105)
++ *           DwmpGetGlobalState         (DWMAPI.107)
++ *
++ * There is no Flip 3D, and no state to give.
++ */
++HRESULT WINAPI DwmpStartOrStopFlip3D(void)
++{
++    TRACE( "\n" );
++    return E_NOTIMPL;
++}
++
++HRESULT WINAPI DwmpGetGlobalState(void)
++{
++    TRACE( "\n" );
++    return E_NOTIMPL;
++}
++
+ /**********************************************************************
+  *           DwmpRegisterThumbnail         (DWMAPI.124)
+  *

@@ -1,0 +1,135 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: alpha of edit controls and masked pictures, and the notification area left to the compositor
+
+Purpose: the Aero look of the Windows 7 and Windows Vista sessions.
+Windows behavior: the search boxes in the Start menu and in folder windows
+stand on glass, and their text is opaque.
+Wine before: an edit control draws with GDI, which leaves no alpha, so that
+its text and caret were holes in the glass. PSDPxax (0x00B8074A), with which
+comctl32 ends a disabled toolbar button, took the white of its mask for alpha
+0 and so cleared the button's alpha: the folder windows' Back and Forward
+were added to the glass, bright cyan, not blended. The notification area's owner
+blended itself with the taskbar, which the compositor does now.
+Change: with WIN4WINE_COMPOSITION=1 what an edit control has drawn is made
+opaque when it releases its device context; the white of a mask leaves the
+alpha alone as it does the colours; the notification area is not blended here.
+Evidence: "Search" and "Start Search" in both shells; the disabled Back and
+Forward are pale as in screenshots of Windows Vista and 7.
+Scope: sessions with WIN4WINE_COMPOSITION=1.
+---
+ dlls/win32u/dce.c           | 24 ++++++++++++++++++++++++
+ dlls/win32u/dibdrv/bitblt.c | 27 +++++++++++++++++++++++++++
+ dlls/win32u/window.c        |  6 ++++--
+ 3 files changed, 55 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index 9818c11..d05ecb5 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -1385,6 +1385,29 @@ void invalidate_dce( WND *win, const RECT *old_rect )
+ /***********************************************************************
+  *           release_dc
+  */
++/* win4wine: an edit control draws its text, and its caret, with GDI, which
++ * leaves them without alpha: glass, in a window that has glass there (the
++ * Start menu's and the folder windows' search boxes, with desktop
++ * composition). What it has drawn is opaque. */
++static void make_edit_opaque( HWND hwnd, HDC hdc )
++{
++    static const WCHAR editW[] = {'E','d','i','t'};
++    static int composited = -1;
++    const BITMAPINFO info = {{ sizeof(BITMAPINFOHEADER), 1, -1, 1, 32, BI_RGB }};
++    const DWORD alpha = 0xff000000;
++    WCHAR nameW[MAX_ATOM_LEN + 1];
++    UNICODE_STRING name = RTL_CONSTANT_STRING(nameW);
++    RECT rect;
++
++    if (composited < 0) composited = win4wine_external_shell() && getenv( "WIN4WINE_COMPOSITION" );
++    if (!composited || !hwnd || NtUserWindowFromDC( hdc ) != hwnd) return;
++    name.Length = NtUserGetClassName( hwnd, FALSE, &name ) * sizeof(WCHAR);
++    if (name.Length != sizeof(editW) || wcsnicmp( name.Buffer, editW, ARRAY_SIZE(editW) )) return;
++    if (NtGdiGetAppClipBox( hdc, &rect ) <= NULLREGION) return;
++    NtGdiStretchDIBitsInternal( hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, 0, 0, 1, 1,
++                                &alpha, &info, DIB_RGB_COLORS, SRCPAINT, sizeof(info.bmiHeader), sizeof(alpha), 0 );
++}
++
+ static INT release_dc( HWND hwnd, HDC hdc, BOOL end_paint )
+ {
+     struct list drawables = LIST_INIT( drawables );
+@@ -1393,6 +1416,7 @@ static INT release_dc( HWND hwnd, HDC hdc, BOOL end_paint )
+ 
+     TRACE( "%p %p\n", hwnd, hdc );
+ 
++    make_edit_opaque( hwnd, hdc );
+     user_lock();
+     dce = get_dc_dce( hdc );
+     if (dce && dce->count && dce->hwnd)
+diff --git a/dlls/win32u/dibdrv/bitblt.c b/dlls/win32u/dibdrv/bitblt.c
+index e91c08a..307ab79 100644
+--- a/dlls/win32u/dibdrv/bitblt.c
++++ b/dlls/win32u/dibdrv/bitblt.c
+@@ -739,6 +739,27 @@ static DWORD create_tmp_dib( const dib_info *copy, int width, int height, dib_in
+     return ret->bits.ptr ? ERROR_SUCCESS : ERROR_OUTOFMEMORY;
+ }
+ 
++/* win4wine: PSDPxax draws the brush where the mask is black and leaves the rest
++ * alone. The white of a mask has no alpha as a 32-bit pixel, which would take
++ * the brush's (none) for all of the destination: glass in place of a toolbar's
++ * picture, with desktop composition. */
++static void make_white_opaque( const dib_info *dib, const RECT *rect )
++{
++    DWORD *ptr = (DWORD *)((BYTE *)dib->bits.ptr + (dib->rect.top + rect->top) * dib->stride) + dib->rect.left;
++    int x, y;
++
++    for (y = rect->top; y < rect->bottom; y++, ptr += dib->stride / 4)
++        for (x = rect->left; x < rect->right; x++)
++            if ((ptr[x] & 0xffffff) == 0xffffff) ptr[x] |= 0xff000000;
++}
++
++static BOOL is_composited(void)
++{
++    static int composited = -1;
++    if (composited < 0) composited = win4wine_external_shell() && getenv( "WIN4WINE_COMPOSITION" );
++    return composited;
++}
++
+ static DWORD execute_rop( dibdrv_physdev *pdev, const RECT *dst_rect, dib_info *src,
+                           const RECT *src_rect, const struct clipped_rects *clipped_rects,
+                           const POINT *brush_org, DWORD rop )
+@@ -760,6 +781,12 @@ static DWORD execute_rop( dibdrv_physdev *pdev, const RECT *dst_rect, dib_info *
+     rects[TMP] = *dst_rect;
+     OffsetRect( &rects[TMP], -rects[TMP].left, -rects[TMP].top );
+ 
++    if (((rop >> 16) & 0xff) == 0xb8 && src->bit_count == 32 && src->compression == BI_RGB && is_composited())
++    {
++        if (!src->bits.is_copy && (err = copy_src_bits( src, &rects[SRC] ))) return err;
++        make_white_opaque( src, &rects[SRC] );
++    }
++
+     for ( ; *opcode; opcode++)
+     {
+         if (OP_DST(*opcode) == DST) result = dibs[DST];
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index cbef7f7..d1e3249 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2842,7 +2842,8 @@ BOOL WINAPI NtUserSetLayeredWindowAttributes( HWND hwnd, COLORREF key, BYTE alph
+  * drawn over it. Without a compositing manager their surface shows the premultiplied
+  * colours over black, so the partly transparent edges are dark. Blend those pixels
+  * with what the owner shows under the window. A compositor (win4wine's Wayland
+- * session, WIN4WINE_COMPOSITED) blends the premultiplied image itself. */
++ * session, WIN4WINE_COMPOSITED, or bridge-wm/glass.c, WIN4WINE_COMPOSITION) blends
++ * the premultiplied image itself. */
+ static HWND get_tray_owner( HWND hwnd )
+ {
+     static const WCHAR trayW[] = {'S','h','e','l','l','_','T','r','a','y','W','n','d'};
+@@ -2851,7 +2852,8 @@ static HWND get_tray_owner( HWND hwnd )
+     UNICODE_STRING name = RTL_CONSTANT_STRING(nameW);
+     HWND owner;
+ 
+-    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || getenv( "WIN4WINE_COMPOSITED" )) return 0;
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || getenv( "WIN4WINE_COMPOSITED" ) ||
++        getenv( "WIN4WINE_COMPOSITION" )) return 0;
+     if (!(owner = get_window_relative( hwnd, GW_OWNER ))) return 0;
+     name.Length = NtUserGetClassName( owner, FALSE, &name ) * sizeof(WCHAR);
+     /* the taskbar (Start button) or the Start menu (user picture) */

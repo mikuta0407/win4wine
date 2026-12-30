@@ -1,0 +1,474 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, gdiplus, shell32: menu pictures with alpha, PlgBlt, high quality scaling
+
+Purpose: the desktop's menu and the folders of Windows Vista's own shell look as they do
+on Windows.
+
+Change: a menu item's check mark or picture (hbmpUnchecked, hbmpItem) with 32 bits and
+alpha is blended with the menu. "Personalize" in the desktop's menu had a black box
+behind its icon.
+
+PlgBlt draws parallelograms. Only the rectangle round them was drawn, upright: the pages
+in Vista's folder icons are slanted by it.
+
+GDI+'s high quality modes (HighQualityBilinear and HighQualityBicubic) average all
+source pixels under the filter, a tent or a cubic with a = -1 that is as wide as the
+scale, on premultiplied colours and transparent outside of the picture. They took single
+points: the edges of scaled down folder pictures were jagged. The filter was measured
+from the output of Windows 7's gdiplus.dll; results differ by up to 3 of 255 when made
+smaller.
+
+shell32 has two icons less, which had no number in Windows' order: icons that are asked
+for by position (shell32.dll,1) were the wrong ones.
+
+Origin: win4wine.
+---
+ dlls/gdiplus/graphics.c | 171 +++++++++++++++++++++++++++++++++++++++++++++++-
+ dlls/shell32/shell32.rc |   7 --
+ dlls/win32u/bitblt.c    |  98 +++++++++++++++++++++++++++
+ dlls/win32u/menu.c      |  59 ++++++++++-------
+ 4 files changed, 300 insertions(+), 35 deletions(-)
+
+diff --git a/dlls/gdiplus/graphics.c b/dlls/gdiplus/graphics.c
+index e648e3d..e3c1bac 100644
+--- a/dlls/gdiplus/graphics.c
++++ b/dlls/gdiplus/graphics.c
+@@ -1252,7 +1252,6 @@ static void get_bitmap_sample_size(InterpolationMode interpolation, WrapMode wra
+     {
+     case InterpolationModeHighQualityBilinear:
+     case InterpolationModeHighQualityBicubic:
+-    /* FIXME: Include a greater range for the prefilter? */
+     case InterpolationModeBicubic:
+     case InterpolationModeBilinear:
+         left = (INT)(floorf(srcx));
+@@ -1436,6 +1435,140 @@ static ARGB resample_bitmap_pixel(GDIPCONST GpRect *src_rect, LPBYTE bits, UINT
+     }
+ }
+ 
++/* The integral of the high quality filters from 0 to x, for x >= 0: a tent for the bilinear one, a cubic
++ * convolution with a = -1 for the bicubic one. */
++static REAL filter_integral(InterpolationMode interpolation, REAL x)
++{
++    REAL t = fabsf(x), v;
++
++    if (interpolation == InterpolationModeHighQualityBilinear)
++        v = t >= 1.0f ? 0.5f : t - t * t / 2;
++    else if (t >= 2.0f)
++        v = 0.5f;
++    else if (t >= 1.0f)
++        v = 0.5f + (-t * t * t * t / 4 + 5 * t * t * t / 3 - 4 * t * t + 4 * t) - 4.0f / 3;
++    else
++        v = t * t * t * t / 4 - 2 * t * t * t / 3 + t;
++    return x < 0 ? -v : v;
++}
++
++struct filter_span
++{
++    INT first, count;
++    REAL *weights;
++};
++
++static BOOL is_high_quality_interpolation(InterpolationMode interpolation)
++{
++    return interpolation == InterpolationModeHighQualityBilinear ||
++           interpolation == InterpolationModeHighQualityBicubic;
++}
++
++/* how many source pixels on each side take part in one destination pixel */
++static REAL get_filter_radius(InterpolationMode interpolation, REAL scale)
++{
++    return (interpolation == InterpolationModeHighQualityBilinear ? 1 : 2) * max(1.0f, fabsf(scale)) + 0.5f;
++}
++
++/* The source pixels of each of the count destination pixels, the first of which is at position start.
++ * As in Windows (measured) a source pixel weighs what the filter covers of its area; the filter is as wide
++ * as a destination pixel when the image gets smaller. */
++static struct filter_span *create_filter_spans(InterpolationMode interpolation, REAL start, REAL scale,
++    INT count, REAL src_min, REAL src_max, BOOL half_offset)
++{
++    REAL radius = get_filter_radius(interpolation, scale), width = max(1.0f, fabsf(scale));
++    INT i, j, max_weights = (INT)ceilf(radius * 2) + 2;
++    struct filter_span *spans;
++    REAL *weights;
++
++    if (!(spans = malloc(count * (sizeof(*spans) + max_weights * sizeof(REAL))))) return NULL;
++    weights = (REAL *)(spans + count);
++
++    for (i = 0; i < count; i++, weights += max_weights)
++    {
++        REAL pos = start + i * scale, center = pos;
++
++        if (half_offset)
++        {
++            pos += scale / 2;
++            center = pos - 0.5f;
++        }
++        spans[i].weights = weights;
++        spans[i].first = (INT)ceilf(center - radius);
++        spans[i].count = 0;
++        if (pos < src_min || pos >= src_max) continue;
++        spans[i].count = min(max_weights, (INT)floorf(center + radius) - spans[i].first + 1);
++        for (j = 0; j < spans[i].count; j++)
++        {
++            REAL x = spans[i].first + j - center;
++            weights[j] = filter_integral(interpolation, (x + 0.5f) / width) -
++                         filter_integral(interpolation, (x - 0.5f) / width);
++        }
++    }
++    return spans;
++}
++
++/* Draw an image that is neither turned nor sheared with one of the high quality filters. */
++static GpStatus resample_high_quality(ARGB *dst, INT dst_width, INT dst_height, BYTE *src,
++    const GpRect *src_area, GpBitmap *bitmap, GDIPCONST GpImageAttributes *attributes,
++    const struct filter_span *columns, const struct filter_span *rows)
++{
++    INT x, y, i, c, first = INT_MAX, last = INT_MIN;
++    float *lines, *line;
++
++    for (y = 0; y < dst_height; y++)
++    {
++        if (!rows[y].count) continue;
++        first = min(first, rows[y].first);
++        last = max(last, rows[y].first + rows[y].count - 1);
++    }
++    if (first > last) return Ok;
++    if (!(lines = calloc((SIZE_T)(last - first + 1) * dst_width, 4 * sizeof(float)))) return OutOfMemory;
++
++    /* premultiplied sums of each source row */
++    for (y = first, line = lines; y <= last; y++)
++    {
++        for (x = 0; x < dst_width; x++, line += 4)
++        {
++            for (i = 0; i < columns[x].count; i++)
++            {
++                ARGB color = sample_bitmap_pixel(src_area, src, bitmap->width, bitmap->height,
++                                                 columns[x].first + i, y, attributes);
++                float alpha = (color >> 24) * columns[x].weights[i];
++
++                if (!(color >> 24)) continue;
++                line[3] += alpha;
++                line[2] += alpha * ((color >> 16) & 0xff);
++                line[1] += alpha * ((color >> 8) & 0xff);
++                line[0] += alpha * (color & 0xff);
++            }
++        }
++    }
++
++    for (y = 0; y < dst_height; y++)
++    {
++        for (x = 0; x < dst_width; x++)
++        {
++            float sum[4] = {0};
++            ARGB color = 0;
++            INT alpha;
++
++            if (!columns[x].count) continue;
++            for (i = 0; i < rows[y].count; i++)
++            {
++                line = lines + 4 * ((SIZE_T)(rows[y].first + i - first) * dst_width + x);
++                for (c = 0; c < 4; c++) sum[c] += line[c] * rows[y].weights[i];
++            }
++            if ((alpha = min(255, (INT)(sum[3] + 0.5f))) <= 0) continue;
++            for (c = 2; c >= 0; c--)
++                color = color << 8 | max(0, min(255, (INT)(sum[c] / sum[3] + 0.5f)));
++            dst[(SIZE_T)y * dst_width + x] = (ARGB)alpha << 24 | color;
++        }
++    }
++    free(lines);
++    return Ok;
++}
++
+ static REAL intersect_line_scanline(const GpPointF *p1, const GpPointF *p2, REAL y)
+ {
+     return (p1->X - p2->X) * (p2->Y - y) / (p2->Y - p1->Y) + p2->X;
+@@ -3548,6 +3681,7 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
+             BitmapData lockeddata;
+             InterpolationMode interpolation = graphics->interpolation;
+             PixelOffsetMode offset_mode = graphics->pixeloffset;
++            BOOL filtered;
+             static const GpImageAttributes defaultImageAttributes = {WrapModeClamp, 0, FALSE};
+ 
+             if (!imageAttributes)
+@@ -3575,7 +3709,17 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
+ 
+             if (IsRectEmpty(&dst_area)) return Ok;
+ 
+-            if (do_resampling)
++            filtered = do_resampling && is_high_quality_interpolation(interpolation) &&
++                       ptf[1].Y == ptf[0].Y && ptf[2].X == ptf[0].X;
++            if (filtered)
++            {
++                REAL dx = get_filter_radius(interpolation, srcwidth / (ptf[1].X - ptf[0].X)) + 1;
++                REAL dy = get_filter_radius(interpolation, srcheight / (ptf[2].Y - ptf[0].Y)) + 1;
++
++                get_bitmap_sample_size(interpolation, imageAttributes->wrap, bitmap,
++                    srcx - dx, srcy - dy, srcwidth + 2 * dx, srcheight + 2 * dy, &src_area);
++            }
++            else if (do_resampling)
+             {
+                 get_bitmap_sample_size(interpolation, imageAttributes->wrap,
+                     bitmap, srcx, srcy, srcwidth, srcheight, &src_area);
+@@ -3668,7 +3812,28 @@ GpStatus WINGDIPAPI GdipDrawImagePointsRect(GpGraphics *graphics, GpImage *image
+                 src_pointf_row.Y = dst_to_src.matrix[5] +
+                                    dst_area.left * x_dy + dst_area.top * y_dy;
+ 
+-                for (y = dst_area.top; y < dst_area.bottom;
++                if (filtered)
++                {
++                    BOOL half = offset_mode == PixelOffsetModeHalf || offset_mode == PixelOffsetModeHighQuality;
++                    INT width = dst_area.right - dst_area.left, height = dst_area.bottom - dst_area.top;
++                    struct filter_span *columns, *rows;
++
++                    columns = create_filter_spans(interpolation, src_pointf_row.X, x_dx, width,
++                                                  srcx, srcx + srcwidth, half);
++                    rows = create_filter_spans(interpolation, src_pointf_row.Y, y_dy, height,
++                                               srcy, srcy + srcheight, half);
++                    stat = columns && rows ? resample_high_quality(dst_color, width, height, src_data, &src_area,
++                                                                   bitmap, imageAttributes, columns, rows) : OutOfMemory;
++                    free(columns);
++                    free(rows);
++                    if (stat != Ok)
++                    {
++                        free(src_data);
++                        free(dst_dyn_data);
++                        return stat;
++                    }
++                }
++                else for (y = dst_area.top; y < dst_area.bottom;
+                      y++, src_pointf_row.X += y_dx, src_pointf_row.Y += y_dy)
+                 {
+                     for (x = dst_area.left, src_pointf = src_pointf_row; x < dst_area.right;
+diff --git a/dlls/shell32/shell32.rc b/dlls/shell32/shell32.rc
+index f1b0bc5..ae4d97f 100644
+--- a/dlls/shell32/shell32.rc
++++ b/dlls/shell32/shell32.rc
+@@ -605,9 +605,6 @@ IDI_SHELL_FILE_SEARCH ICON resources/search.ico
+ /* @makedep: resources/search.ico */
+ IDI_SHELL_SYSTEM_SEARCH ICON resources/search.ico
+ 
+-/* @makedep: resources/control.ico */
+-IDI_SHELL_OPTIONS ICON resources/control.ico
+-
+ /* FIXME: Following resource is not yet added */
+ /* @makedep: resources/folder.ico */
+ IDI_SHELL_PRINTERS_FOLDER_XP ICON resources/folder.ico
+@@ -641,10 +638,6 @@ IDI_SHELL_FILE_OVERWRITE ICON resources/delete.ico
+ /* @makedep: resources/delete.ico */
+ IDI_SHELL_FOLDER_OVERWRITE ICON resources/delete.ico
+ 
+-/* FIXME: Following resource is not yet added */
+-/* @makedep: resources/rename.ico */
+-IDI_SHELL_RENAME_FOLDER ICON resources/rename.ico
+-
+ /* @makedep: resources/update.ico */
+ IDI_SHELL_INSTALL ICON resources/update.ico
+ 
+diff --git a/dlls/win32u/bitblt.c b/dlls/win32u/bitblt.c
+index c495f39..9d47bb5 100644
+--- a/dlls/win32u/bitblt.c
++++ b/dlls/win32u/bitblt.c
+@@ -1088,6 +1088,101 @@ BOOL WINAPI NtGdiAlphaBlend( HDC hdcDst, int xDst, int yDst, int widthDst, int h
+     return ret;
+ }
+ 
++/* a memory DC with a top-down 32-bit bitmap */
++static HDC create_bits_dc( HDC hdc, INT width, INT height, DWORD **bits, HBITMAP *bitmap )
++{
++    BITMAPINFO info = { .bmiHeader = { sizeof(info.bmiHeader), width, -height, 1, 32 } };
++    HDC ret;
++
++    if (!(*bitmap = NtGdiCreateDIBSection( 0, NULL, 0, &info, DIB_RGB_COLORS, 0, 0, 0, (void **)bits ))) return 0;
++    if (!(ret = NtGdiCreateCompatibleDC( hdc )))
++    {
++        NtGdiDeleteObjectApp( *bitmap );
++        return 0;
++    }
++    NtGdiSelectBitmap( ret, *bitmap );
++    return ret;
++}
++
++/* A slanted or turned parallelogram: the drivers only draw upright rectangles. Each pixel whose center is
++ * inside gets the source pixel at that place. FALSE: the caller has to do it. */
++static BOOL draw_parallelogram( HDC hdc_dst, const POINT *points, HDC hdc_src, INT x_src, INT y_src, INT width,
++                                INT height, HBITMAP mask, INT x_mask, INT y_mask )
++{
++    double ux = points[1].x - points[0].x, uy = points[1].y - points[0].y;
++    double vx = points[2].x - points[0].x, vy = points[2].y - points[0].y;
++    double det = ux * vy - uy * vx;
++    DWORD *src_bits, *dst_bits, *mask_bits = NULL;
++    HBITMAP src_bitmap, dst_bitmap, mask_bitmap = 0;
++    HDC src, dst, mask_src, mask_dc = 0;
++    INT x, y, w, h;
++    XFORM xform;
++    RECT rect, clip;
++    POINT p[4];
++
++    if (width <= 0 || height <= 0 || !det) return FALSE;
++    if ((!uy && !vx) || (!ux && !vy)) return FALSE;
++    if (!NtGdiGetTransform( hdc_dst, 0x204, &xform )) return FALSE;
++    if (xform.eM11 != 1 || xform.eM22 != 1 || xform.eM12 || xform.eM21) return FALSE;
++
++    memcpy( p, points, 3 * sizeof(*p) );
++    p[3].x = p[1].x + p[2].x - p[0].x;
++    p[3].y = p[1].y + p[2].y - p[0].y;
++    SetRect( &rect, min( min( p[0].x, p[1].x ), min( p[2].x, p[3].x )), min( min( p[0].y, p[1].y ), min( p[2].y, p[3].y )),
++             max( max( p[0].x, p[1].x ), max( p[2].x, p[3].x )), max( max( p[0].y, p[1].y ), max( p[2].y, p[3].y )));
++    if (!NtGdiGetAppClipBox( hdc_dst, &clip ) || !intersect_rect( &rect, &rect, &clip )) return TRUE;
++    w = rect.right - rect.left;
++    h = rect.bottom - rect.top;
++
++    if (!(src = create_bits_dc( hdc_dst, width, height, &src_bits, &src_bitmap ))) return FALSE;
++    if (!(dst = create_bits_dc( hdc_dst, w, h, &dst_bits, &dst_bitmap )))
++    {
++        NtGdiDeleteObjectApp( src );
++        NtGdiDeleteObjectApp( src_bitmap );
++        return FALSE;
++    }
++    NtGdiBitBlt( src, 0, 0, width, height, hdc_src, x_src, y_src, SRCCOPY, 0, 0 );
++    NtGdiBitBlt( dst, 0, 0, w, h, hdc_dst, rect.left, rect.top, SRCCOPY, 0, 0 );
++    if (mask && (mask_dc = create_bits_dc( hdc_dst, width, height, &mask_bits, &mask_bitmap )))
++    {
++        mask_src = NtGdiCreateCompatibleDC( hdc_dst );
++        NtGdiSelectBitmap( mask_src, mask );
++        NtGdiGetAndSetDCDword( mask_dc, NtGdiSetTextColor, 0x000000, NULL );
++        NtGdiGetAndSetDCDword( mask_dc, NtGdiSetBkColor, 0xffffff, NULL );
++        NtGdiBitBlt( mask_dc, 0, 0, width, height, mask_src, x_mask, y_mask, SRCCOPY, 0xffffff, 0 );
++        NtGdiDeleteObjectApp( mask_src );
++    }
++    NtGdiFlush();
++
++    for (y = 0; y < h; y++)
++    {
++        for (x = 0; x < w; x++)
++        {
++            double dx = rect.left + x + 0.5 - points[0].x, dy = rect.top + y + 0.5 - points[0].y;
++            double u = (dx * vy - dy * vx) / det, v = (dy * ux - dx * uy) / det;
++            INT sx, sy;
++
++            if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
++            sx = min( (INT)(u * width), width - 1 );
++            sy = min( (INT)(v * height), height - 1 );
++            if (mask_bits && !(mask_bits[sy * width + sx] & 0xffffff)) continue;
++            dst_bits[y * w + x] = src_bits[sy * width + sx];
++        }
++    }
++    NtGdiBitBlt( hdc_dst, rect.left, rect.top, w, h, dst, 0, 0, SRCCOPY, 0, 0 );
++
++    NtGdiDeleteObjectApp( src );
++    NtGdiDeleteObjectApp( src_bitmap );
++    NtGdiDeleteObjectApp( dst );
++    NtGdiDeleteObjectApp( dst_bitmap );
++    if (mask_dc)
++    {
++        NtGdiDeleteObjectApp( mask_dc );
++        NtGdiDeleteObjectApp( mask_bitmap );
++    }
++    return TRUE;
++}
++
+ /*********************************************************************
+  *           NtGdiPlgBlt    (win32u.@)
+  */
+@@ -1105,6 +1200,9 @@ BOOL WINAPI NtGdiPlgBlt( HDC hdcDest, const POINT *lpPoint, HDC hdcSrc, INT nXSr
+     XFORM oldDestXf;
+     double det;
+ 
++    if (draw_parallelogram( hdcDest, lpPoint, hdcSrc, nXSrc, nYSrc, nWidth, nHeight, hbmMask, xMask, yMask ))
++        return TRUE;
++
+     /* save actual mode, set GM_ADVANCED */
+     if (!NtGdiGetAndSetDCDword( hdcDest, NtGdiSetGraphicsMode, GM_ADVANCED, &prev_mode ))
+         return FALSE;
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 4073dd3..37dbffd 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -2745,6 +2745,24 @@ static BOOL draw_disabled_bitmap( HDC hdc, int x, int y, int width, int height,
+     return TRUE;
+ }
+ 
++/* A menu item's bitmap as Windows Vista and later draw it (measured with Windows 7): a 32-bit DIB is
++ * blended by its premultiplied alpha. FALSE: it has no alpha, the caller copies it. */
++static BOOL draw_alpha_bitmap( HDC hdc, int x, int y, int width, int height, HDC src, HBITMAP bitmap, BOOL grayed )
++{
++    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
++    DIBSECTION dib;
++    BOOL alpha;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return FALSE;
++    alpha = NtGdiExtGetObjectW( bitmap, sizeof(dib), &dib ) == sizeof(dib) && dib.dsBm.bmBitsPixel == 32;
++    width = min( width, dib.dsBm.bmWidth );
++    height = min( height, dib.dsBm.bmHeight );
++    if (grayed && draw_disabled_bitmap( hdc, x, y, width, height, src, alpha )) return TRUE;
++    if (!alpha) return FALSE;
++    NtGdiAlphaBlend( hdc, x, y, width, height, src, 0, 0, width, height, *(DWORD *)&blend, 0 );
++    return TRUE;
++}
++
+ static void draw_bitmap_item( HWND hwnd, HDC hdc, struct menu_item *item, const RECT *rect,
+                               struct menu *menu, HWND owner, UINT odaction )
+ {
+@@ -2891,27 +2909,13 @@ got_bitmap:
+     top = (h>bm.bmHeight) ? rect->top + (h - bm.bmHeight) / 2 : rect->top;
+     left=rect->left;
+ 
+-    /* Windows 7 (measured): a 32-bit DIB is blended by its premultiplied
+-     * alpha, and a themed menu shows no bitmap inverted */
+-    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !IS_MAGIC_BITMAP( bmp_to_draw ))
++    /* a themed menu shows no bitmap inverted */
++    if (!IS_MAGIC_BITMAP( bmp_to_draw ) &&
++        draw_alpha_bitmap( hdc, left, top, w, h, mem_hdc, bmp,
++                           item->fState & MF_GRAYED ))
+     {
+-        BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
+-        DIBSECTION dib;
+-        BOOL alpha = NtGdiExtGetObjectW( bmp, sizeof(dib), &dib ) == sizeof(dib) && dib.dsBm.bmBitsPixel == 32;
+-
+-        w = min( w, bm.bmWidth );
+-        h = min( h, bm.bmHeight );
+-        if ((item->fState & MF_GRAYED) && draw_disabled_bitmap( hdc, left, top, w, h, mem_hdc, alpha ))
+-        {
+-            NtGdiDeleteObjectApp( mem_hdc );
+-            return;
+-        }
+-        if (alpha)
+-        {
+-            NtGdiAlphaBlend( hdc, left, top, w, h, mem_hdc, 0, 0, w, h, *(DWORD *)&blend, 0 );
+-            NtGdiDeleteObjectApp( mem_hdc );
+-            return;
+-        }
++        NtGdiDeleteObjectApp( mem_hdc );
++        return;
+     }
+     rop= ((item->fState & MF_HILITE) && !IS_MAGIC_BITMAP(bmp_to_draw) && !themed_popup( menu )) ? NOTSRCCOPY : SRCCOPY;
+     if ((item->fState & MF_HILITE) && item->hbmpItem)
+@@ -3031,8 +3035,11 @@ static void draw_themed_popup_item( HWND hwnd, struct menu *menu, HDC hdc, struc
+ 
+         NtGdiExtGetObjectW( check_bitmap, sizeof(bm), &bm );
+         NtGdiSelectBitmap( mem_hdc, check_bitmap );
+-        NtGdiBitBlt( hdc, (r.left + r.right - bm.bmWidth) / 2, (r.top + r.bottom - bm.bmHeight) / 2,
+-                     bm.bmWidth, bm.bmHeight, mem_hdc, 0, 0, SRCCOPY, 0, 0 );
++        /* the shell gives its commands' icons this way: "Personalize" on Vista's desktop */
++        if (!draw_alpha_bitmap( hdc, (r.left + r.right - bm.bmWidth) / 2, (r.top + r.bottom - bm.bmHeight) / 2,
++                                bm.bmWidth, bm.bmHeight, mem_hdc, check_bitmap, grayed ))
++            NtGdiBitBlt( hdc, (r.left + r.right - bm.bmWidth) / 2, (r.top + r.bottom - bm.bmHeight) / 2,
++                         bm.bmWidth, bm.bmHeight, mem_hdc, 0, 0, SRCCOPY, 0, 0 );
+         NtGdiDeleteObjectApp( mem_hdc );
+     }
+     else if (item->hbmpItem && !((item->fState & MF_CHECKED) && (menu->dwStyle & MNS_CHECKORBMP)))
+@@ -3352,9 +3359,11 @@ bk_mode_set:
+                 HDC mem_hdc = NtGdiCreateCompatibleDC( hdc );
+ 
+                 NtGdiSelectBitmap( mem_hdc, bm );
+-                NtGdiBitBlt( hdc, rect.left, (y - check_bitmap_height) / 2,
+-                             check_bitmap_width, check_bitmap_height,
+-                             mem_hdc, 0, 0, SRCCOPY, 0, 0 );
++                if (!draw_alpha_bitmap( hdc, rect.left, (y - check_bitmap_height) / 2, check_bitmap_width,
++                                        check_bitmap_height, mem_hdc, bm, item->fState & MF_GRAYED ))
++                    NtGdiBitBlt( hdc, rect.left, (y - check_bitmap_height) / 2,
++                                 check_bitmap_width, check_bitmap_height,
++                                 mem_hdc, 0, 0, SRCCOPY, 0, 0 );
+                 NtGdiDeleteObjectApp( mem_hdc );
+                 checked = TRUE;
+             }

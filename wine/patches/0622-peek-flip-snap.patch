@@ -1,0 +1,826 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwmapi, explorer, winex11: Aero Peek, Flip 3D and the preview of Aero Snap
+
+Purpose: What Windows' compositor does with all windows at once.
+
+Change: DwmpActivateLivePreview (#113), with which the taskbar and the Alt+Tab box show
+a window or the desktop behind sheets of glass, and DWMWA_DISALLOW_PEEK and
+DWMWA_EXCLUDED_FROM_PEEK. DwmpStartOrStopFlip3D (#105) and the keys Win+Tab, with which
+the desktop process shows the windows as a stack. The drawing itself is the compositor's
+(bridge-wm/glass.c), which gets the state in properties of the root window:
+_WIN4WINE_PEEK, _WIN4WINE_FLIP and _WIN4WINE_SNAP.
+
+Origin: win4wine.
+---
+ dlls/dwmapi/dwmapi.spec              |   5 +-
+ dlls/dwmapi/dwmapi_main.c            |  74 +++++-
+ dlls/winex11.drv/window.c            |  93 ++++++++
+ dlls/winex11.drv/x11drv.h            |   5 +
+ dlls/winex11.drv/x11drv_main.c       |   4 +
+ include/wine/glass.h                 |  15 ++
+ programs/explorer/Makefile.in        |   1 +
+ programs/explorer/desktop.c          |   1 +
+ programs/explorer/explorer_private.h |   1 +
+ programs/explorer/flip3d.c           | 432 +++++++++++++++++++++++++++++++++++
+ 10 files changed, 618 insertions(+), 13 deletions(-)
+
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index 725dd1f..44241ee 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -5,8 +5,7 @@
+ 103 stub -noname -arch=win32 DwmpRestartComposition
+ 104 stdcall -noname -arch=win64 DwmpSetColorizationColor(long long long)
+ 104 stub -noname -arch=win32 DwmpSetColorizationColor
+-105 stdcall -noname -arch=win64 DwmpStartOrStopFlip3D()
+-105 stub -noname -arch=win32 DwmpStartOrStopFlip3D
++105 stdcall -noname DwmpStartOrStopFlip3D()
+ 106 stdcall -noname DwmpIsCompositionCapable(ptr ptr)
+ 107 stdcall -noname -arch=win64 DwmpGetGlobalState()
+ 107 stub -noname -arch=win32 DwmpGetGlobalState
+@@ -14,7 +13,7 @@
+ 109 stub -noname DwmpOpenGraphicsStream
+ 110 stub -noname DwmpCloseGraphicsStream
+ 112 stub -noname DwmpSetGraphicsStreamTransformHint
+-113 stdcall -noname -arch=win64 DwmpActivateLivePreview()
++113 stdcall -noname -arch=win64 DwmpActivateLivePreview(long long long long)
+ 113 stub -noname -arch=win32 DwmpActivateLivePreview
+ 114 stdcall -noname DwmpQueryThumbnailType(ptr ptr)
+ 115 stub -noname DwmpStartupViaUserInit
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index 01fb8e1..cc46e3d 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -216,6 +216,24 @@ HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attr
+         return S_OK;
+     }
+ 
++    if ((attributenum == DWMWA_EXCLUDED_FROM_PEEK || attributenum == DWMWA_DISALLOW_PEEK) && win4wine_compositor())
++    {
++        UINT bit = attributenum == DWMWA_EXCLUDED_FROM_PEEK ? 1 : 2, old;
++
++        if (!attribute || size < sizeof(BOOL)) return E_INVALIDARG;
++        if (!IsWindow(hwnd)) return E_HANDLE;
++        old = HandleToUlong(GetPropW(hwnd, L"Win4WineNoPeek"));
++        if (!(old & bit) == !*(const BOOL *)attribute) return S_OK;
++        if (old ^ bit) SetPropW(hwnd, L"Win4WineNoPeek", ULongToHandle(old ^ bit));
++        else RemovePropW(hwnd, L"Win4WineNoPeek");
++        if (win4wine_composited())
++        {
++            struct set_glass params = {.set = GLASS_SET_PEEK};
++            win4wine_set_glass(hwnd, &params, sizeof(params));
++        }
++        return S_OK;
++    }
++
+     if (attributenum == DWMWA_CLOAK)
+     {
+         struct { DWORD attribute; void *data; SIZE_T size; } data = {17 /* WCA_CLOAK */, (void *)attribute, size};
+@@ -831,15 +849,40 @@ HRESULT WINAPI DwmpGetColorizationParameters(void *params)
+ /**********************************************************************
+  *           DwmpActivateLivePreview         (DWMAPI.113)
+  *
+- * Windows 7's taskbar calls it (for example when the task list opens) to
+- * start or end a window preview. There is no desktop composition here, so
+- * there is no preview. Its arguments have no public description; on 64-bit
+- * the caller passes them in registers and removes them itself, so returning
+- * without reading them is safe.
++ * Aero Peek: Windows 7's taskbar and its Alt+Tab call it to turn all windows but
++ * one, or but the desktop, to sheets of glass, and back. ABOVE is the taskbar,
++ * beneath which the window is shown; REASON is what it is called for: 2 is
++ * Win+Space, which lasts until the Windows key is up.
+  */
+-HRESULT WINAPI DwmpActivateLivePreview(void)
++HRESULT WINAPI DwmpActivateLivePreview(BOOL active, HWND window, HWND above, UINT reason)
+ {
+-    TRACE( "\n" );
++    static const WCHAR key[] = L"Software\\Microsoft\\Windows\\DWM";
++    struct set_glass params = {.set = GLASS_SET_PEEK};
++    DWORD enabled = 1, size = sizeof(enabled);
++
++    TRACE( "%d %p %p %u\n", active, window, above, reason );
++
++    if (!win4wine_composited()) return DWM_E_COMPOSITIONDISABLED;
++    if (active)
++    {
++        if (window && !IsWindow( window )) return E_INVALIDARG;
++        if (RegGetValueW( HKEY_CURRENT_USER, key, L"EnableAeroPeek", RRF_RT_REG_DWORD, NULL, &enabled, &size ))
++        {
++            size = sizeof(enabled);
++            if (RegGetValueW( HKEY_LOCAL_MACHINE, key, L"EnableAeroPeek", RRF_RT_REG_DWORD, NULL, &enabled, &size ))
++                enabled = 1;
++        }
++        if (!enabled) return S_FALSE;
++        params.state = 1 | reason << 8;
++        params.frame[0] = HandleToUlong( GetShellWindow() );
++        if (window)
++        {
++            params.tint = HandleToUlong( window );
++            params.blur = native_window( window );
++            params.frame[1] = HandleToUlong( GetLastActivePopup( window ));
++        }
++    }
++    win4wine_set_glass( GetDesktopWindow(), &params, sizeof(params) );
+     return S_OK;
+ }
+ 
+@@ -927,16 +970,27 @@ HRESULT WINAPI DwmpSetColorizationParameters(const void *params, DWORD arg2)
+ 
+ /**********************************************************************
+  *           DwmpStartOrStopFlip3D         (DWMAPI.105)
+- *           DwmpGetGlobalState         (DWMAPI.107)
+  *
+- * There is no Flip 3D, and no state to give.
++ * Windows 7's and Vista's "Switch between windows": Flip 3D that stays until
++ * a window is chosen. The desktop's process shows it (programs/explorer/flip3d.c).
+  */
+ HRESULT WINAPI DwmpStartOrStopFlip3D(void)
+ {
++    HWND flip = FindWindowW( L"Flip3D", NULL );
++
+     TRACE( "\n" );
+-    return E_NOTIMPL;
++    if (!flip) return E_NOTIMPL;
++    if (!win4wine_composited()) return DWM_E_COMPOSITIONDISABLED;
++    AllowSetForegroundWindow( ASFW_ANY );
++    return PostMessageW( flip, WM_USER + 1, 0, 0 ) ? S_OK : HRESULT_FROM_WIN32( GetLastError() );
+ }
+ 
++/**********************************************************************
++ *           DwmpGetGlobalState         (DWMAPI.107)
++ *
++ * There is no state to give.
++ */
++
+ HRESULT WINAPI DwmpGetGlobalState(void)
+ {
+     TRACE( "\n" );
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index e41ac4b..98df1e7 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -102,6 +102,7 @@ static XContext win_data_context = 0;
+ static XContext host_window_context = 0;
+ 
+ static const WCHAR band_prop[] = {'W','i','n','4','W','i','n','e','B','a','n','d',0};
++static const WCHAR no_peek_prop[] = {'W','i','n','4','W','i','n','e','N','o','P','e','e','k',0};
+ static const WCHAR whole_window_prop[] =
+     {'_','_','w','i','n','e','_','x','1','1','_','w','h','o','l','e','_','w','i','n','d','o','w',0};
+ static const WCHAR clip_window_prop[] =
+@@ -2743,6 +2744,22 @@ static void sync_window_band( struct x11drv_win_data *data )
+ }
+ 
+ 
++/***********************************************************************
++ *		sync_window_peek
++ *
++ * Whether Aero Peek leaves the window as it is, for the compositor
++ */
++static void sync_window_peek( struct x11drv_win_data *data )
++{
++    unsigned long value = HandleToULong( NtUserGetProp( data->hwnd, no_peek_prop ) );
++
++    if (!data->whole_window || data->no_peek == value) return;
++    if ((data->no_peek = value)) XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_NO_PEEK),
++                                                  XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&value, 1 );
++    else XDeleteProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_NO_PEEK) );
++}
++
++
+ /***********************************************************************
+  *		sync_window_position
+  *
+@@ -3169,6 +3186,8 @@ static void create_whole_window( struct x11drv_win_data *data )
+     sync_window_opacity( data->display, data->whole_window, alpha, layered_flags );
+     data->band = 0;
+     sync_window_band( data );
++    data->no_peek = 0;
++    sync_window_peek( data );
+     if (data->cloaked)  /* a new window for another visual */
+     {
+         data->cloaked = FALSE;
+@@ -3780,6 +3799,79 @@ INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT size )
+         XFlush( gdi_display );
+         return 1;
+     }
++    if (params->set & 128)
++    {
++        /* It ends with the process, as the magnification does */
++        static Window owner;
++        unsigned long values[6] = { params->state, params->tint, params->blur, (UINT)params->frame[0], (UINT)params->frame[1] };
++
++        if (UlongToHandle( params->hwnd ) != NtUserGetDesktopWindow())
++        {
++            if (!(data = get_win_data( UlongToHandle( params->hwnd )))) return 0;
++            sync_window_peek( data );
++            XFlush( data->display );
++            release_win_data( data );
++            return 1;
++        }
++        pthread_mutex_lock( &glass_mutex );
++        if (!owner) owner = XCreateWindow( gdi_display, DefaultRootWindow( gdi_display ), -1, -1, 1, 1, 0, 0,
++                                           InputOnly, CopyFromParent, 0, NULL );
++        pthread_mutex_unlock( &glass_mutex );
++        values[5] = owner;
++        XChangeProperty( gdi_display, DefaultRootWindow( gdi_display ), x11drv_atom(_WIN4WINE_PEEK),
++                         XA_CARDINAL, 32, PropModeReplace, (unsigned char *)values, 6 );
++        XFlush( gdi_display );
++        return 1;
++    }
++    if (params->set & 512)
++    {
++        POINT at = virtual_screen_to_root( params->margins[0], params->margins[1] ), pos;
++        unsigned long values[8] = { params->state, params->tint, at.x, at.y };
++
++        if (size < offsetof( struct x11drv_escape_set_glass, rects[1] )) return 0;
++        pos = virtual_screen_to_root( params->rects[0].left, params->rects[0].top );
++        values[4] = pos.x;
++        values[5] = pos.y;
++        values[6] = max( params->rects[0].right - params->rects[0].left, 0 );
++        values[7] = max( params->rects[0].bottom - params->rects[0].top, 0 );
++        XChangeProperty( gdi_display, DefaultRootWindow( gdi_display ), x11drv_atom(_WIN4WINE_SNAP),
++                         XA_CARDINAL, 32, PropModeReplace, (unsigned char *)values, 8 );
++        XFlush( gdi_display );
++        return 1;
++    }
++    if (params->set & 256)
++    {
++        static Window owner;
++        unsigned long values[10 + 2 * 128];
++        UINT i, count = min( params->count, 128 );
++        POINT pos;
++
++        if (size < offsetof( struct x11drv_escape_set_glass, rects[count] )) return 0;
++        pthread_mutex_lock( &glass_mutex );
++        if (!owner) owner = XCreateWindow( gdi_display, DefaultRootWindow( gdi_display ), -1, -1, 1, 1, 0, 0,
++                                           InputOnly, CopyFromParent, 0, NULL );
++        pthread_mutex_unlock( &glass_mutex );
++        values[0] = params->state;
++        values[1] = params->blur;
++        values[2] = params->tint & 255;
++        values[3] = params->tint >> 8;
++        values[4] = (UINT)params->frame[0];
++        values[5] = owner;
++        pos = virtual_screen_to_root( params->margins[0], params->margins[1] );
++        values[6] = pos.x;
++        values[7] = pos.y;
++        values[8] = params->margins[2];
++        values[9] = params->margins[3];
++        for (i = 0; i < count; i++)
++        {
++            values[10 + 2 * i] = (UINT)params->rects[i].left;
++            values[11 + 2 * i] = (UINT)params->rects[i].top;
++        }
++        XChangeProperty( gdi_display, DefaultRootWindow( gdi_display ), x11drv_atom(_WIN4WINE_FLIP),
++                         XA_CARDINAL, 32, PropModeReplace, (unsigned char *)values, 10 + 2 * count );
++        XFlush( gdi_display );
++        return 1;
++    }
+     if (params->count > 256 || size < offsetof( struct x11drv_escape_set_glass, rects[params->count] )) return 0;
+     hwnd = UlongToHandle( params->hwnd );
+     if (!(data = get_win_data( hwnd ))) return 0;
+@@ -4649,6 +4741,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+         new_style |= WS_VISIBLE;
+     }
+     sync_window_band( data );
++    sync_window_peek( data );
+     if (is_window_cloaked( hwnd ))
+     {
+         /* the preview in Windows 8's bottom left corner is that of a window that is never seen itself */
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 3c81922..c371021 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -611,6 +611,10 @@ enum x11drv_atoms
+     XATOM__WIN4WINE_PICTURE,
+     XATOM__WIN4WINE_COMPOSITION,
+     XATOM__WIN4WINE_MAGNIFICATION,
++    XATOM__WIN4WINE_PEEK,
++    XATOM__WIN4WINE_NO_PEEK,
++    XATOM__WIN4WINE_FLIP,
++    XATOM__WIN4WINE_SNAP,
+     XATOM__WIN4WINE_GLASS,
+     XATOM__WIN4WINE_GLASS_EDGE,
+     XATOM__WIN4WINE_GLASS_GLOW,
+@@ -767,6 +771,7 @@ struct x11drv_win_data
+     UINT        is_resizable : 1; /* window is allowed to be resized by the window manager */
+     UINT        cloaked : 1;    /* mapped for the compositor's pictures of it only */
+     UINT        plain_alpha : 1; /* the compositor knows that the window has alpha but no glass */
++    UINT        no_peek;        /* what the compositor knows of the window's Win4WineNoPeek */
+     UINT        band;           /* Windows 8's band that the window manager knows, 0 for the desktop's */
+     UINT        behind;         /* one of the shell's windows behind all others: 1, or 2 for the lower one */
+     Pixmap      kept_picture;   /* what a hidden app of Windows 8 showed last, for the previews of it */
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index 8dfa302..aa9cdc5 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -161,6 +161,10 @@ const char * const X11DRV_atom_names[NB_XATOMS - FIRST_XATOM] =
+     "_WIN4WINE_PICTURE",
+     "_WIN4WINE_COMPOSITION",
+     "_WIN4WINE_MAGNIFICATION",
++    "_WIN4WINE_PEEK",
++    "_WIN4WINE_NO_PEEK",
++    "_WIN4WINE_FLIP",
++    "_WIN4WINE_SNAP",
+     "_WIN4WINE_GLASS",
+     "_WIN4WINE_GLASS_EDGE",
+     "_WIN4WINE_GLASS_GLOW",
+diff --git a/include/wine/glass.h b/include/wine/glass.h
+index 52affb7..df0ff9a 100644
+--- a/include/wine/glass.h
++++ b/include/wine/glass.h
+@@ -51,6 +51,21 @@
+  * wide as all others round windows with thin borders too, as old programs' dialogs */
+ #define GLASS_OUTSET(pixels) ((pixels) << 8)
+ 
++/* Aero Peek. Of the desktop window: whether windows are turned to sheets of glass now, in state (1, and what for in the next byte), but for the window in
++ * tint (or the host's X window in blur) and the ones in frame[0] (the shell's desktop) and frame[1]. Of another window:
++ * it is looked up again whether it stays as it is (DWMWA_EXCLUDED_FROM_PEEK and DWMWA_DISALLOW_PEEK, a property). */
++#define GLASS_SET_PEEK 128
++
++/* Flip 3D (wine's explorer), of the desktop window: state 1 while the windows stand one behind the other, 2 while they go back
++ * and 0 when that is over; a number in blur that is new with each flip, in tint whether it goes backwards and from the
++ * second byte on how many milliseconds it takes; the shell's desktop in frame[0], the work area in margins as x, y,
++ * width and height, and in rects the windows from the front to the back: left, and the host's X window in top. */
++#define GLASS_SET_FLIP 256
++
++/* The sheet of glass that shows where a dragged window would snap to (win4wine's bridge-wm/proxy.c), of the desktop window:
++ * whether there is one in state, the dragged window in tint, the pointer in margins[0] and [1] and the place in rects[0]. */
++#define GLASS_SET_SNAP 512
++
+ /* in the state with GLASS_SET_BLUR: as Vista's maximized frames while there is one */
+ #define GLASS_BLUR_TRANSITION 1
+ /* in the state with GLASS_SET_ACCENT: blur what is behind on Windows 10 too, whose glass is a colour only */
+diff --git a/programs/explorer/Makefile.in b/programs/explorer/Makefile.in
+index e6668da..efca37f 100644
+--- a/programs/explorer/Makefile.in
++++ b/programs/explorer/Makefile.in
+@@ -9,5 +9,6 @@ SOURCES = \
+ 	desktop.c \
+ 	explorer.c \
+ 	explorer.rc \
++	flip3d.c \
+ 	startmenu.c \
+ 	systray.c
+diff --git a/programs/explorer/desktop.c b/programs/explorer/desktop.c
+index 9f64036..3fe122f 100644
+--- a/programs/explorer/desktop.c
++++ b/programs/explorer/desktop.c
+@@ -1305,6 +1305,7 @@ void manage_desktop( WCHAR *arg )
+         initialize_display_settings( width, height );
+         initialize_appbar();
+         initialize_composition();
++        start_flip3d();
+ 
+         if (!win4wine_external_shell())
+             initialize_systray( using_root, enable_shell, show_systray, no_tray_items );
+diff --git a/programs/explorer/explorer_private.h b/programs/explorer/explorer_private.h
+index 10e8aa0..a891190 100644
+--- a/programs/explorer/explorer_private.h
++++ b/programs/explorer/explorer_private.h
+@@ -26,6 +26,7 @@ extern void initialize_systray( BOOL using_root, BOOL enable_shell, BOOL show_sy
+ extern void initialize_appbar(void);
+ extern void handle_parent_notify( HWND hwnd, WPARAM wp );
+ extern void do_startmenu( HWND owner );
++extern void start_flip3d(void);
+ extern LRESULT menu_wndproc(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam);
+ 
+ #endif  /* __WINE_EXPLORER_PRIVATE_H */
+diff --git a/programs/explorer/flip3d.c b/programs/explorer/flip3d.c
+new file mode 100644
+index 0000000..5c13f93
+--- /dev/null
++++ b/programs/explorer/flip3d.c
+@@ -0,0 +1,432 @@
++/*
++ * Flip 3D, Windows Vista's and 7's Win+Tab (win4wine)
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* On Windows this belongs to the desktop window manager, dwm.exe, whose place the session's
++ * compositor has. The compositor draws the windows and their way; here are the keys, the mouse, the
++ * windows' order, and what happens to the chosen one. The places are Windows': the curve that the
++ * windows stand on, the camera and all times (see bridge-wm/glass.c, which has the same ones). */
++
++#include <math.h>
++
++#define OEMRESOURCE
++#include <windows.h>
++#include "wine/glass.h"
++#include "wine/debug.h"
++#include "explorer_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(explorer);
++
++#define WM_FLIP3D_TOGGLE  (WM_USER + 1)   /* from dwmapi's DwmpStartOrStopFlip3D */
++#define WM_TRAY_SHOW_DESKTOP 0x579        /* what Windows' Flip 3D sends the taskbar where the desktop is chosen */
++
++enum { TIMER_VIEW = 1, TIMER_FLIP };
++enum { OPEN_MS = 250, FLIP_MS = 175, SEEN = 10, FEWEST = 5 };
++
++static struct
++{
++    enum { FLIP_OFF, FLIP_OPENING, FLIP_OPEN, FLIP_CLOSING } state;
++    BOOL sticky;            /* it stays when the Windows key is up */
++    BOOL flipping;
++    BOOL key_up;            /* the Windows key was pressed again while it is sticky */
++    HWND windows[120];      /* the front one first */
++    UINT count;
++    int  wheel;             /* flips to come, in WHEEL_DELTA */
++    HWND until;             /* flip on until this one is in front */
++    int  direction, ms;     /* ... in this direction, and each flip takes so long */
++    HWND chosen;            /* to be activated at the end */
++    HWND pressed;           /* where the mouse button went down */
++    UINT serial, back;
++    RECT work;
++} flip;
++
++static UINT host_window( HWND hwnd )
++{
++    WCHAR name[16];
++
++    if (!GetClassNameW( hwnd, name, ARRAY_SIZE(name) ) || wcscmp( name, L"Win4WineProxy" )) return 0;
++    return GetWindowLongPtrW( hwnd, GWLP_USERDATA );
++}
++
++/* Tell the compositor: 1 shown, 2 on the way back, 0 over */
++static void show_flip( UINT phase, UINT ms )
++{
++    char buffer[offsetof( struct set_glass, rects[ARRAY_SIZE(flip.windows)] )];
++    struct set_glass *params = (struct set_glass *)buffer;
++    UINT i;
++
++    memset( params, 0, offsetof( struct set_glass, rects ));
++    params->set = GLASS_SET_FLIP;
++    params->state = phase;
++    params->blur = flip.serial;
++    params->tint = flip.back | ms << 8;
++    params->frame[0] = HandleToLong( GetShellWindow() );
++    params->margins[0] = flip.work.left;
++    params->margins[1] = flip.work.top;
++    params->margins[2] = flip.work.right - flip.work.left;
++    params->margins[3] = flip.work.bottom - flip.work.top;
++    params->count = flip.count;
++    for (i = 0; i < flip.count; i++)
++        SetRect( &params->rects[i], HandleToLong( flip.windows[i] ), host_window( flip.windows[i] ), 0, 0 );
++    win4wine_set_glass( GetDesktopWindow(), params, offsetof( struct set_glass, rects[max( flip.count, 1 )] ));
++}
++
++/* The windows that have a place on the taskbar; the desktop is the last one */
++static BOOL CALLBACK add_window( HWND hwnd, LPARAM lparam )
++{
++    LONG style = GetWindowLongW( hwnd, GWL_STYLE ), ex_style = GetWindowLongW( hwnd, GWL_EXSTYLE );
++    DWORD cloaked = 0;
++
++    if (!(style & WS_VISIBLE) || hwnd == GetShellWindow() || flip.count >= ARRAY_SIZE(flip.windows) - 1) return TRUE;
++    if (!(ex_style & WS_EX_APPWINDOW) && (ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE) || GetWindow( hwnd, GW_OWNER )))
++        return TRUE;
++    if (GetPropW( hwnd, L"Win4WineCloaked" )) cloaked = 1;
++    if (!cloaked) flip.windows[flip.count++] = hwnd;
++    return TRUE;
++}
++
++static void close_flip( HWND window, HWND chosen )
++{
++    if (flip.state != FLIP_OPENING && flip.state != FLIP_OPEN) return;
++    TRACE( "%p\n", chosen );
++    flip.state = FLIP_CLOSING;
++    flip.chosen = chosen;
++    flip.wheel = 0;
++    /* these are back when the others are in their places */
++    if (chosen && chosen == GetShellWindow()) PostMessageW( FindWindowW( L"Shell_TrayWnd", NULL ), WM_TRAY_SHOW_DESKTOP, 1, 0 );
++    else if (chosen && IsIconic( chosen )) SwitchToThisWindow( chosen, TRUE );
++    show_flip( 2, FLIP_MS );
++    SetTimer( window, TIMER_VIEW, OPEN_MS, NULL );
++}
++
++static void end_flip( HWND window )
++{
++    HWND chosen = flip.chosen;
++
++    KillTimer( window, TIMER_VIEW );
++    KillTimer( window, TIMER_FLIP );
++    if (GetCapture() == window) ReleaseCapture();
++    if (chosen && chosen != GetShellWindow() && IsWindow( chosen ))
++    {
++        if (!IsWindowEnabled( chosen )) chosen = GetLastActivePopup( GetAncestor( chosen, GA_ROOTOWNER ));
++        SwitchToThisWindow( chosen, TRUE );
++    }
++    ShowWindow( window, SW_HIDE );
++    show_flip( 0, 0 );
++    flip.state = FLIP_OFF;
++    flip.flipping = FALSE;
++    flip.count = 0;
++}
++
++static BOOL open_flip( HWND window, BOOL sticky )
++{
++    MONITORINFO info = {.cbSize = sizeof(info)};
++    UINT windows;
++
++    if (flip.state != FLIP_OFF || !win4wine_composited()) return FALSE;
++    flip.count = 0;
++    EnumWindows( add_window, 0 );
++    windows = flip.count;
++    if (GetShellWindow()) flip.windows[flip.count++] = GetShellWindow();
++    if (!windows || flip.count < 2) return FALSE;
++    TRACE( "%u windows, sticky %d\n", windows, sticky );
++
++    GetMonitorInfoW( MonitorFromWindow( NULL, MONITOR_DEFAULTTOPRIMARY ), &info );
++    flip.work = info.rcWork;
++    flip.state = FLIP_OPENING;
++    flip.sticky = sticky;
++    flip.flipping = flip.key_up = FALSE;
++    flip.wheel = 0;
++    flip.until = flip.chosen = flip.pressed = 0;
++    flip.serial++;
++    show_flip( 1, 0 );
++    SetWindowPos( window, HWND_TOPMOST, GetSystemMetrics( SM_XVIRTUALSCREEN ), GetSystemMetrics( SM_YVIRTUALSCREEN ),
++                  GetSystemMetrics( SM_CXVIRTUALSCREEN ), GetSystemMetrics( SM_CYVIRTUALSCREEN ), SWP_SHOWWINDOW );
++    SetForegroundWindow( window );
++    SetFocus( window );
++    SetTimer( window, TIMER_VIEW, OPEN_MS, NULL );
++    return TRUE;
++}
++
++/* The next flip of those that are to come: forward, the front window goes to the back */
++static void next_flip( HWND window )
++{
++    int direction, ms = FLIP_MS;
++    HWND moved;
++
++    if (flip.flipping || flip.count < 2) return;
++    if (flip.until && flip.windows[0] != flip.until) direction = flip.direction, ms = flip.ms;
++    else
++    {
++        flip.until = 0;
++        if (flip.state == FLIP_CLOSING) return;
++        if (flip.wheel <= -WHEEL_DELTA) direction = -1, flip.wheel += WHEEL_DELTA;
++        else if (flip.wheel >= WHEEL_DELTA) direction = 1, flip.wheel -= WHEEL_DELTA;
++        else return;
++    }
++    if (direction < 0)
++    {
++        moved = flip.windows[0];
++        memmove( flip.windows, flip.windows + 1, (flip.count - 1) * sizeof(moved) );
++        flip.windows[flip.count - 1] = moved;
++    }
++    else
++    {
++        moved = flip.windows[flip.count - 1];
++        memmove( flip.windows + 1, flip.windows, (flip.count - 1) * sizeof(moved) );
++        flip.windows[0] = moved;
++    }
++    flip.back = direction > 0;
++    flip.serial++;
++    flip.flipping = TRUE;
++    show_flip( flip.state == FLIP_CLOSING ? 2 : 1, ms );
++    SetTimer( window, TIMER_FLIP, ms, NULL );
++}
++
++static UINT place_of( HWND hwnd )
++{
++    UINT i;
++    for (i = 0; i < flip.count && flip.windows[i] != hwnd; i++);
++    return i;
++}
++
++/* Choose a window: where it is not the front one, the others make way while all go back to their places */
++static void choose( HWND window, HWND chosen )
++{
++    UINT place = place_of( chosen );
++
++    if (!flip.count || place == flip.count) return;
++    if (place)
++    {
++        flip.until = chosen;
++        flip.direction = -1;
++        flip.ms = max( OPEN_MS / place, 1 );
++    }
++    close_flip( window, chosen );
++    if (place) next_flip( window );
++}
++
++/* Home: to the window that was in front at first, the shorter way */
++static void flip_to_first( HWND window, HWND first )
++{
++    UINT place = place_of( first ), steps;
++
++    if (!place || place == flip.count) return;
++    steps = min( place, flip.count - place );
++    flip.wheel = 0;
++    flip.until = first;
++    flip.direction = steps == place ? -1 : 1;
++    flip.ms = min( FLIP_MS, 750 / steps );
++    next_flip( window );
++}
++
++struct point3 { double x, y, z; };
++
++/* A point of the space where the windows stand, on the screen */
++static void project( struct point3 p, double *x, double *y )
++{
++    static const double yaw = 0.436332, pitch = 0.0872665, roll = 0.0610865, view = 1.15;
++    double sy = sin( yaw / 2 ), cy = cos( yaw / 2 ), sp = sin( pitch / 2 ), cp = cos( pitch / 2 );
++    double sr = sin( roll / 2 ), cr = cos( roll / 2 );
++    double a = cy * sp * cr + sy * cp * sr, b = sy * cp * cr - cy * sp * sr, c = cy * cp * sr - sy * sp * cr;
++    double w = cy * cp * cr + sy * sp * sr, px, py, pz;
++
++    p.z += 1;
++    px = p.x * (1 - 2 * (b * b + c * c)) + p.y * 2 * (a * b - c * w) + p.z * 2 * (a * c + b * w);
++    py = p.x * 2 * (a * b + c * w) + p.y * (1 - 2 * (a * a + c * c)) + p.z * 2 * (b * c - a * w);
++    pz = p.x * 2 * (a * c - b * w) + p.y * 2 * (b * c + a * w) + p.z * (1 - 2 * (a * a + b * b));
++    px += 1.1, py -= 0.35, pz -= 2.35;
++    *x = flip.work.left + (px * 2 / view / -pz + 1) / 2 * (flip.work.right - flip.work.left);
++    *y = flip.work.top + (1 - py * 2 / view / -pz) / 2 * (flip.work.bottom - flip.work.top);
++}
++
++static HWND window_at( int x, int y )
++{
++    static const struct point3 far_end = {-2, 0.5, -2.25}, middle = {-1.8, 0.55, -1.25}, front = {-1.45, -0.1, -0.3};
++    double width = max( flip.work.right - flip.work.left, 1 ), height = max( flip.work.bottom - flip.work.top, 1 );
++    UINT i, j, seen = min( flip.count, SEEN ), stand = min( max( flip.count, FEWEST ), SEEN );
++
++    for (i = 0; i < seen; i++)
++    {
++        double t = 1 - (i + 0.5) / stand, u = 1 - t, w, h, size, fit, px[4], py[4];
++        struct point3 p;
++        BOOL inside = FALSE;
++        RECT rect;
++
++        if (IsIconic( flip.windows[i] ))
++        {
++            WINDOWPLACEMENT placement = {.length = sizeof(placement)};
++            GetWindowPlacement( flip.windows[i], &placement );
++            rect = placement.rcNormalPosition;
++        }
++        else GetWindowRect( flip.windows[i], &rect );
++        w = max( rect.right - rect.left, 1 ) / width, h = max( rect.bottom - rect.top, 1 ) / height;
++        if ((fit = max( w, h )) > 1) w /= fit, h /= fit;
++        fit = max( w, h );
++        size = 1.7 * fit * (1 - fit) + (1 - fit) * (1 - fit) + 0.75 * fit * fit;
++        w *= size, h *= size;
++        p.x = far_end.x * u * u + middle.x * 2 * t * u + front.x * t * t;
++        p.y = far_end.y * u * u + middle.y * 2 * t * u + front.y * t * t;
++        p.z = far_end.z * u * u + middle.z * 2 * t * u + front.z * t * t;
++        for (j = 0; j < 4; j++)
++        {
++            struct point3 corner = {p.x + (j == 1 || j == 2 ? w : 0), p.y + (j < 2 ? h : 0), p.z};
++            project( corner, &px[j], &py[j] );
++        }
++        for (j = 0; j < 4; j++)
++        {
++            UINT k = (j + 1) % 4;
++            if ((py[j] > y) != (py[k] > y) && x < px[j] + (px[k] - px[j]) * (y - py[j]) / (py[k] - py[j])) inside = !inside;
++        }
++        if (inside) return flip.windows[i];
++    }
++    return 0;
++}
++
++static BOOL windows_key_down(void)
++{
++    return GetAsyncKeyState( VK_LWIN ) < 0 || GetAsyncKeyState( VK_RWIN ) < 0;
++}
++
++static LRESULT WINAPI flip_proc( HWND window, UINT message, WPARAM wparam, LPARAM lparam )
++{
++    static HWND first;
++    BOOL active = flip.state == FLIP_OPENING || flip.state == FLIP_OPEN;
++
++    switch (message)
++    {
++    case WM_HOTKEY:
++        if (active) flip.wheel += wparam == 1 ? WHEEL_DELTA : -WHEEL_DELTA, next_flip( window );
++        else if (open_flip( window, wparam == 2 ))
++        {
++            first = flip.windows[0];
++            /* the key may be up already, and then nothing else would end it */
++            if (!flip.sticky && !windows_key_down()) close_flip( window, first );
++        }
++        return 0;
++
++    case WM_FLIP3D_TOGGLE:
++        if (active) close_flip( window, 0 );
++        else if (open_flip( window, TRUE )) first = flip.windows[0];
++        return 0;
++
++    case WM_TIMER:
++        KillTimer( window, wparam );
++        if (wparam == TIMER_FLIP)
++        {
++            flip.flipping = FALSE;
++            next_flip( window );
++        }
++        else if (flip.state == FLIP_OPENING) flip.state = FLIP_OPEN;
++        else if (flip.state == FLIP_CLOSING)
++        {
++            /* the chosen window is in front by then, but for the timers' unevenness */
++            if (flip.until && flip.windows[0] != flip.until) SetTimer( window, TIMER_VIEW, 10, NULL );
++            else end_flip( window );
++        }
++        return 0;
++
++    case WM_KEYDOWN:
++    case WM_SYSKEYDOWN:
++        if (!active) return 0;
++        flip.key_up = wparam == VK_LWIN || wparam == VK_RWIN;
++        switch (wparam)
++        {
++        case VK_TAB: flip.wheel += GetKeyState( VK_SHIFT ) < 0 ? WHEEL_DELTA : -WHEEL_DELTA; break;
++        case VK_UP: case VK_LEFT: flip.wheel += WHEEL_DELTA; break;
++        case VK_DOWN: case VK_RIGHT: flip.wheel -= WHEEL_DELTA; break;
++        case VK_HOME: if (flip.state == FLIP_OPEN) flip_to_first( window, first ); break;
++        case VK_RETURN: if (flip.state == FLIP_OPEN) choose( window, flip.windows[0] ); break;
++        case VK_ESCAPE: close_flip( window, 0 ); break;
++        }
++        flip.wheel = max( min( flip.wheel, 5 * WHEEL_DELTA ), -5 * WHEEL_DELTA );
++        next_flip( window );
++        return 0;
++
++    case WM_KEYUP:
++    case WM_SYSKEYUP:
++        if (!active || (wparam != VK_LWIN && wparam != VK_RWIN)) return 0;
++        if (!flip.sticky) choose( window, flip.windows[0] );
++        else if (flip.key_up) close_flip( window, 0 );
++        return 0;
++
++    case WM_MOUSEWHEEL:
++        if (!active) return 0;
++        flip.wheel = max( min( flip.wheel + GET_WHEEL_DELTA_WPARAM( wparam ), 5 * WHEEL_DELTA ), -5 * WHEEL_DELTA );
++        next_flip( window );
++        return 0;
++
++    case WM_LBUTTONDOWN:
++        flip.pressed = window_at( (short)LOWORD(lparam) + GetSystemMetrics( SM_XVIRTUALSCREEN ),
++                                  (short)HIWORD(lparam) + GetSystemMetrics( SM_YVIRTUALSCREEN ));
++        return 0;
++
++    case WM_LBUTTONUP:
++    {
++        HWND at = window_at( (short)LOWORD(lparam) + GetSystemMetrics( SM_XVIRTUALSCREEN ),
++                             (short)HIWORD(lparam) + GetSystemMetrics( SM_YVIRTUALSCREEN ));
++        if (flip.state != FLIP_OPEN) return 0;
++        if (at && at == flip.pressed) choose( window, at );
++        else close_flip( window, 0 );
++        return 0;
++    }
++
++    case WM_ACTIVATE:
++        if (LOWORD(wparam) == WA_INACTIVE) close_flip( window, 0 );
++        else if (active && !flip.sticky && !windows_key_down()) choose( window, flip.windows[0] );
++        return 0;
++
++    case WM_CANCELMODE:
++        close_flip( window, 0 );
++        break;
++
++    case WM_ERASEBKGND:
++        return 1;
++    }
++    return DefWindowProcW( window, message, wparam, lparam );
++}
++
++static DWORD WINAPI flip_thread( void *arg )
++{
++    WNDCLASSW class = {.lpfnWndProc = flip_proc, .hInstance = GetModuleHandleW( NULL ), .lpszClassName = L"Flip3D"};
++    HWND window;
++    MSG msg;
++
++    class.hCursor = LoadCursorW( 0, (LPCWSTR)IDC_ARROW );
++    RegisterClassW( &class );
++    /* it is there for the keys and the mouse; there is nothing to see of it */
++    window = CreateWindowExW( WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED, L"Flip3D", L"", WS_POPUP, 0, 0, 0, 0, 0, 0,
++                              class.hInstance, NULL );
++    if (!window) return 1;
++    SetLayeredWindowAttributes( window, 0, 0, LWA_ALPHA );
++    RegisterHotKey( window, 0, MOD_WIN, VK_TAB );
++    RegisterHotKey( window, 1, MOD_WIN | MOD_SHIFT, VK_TAB );
++    RegisterHotKey( window, 2, MOD_WIN | MOD_CONTROL, VK_TAB );
++    while (GetMessageW( &msg, 0, 0, 0 )) DispatchMessageW( &msg );
++    return 0;
++}
++
++void start_flip3d(void)
++{
++    HANDLE thread;
++
++    /* Windows 8 has it no more */
++    if (!win4wine_compositor() || win4wine_flat_glass()) return;
++    if ((thread = CreateThread( NULL, 0, flip_thread, NULL, 0, NULL ))) CloseHandle( thread );
++}

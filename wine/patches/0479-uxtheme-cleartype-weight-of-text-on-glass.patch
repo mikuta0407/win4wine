@@ -1,0 +1,49 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: text on glass as dark as other text
+
+Purpose: the texts of the Start menu, the folder windows' address bar and
+window titles.
+Windows behavior: text on glass is drawn with ClearType too, and a pixel's
+alpha is the mean of its three colours.
+Wine before: gray smoothing, whose stems are lighter.
+Change: ClearType and the mean, when ClearType is on.
+Evidence: the shades of such texts on Windows 7 SP1 x64 and here.
+Scope: text on glass (DTT_COMPOSITED or a composited theme class).
+---
+ dlls/uxtheme/draw.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+index 596cbde..5bb9539 100644
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -2219,6 +2219,7 @@
+     BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+     HGDIOBJ old_bitmap, old_font;
+     COLORREF text_color = GetTextColor(hdc);
++    UINT smoothing = 0;
+     BYTE *cover = NULL;
+     DWORD *bits, *under;
+     LOGFONTW logfont;
+@@ -2242,7 +2243,10 @@
+         return FALSE;
+     }
+     GetObjectW(GetCurrentObject(hdc, OBJ_FONT), sizeof(logfont), &logfont);
+-    logfont.lfQuality = ANTIALIASED_QUALITY; /* one alpha for a pixel */
++    /* Windows draws it with ClearType too, and takes the mean of a pixel's three
++     * colours as its one alpha: the stems are as dark as elsewhere */
++    logfont.lfQuality = SystemParametersInfoW(SPI_GETFONTSMOOTHINGTYPE, 0, &smoothing, 0) &&
++                        smoothing == FE_FONTSMOOTHINGCLEARTYPE ? CLEARTYPE_QUALITY : ANTIALIASED_QUALITY;
+     font = CreateFontIndirectW(&logfont);
+     old_bitmap = SelectObject(memory, bitmap);
+     old_font = SelectObject(memory, font);
+@@ -2269,8 +2273,7 @@
+         alpha = (cover[0] + cover[1] + cover[2]) / 3;
+         if (cover[0] != cover[1] || cover[1] != cover[2])
+         {
+-            /* A font of the callback's own (the search box's hint), with ClearType:
+-             * the surface has one alpha for a pixel, so its letters are gray there. */
++            /* ClearType: the surface has one alpha for a pixel, so the letters are gray. */
+             DWORD value = 0;
+             for (c = 0; c < 3; c++)
+             {

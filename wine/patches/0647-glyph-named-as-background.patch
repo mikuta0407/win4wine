@@ -1,0 +1,42 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: draw a glyph that is also named as the background once
+
+Purpose: The drop-down arrow beside the device's name in the volume mixer of Windows Vista
+and later.
+
+Change: When a part's glyph is the same picture as its background (the Toolbar's drop-down
+glyph), it is not also stretched over the part behind itself.
+
+Origin: win4wine.
+---
+ dlls/uxtheme/draw.c | 17 ++++++++++++++++-
+ 1 file changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+index 2269f5d..d8c275d 100644
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -1440,7 +1440,22 @@ HRESULT WINAPI DrawThemeBackgroundEx(HTHEME hTheme, HDC hdc, int iPartId,
+     rt = *pRect;
+ 
+     if(bgtype == BT_IMAGEFILE)
+-        hr = UXTHEME_DrawImageBackground(hTheme, hdc, iPartId, iStateId, &rt, opts);
++    {
++        PTHEME_PROPERTY background, glyph;
++        int glyphtype = GT_NONE;
++
++        /* win4wine: a glyph whose picture is also named as the background's (Vista's to
++         * Windows 10's Toolbar drop-down glyph) is drawn once, not also stretched behind itself */
++        GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_GLYPHTYPE, &glyphtype);
++        if (glyphtype == GT_IMAGEGLYPH && MSSTYLES_ActiveThemeFormat4() &&
++            (background = UXTHEME_SelectImage(hTheme, iPartId, iStateId, &rt, FALSE, NULL)) &&
++            (glyph = UXTHEME_SelectImage(hTheme, iPartId, iStateId, &rt, TRUE, NULL)) &&
++            background->dwValueLen == glyph->dwValueLen &&
++            !wcsncmp(background->lpValue, glyph->lpValue, glyph->dwValueLen))
++            hr = S_OK;
++        else
++            hr = UXTHEME_DrawImageBackground(hTheme, hdc, iPartId, iStateId, &rt, opts);
++    }
+     else if(bgtype == BT_BORDERFILL)
+         hr = UXTHEME_DrawBorderBackground(hTheme, hdc, iPartId, iStateId, pRect, opts);
+     else {

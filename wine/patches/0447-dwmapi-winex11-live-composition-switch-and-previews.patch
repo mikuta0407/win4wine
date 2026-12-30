@@ -1,0 +1,1145 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwmapi, winex11: composition that the user turns on and off, and live taskbar previews
+
+Purpose: Windows 7 Basic, Windows Classic and the Aero themes chosen in
+Personalization, their colours, and the pictures of windows that the taskbar
+shows under the mouse.
+Windows behavior: themeui.dll writes Composition below
+HKCU\Software\Microsoft\Windows\DWM and calls dwmapi.dll's #103 when that is not
+what DwmIsCompositionEnabled says; #131 sets a theme's colour and keeps it in
+the registry. Without a visual style there is no glass. Windows get
+WM_DWMCOMPOSITIONCHANGED and WM_DWMCOLORIZATIONCOLORCHANGED. The taskbar has
+its previews from #124 (destination, source, 0, 1, thumbnail), whose size it
+asks with DwmQueryThumbnailSourceSize.
+Wine before: composition was fixed when the session started, #103, #131 and the
+thumbnail functions did nothing, and #106 said that there is no composition: a
+theme changed the wallpaper and nothing else, and there were no previews.
+Change: the compositor runs for the whole session and the property
+Win4WineNoComposition of the desktop window says that glass is off. winex11.drv
+tells the compositor that and the colours (_WIN4WINE_COMPOSITION), the pictures
+to draw into a window (_WIN4WINE_THUMBNAILS), a window's client area
+(_WIN4WINE_CLIENT) and which windows are the desktop's own, behind all others
+(_WIN4WINE_BEHIND). uxtheme.dll turns glass off with the last visual style.
+Evidence: registry, screenshots and the arguments of the calls (memory dumps of
+explorer.exe, dwm.exe and dwmapi.dll) of Windows 7 SP1 x64. Aero, Basic,
+Classic and Architecture chosen one after another; previews of two windows of
+a program, a minimized window and a Linux window.
+Scope: sessions with win4wine's compositor (WIN4WINE_COMPOSITION); from Windows
+8 on composition stays on.
+---
+ include/wine/glass.h           | 104 +++++++++++++++-
+ dlls/dwmapi/dwmapi.spec        |   3 +-
+ dlls/dwmapi/dwmapi_main.c      | 314 ++++++++++++++++++++++++++++++++++++++++++++------
+ dlls/uxtheme/system.c          |  11 ++-
+ dlls/winex11.drv/bitblt.c      |   3 +
+ dlls/winex11.drv/init.c        |   2 +
+ dlls/winex11.drv/window.c      | 216 ++++++++++++++++++++++++++++++++++-
+ dlls/winex11.drv/x11drv.h      |  27 ++++-
+ dlls/winex11.drv/x11drv_main.c |   4 +
+ programs/explorer/desktop.c    |   9 +-
+ 10 files changed, 641 insertions(+), 52 deletions(-)
+
+diff --git a/include/wine/glass.h b/include/wine/glass.h
+index f39ef3f..3d17323 100644
+--- a/include/wine/glass.h
++++ b/include/wine/glass.h
+@@ -3,8 +3,13 @@
+  *
+  * With WIN4WINE_COMPOSITION in the environment the session runs a compositor
+  * (win4wine's bridge-wm/glass.c), and windows may have glass. PE modules tell
+- * the X11 driver where with an escape; the structure is the one in
++ * the X11 driver where with an escape; the structures are the ones in
+  * dlls/winex11.drv/x11drv.h.
++ *
++ * The compositor runs for the whole session, but composition can be switched
++ * off and on, as Windows 7's Personalization does for Windows 7 Basic: a
++ * property of the desktop window says so to Wine's modules, and one of the
++ * root window to the compositor, which then draws all windows opaque.
+  */
+ 
+ #ifndef __WINE_WINE_GLASS_H
+@@ -14,11 +19,18 @@
+ 
+ #define GLASS_X11DRV_ESCAPE 6789
+ #define GLASS_X11DRV_SET_GLASS 4
++#define GLASS_X11DRV_SET_THUMBNAILS 5
+ 
+ #define GLASS_SET_FRAME   1
+ #define GLASS_SET_MARGINS 2
+ #define GLASS_SET_BLUR    4
+ #define GLASS_SET_ACCENT  8  /* blur and tint are Windows 8's accent, which goes before the blur */
++#define GLASS_SET_COMPOSITION 16  /* of the whole desktop: on or off, in state, and the colours in tint and (inactive) blur */
++
++/* Tints that stand for the user's window colour, and for that of an inactive
++ * window: the compositor knows it, and a change shows at once everywhere */
++#define GLASS_TINT_USER     1
++#define GLASS_TINT_INACTIVE 2
+ 
+ /* the state of the frame, which the compositor draws from the theme */
+ #define GLASS_INACTIVE  1
+@@ -40,17 +52,48 @@
+     RECT rects[1];
+ };
+ 
+-static inline BOOL win4wine_composited(void)
++/* The live pictures of other windows that a window shows, all of them at once */
++struct set_thumbnails
+ {
+-    static int composited = -1;
++    UINT code;
++    UINT hwnd;
++    UINT count;
++    struct thumbnail_item
++    {
++        UINT source;        /* window */
++        UINT native;        /* or the X window of a program of the host */
++        RECT dest;          /* in the client area */
++        RECT part;          /* of the source; empty: all of it */
++        UINT opacity;       /* 0..255 */
++        UINT client;        /* only the source's client area */
++    } items[1];
++};
+ 
+-    if (composited < 0)
++/* The session runs the compositor */
++static inline BOOL win4wine_compositor(void)
++{
++    static int compositor = -1;
++
++    if (compositor < 0)
+     {
+         DWORD error = GetLastError();
+-        composited = win4wine_external_shell() && GetEnvironmentVariableW( L"WIN4WINE_COMPOSITION", NULL, 0 );
++        compositor = win4wine_external_shell() && GetEnvironmentVariableW( L"WIN4WINE_COMPOSITION", NULL, 0 );
+         SetLastError( error );
+     }
+-    return composited;
++    return compositor;
++}
++
++/* ... and composition is on. GetPropW keeps the answer until a property changes. */
++static inline BOOL win4wine_composited(void)
++{
++    DWORD error;
++    BOOL ret;
++
++    if (!win4wine_compositor()) return FALSE;
++    error = GetLastError();
++    ret = !GetPropW( GetDesktopWindow(), L"Win4WineNoComposition" );
++    SetLastError( error );
++    return ret;
+ }
+ 
+ /* Whether HWND shows glass afterwards (1), and whether that is a change (2) */
+@@ -113,7 +156,7 @@
+ {
+     DWORD color = win4wine_colorization( NULL ), balance = 78, size = sizeof(balance), i, mixed = 0xff000000;
+ 
+-    if (!win4wine_flat_glass()) return win4wine_premultiply( color, active ? 100 : 50 );
++    if (!win4wine_flat_glass()) return active ? GLASS_TINT_USER : GLASS_TINT_INACTIVE;
+     if (!active) return 0xffebebeb;
+     if (RegGetValueW( HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColorBalance",
+                       RRF_RT_REG_DWORD, NULL, &balance, &size ) || balance > 100) balance = 78;
+@@ -121,4 +164,51 @@
+     return mixed;
+ }
+ 
++/* The window colour as the compositor draws it, premultiplied: without
++ * transparency ("Enable transparency" in Window Color) mixed with white */
++static inline DWORD win4wine_user_tint( BOOL active )
++{
++    BOOL opaque;
++    DWORD color = win4wine_colorization( &opaque );
++    UINT i, alpha = (color >> 24) * (active ? 100 : 50) / 100;
++
++    if (!opaque) return win4wine_premultiply( color, active ? 100 : 50 );
++    for (i = 0; i < 24; i += 8)
++        color = (color & ~(0xffu << i)) | ((color >> i & 255) * alpha + 255 * (255 - alpha)) / 255 << i;
++    return color | 0xff000000;
++}
++
++/* Whether the user's theme has glass: not Windows 7 Basic (Composition, which
++ * themeui.dll writes) and not Windows Classic, which has no visual style. From
++ * Windows 8 on the desktop is always composited. */
++static inline BOOL win4wine_wants_composition(void)
++{
++    DWORD enabled = 1, size = sizeof(enabled);
++    WCHAR active[2];
++
++    if (win4wine_flat_glass()) return TRUE;
++    if (!RegGetValueW( HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"Composition", RRF_RT_REG_DWORD,
++                       NULL, &enabled, &size ) && !enabled) return FALSE;
++    size = sizeof(active);
++    return RegGetValueW( HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\ThemeManager",
++                         L"ThemeActive", RRF_RT_REG_SZ, NULL, active, &size ) || active[0] != '0';
++}
++
++/* Switch composition of the desktop on or off, and tell the compositor the colours */
++static inline void win4wine_set_composition( BOOL enable )
++{
++    struct set_glass params = { GLASS_X11DRV_SET_GLASS };
++    HWND desktop = GetDesktopWindow();
++    HDC hdc = GetDC( 0 );
++
++    if (enable) RemovePropW( desktop, L"Win4WineNoComposition" );
++    else SetPropW( desktop, L"Win4WineNoComposition", (HANDLE)1 );
++    params.set = GLASS_SET_COMPOSITION;
++    params.state = !!enable;
++    params.tint = win4wine_user_tint( TRUE );
++    params.blur = win4wine_user_tint( FALSE );
++    ExtEscape( hdc, GLASS_X11DRV_ESCAPE, sizeof(params), (const char *)&params, 0, NULL );
++    ReleaseDC( 0, hdc );
++}
++
+ #endif
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index b5eee23..0390f8d 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -23,8 +23,7 @@
+ 120 stdcall -noname -arch=win64 DwmpSetAssessmentUsage()
+ 120 stub -noname -arch=win32 DwmpSetAssessmentUsage
+ 121 stub -noname DwmpIsSessionDWM
+-124 stdcall -noname -arch=win64 DwmpRegisterThumbnail()
+-124 stub -noname -arch=win32 DwmpRegisterThumbnail
++124 stdcall -noname DwmpRegisterThumbnail(long long long long ptr)
+ 125 stub DwmpDxBindSwapChain
+ 126 stub DwmpDxUnbindSwapChain
+ 127 stdcall -noname DwmpGetColorizationParameters(ptr)
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index 11dab44..fbe79bd 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -32,9 +32,15 @@
+ #include "wingdi.h"
+ #include "winreg.h"
+ #include "wine/glass.h"
++#include "wine/list.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
+ 
++#ifndef WM_DWMCOMPOSITIONCHANGED
++#define WM_DWMCOMPOSITIONCHANGED 0x031e
++#define WM_DWMCOLORIZATIONCOLORCHANGED 0x0320
++#endif
++
+ /* Windows 7's shell (w7-explorer.exe) in win4wine's session: as on Windows 7
+  * Basic, there is no desktop composition, so it chooses its basic looks (the
+  * taskbar's window list shows as "BasicMenuMode", not over glass). */
+@@ -75,7 +81,7 @@
+         return E_INVALIDARG;
+ 
+     *enabled = win4wine_composited();
+-    if (*enabled || win7_shell_process())
++    if (*enabled || win4wine_compositor() || win7_shell_process())
+         return S_OK;
+     version.dwOSVersionInfoSize = sizeof(version);
+     if (!RtlGetVersion(&version))
+@@ -181,14 +187,152 @@
+     return DWM_E_COMPOSITIONDISABLED;
+ }
+ 
++/* The pictures of other windows that this process's windows show. The
++ * compositor draws them; it gets all those of a window at once. */
++struct thumbnail
++{
++    struct list entry;
++    HTHUMBNAIL id;
++    HWND dest, source;
++    RECT rect, part;
++    BYTE opacity;
++    BOOL visible, client;
++};
++
++static struct list thumbnails = LIST_INIT(thumbnails);
++static CRITICAL_SECTION thumbnails_cs;
++static CRITICAL_SECTION_DEBUG thumbnails_cs_debug =
++{
++    0, 0, &thumbnails_cs, { &thumbnails_cs_debug.ProcessLocksList, &thumbnails_cs_debug.ProcessLocksList },
++    0, 0, { (DWORD_PTR)(__FILE__ ": thumbnails_cs") }
++};
++static CRITICAL_SECTION thumbnails_cs = { &thumbnails_cs_debug, -1, 0, 0, 0, 0 };
++
++static struct thumbnail *find_thumbnail(HTHUMBNAIL id)
++{
++    struct thumbnail *thumbnail;
++
++    LIST_FOR_EACH_ENTRY(thumbnail, &thumbnails, struct thumbnail, entry)
++        if (thumbnail->id == id) return thumbnail;
++    return NULL;
++}
++
++/* The X window of a program of the host, whose window here is only its frame
++ * or its place on the taskbar (win4wine's bridge-wm/proxy.c) */
++static UINT native_window(HWND hwnd)
++{
++    WCHAR name[16];
++
++    if (!GetClassNameW(hwnd, name, ARRAY_SIZE(name)) || wcscmp(name, L"Win4WineProxy")) return 0;
++    return GetWindowLongPtrW(hwnd, GWLP_USERDATA);
++}
++
++static void send_thumbnails(HWND dest)
++{
++    struct set_thumbnails *params;
++    struct thumbnail *thumbnail;
++    UINT count = 0, size;
++    HDC hdc;
++
++    LIST_FOR_EACH_ENTRY(thumbnail, &thumbnails, struct thumbnail, entry) if (thumbnail->dest == dest) count++;
++    size = offsetof(struct set_thumbnails, items[count + 1]);
++    if (!(params = calloc(1, size))) return;
++    LIST_FOR_EACH_ENTRY(thumbnail, &thumbnails, struct thumbnail, entry)
++    {
++        struct thumbnail_item *item = params->items + params->count;
++
++        if (thumbnail->dest != dest || !thumbnail->visible || IsRectEmpty(&thumbnail->rect)) continue;
++        item->source = HandleToUlong(thumbnail->source);
++        item->native = native_window(thumbnail->source);
++        item->dest = thumbnail->rect;
++        item->part = thumbnail->part;
++        item->opacity = thumbnail->opacity;
++        item->client = thumbnail->client;
++        params->count++;
++    }
++    params->code = GLASS_X11DRV_SET_THUMBNAILS;
++    params->hwnd = HandleToUlong(dest);
++    if ((hdc = GetDC(dest)))
++    {
++        ExtEscape(hdc, GLASS_X11DRV_ESCAPE, size, (const char *)params, 0, NULL);
++        ReleaseDC(dest, hdc);
++    }
++    free(params);
++}
++
++/* The size of WINDOW or of its client area, also when it is minimized */
++static BOOL window_size(HWND hwnd, BOOL client, SIZE *size)
++{
++    DPI_AWARENESS_CONTEXT context = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE);
++    WINDOWPLACEMENT placement = {sizeof(placement)};
++    RECT rect, frame = {0};
++    BOOL ret;
++
++    if (IsIconic(hwnd))
++    {
++        if ((ret = GetWindowPlacement(hwnd, &placement)))
++        {
++            MONITORINFO info = {sizeof(info)};
++
++            rect = placement.rcNormalPosition;
++            if ((placement.flags & WPF_RESTORETOMAXIMIZED) &&
++                GetMonitorInfoW(MonitorFromRect(&rect, MONITOR_DEFAULTTOPRIMARY), &info)) rect = info.rcWork;
++            if (client)
++            {
++                AdjustWindowRectEx(&frame, GetWindowLongW(hwnd, GWL_STYLE) & ~WS_MINIMIZE, GetMenu(hwnd) != NULL,
++                                   GetWindowLongW(hwnd, GWL_EXSTYLE));
++                rect.right -= frame.right - frame.left;
++                rect.bottom -= frame.bottom - frame.top;
++            }
++        }
++    }
++    else ret = client ? GetClientRect(hwnd, &rect) : GetWindowRect(hwnd, &rect);
++    SetThreadDpiAwarenessContext(context);
++    if (!ret) return FALSE;
++    size->cx = max(0, rect.right - rect.left);
++    size->cy = max(0, rect.bottom - rect.top);
++    return TRUE;
++}
++
++static HRESULT register_thumbnail(HWND dest, HWND source, BOOL visible, HTHUMBNAIL *id)
++{
++    static ULONG_PTR last;
++    struct thumbnail *thumbnail;
++    DWORD process;
++
++    if (!win4wine_composited()) return DWM_E_COMPOSITIONDISABLED;
++    if (!id || !IsWindow(dest) || !IsWindow(source) || dest == source) return E_INVALIDARG;
++    GetWindowThreadProcessId(dest, &process);
++    if (process != GetCurrentProcessId()) return E_INVALIDARG;
++    if (!(thumbnail = calloc(1, sizeof(*thumbnail)))) return E_OUTOFMEMORY;
++    thumbnail->dest = dest;
++    thumbnail->source = source;
++    thumbnail->opacity = 255;
++    thumbnail->visible = visible;
++    EnterCriticalSection(&thumbnails_cs);
++    *id = thumbnail->id = (HTHUMBNAIL)++last;
++    list_add_tail(&thumbnails, &thumbnail->entry);
++    LeaveCriticalSection(&thumbnails_cs);
++    return S_OK;
++}
++
+ /**********************************************************************
+  *           DwmUnregisterThumbnail         (DWMAPI.@)
+  */
+-HRESULT WINAPI DwmUnregisterThumbnail(HTHUMBNAIL thumbnail)
++HRESULT WINAPI DwmUnregisterThumbnail(HTHUMBNAIL id)
+ {
+-    FIXME("(%p) stub\n", thumbnail);
++    struct thumbnail *thumbnail;
+ 
+-    return E_NOTIMPL;
++    TRACE("%p\n", id);
++    EnterCriticalSection(&thumbnails_cs);
++    if ((thumbnail = find_thumbnail(id)))
++    {
++        list_remove(&thumbnail->entry);
++        if (IsWindow(thumbnail->dest)) send_thumbnails(thumbnail->dest);
++        free(thumbnail);
++    }
++    LeaveCriticalSection(&thumbnails_cs);
++    return thumbnail ? S_OK : E_INVALIDARG;
+ }
+ 
+ /**********************************************************************
+@@ -248,7 +392,7 @@
+         if (count) memcpy(glass->rects, data->Buffer, count * sizeof(RECT));
+         /* Windows 7 colours this glass as the frames'; Vista leaves it to the window */
+         if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !vista_shell())
+-            glass->tint = win4wine_premultiply(win4wine_colorization(NULL), 100);
++            glass->tint = GLASS_TINT_USER;
+     }
+     ret = win4wine_set_glass(hWnd, glass, offsetof(struct set_glass, rects[count + 1]));
+     free(glass);
+@@ -338,9 +482,8 @@
+  */
+ HRESULT WINAPI DwmRegisterThumbnail(HWND dest, HWND src, PHTHUMBNAIL thumbnail_id)
+ {
+-    FIXME("(%p %p %p) stub\n", dest, src, thumbnail_id);
+-
+-    return E_NOTIMPL;
++    TRACE("%p %p %p\n", dest, src, thumbnail_id);
++    return register_thumbnail(dest, src, FALSE, thumbnail_id);
+ }
+ 
+ static int get_display_frequency(void)
+@@ -442,10 +585,26 @@
+ /**********************************************************************
+  *           DwmUpdateThumbnailProperties         (DWMAPI.@)
+  */
+-HRESULT WINAPI DwmUpdateThumbnailProperties(HTHUMBNAIL thumbnail, const DWM_THUMBNAIL_PROPERTIES *props)
++HRESULT WINAPI DwmUpdateThumbnailProperties(HTHUMBNAIL id, const DWM_THUMBNAIL_PROPERTIES *props)
+ {
+-    FIXME("(%p, %p) stub\n", thumbnail, props);
+-    return E_NOTIMPL;
++    struct thumbnail *thumbnail;
++
++    if (!props) return E_INVALIDARG;
++    TRACE("%p, flags %#lx to %s from %s opacity %u visible %d client %d\n", id, props->dwFlags,
++          wine_dbgstr_rect(&props->rcDestination), wine_dbgstr_rect(&props->rcSource), props->opacity,
++          props->fVisible, props->fSourceClientAreaOnly);
++    EnterCriticalSection(&thumbnails_cs);
++    if ((thumbnail = find_thumbnail(id)))
++    {
++        if (props->dwFlags & DWM_TNP_RECTDESTINATION) thumbnail->rect = props->rcDestination;
++        if (props->dwFlags & DWM_TNP_RECTSOURCE) thumbnail->part = props->rcSource;
++        if (props->dwFlags & DWM_TNP_OPACITY) thumbnail->opacity = props->opacity;
++        if (props->dwFlags & DWM_TNP_VISIBLE) thumbnail->visible = props->fVisible;
++        if (props->dwFlags & DWM_TNP_SOURCECLIENTAREAONLY) thumbnail->client = props->fSourceClientAreaOnly;
++        send_thumbnails(thumbnail->dest);
++    }
++    LeaveCriticalSection(&thumbnails_cs);
++    return thumbnail ? S_OK : E_INVALIDARG;
+ }
+ 
+ /**********************************************************************
+@@ -480,7 +639,7 @@
+  *
+  * Windows 7's Personalization asks it. Measured on Windows 7 without
+  * composition: S_OK and FALSE in the second argument (the first is left
+- * alone), E_INVALIDARG for NULL. Wine has no composition.
++ * alone), E_INVALIDARG for NULL. It can where the session has a compositor.
+  */
+ HRESULT WINAPI DwmpIsCompositionCapable(void *reserved, BOOL *capable)
+ {
+@@ -488,16 +647,32 @@
+ 
+     if (!capable)
+         return E_INVALIDARG;
+-    *capable = win4wine_composited();
++    *capable = win4wine_compositor();
+     return S_OK;
+ }
+ 
+ /**********************************************************************
+  *           DwmpGetColorizationParameters         (DWMAPI.@)
+  */
++static const struct
++{
++    const WCHAR *name;
++    DWORD initial;
++} colorization_values[] =
++{
++    { L"ColorizationColor" },
++    { L"ColorizationAfterglow" },
++    { L"ColorizationColorBalance", 8 },
++    { L"ColorizationAfterglowBalance", 43 },
++    { L"ColorizationBlurBalance", 49 },
++    { L"ColorizationGlassReflectionIntensity", 50 },
++    { L"ColorizationOpaqueBlend", 0 },
++};
++
+ HRESULT WINAPI DwmpGetColorizationParameters(void *params)
+ {
+-    DWORD *values = params;
++    DWORD *values = params, value, size;
++    UINT i;
+ 
+     if (!win4wine_composited())
+     {
+@@ -509,11 +684,13 @@
+      * blur, the reflection's strength, and whether glass is opaque */
+     TRACE("%p\n", params);
+     values[0] = values[1] = win4wine_colorization(NULL);
+-    values[2] = 8;
+-    values[3] = 43;
+-    values[4] = 49;
+-    values[5] = 50;
+-    values[6] = 0;
++    for (i = 1; i < ARRAY_SIZE(colorization_values); i++)
++    {
++        size = sizeof(value);
++        if (!RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", colorization_values[i].name,
++                          RRF_RT_REG_DWORD, NULL, &value, &size)) values[i] = value;
++        else if (i > 1) values[i] = colorization_values[i].initial;
++    }
+     return S_OK;
+ }
+ 
+@@ -537,13 +714,34 @@
+  *           DwmpSetAssessmentUsage         (DWMAPI.120)
+  *
+  * Windows 7's Personalization (themeui.dll) calls them when it applies a
+- * theme. There is no desktop window manager to restart or tell anything;
+- * their arguments have no public description and are not read (see
+- * DwmpActivateLivePreview).
+- */
++ * theme. Windows 7 Basic and the Windows Classic themes are ones without
++ * composition: themeui.dll writes Composition, and calls the first when that is
++ * not what DwmIsCompositionEnabled says. uxtheme.dll calls it too when it turns
++ * visual styles on or off. There is no assessment to tell anything.
++ */
++static BOOL CALLBACK composition_changed(HWND hwnd, LPARAM enabled)
++{
++    PostMessageW(hwnd, WM_DWMCOMPOSITIONCHANGED, enabled, 0);
++    /* The frames have other widths, and what was glass is drawn again */
++    if (IsWindowVisible(hwnd) && !IsIconic(hwnd))
++    {
++        SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
++                     SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
++        RedrawWindow(hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
++    }
++    return TRUE;
++}
++
+ HRESULT WINAPI DwmpRestartComposition(void)
+ {
+-    TRACE( "\n" );
++    BOOL enabled;
++
++    if (!win4wine_compositor()) return S_OK;
++    enabled = win4wine_wants_composition();
++    TRACE("%d\n", enabled);
++    if (!enabled == !win4wine_composited()) return S_OK;
++    win4wine_set_composition(enabled);
++    EnumWindows(composition_changed, enabled);
+     return S_OK;
+ }
+ 
+@@ -558,8 +756,10 @@
+  *           DwmpSetColorizationParameters         (DWMAPI.131)
+  *
+  * Windows Vista's Explorer sets the window colour of its theme with the first
+- * when it starts, Windows 7's themeui.dll with the second. The colour stays the one of the user's settings here. No public
+- * description; 64-bit only, as DwmpActivateLivePreview.
++ * when it starts: there the colour stays the one of the user's settings.
++ * Windows 7's themeui.dll sets that of a theme or of Window Color with the
++ * second, whose values are DwmpGetColorizationParameters'; Windows keeps them
++ * in the registry. No public description.
+  */
+ HRESULT WINAPI DwmpSetColorizationColor(DWORD color, DWORD arg2, DWORD arg3)
+ {
+@@ -567,9 +767,27 @@
+     return S_OK;
+ }
+ 
++static BOOL CALLBACK colorization_changed( HWND hwnd, LPARAM color )
++{
++    PostMessageW( hwnd, WM_DWMCOLORIZATIONCOLORCHANGED, color, win4wine_user_tint( TRUE ) >> 24 == 255 );
++    return TRUE;
++}
++
+ HRESULT WINAPI DwmpSetColorizationParameters(const void *params, DWORD arg2)
+ {
++    const DWORD *values = params;
++    UINT i;
++
+     TRACE( "%p, %#lx\n", params, arg2 );
++    if (!params) return E_INVALIDARG;
++    for (i = 0; i < ARRAY_SIZE(colorization_values); i++)
++        RegSetKeyValueW( HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", colorization_values[i].name,
++                         REG_DWORD, &values[i], sizeof(DWORD) );
++    if (win4wine_compositor())
++    {
++        win4wine_set_composition( win4wine_composited() );
++        EnumWindows( colorization_changed, values[0] );
++    }
+     return S_OK;
+ }
+ 
+@@ -595,14 +813,14 @@
+  *           DwmpRegisterThumbnail         (DWMAPI.124)
+  *
+  * Windows 7's taskbar calls it for the thumbnail of a window when a button
+- * is pointed at or clicked. Without desktop composition there is no
+- * thumbnail; DwmRegisterThumbnail fails the same way. Its arguments have no
+- * public description and are not read (see DwmpActivateLivePreview).
++ * is pointed at or clicked. It has no public description: the windows and the
++ * result are DwmRegisterThumbnail's, and the taskbar never makes the thumbnail
++ * visible (DWM_TNP_VISIBLE), so it is from the start.
+  */
+-HRESULT WINAPI DwmpRegisterThumbnail(void)
++HRESULT WINAPI DwmpRegisterThumbnail(HWND dest, HWND src, DWORD arg3, DWORD arg4, HTHUMBNAIL *id)
+ {
+-    TRACE( "\n" );
+-    return E_NOTIMPL;
++    TRACE("%p %p %#lx %#lx %p\n", dest, src, arg3, arg4, id);
++    return register_thumbnail(dest, src, TRUE, id);
+ }
+ 
+ /**********************************************************************
+@@ -673,10 +891,25 @@
+  */
+ HRESULT WINAPI DwmQueryThumbnailSourceSize(HTHUMBNAIL thumbnail, SIZE *size)
+ {
+-    FIXME("%p %p\n", thumbnail, size);
++    struct thumbnail *found;
++    HRESULT hr = E_INVALIDARG;
++
+     if (!size) return E_INVALIDARG;
+     size->cx = size->cy = 0;
+-    return E_INVALIDARG;
++    EnterCriticalSection(&thumbnails_cs);
++    if ((found = find_thumbnail(thumbnail)))
++    {
++        if (!IsRectEmpty(&found->part))
++        {
++            size->cx = found->part.right - found->part.left;
++            size->cy = found->part.bottom - found->part.top;
++            hr = S_OK;
++        }
++        else if (window_size(found->source, found->client, size)) hr = S_OK;
++    }
++    LeaveCriticalSection(&thumbnails_cs);
++    TRACE("%p -> %#lx %ldx%ld\n", thumbnail, hr, size->cx, size->cy);
++    return hr;
+ }
+ 
+ /**********************************************************************
+@@ -684,8 +917,17 @@
+  */
+ HRESULT WINAPI DwmpQueryThumbnailType( HTHUMBNAIL thumbnail, DWORD *type )
+ {
+-    FIXME( "(%p, %p) stub\n", thumbnail, type );
+-    return E_NOTIMPL;
++    struct thumbnail *found;
++
++    TRACE( "%p, %p\n", thumbnail, type );
++    if (!type) return E_INVALIDARG;
++    EnterCriticalSection( &thumbnails_cs );
++    found = find_thumbnail( thumbnail );
++    LeaveCriticalSection( &thumbnails_cs );
++    if (!found) return E_INVALIDARG;
++    /* The taskbar takes 2 and 3 for thumbnails without a picture of the window */
++    *type = 1;
++    return S_OK;
+ }
+ 
+ /**********************************************************************
+diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
+index 5adb140..d507686 100644
+--- a/dlls/uxtheme/system.c
++++ b/dlls/uxtheme/system.c
+@@ -726,6 +726,15 @@
+         if (UXTHEME_GetUnthemedSystemMetrics(&metrics))
+             UXTHEME_SaveSystemMetrics(&metrics, TRUE);
+     }
++    /* Windows Classic has no glass, and the next visual style has it again */
++    if (win4wine_compositor() && !win4wine_wants_composition() != !win4wine_composited())
++    {
++        HRESULT (WINAPI *restart_composition)(void);
++        HMODULE dwmapi = LoadLibraryW(L"dwmapi.dll");
++
++        if (dwmapi && (restart_composition = (void *)GetProcAddress(dwmapi, MAKEINTRESOURCEA(103))))
++            restart_composition();
++    }
+     return hr;
+ }
+ 
+@@ -783,7 +792,7 @@
+ */
+ BOOL WINAPI IsCompositionActive(void)
+ {
+-    if (win4wine_composited()) return TRUE;
++    if (win4wine_compositor()) return win4wine_composited();
+ 
+     FIXME(": stub\n");
+ 
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index 4523ed2..9578818 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -2102,7 +2102,10 @@
+         goto done; /* draw directly to the window */
+     }
+     else if (glass)
++    {
+         set_window_visual( data, &argb_visual, TRUE );
++        sync_window_glass( data );
++    }
+ 
+     *surface = create_surface( data->hwnd, data->whole_window, &data->vis, surface_rect,
+                                layered || is_composited() ? data->use_alpha : FALSE );
+diff --git a/dlls/winex11.drv/init.c b/dlls/winex11.drv/init.c
+index 9c6289a..4839e6d 100644
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -580,6 +580,8 @@
+                 break;
+             case X11DRV_SET_GLASS:
+                 return X11DRV_set_glass( in_data, in_count );
++            case X11DRV_SET_THUMBNAILS:
++                return X11DRV_set_thumbnails( in_data, in_count );
+             case X11DRV_START_EXPOSURES:
+                 XSetGraphicsExposures( gdi_display, physDev->gc, True );
+                 physDev->exposures = 0;
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 02515cd..a810f0b 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2791,6 +2791,49 @@
+ }
+ 
+ 
++/* win4wine: with desktop composition, Windows 7's Explorer shows a new wallpaper
++ * in two top-level windows of the class WorkerW: one with the picture and,
++ * above it, one with the icons. It puts them behind all other windows, where
++ * the window manager would show them in front, as any other new window. */
++static BOOL is_shell_window( HWND hwnd, BOOL desktop )
++{
++    static const WCHAR workerW[] = {'W','o','r','k','e','r','W'};
++    static const WCHAR progmanW[] = {'P','r','o','g','m','a','n'};
++    WCHAR buffer[MAX_ATOM_LEN + 1];
++    UNICODE_STRING name = { 0, sizeof(buffer), buffer };
++    UINT len = NtUserGetClassName( hwnd, FALSE, &name );
++
++    if (len == ARRAY_SIZE(workerW) && !memcmp( buffer, workerW, sizeof(workerW) )) return TRUE;
++    return desktop && len == ARRAY_SIZE(progmanW) && !memcmp( buffer, progmanW, sizeof(progmanW) );
++}
++
++/* 0 or the place behind (x11drv_win_data), -1 when the order does not change */
++static int shell_window_behind( HWND hwnd, HWND insert_after, UINT swp_flags )
++{
++    HWND next = hwnd;
++
++    if ((swp_flags & SWP_NOZORDER) || win4wine_shell() != WIN4WINE_SHELL_WIN7 || !is_shell_window( hwnd, FALSE ))
++        return -1;
++    if (NtUserGetAncestor( hwnd, GA_PARENT ) != NtUserGetDesktopWindow()) return -1;
++    if (insert_after != HWND_BOTTOM)
++    {
++        if (!insert_after || insert_after == HWND_TOPMOST || insert_after == HWND_NOTOPMOST) return 0;
++        while ((next = NtUserGetWindowRelative( next, GW_HWNDNEXT )))
++            if ((NtUserGetWindowLongW( next, GWL_STYLE ) & (WS_VISIBLE | WS_MINIMIZE)) == WS_VISIBLE &&
++                !is_shell_window( next, TRUE )) return 0;
++    }
++    return NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED ? 2 : 1;
++}
++
++static void sync_window_behind( struct x11drv_win_data *data )
++{
++    unsigned long behind = data->behind;
++
++    if (behind) XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_BEHIND), XA_CARDINAL, 32,
++                                 PropModeReplace, (unsigned char *)&behind, 1 );
++    else XDeleteProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_BEHIND) );
++}
++
+ /**********************************************************************
+  *		create_whole_window
+  *
+@@ -2836,6 +2879,8 @@
+     data->pending_state.rect = data->current_state.rect;
+     data->desired_state.rect = data->current_state.rect;
+ 
++    data->plain_alpha = FALSE;
++    SetRectEmpty( &data->told_client );
+     x11drv_xinput2_enable( data->display, data->whole_window );
+     set_initial_wm_hints( data->display, data->whole_window );
+     /* Expose Win32 identity to the companion WM without depending on titles. */
+@@ -2859,6 +2904,8 @@
+     }
+     set_wm_hints( data );
+ 
++    if (data->behind) sync_window_behind( data );
++
+     XSaveContext( data->display, data->whole_window, winContext, (char *)data->hwnd );
+     NtUserSetProp( data->hwnd, whole_window_prop, (HANDLE)data->whole_window );
+ 
+@@ -3039,8 +3086,147 @@
+ /* The rows of a frame's rounded corners, from the outermost: how many pixels they leave out */
+ static const int glass_corner[] = { 6, 4, 3, 2, 1, 1 };
+ 
++/* The pictures of other windows that this process's windows show (dwmapi);
++ * under glass_mutex too */
++struct thumbnails
++{
++    struct list entry;
++    struct x11drv_escape_set_thumbnails params;
++};
++
++static struct list thumbnails_list = LIST_INIT( thumbnails_list );
++
++static struct thumbnails *find_thumbnails( HWND hwnd )
++{
++    struct thumbnails *thumbnails;
++    LIST_FOR_EACH_ENTRY( thumbnails, &thumbnails_list, struct thumbnails, entry )
++        if (thumbnails->params.hwnd == HandleToUlong( hwnd )) return thumbnails;
++    return NULL;
++}
++
++static void remove_thumbnails( HWND hwnd )
++{
++    struct thumbnails *thumbnails;
++
++    pthread_mutex_lock( &glass_mutex );
++    if ((thumbnails = find_thumbnails( hwnd )))
++    {
++        list_remove( &thumbnails->entry );
++        free( thumbnails );
++    }
++    pthread_mutex_unlock( &glass_mutex );
++}
++
++/* _WIN4WINE_THUMBNAILS: for each picture the window's handle or else its X
++ * window, the rectangles in this window and in the other one (left, top, width,
++ * height; the latter empty for all of it), the opacity, and whether the second
++ * rectangle is one in the client area. */
++static void sync_window_thumbnails( struct x11drv_win_data *data )
++{
++    int x = data->rects.client.left - data->rects.visible.left, y = data->rects.client.top - data->rects.visible.top;
++    unsigned long *values = NULL, *out;
++    struct thumbnails *thumbnails;
++    UINT i;
++
++    pthread_mutex_lock( &glass_mutex );
++    if ((thumbnails = find_thumbnails( data->hwnd )) &&
++        (out = values = malloc( thumbnails->params.count * 12 * sizeof(*values) )))
++    {
++        for (i = 0; i < thumbnails->params.count; i++)
++        {
++            RECT dest = thumbnails->params.items[i].dest, part = thumbnails->params.items[i].part;
++            *out++ = thumbnails->params.items[i].source;
++            *out++ = thumbnails->params.items[i].native;
++            *out++ = (dest.left + x) & 0xffffffff;
++            *out++ = (dest.top + y) & 0xffffffff;
++            *out++ = max( 0, dest.right - dest.left );
++            *out++ = max( 0, dest.bottom - dest.top );
++            *out++ = part.left & 0xffffffff;
++            *out++ = part.top & 0xffffffff;
++            *out++ = max( 0, part.right - part.left );
++            *out++ = max( 0, part.bottom - part.top );
++            *out++ = thumbnails->params.items[i].opacity;
++            *out++ = thumbnails->params.items[i].client;
++        }
++    }
++    pthread_mutex_unlock( &glass_mutex );
++    if (!values) return;
++    XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_THUMBNAILS), XA_CARDINAL, 32,
++                     PropModeReplace, (unsigned char *)values, out - values );
++    free( values );
++}
++
++/* X11DRV_SET_THUMBNAILS: all pictures in a window of this process */
++INT X11DRV_set_thumbnails( const struct x11drv_escape_set_thumbnails *params, INT size )
++{
++    struct x11drv_win_data *data;
++    struct thumbnails *thumbnails;
++    HWND hwnd;
++
++    if (!is_composited() || size < offsetof( struct x11drv_escape_set_thumbnails, items[0] )) return 0;
++    if (params->count > 256 || size < offsetof( struct x11drv_escape_set_thumbnails, items[params->count] )) return 0;
++    hwnd = UlongToHandle( params->hwnd );
++    remove_thumbnails( hwnd );
++    if (params->count)
++    {
++        size = offsetof( struct x11drv_escape_set_thumbnails, items[params->count] );
++        if (!(thumbnails = malloc( max( sizeof(*thumbnails), offsetof( struct thumbnails, params ) + size )))) return 0;
++        memcpy( &thumbnails->params, params, size );
++        pthread_mutex_lock( &glass_mutex );
++        list_add_tail( &thumbnails_list, &thumbnails->entry );
++        pthread_mutex_unlock( &glass_mutex );
++    }
++    if (!(data = get_win_data( hwnd ))) return 0;
++    if (data->whole_window)
++    {
++        if (params->count) sync_window_thumbnails( data );
++        else XDeleteProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_THUMBNAILS) );
++        XFlush( data->display );
++    }
++    release_win_data( data );
++    return 1;
++}
++
++/* What a picture of the window's client area shows: also of a minimized
++ * window, whose rectangles stay the restored ones here. */
++static void sync_window_client( struct x11drv_win_data *data )
++{
++    RECT client = data->rects.client;
++    unsigned long values[4];
++
++    OffsetRect( &client, -data->rects.visible.left, -data->rects.visible.top );
++    if (EqualRect( &client, &data->told_client )) return;
++    data->told_client = client;
++    values[0] = client.left & 0xffffffff;
++    values[1] = client.top & 0xffffffff;
++    values[2] = max( 0, client.right - client.left );
++    values[3] = max( 0, client.bottom - client.top );
++    XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_CLIENT), XA_CARDINAL, 32,
++                     PropModeReplace, (unsigned char *)values, 4 );
++}
++
++/* A window that has alpha but no glass: 32, which says that its alpha means
++ * nothing while composition is off (a layered window's always does). */
++static void sync_plain_alpha( struct x11drv_win_data *data )
++{
++    static const unsigned long plain = 32;
++
++    if (!data->use_alpha) return;
++    if (data->layered)
++    {
++        data->plain_alpha = FALSE;
++        XDeleteProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_GLASS) );
++    }
++    else if (!data->plain_alpha)
++    {
++        data->plain_alpha = TRUE;
++        XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_GLASS), XA_CARDINAL, 32,
++                         PropModeReplace, (const unsigned char *)&plain, 1 );
++    }
++}
++
+ /* Work out what of the window is glass, and tell the compositor. */
+-static void sync_window_glass( struct x11drv_win_data *data )
++void sync_window_glass( struct x11drv_win_data *data )
+ {
+     RECT client = data->rects.client, window = data->rects.window, opaque;
+     int width, height, i, corner = ARRAY_SIZE(glass_corner);
+@@ -3049,12 +3235,14 @@
+     BOOL frame;
+ 
+     if (!is_composited() || !data->whole_window) return;
++    sync_window_client( data );
++    sync_window_thumbnails( data );
+     pthread_mutex_lock( &glass_mutex );
+     if (!(glass = find_glass( data->hwnd )) || !data->use_alpha ||
+         !(values = malloc( (6 + 4 * (glass->count + 2 * corner + 4)) * sizeof(*values) )))
+     {
+         pthread_mutex_unlock( &glass_mutex );
+-        XDeleteProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_GLASS) );
++        sync_plain_alpha( data );
+         return;
+     }
+     OffsetRect( &client, -data->rects.visible.left, -data->rects.visible.top );
+@@ -3115,6 +3303,7 @@
+     else add_glass_rect( &out, 0, 0, width, height );
+     pthread_mutex_unlock( &glass_mutex );
+ 
++    data->plain_alpha = FALSE;
+     XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_GLASS), XA_CARDINAL, 32,
+                      PropModeReplace, (unsigned char *)values, out - values );
+     free( values );
+@@ -3130,6 +3319,14 @@
+     BOOL any, changed = FALSE, visual;
+ 
+     if (!is_composited() || size < offsetof( struct x11drv_escape_set_glass, rects[0] )) return 0;
++    if (params->set & 16)
++    {
++        unsigned long values[3] = { params->state, params->tint, params->blur };
++        XChangeProperty( gdi_display, DefaultRootWindow( gdi_display ), x11drv_atom(_WIN4WINE_COMPOSITION),
++                         XA_CARDINAL, 32, PropModeReplace, (unsigned char *)values, 3 );
++        XFlush( gdi_display );
++        return 1;
++    }
+     if (params->count > 256 || size < offsetof( struct x11drv_escape_set_glass, rects[params->count] )) return 0;
+     hwnd = UlongToHandle( params->hwnd );
+     if (!(data = get_win_data( hwnd ))) return 0;
+@@ -3298,7 +3495,11 @@
+ 
+     destroy_drop_shadow( data );
+     destroy_whole_window( data, FALSE );
+-    if (is_composited()) remove_glass( hwnd );
++    if (is_composited())
++    {
++        remove_glass( hwnd );
++        remove_thumbnails( hwnd );
++    }
+     if (thread_data->last_focus == hwnd) thread_data->last_focus = 0;
+     if (thread_data->last_xic_hwnd == hwnd) thread_data->last_xic_hwnd = 0;
+     if (data->icon_pixmap) XFreePixmap( gdi_display, data->icon_pixmap );
+@@ -3959,10 +4160,17 @@
+     UINT ex_style = NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ), new_style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
+     struct window_rects old_rects;
+     BOOL is_managed, was_fullscreen, activate = !(swp_flags & SWP_NOACTIVATE), fullscreen = !!(swp_flags & WINE_SWP_FULLSCREEN);
++    int behind;
+ 
+     if ((is_managed = is_window_managed( hwnd, swp_flags, fullscreen ))) make_owner_managed( hwnd );
++    behind = shell_window_behind( hwnd, insert_after, swp_flags );
+ 
+     if (!(data = get_win_data( hwnd ))) return;
++    if (behind >= 0 && data->behind != behind)
++    {
++        data->behind = behind;
++        if (data->whole_window) sync_window_behind( data );
++    }
+     if (is_managed) window_set_managed( data, TRUE );
+ 
+     old_rects = data->rects;
+@@ -4034,7 +4242,7 @@
+     /* if window was fullscreen and is being hidden, release cursor clipping */
+     was_fullscreen &= data->desired_state.wm_state != NormalState;
+ 
+-    if (data->use_alpha && (!EqualRect( &old_rects.window, &data->rects.window ) ||
++    if (is_composited() && (!EqualRect( &old_rects.window, &data->rects.window ) ||
+                             !EqualRect( &old_rects.client, &data->rects.client ) || (swp_flags & SWP_FRAMECHANGED)))
+         sync_window_glass( data );
+ 
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index ea3eb6e..20f9d5b 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -347,6 +347,7 @@
+     X11DRV_START_EXPOSURES,  /* start graphics exposures */
+     X11DRV_END_EXPOSURES,    /* end graphics exposures */
+     X11DRV_SET_GLASS,        /* win4wine: which parts of a window are glass (dwmapi, uxtheme) */
++    X11DRV_SET_THUMBNAILS,   /* win4wine: the pictures of other windows in a window (dwmapi) */
+ };
+ 
+ /* win4wine: with WIN4WINE_COMPOSITION, the session's compositor (bridge-wm/glass.c)
+@@ -356,7 +357,7 @@
+ {
+     UINT code;               /* X11DRV_SET_GLASS */
+     UINT hwnd;
+-    UINT set;                /* 1: frame, 2: margins, 4: blur, 8: accent */
++    UINT set;                /* 1: frame, 2: margins, 4: blur, 8: accent, 16: composition of the desktop, in state, tint and (inactive) blur */
+     UINT state;              /* of the frame: 1 inactive, 2 maximized */
+     INT  frame[4];           /* the glass frame's left, top, right and bottom widths; all 0: none */
+     INT  margins[4];         /* the same within the client area; -1: all of it */
+@@ -366,6 +367,21 @@
+     RECT rects[1];
+ };
+ 
++struct x11drv_escape_set_thumbnails
++{
++    UINT code;               /* X11DRV_SET_THUMBNAILS */
++    UINT hwnd;
++    UINT count;
++    struct
++    {
++        UINT source, native; /* window, or X window of a host's program */
++        RECT dest;           /* in the client area */
++        RECT part;           /* of the source; empty: all of it */
++        UINT opacity;
++        UINT client;         /* only the source's client area */
++    } items[1];
++};
++
+ struct x11drv_escape_set_drawable
+ {
+     enum x11drv_escape_codes code;         /* escape code (X11DRV_SET_DRAWABLE) */
+@@ -384,6 +400,7 @@
+ 
+ extern BOOL needs_offscreen_rendering( HWND hwnd );
+ extern INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT size );
++extern INT X11DRV_set_thumbnails( const struct x11drv_escape_set_thumbnails *params, INT size );
+ extern BOOL is_composited(void);
+ extern BOOL get_glass_opaque_rect( HWND hwnd, RECT *opaque );
+ extern void set_dc_drawable( HDC hdc, Drawable drawable, const RECT *rect, int mode );
+@@ -554,7 +571,11 @@
+     XATOM__NET_WM_USER_TIME,
+     XATOM__NET_WM_USER_TIME_WINDOW,
+     XATOM__NET_WM_WINDOW_OPACITY,
++    XATOM__WIN4WINE_BEHIND,
++    XATOM__WIN4WINE_CLIENT,
++    XATOM__WIN4WINE_COMPOSITION,
+     XATOM__WIN4WINE_GLASS,
++    XATOM__WIN4WINE_THUMBNAILS,
+     XATOM__NET_WM_WINDOW_TYPE,
+     XATOM__NET_WM_WINDOW_TYPE_DIALOG,
+     XATOM__NET_WM_WINDOW_TYPE_NORMAL,
+@@ -701,6 +722,9 @@
+     UINT        parent_invalid : 1; /* is the parent host window possibly invalid */
+     UINT        reparenting : 1; /* window is being reparented, likely from a decoration change */
+     UINT        is_resizable : 1; /* window is allowed to be resized by the window manager */
++    UINT        plain_alpha : 1; /* the compositor knows that the window has alpha but no glass */
++    UINT        behind;         /* one of the shell's windows behind all others: 1, or 2 for the lower one */
++    RECT        told_client;    /* the client area that the compositor knows */
+     Window      embedder;       /* window id of embedder */
+     Pixmap         icon_pixmap;
+     Pixmap         icon_mask;
+@@ -725,6 +749,7 @@
+     RECT no_redraw_rect;              /* pending raw visible rectangle */
+ };
+ 
++extern void sync_window_glass( struct x11drv_win_data *data );
+ extern struct x11drv_win_data *get_win_data( HWND hwnd );
+ extern void release_win_data( struct x11drv_win_data *data );
+ extern void set_window_parent( struct x11drv_win_data *data, Window parent );
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index a2e713d..5de621e 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -154,7 +154,11 @@
+     "_NET_WM_USER_TIME",
+     "_NET_WM_USER_TIME_WINDOW",
+     "_NET_WM_WINDOW_OPACITY",
++    "_WIN4WINE_BEHIND",
++    "_WIN4WINE_CLIENT",
++    "_WIN4WINE_COMPOSITION",
+     "_WIN4WINE_GLASS",
++    "_WIN4WINE_THUMBNAILS",
+     "_NET_WM_WINDOW_TYPE",
+     "_NET_WM_WINDOW_TYPE_DIALOG",
+     "_NET_WM_WINDOW_TYPE_NORMAL",
+diff --git a/programs/explorer/desktop.c b/programs/explorer/desktop.c
+index 05b1d7d..9f64036 100644
+--- a/programs/explorer/desktop.c
++++ b/programs/explorer/desktop.c
+@@ -34,7 +34,7 @@
+ #include "wine/debug.h"
+ #include "explorer_private.h"
+ #include "resource.h"
+-#include "wine/win4wine.h"
++#include "wine/glass.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(explorer);
+ 
+@@ -1197,6 +1197,12 @@
+     SetShellWindow( hwnd );
+ }
+ 
++/* Start with desktop composition as the user's theme left it (win4wine) */
++static void initialize_composition(void)
++{
++    if (win4wine_compositor()) win4wine_set_composition( win4wine_wants_composition() );
++}
++
+ /* main desktop management function */
+ void manage_desktop( WCHAR *arg )
+ {
+@@ -1298,6 +1304,7 @@
+         ClipCursor( NULL );
+         initialize_display_settings( width, height );
+         initialize_appbar();
++        initialize_composition();
+ 
+         if (!win4wine_external_shell())
+             initialize_systray( using_root, enable_shell, show_systray, no_tray_items );

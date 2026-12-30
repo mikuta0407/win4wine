@@ -1,0 +1,566 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: glass, for a session with a compositor
+
+Purpose: the Aero look of the Windows 7 and Windows Vista sessions.
+Windows behavior: with desktop composition a window's frame, and what a
+program asks for with DwmExtendFrameIntoClientArea and
+DwmEnableBlurBehindWindow, show the blurred desktop where the window's pixels
+are not opaque.
+Wine before: the pixels of an ordinary window had no alpha, and nothing told
+the compositor where a window has glass.
+Change: with WIN4WINE_COMPOSITION=1, which the session sets once its
+compositor (bridge-wm/glass.c) runs, an escape gives a window its glass. The
+window takes the ARGB visual, its pixels keep their alpha within the glass and
+are opaque elsewhere, and the property _WIN4WINE_GLASS says to the compositor
+where the glass is, its colour, what the frame goes round, and whether the
+window has a frame, is inactive or maximized.
+include/wine/glass.h has what dwmapi and uxtheme share.
+Evidence: tested in nested sessions of both shells: frames, taskbar, Start
+menu, folder windows, a dialog, a maximized window, a window resized 120
+times, and a Linux program's frame. A window with an OpenGL surface keeps its
+visual and is refused glass, and has the frame of the Basic theme.
+Scope: sessions with WIN4WINE_COMPOSITION=1, on X11. Others are as before.
+---
+ dlls/winex11.drv/bitblt.c      |  31 ++++-
+ dlls/winex11.drv/init.c        |   2 +
+ dlls/winex11.drv/window.c      | 254 +++++++++++++++++++++++++++++++++++++++++
+ dlls/winex11.drv/x11drv.h      |  22 ++++
+ dlls/winex11.drv/x11drv_main.c |   1 +
+ include/Makefile.in            |   1 +
+ include/wine/glass.h           |  96 ++++++++++++++++
+ 7 files changed, 405 insertions(+), 2 deletions(-)
+ create mode 100644 include/wine/glass.h
+
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index 63fcbdc..8dd3c3e 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1849,6 +1849,23 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+     XImage *ximage = surface->image->ximage;
+     const unsigned char *src = color_bits;
+     unsigned char *dst = (unsigned char *)ximage->data;
++    BOOL glass = FALSE;
++    RECT opaque;
++
++    /* win4wine: a window with glass keeps the alpha of its pixels there */
++    if (alpha_bits == -1 && !alpha_mask && color_info->bmiHeader.biBitCount == 32 && is_composited() &&
++        (glass = get_glass_opaque_rect( window_surface->hwnd, &opaque )))
++    {
++        ULONG *ptr = (ULONG *)color_bits + dirty->top * (ximage->bytes_per_line / sizeof(ULONG));
++        int x, y;
++
++        OffsetRect( &opaque, -rect->left, -rect->top );
++        intersect_rect( &opaque, &opaque, dirty );
++        for (y = dirty->top; y < dirty->bottom; y++, ptr += ximage->bytes_per_line / sizeof(ULONG))
++            if (y >= opaque.top && y < opaque.bottom)
++                for (x = opaque.left; x < opaque.right; x++) ptr[x] |= 0xff000000;
++        alpha_bits = 0;
++    }
+ 
+     if (alpha_bits == -1)
+     {
+@@ -2052,14 +2069,20 @@ BOOL X11DRV_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surface_re
+ {
+     struct window_surface *previous;
+     struct x11drv_win_data *data;
++    BOOL glass;
+ 
+     TRACE( "hwnd %p, layered %u, surface_rect %s, surface %p\n", hwnd, layered, wine_dbgstr_rect( surface_rect ), surface );
+ 
+     if (!(data = get_win_data( hwnd ))) return TRUE; /* use default surface */
++    /* win4wine: captioned windows may get a glass frame, others ask for glass */
++    glass = !layered && is_composited() && !data->embedded && argb_visual.visualid && !data->use_alpha &&
++            !enable_direct_drawing( data, layered ) &&
++            ((NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_CAPTION) == WS_CAPTION ||
++             get_glass_opaque_rect( hwnd, NULL ));
+     if ((previous = *surface) && previous->funcs == &x11drv_surface_funcs)
+     {
+         Window window = get_x11_surface(previous)->window;
+-        if (data->whole_window == window && !enable_direct_drawing( data, layered )) goto done; /* use default surface */
++        if (!glass && data->whole_window == window && !enable_direct_drawing( data, layered )) goto done; /* use default surface */
+         /* re-create window surface is window has changed, which can happen when changing visual */
+         TRACE( "re-creating hwnd %p surface with new window %lx\n", data->hwnd, data->whole_window );
+     }
+@@ -2072,12 +2095,16 @@ BOOL X11DRV_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surface_re
+     }
+     else if (enable_direct_drawing( data, layered ))
+     {
++        /* win4wine: X11 draws without alpha, which would be all glass */
++        if (is_composited() && data->use_alpha && !data->embedded) set_window_visual( data, &default_visual, FALSE );
+         *surface = NULL;  /* indicate that we want to draw directly to the window */
+         goto done; /* draw directly to the window */
+     }
++    else if (glass)
++        set_window_visual( data, &argb_visual, TRUE );
+ 
+     *surface = create_surface( data->hwnd, data->whole_window, &data->vis, surface_rect,
+-                               layered ? data->use_alpha : FALSE );
++                               layered || is_composited() ? data->use_alpha : FALSE );
+ 
+ done:
+     release_win_data( data );
+diff --git a/dlls/winex11.drv/init.c b/dlls/winex11.drv/init.c
+index 2c5ea8e..9c6289a 100644
+--- a/dlls/winex11.drv/init.c
++++ b/dlls/winex11.drv/init.c
+@@ -578,6 +578,8 @@ static INT X11DRV_ExtEscape( PHYSDEV dev, INT escape, INT in_count, LPCVOID in_d
+                     return TRUE;
+                 }
+                 break;
++            case X11DRV_SET_GLASS:
++                return X11DRV_set_glass( in_data, in_count );
+             case X11DRV_START_EXPOSURES:
+                 XSetGraphicsExposures( gdi_display, physDev->gc, True );
+                 physDev->exposures = 0;
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 9d9ac61..b8a55d9 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2971,6 +2971,255 @@ void set_window_visual( struct x11drv_win_data *data, const XVisualInfo *vis, BO
+ }
+ 
+ 
++/* win4wine: the session runs its compositor (bridge-wm/glass.c) */
++BOOL is_composited(void)
++{
++    static int composited = -1;
++
++    if (composited < 0) composited = win4wine_external_shell() && getenv( "WIN4WINE_COMPOSITION" );
++    return composited;
++}
++
++/* The glass of this process's windows. A list of its own, with a lock that is
++ * taken last: a surface's flush asks it with the surface locked. */
++struct glass
++{
++    struct list entry;
++    HWND hwnd;
++    INT frame[4], margins[4];
++    UINT blur, tint, frame_tint, frame_state, count;
++    RECT *rects;
++    RECT opaque;            /* relative to the visible rectangle */
++};
++
++static struct list glass_list = LIST_INIT( glass_list );
++static pthread_mutex_t glass_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static struct glass *find_glass( HWND hwnd )
++{
++    struct glass *glass;
++    LIST_FOR_EACH_ENTRY( glass, &glass_list, struct glass, entry ) if (glass->hwnd == hwnd) return glass;
++    return NULL;
++}
++
++/* Whether HWND has glass; OPAQUE is the part of the window that has none. */
++BOOL get_glass_opaque_rect( HWND hwnd, RECT *opaque )
++{
++    struct glass *glass;
++
++    pthread_mutex_lock( &glass_mutex );
++    if ((glass = find_glass( hwnd )) && opaque) *opaque = glass->opaque;
++    pthread_mutex_unlock( &glass_mutex );
++    return !!glass;
++}
++
++static void remove_glass( HWND hwnd )
++{
++    struct glass *glass;
++
++    pthread_mutex_lock( &glass_mutex );
++    if ((glass = find_glass( hwnd )))
++    {
++        list_remove( &glass->entry );
++        free( glass->rects );
++        free( glass );
++    }
++    pthread_mutex_unlock( &glass_mutex );
++}
++
++static void add_glass_rect( unsigned long **out, int left, int top, int right, int bottom )
++{
++    if (left >= right || top >= bottom) return;
++    *(*out)++ = left & 0xffffffff;
++    *(*out)++ = top & 0xffffffff;
++    *(*out)++ = right - left;
++    *(*out)++ = bottom - top;
++}
++
++/* The rows of a frame's rounded corners, from the outermost: how many pixels they leave out */
++static const int glass_corner[] = { 6, 4, 3, 2, 1, 1 };
++
++/* Work out what of the window is glass, and tell the compositor. */
++static void sync_window_glass( struct x11drv_win_data *data )
++{
++    RECT client = data->rects.client, window = data->rects.window, opaque;
++    int width, height, i, corner = ARRAY_SIZE(glass_corner);
++    unsigned long *values, *out;
++    struct glass *glass;
++    BOOL frame;
++
++    if (!is_composited() || !data->whole_window) return;
++    pthread_mutex_lock( &glass_mutex );
++    if (!(glass = find_glass( data->hwnd )) || !data->use_alpha ||
++        !(values = malloc( (6 + 4 * (glass->count + 2 * corner + 4)) * sizeof(*values) )))
++    {
++        pthread_mutex_unlock( &glass_mutex );
++        XDeleteProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_GLASS) );
++        return;
++    }
++    OffsetRect( &client, -data->rects.visible.left, -data->rects.visible.top );
++    OffsetRect( &window, -data->rects.visible.left, -data->rects.visible.top );
++    width = window.right;
++    height = window.bottom;
++    frame = glass->frame[0] || glass->frame[1] || glass->frame[2] || glass->frame[3];
++
++    opaque = window;
++    if (frame) SetRect( &opaque, glass->frame[0], glass->frame[1], width - glass->frame[2], height - glass->frame[3] );
++    if (glass->margins[0] == -1 || glass->margins[1] == -1 || glass->margins[2] == -1 || glass->margins[3] == -1)
++        SetRectEmpty( &opaque );
++    else if (glass->margins[0] || glass->margins[1] || glass->margins[2] || glass->margins[3])
++    {
++        if (glass->margins[0]) opaque.left = client.left + glass->margins[0];
++        if (glass->margins[1]) opaque.top = client.top + glass->margins[1];
++        if (glass->margins[2]) opaque.right = client.right - glass->margins[2];
++        if (glass->margins[3]) opaque.bottom = client.bottom - glass->margins[3];
++    }
++    if (glass->blur || IsRectEmpty( &opaque )) SetRectEmpty( &opaque );
++    glass->opaque = opaque;
++
++    out = values;
++    /* 1: a frame, with its shadow; 2: inactive; 4: maximized */
++    *out++ = frame ? 1 | glass->frame_state << 1 : 0;
++    *out++ = glass->blur ? glass->tint : glass->frame_tint;
++    /* what the frame goes round, further in where the glass extends into the client area */
++    *out++ = opaque.left;
++    *out++ = opaque.top;
++    *out++ = opaque.right - opaque.left;
++    *out++ = opaque.bottom - opaque.top;
++    if (glass->blur == 2)
++        for (i = 0; i < glass->count; i++)
++            add_glass_rect( &out, max( 0, client.left + glass->rects[i].left ), max( 0, client.top + glass->rects[i].top ),
++                            min( width, client.left + glass->rects[i].right ),
++                            min( height, client.top + glass->rects[i].bottom ) );
++    else if (frame)
++    {
++        int first = min( corner, height ), last = max( first, height - corner );
++
++        for (i = 0; i < first; i++) add_glass_rect( &out, glass_corner[i], i, width - glass_corner[i], i + 1 );
++        for (i = last; i < height; i++)
++            add_glass_rect( &out, glass_corner[height - 1 - i], i, width - glass_corner[height - 1 - i], i + 1 );
++        if (IsRectEmpty( &opaque )) add_glass_rect( &out, 0, first, width, last );
++        else
++        {
++            add_glass_rect( &out, 0, first, width, opaque.top );
++            add_glass_rect( &out, 0, max( opaque.top, first ), opaque.left, min( opaque.bottom, last ) );
++            add_glass_rect( &out, opaque.right, max( opaque.top, first ), width, min( opaque.bottom, last ) );
++            add_glass_rect( &out, 0, max( opaque.bottom, first ), width, last );
++        }
++    }
++    else add_glass_rect( &out, 0, 0, width, height );
++    pthread_mutex_unlock( &glass_mutex );
++
++    XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_GLASS), XA_CARDINAL, 32,
++                     PropModeReplace, (unsigned char *)values, out - values );
++    free( values );
++}
++
++/* X11DRV_SET_GLASS: 1 when the window shows glass, else 0 (it cannot now);
++ * and 2 when that is not what it had */
++INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT size )
++{
++    HWND hwnd;
++    struct x11drv_win_data *data;
++    struct glass *glass;
++    BOOL any, changed = FALSE, visual;
++
++    if (!is_composited() || size < offsetof( struct x11drv_escape_set_glass, rects[0] )) return 0;
++    if (params->count > 256 || size < offsetof( struct x11drv_escape_set_glass, rects[params->count] )) return 0;
++    hwnd = UlongToHandle( params->hwnd );
++    if (!(data = get_win_data( hwnd ))) return 0;
++
++    pthread_mutex_lock( &glass_mutex );
++    if (!(glass = find_glass( hwnd )) && (glass = calloc( 1, sizeof(*glass) )))
++    {
++        glass->hwnd = hwnd;
++        /* all of it, until sync_window_glass knows better: what is drawn
++         * without alpha meanwhile would be glass, and is not drawn again */
++        SetRect( &glass->opaque, 0, 0, INT_MAX, INT_MAX );
++        list_add_tail( &glass_list, &glass->entry );
++    }
++    if (!glass)
++    {
++        pthread_mutex_unlock( &glass_mutex );
++        release_win_data( data );
++        return 0;
++    }
++    if (params->set & 1)
++    {
++        if (memcmp( glass->frame, params->frame, sizeof(glass->frame) ))
++        {
++            memcpy( glass->frame, params->frame, sizeof(glass->frame) );
++            changed = TRUE;
++        }
++        if (glass->frame_tint != params->tint || glass->frame_state != (params->state & 3))
++        {
++            glass->frame_tint = params->tint;
++            glass->frame_state = params->state & 3;
++            changed = TRUE;
++        }
++    }
++    if ((params->set & 2) && memcmp( glass->margins, params->margins, sizeof(glass->margins) ))
++    {
++        memcpy( glass->margins, params->margins, sizeof(glass->margins) );
++        changed = TRUE;
++    }
++    if (params->set & 4)
++    {
++        if (glass->blur != params->blur || glass->tint != params->tint || glass->count != params->count ||
++            (params->count && memcmp( glass->rects, params->rects, params->count * sizeof(RECT) )))
++        {
++            free( glass->rects );
++            glass->count = 0;
++            glass->rects = NULL;
++            if (params->count && (glass->rects = malloc( params->count * sizeof(RECT) )))
++            {
++                memcpy( glass->rects, params->rects, params->count * sizeof(RECT) );
++                glass->count = params->count;
++            }
++            glass->blur = params->blur;
++            glass->tint = params->tint;
++            changed = TRUE;
++        }
++    }
++    any = glass->blur || glass->frame[0] || glass->frame[1] || glass->frame[2] || glass->frame[3] ||
++          glass->margins[0] || glass->margins[1] || glass->margins[2] || glass->margins[3];
++    if (!any)
++    {
++        list_remove( &glass->entry );
++        free( glass->rects );
++        free( glass );
++    }
++    pthread_mutex_unlock( &glass_mutex );
++
++    /* a surface of the right kind, where the window had another; see X11DRV_CreateWindowSurface */
++    visual = any && data->whole_window && !data->use_alpha && !data->embedded && !data->client_window;
++    if (changed && data->use_alpha)
++    {
++        sync_window_glass( data );
++        XFlush( data->display );
++    }
++    release_win_data( data );
++    if (visual)
++    {
++        NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE |
++                            SWP_FRAMECHANGED );
++        if ((data = get_win_data( hwnd )))
++        {
++            visual = !data->use_alpha;
++            sync_window_glass( data );
++            XFlush( data->display );
++            release_win_data( data );
++        }
++    }
++    else if (any && (data = get_win_data( hwnd )))
++    {
++        visual = !data->use_alpha;
++        release_win_data( data );
++    }
++    return (any && !visual ? 1 : 0) | (changed ? 2 : 0);
++}
++
++
+ /*****************************************************************
+  *		SetWindowText   (X11DRV.@)
+  */
+@@ -3038,6 +3287,7 @@ void X11DRV_DestroyWindow( HWND hwnd )
+ 
+     destroy_drop_shadow( data );
+     destroy_whole_window( data, FALSE );
++    if (is_composited()) remove_glass( hwnd );
+     if (thread_data->last_focus == hwnd) thread_data->last_focus = 0;
+     if (thread_data->last_xic_hwnd == hwnd) thread_data->last_xic_hwnd = 0;
+     if (data->icon_pixmap) XFreePixmap( gdi_display, data->icon_pixmap );
+@@ -3773,6 +4023,10 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     /* if window was fullscreen and is being hidden, release cursor clipping */
+     was_fullscreen &= data->desired_state.wm_state != NormalState;
+ 
++    if (data->use_alpha && (!EqualRect( &old_rects.window, &data->rects.window ) ||
++                            !EqualRect( &old_rects.client, &data->rects.client ) || (swp_flags & SWP_FRAMECHANGED)))
++        sync_window_glass( data );
++
+     XFlush( data->display );  /* make sure changes are done before we start painting again */
+     release_win_data( data );
+ 
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 7e3bf6a..ad86f8b 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -346,6 +346,24 @@ enum x11drv_escape_codes
+     X11DRV_GET_DRAWABLE,     /* get current drawable for a DC */
+     X11DRV_START_EXPOSURES,  /* start graphics exposures */
+     X11DRV_END_EXPOSURES,    /* end graphics exposures */
++    X11DRV_SET_GLASS,        /* win4wine: which parts of a window are glass (dwmapi, uxtheme) */
++};
++
++/* win4wine: with WIN4WINE_COMPOSITION, the session's compositor (bridge-wm/glass.c)
++ * blends the window's pixels where they are glass. The same structure is in
++ * dwmapi and uxtheme; fixed sizes, since they may be 32-bit. */
++struct x11drv_escape_set_glass
++{
++    UINT code;               /* X11DRV_SET_GLASS */
++    UINT hwnd;
++    UINT set;                /* 1: frame, 2: margins, 4: blur */
++    UINT state;              /* of the frame: 1 inactive, 2 maximized */
++    INT  frame[4];           /* the glass frame's left, top, right and bottom widths; all 0: none */
++    INT  margins[4];         /* the same within the client area; -1: all of it */
++    UINT blur;               /* 0: none, 1: the whole window, 2: rects, in the client area */
++    UINT tint;               /* premultiplied ARGB colour of the blur */
++    UINT count;
++    RECT rects[1];
+ };
+ 
+ struct x11drv_escape_set_drawable
+@@ -365,6 +383,9 @@ struct x11drv_escape_get_drawable
+ };
+ 
+ extern BOOL needs_offscreen_rendering( HWND hwnd );
++extern INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT size );
++extern BOOL is_composited(void);
++extern BOOL get_glass_opaque_rect( HWND hwnd, RECT *opaque );
+ extern void set_dc_drawable( HDC hdc, Drawable drawable, const RECT *rect, int mode );
+ extern Drawable get_dc_drawable( HDC hdc, RECT *rect );
+ extern HRGN get_dc_monitor_region( HWND hwnd, HDC hdc );
+@@ -533,6 +554,7 @@ enum x11drv_atoms
+     XATOM__NET_WM_USER_TIME,
+     XATOM__NET_WM_USER_TIME_WINDOW,
+     XATOM__NET_WM_WINDOW_OPACITY,
++    XATOM__WIN4WINE_GLASS,
+     XATOM__NET_WM_WINDOW_TYPE,
+     XATOM__NET_WM_WINDOW_TYPE_DIALOG,
+     XATOM__NET_WM_WINDOW_TYPE_NORMAL,
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index e0bde9a..a2e713d 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -154,6 +154,7 @@ const char * const X11DRV_atom_names[NB_XATOMS - FIRST_XATOM] =
+     "_NET_WM_USER_TIME",
+     "_NET_WM_USER_TIME_WINDOW",
+     "_NET_WM_WINDOW_OPACITY",
++    "_WIN4WINE_GLASS",
+     "_NET_WM_WINDOW_TYPE",
+     "_NET_WM_WINDOW_TYPE_DIALOG",
+     "_NET_WM_WINDOW_TYPE_NORMAL",
+diff --git a/include/Makefile.in b/include/Makefile.in
+index 71af5b6..600517b 100644
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -969,6 +969,7 @@ SOURCES = \
+ 	wine/exception.h \
+ 	wine/fil_data.idl \
+ 	wine/gdi_driver.h \
++	wine/glass.h \
+ 	wine/glu.h \
+ 	wine/hid.h \
+ 	wine/http.h \
+diff --git a/include/wine/glass.h b/include/wine/glass.h
+new file mode 100644
+index 0000000..832c7fb
+--- /dev/null
++++ b/include/wine/glass.h
+@@ -0,0 +1,96 @@
++/*
++ * Desktop composition of the external shell's session (win4wine)
++ *
++ * With WIN4WINE_COMPOSITION in the environment the session runs a compositor
++ * (win4wine's bridge-wm/glass.c), and windows may have glass. PE modules tell
++ * the X11 driver where with an escape; the structure is the one in
++ * dlls/winex11.drv/x11drv.h.
++ */
++
++#ifndef __WINE_WINE_GLASS_H
++#define __WINE_WINE_GLASS_H
++
++#include "wine/win4wine.h"
++
++#define GLASS_X11DRV_ESCAPE 6789
++#define GLASS_X11DRV_SET_GLASS 4
++
++#define GLASS_SET_FRAME   1
++#define GLASS_SET_MARGINS 2
++#define GLASS_SET_BLUR    4
++
++/* the state of the frame, which the compositor draws from the theme */
++#define GLASS_INACTIVE  1
++#define GLASS_MAXIMIZED 2
++
++struct set_glass
++{
++    UINT code;
++    UINT hwnd;
++    UINT set;
++    UINT state;
++    INT  frame[4];
++    INT  margins[4];
++    UINT blur;
++    UINT tint;
++    UINT count;
++    RECT rects[1];
++};
++
++static inline BOOL win4wine_composited(void)
++{
++    static int composited = -1;
++
++    if (composited < 0)
++    {
++        DWORD error = GetLastError();
++        composited = win4wine_external_shell() && GetEnvironmentVariableW( L"WIN4WINE_COMPOSITION", NULL, 0 );
++        SetLastError( error );
++    }
++    return composited;
++}
++
++/* Whether HWND shows glass afterwards (1), and whether that is a change (2) */
++static inline INT win4wine_set_glass( HWND hwnd, struct set_glass *params, UINT size )
++{
++    INT ret;
++    HDC hdc = GetWindowDC( hwnd );
++
++    if (!hdc) return 0;
++    params->code = GLASS_X11DRV_SET_GLASS;
++    params->hwnd = HandleToUlong( hwnd );
++    ret = ExtEscape( hdc, GLASS_X11DRV_ESCAPE, size, (const char *)params, 0, NULL );
++    ReleaseDC( hwnd, hdc );
++    return max( ret, 0 );
++}
++
++/* The window colour of the user's settings (ARGB, not premultiplied), else
++ * the one that the shell's Windows starts with */
++static inline DWORD win4wine_colorization( BOOL *opaque )
++{
++    static const WCHAR key[] = L"Software\\Microsoft\\Windows\\DWM";
++    DWORD color, blend = 0, size = sizeof(color);
++    WCHAR version[16];
++
++    if (opaque)
++    {
++        if (RegGetValueW( HKEY_CURRENT_USER, key, L"ColorizationOpaqueBlend", RRF_RT_REG_DWORD, NULL, &blend, &size ))
++            blend = 0;
++        *opaque = blend != 0;
++        size = sizeof(color);
++    }
++    if (!RegGetValueW( HKEY_CURRENT_USER, key, L"ColorizationColor", RRF_RT_REG_DWORD, NULL, &color, &size ))
++        return color;
++    if (GetEnvironmentVariableW( L"WIN4WINE_SHELL_VERSION", version, ARRAY_SIZE(version) ) == 5 &&
++        !lstrcmpiW( version, L"vista" ))
++        return 0x45409efe;
++    return 0x6b74b8fc;
++}
++
++static inline DWORD win4wine_premultiply( DWORD color, UINT percent )
++{
++    UINT a = (color >> 24) * percent / 100, r = color >> 16 & 255, g = color >> 8 & 255, b = color & 255;
++    return a << 24 | r * a / 255 << 16 | g * a / 255 << 8 | b * a / 255;
++}
++
++#endif

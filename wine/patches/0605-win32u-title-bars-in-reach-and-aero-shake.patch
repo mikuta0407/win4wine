@@ -1,0 +1,268 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: title bars stay in reach, Aero Shake as in Windows 7
+
+Purpose: windows whose title bar was above the screen could not be moved any more; Aero
+Shake answered to ordinary moves.
+Wine before: a window could be dropped with its title bar above the screen's edge, and a
+program could open one there.
+Change: a dragged window whose title bar ends up above the work area goes back to its
+edge, as in Windows. One that opens with the title bar out of reach but its body in
+sight is moved down; hidden places, frameless and partly visible windows are left alone.
+The move loop looks for a shake with the rules of Windows 7's uxtheme.dll (strokes of
+600 pixels a second or more, nearly opposite, three within a second, lengths of at most
+5 to 1, no rest of a quarter second) and tells the window manager (SIZE_MOVE_SHAKEN),
+which knows the desktops that have it (bridge-wm/proxy.c).
+Evidence: Windows 7's uxtheme.dll and explorer.exe; test sessions of 7 and Vista.
+Scope: the title bar for every program, the shake in sessions with a shell of win4wine.
+---
+ dlls/win32u/defwnd.c | 142 +++++++++++++++++++++++++++++++++++++++++++++++++--
+ dlls/win32u/window.c |  36 +++++++++++++
+ 2 files changed, 175 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index ee4d53d..05181b5 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -780,10 +780,12 @@ static BOOL on_bottom_border( int hit )
+  * can be dragged by its caption too: past the drag rectangle it is restored
+  * (SC_RESTORE) and moves on in its restored size, as on Windows 7; where it
+  * was restored to is in "Win4WineSizeMoveRestored" (left and top plus 0x8000
+- * in the low and high word), as other processes get no normal position. */
++ * in the low and high word), as other processes get no normal position.
++ * SIZE_MOVE_SHAKEN changes while the drag runs, once for each shake. */
+ #define SIZE_MOVE_ENDED     0x1000
+ #define SIZE_MOVE_MOVED     0x0100
+ #define SIZE_MOVE_CANCELLED 0x0200
++#define SIZE_MOVE_SHAKEN    0x0400  /* changes with each shake of the caption (Aero Shake) */
+ static const WCHAR size_moveW[] = {'W','i','n','4','W','i','n','e','S','i','z','e','M','o','v','e',0};
+ static const WCHAR snap_restoreW[] =
+     {'W','i','n','4','W','i','n','e','S','n','a','p','R','e','s','t','o','r','e',0};
+@@ -830,6 +832,116 @@ static BOOL restore_moving_window( HWND hwnd, RECT *sizing_rect, POINT capture_p
+     return TRUE;
+ }
+ 
++/* Shaking a window by its caption, by the rules of Windows 7's uxtheme: a stroke is a run of moves
++ * faster than SHAKE_SPEED; SHAKE_STROKES of them, each almost opposite to the one before it and
++ * of a similar length, are a shake. */
++#define SHAKE_STROKES     3
++#define SHAKE_SPEED       600.0   /* pixels in a second */
++#define SHAKE_SAMPLE      5       /* milliseconds that a speed is measured over, at least */
++#define SHAKE_PAUSE       0.25    /* seconds between two moves that start over */
++#define SHAKE_REST        0.4     /* seconds without a move after a shake before the next one */
++#define SHAKE_TIME        1000    /* milliseconds from the first stroke's start to the last one's end */
++#define SHAKE_MIN_LENGTH  1.0
++#define SHAKE_MAX_LENGTH  2000.0
++#define SHAKE_RATIO       5.0     /* between the lengths of two strokes */
++#define SHAKE_COS2        0.85355339059327376  /* cos( 157.5 degrees ) squared */
++
++struct shake
++{
++    enum { SHAKE_NONE, SHAKE_SLOW, SHAKE_FAST, SHAKE_DONE } state;
++    unsigned int  count;                 /* strokes so far */
++    DWORD         last_time;             /* of the messages */
++    DWORD         starts[SHAKE_STROKES]; /* when the strokes began */
++    POINT         last, from, stroke;    /* the last position, where the stroke began, the stroke before it */
++};
++
++static void drop_oldest_stroke( struct shake *shake )
++{
++    memmove( shake->starts, shake->starts + 1, (SHAKE_STROKES - 1) * sizeof(*shake->starts) );
++    shake->count--;
++}
++
++/* the window is dragged to X, Y; returns TRUE if that completes a shake. NOW is the time of the
++ * mouse's move: how long the program takes to handle one says nothing about the hand's speed */
++static BOOL shake_window( struct shake *shake, int x, int y, DWORD now )
++{
++    double elapsed, speed2, dx, dy, length2, last_length2, dot;
++    BOOL ret = FALSE;
++
++    if (!shake->state)
++    {
++        shake->state = SHAKE_SLOW;
++        goto done;
++    }
++    if (now - shake->last_time < SHAKE_SAMPLE) return FALSE;
++    elapsed = (now - shake->last_time) / 1000.0;
++    if (shake->state == SHAKE_DONE)
++    {
++        if (elapsed >= SHAKE_REST) shake->state = SHAKE_SLOW;
++        goto done;
++    }
++    if (elapsed >= SHAKE_PAUSE)
++    {
++        shake->state = SHAKE_SLOW;
++        shake->count = 0;
++        goto done;
++    }
++
++    dx = (x - shake->last.x) / elapsed;
++    dy = (y - shake->last.y) / elapsed;
++    speed2 = dx * dx + dy * dy;
++    if (shake->state == SHAKE_SLOW)
++    {
++        if (speed2 < SHAKE_SPEED * SHAKE_SPEED) goto done;
++        shake->from = shake->last;
++        if (shake->count < SHAKE_STROKES) shake->starts[shake->count] = shake->last_time;
++        shake->state = SHAKE_FAST;
++        goto done;
++    }
++    if (speed2 >= SHAKE_SPEED * SHAKE_SPEED) goto done;
++
++    /* a stroke ended at the last position */
++    shake->state = SHAKE_SLOW;
++    dx = shake->last.x - shake->from.x;
++    dy = shake->last.y - shake->from.y;
++    length2 = dx * dx + dy * dy;
++    if (length2 < SHAKE_MIN_LENGTH * SHAKE_MIN_LENGTH || length2 > SHAKE_MAX_LENGTH * SHAKE_MAX_LENGTH)
++    {
++        shake->count = 0;
++        goto done;
++    }
++    if (!shake->count) shake->count = 1;
++    else
++    {
++        dot = shake->stroke.x * dx + shake->stroke.y * dy;
++        last_length2 = (double)shake->stroke.x * shake->stroke.x + (double)shake->stroke.y * shake->stroke.y;
++        if (dot < 0 && dot * dot >= SHAKE_COS2 * length2 * last_length2 &&
++            last_length2 <= SHAKE_RATIO * SHAKE_RATIO * length2 &&
++            length2 <= SHAKE_RATIO * SHAKE_RATIO * last_length2)
++        {
++            if (++shake->count == SHAKE_STROKES)
++            {
++                if (shake->last_time - shake->starts[0] < SHAKE_TIME)
++                {
++                    shake->count = 0;
++                    shake->state = SHAKE_DONE;
++                    ret = TRUE;
++                }
++                else drop_oldest_stroke( shake );
++            }
++        }
++        else do drop_oldest_stroke( shake ); while (shake->count > 1);
++    }
++    shake->stroke.x = dx;
++    shake->stroke.y = dy;
++
++done:
++    shake->last.x = x;
++    shake->last.y = y;
++    shake->last_time = now;
++    return ret;
++}
++
+ /***********************************************************************
+  *           sys_command_size_move
+  *
+@@ -838,7 +950,8 @@ static BOOL restore_moving_window( HWND hwnd, RECT *sizing_rect, POINT capture_p
+ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+ {
+     DWORD msg_pos = NtUserGetThreadInfo()->message_pos;
+-    BOOL thickframe, drag_full_windows = TRUE, moved = FALSE, snap, zoomed, keyboard = !(wparam & 0x0f);
++    BOOL thickframe, drag_full_windows = TRUE, moved = FALSE, snap, zoomed, shaken = FALSE, keyboard = !(wparam & 0x0f);
++    struct shake shake = { 0 };
+     RECT sizing_rect, mouse_rect, orig_rect, pointer_rect, rect;
+     MONITORINFO info;
+     BOOL outside_work_area = FALSE;
+@@ -1058,6 +1171,12 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+                  * rectangle WM_SIZING returned last time; WM_MOVING's rectangle does carry over */
+                 if (syscommand == SC_SIZE && hittest != HTBORDER) sizing_rect = pointer_rect;
+                 if (hittest == HTCAPTION || hittest == HTBORDER) OffsetRect( &sizing_rect, dx, dy );
++                if (snap && hittest == HTCAPTION && !keyboard &&
++                    shake_window( &shake, sizing_rect.left, sizing_rect.top, msg.time ))
++                {
++                    shaken = !shaken;
++                    NtUserSetProp( hwnd, size_moveW, UlongToHandle( hittest | (shaken ? SIZE_MOVE_SHAKEN : 0) ) );
++                }
+                 if (on_left_border( hittest )) sizing_rect.left += dx;
+                 else if (on_right_border( hittest )) sizing_rect.right += dx;
+                 if (on_top_border( hittest )) sizing_rect.top += dy;
+@@ -1098,6 +1217,22 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+     NtUserReleaseDC( parent, hdc );
+     if (parent) map_window_points( 0, parent, (POINT *)&sizing_rect, 2, get_thread_dpi() );
+ 
++    /* win4wine: as on Windows, a window let go with its top above the work area goes back below its
++     * edge: the pointer stops there, but the caption's part above the pointer went past it */
++    if (moved && !parent && !outside_work_area && hittest == HTCAPTION && !keyboard && msg.message != WM_KEYDOWN &&
++        win4wine_external_shell())
++    {
++        SetRect( &rect, pt.x, pt.y, pt.x, pt.y );
++        info = monitor_info_from_rect( rect, get_thread_dpi() );
++        if (sizing_rect.top < info.rcWork.top)
++        {
++            OffsetRect( &sizing_rect, 0, info.rcWork.top - sizing_rect.top );
++            if (drag_full_windows)
++                NtUserSetWindowPos( hwnd, 0, sizing_rect.left, sizing_rect.top, 0, 0,
++                                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE );
++        }
++    }
++
+     if (call_hooks( WH_CBT, HCBT_MOVESIZE, (WPARAM)hwnd, (LPARAM)&sizing_rect, sizeof(sizing_rect) ))
+         moved = FALSE;
+ 
+@@ -1134,7 +1269,8 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+     {
+         BOOL cancelled = msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE;
+         NtUserSetProp( hwnd, size_moveW, UlongToHandle( hittest | SIZE_MOVE_ENDED |
+-                       (moved ? SIZE_MOVE_MOVED : 0) | (cancelled ? SIZE_MOVE_CANCELLED : 0) ) );
++                       (moved ? SIZE_MOVE_MOVED : 0) | (shaken ? SIZE_MOVE_SHAKEN : 0) |
++                       (cancelled ? SIZE_MOVE_CANCELLED : 0) ) );
+         NtUserNotifyWinEvent( EVENT_SYSTEM_MOVESIZEEND, hwnd, OBJID_WINDOW, CHILDID_SELF );
+     }
+ 
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 2bc971e..58d08a3 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -5672,6 +5672,25 @@ void refit_maximized_window( HWND hwnd )
+     set_thread_dpi_awareness_context( context );
+ }
+ 
++/* win4wine: how far a window about to be shown at RECT has to go down for its caption to be
++ * within reach: a program's saved position (another screen, another taskbar) may leave the
++ * window's lower part on the screen and its caption above it, where nothing can drag it back.
++ * Windows that are wholly off the screen are meant to be there. */
++static int caption_out_of_reach( HWND hwnd, const RECT *rect )
++{
++    DWORD style = get_window_long( hwnd, GWL_STYLE );
++    MONITORINFO info;
++    RECT caption = *rect, visible;
++
++    if (!win4wine_external_shell() || (style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION) return 0;
++    caption.bottom = caption.top + get_system_metrics( SM_CYCAPTION );
++    if (style & WS_THICKFRAME) caption.bottom += get_system_metrics( SM_CYFRAME );
++    info = monitor_info_from_rect( caption, get_thread_dpi() );
++    if (!intersect_rect( &visible, rect, &info.rcWork )) return 0;
++    if (caption.bottom - get_system_metrics( SM_CYCAPTION ) / 2 > info.rcWork.top) return 0;
++    return info.rcWork.top - rect->top;
++}
++
+ /***********************************************************************
+  *              show_window
+  *
+@@ -5799,8 +5818,25 @@ static BOOL show_window( HWND hwnd, INT cmd )
+         else set_window_style_bits( hwnd, 0, WS_VISIBLE );
+     }
+     else
++    {
++        if (show_flag && (!was_visible || (style & WS_MINIMIZE)) &&
++            !(get_window_long( hwnd, GWL_STYLE ) & (WS_MINIMIZE | WS_MAXIMIZE)))
++        {
++            RECT rect = newPos;
++            int down;
++
++            if (swp & SWP_NOMOVE) get_window_rect( hwnd, &rect, get_thread_dpi() );
++            if ((down = caption_out_of_reach( hwnd, &rect )))
++            {
++                if (swp & SWP_NOMOVE)
++                    NtUserSetWindowPos( hwnd, 0, rect.left, rect.top + down, 0, 0,
++                                        SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE );
++                else OffsetRect( &newPos, 0, down );
++            }
++        }
+         NtUserSetWindowPos( hwnd, HWND_TOP, newPos.left, newPos.top,
+                             newPos.right - newPos.left, newPos.bottom - newPos.top, swp );
++    }
+ 
+     new_style = get_window_long( hwnd, GWL_STYLE );
+     if (((style ^ new_style) & WS_MINIMIZE) != 0)

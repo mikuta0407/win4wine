@@ -1,0 +1,65 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: the second monitor's taskbar; glass of layered windows
+
+Purpose: Windows 8 and later have a taskbar on every monitor (Shell_SecondaryTrayWnd), and
+DisplaySwitch.exe a layered window with a glass frame.
+
+Change: the second taskbar is the window manager's like the first one, so that its place is
+kept free. A window that becomes layered with one alpha keeps its visual with an alpha
+channel while it has glass; without it the frame was black.
+
+Origin: win4wine.
+---
+ dlls/winex11.drv/window.c | 18 +++++++++++++++++-
+ 1 file changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index ee179f9..ed3b543 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -455,6 +455,18 @@ BOOL is_windows7_tray_layered( HWND hwnd )
+     return name.Length == sizeof(trayW) && !memcmp( buffer, trayW, sizeof(trayW) );
+ }
+ 
++/* win4wine: Windows 8's and later taskbar on a monitor other than the primary one. Like the
++ * first (which owns popups) it is the window manager's, which keeps its place free. */
++static BOOL is_second_taskbar( HWND hwnd )
++{
++    static const WCHAR trayW[] = {'S','h','e','l','l','_','S','e','c','o','n','d','a','r','y','T','r','a','y','W','n','d'};
++    WCHAR buffer[32];
++    UNICODE_STRING name = { .MaximumLength = sizeof(buffer), .Buffer = buffer };
++
++    return win4wine_shell() == WIN4WINE_SHELL_WIN7 && NtUserGetClassName( hwnd, FALSE, &name ) == ARRAY_SIZE(trayW) &&
++           !memcmp( buffer, trayW, sizeof(trayW) );
++}
++
+ /***********************************************************************
+  *		is_window_managed
+  *
+@@ -470,6 +482,7 @@ static BOOL is_window_managed( HWND hwnd, UINT swp_flags, BOOL fullscreen )
+     style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
+     if ((style & (WS_CHILD|WS_POPUP)) == WS_CHILD) return FALSE;
+     if (is_windows7_tray_layered( hwnd )) return FALSE;
++    if (is_second_taskbar( hwnd )) return TRUE;
+     /* the layers that Windows 8's shell lays over everything, even with the keyboard's focus (the choice of
+      * a side for an app): their order is Win32's */
+     ex_style = NtUserGetWindowLongW( hwnd, GWL_EXSTYLE );
+@@ -4962,7 +4975,9 @@ void X11DRV_SetLayeredWindowAttributes( HWND hwnd, COLORREF key, BYTE alpha, DWO
+ 
+     if (data)
+     {
+-        set_window_visual( data, &default_visual, FALSE );
++        /* its glass still shows through the alpha of its pixels (DisplaySwitch.exe) */
++        if (!data->use_alpha || !is_composited() || (flags & LWA_COLORKEY) || !get_glass_opaque_rect( hwnd, NULL ))
++            set_window_visual( data, &default_visual, FALSE );
+ 
+         if (data->whole_window)
+         {
+@@ -5114,6 +5129,7 @@ static BOOL is_external_taskbar( HWND hwnd )
+     WCHAR buffer[32];
+     UNICODE_STRING name = { .MaximumLength = sizeof(buffer), .Buffer = buffer };
+ 
++    if (is_second_taskbar( hwnd )) return TRUE;
+     return win4wine_external_shell() && NtUserGetClassName( hwnd, FALSE, &name ) == ARRAY_SIZE(shell_traywndW) &&
+            !memcmp( buffer, shell_traywndW, sizeof(shell_traywndW) );
+ }

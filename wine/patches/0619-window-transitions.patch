@@ -1,0 +1,334 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, win32u, winex11, dwmapi: tell the compositor how windows open, close and minimize
+
+Purpose: with Aero, windows with a title bar turn and fade when they open and close, and
+go to their button on the taskbar.
+
+Change: bridge-wm/glass.c draws that; here Wine says what happens to a window, in the X
+property _WIN4WINE_TRANSITION, before it maps or unmaps it: 1 open, 2 minimize, 3
+restore, 4 close, and the rectangle of the button.
+
+GetWindowMinimizeRect asks the taskbar (the window of SetTaskmanWindow) with the shell
+hook HSHELL_GETMINRECT, whose rectangle has four 16 bit numbers. win32u asks before it
+minimizes or restores a window, through a window of the taskbar's process, so that 32
+bit programs work too, and for a tenth of a second at most.
+
+A window that the window manager minimized or restored by itself (the frame of a Linux
+window) says so when Wine follows.
+
+SPI_SETANIMATION and DWMWA_TRANSITIONS_FORCEDISABLED turn it off.
+
+The glass of maximized windows takes 75 percent of the colour, as in Vista's theme.
+
+Origin: win4wine.
+---
+ dlls/dwmapi/dwmapi_main.c      |  9 ++++++
+ dlls/user32/bands.c            | 61 ++++++++++++++++++++++++++++++++++++--
+ dlls/user32/user32.spec        |  2 +-
+ dlls/win32u/window.c           | 24 +++++++++++++++
+ dlls/winex11.drv/window.c      | 67 +++++++++++++++++++++++++++++++++++++++++-
+ dlls/winex11.drv/x11drv.h      |  3 ++
+ dlls/winex11.drv/x11drv_main.c |  1 +
+ include/wine/glass.h           |  4 +--
+ 8 files changed, 165 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index 8f76762..ecbe43c 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -203,6 +203,15 @@ HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attr
+         return S_OK;
+     }
+ 
++    if (attributenum == DWMWA_TRANSITIONS_FORCEDISABLED && win4wine_compositor())
++    {
++        if (!attribute || size < sizeof(BOOL)) return E_INVALIDARG;
++        if (!IsWindow(hwnd)) return E_HANDLE;
++        if (*(const BOOL *)attribute) SetPropW(hwnd, L"Win4WineNoTransitions", ULongToHandle(1));
++        else RemovePropW(hwnd, L"Win4WineNoTransitions");
++        return S_OK;
++    }
++
+     if (attributenum == DWMWA_CLOAK)
+     {
+         struct { DWORD attribute; void *data; SIZE_T size; } data = {17 /* WCA_CLOAK */, (void *)attribute, size};
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+index 2b1e1f5..03212d6 100644
+--- a/dlls/user32/bands.c
++++ b/dlls/user32/bands.c
+@@ -961,14 +961,71 @@ DWORD WINAPI GetQueueStatusReadonly( UINT flags )
+     return MAKELONG( LOWORD(status) & flags, HIWORD(status) & flags );
+ }
+ 
++/* The taskbar says where a window's button is when it gets HSHELL_GETMINRECT, with a pointer to this.
++ * Windows carries it to another process; here a window of the taskbar's own process asks for the others,
++ * WM_USER with the window: the position (LPARAM 0), or the size (1) of the last one asked for. */
++struct shell_hook_info
++{
++    HWND hwnd;
++    SHORT left, top, right, bottom;
++    LONG unused[2];
++};
++
++static LRESULT CALLBACK min_rect_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    static struct shell_hook_info info;
++    static const struct shell_hook_info empty;
++    HWND taskman = (HWND)GetWindowLongPtrW( hwnd, GWLP_USERDATA );
++
++    if (msg != WM_USER) return DefWindowProcW( hwnd, msg, wparam, lparam );
++    if (!lparam)
++    {
++        info = empty;
++        info.hwnd = (HWND)wparam;
++        SendMessageW( taskman, RegisterWindowMessageW( L"SHELLHOOK" ), HSHELL_GETMINRECT, (LPARAM)&info );
++        TRACE( "%p at %d,%d-%d,%d\n", info.hwnd, info.left, info.top, info.right, info.bottom );
++    }
++    if (info.hwnd != (HWND)wparam || info.right <= info.left || info.bottom <= info.top) return 0;
++    if (!lparam) return MAKELONG( info.left, info.top );
++    return MAKELONG( info.right - info.left, info.bottom - info.top );
++}
++
++/***********************************************************************
++ *              SetTaskmanWindow   (USER32.@)
++ */
++HWND WINAPI SetTaskmanWindow( HWND hwnd )
++{
++    static const WCHAR class_name[] = L"Win4WineMinRect";
++    WNDCLASSW class = { .lpfnWndProc = min_rect_proc, .lpszClassName = class_name };
++    HWND ret = NtUserSetTaskmanWindow( hwnd ), window;
++
++    if (ret && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    {
++        class.hInstance = GetModuleHandleW( NULL );
++        RegisterClassW( &class );
++        if ((window = CreateWindowExW( 0, class_name, NULL, WS_POPUP, 0, 0, 0, 0, HWND_MESSAGE, 0, class.hInstance, NULL )))
++        {
++            SetWindowLongPtrW( window, GWLP_USERDATA, (LONG_PTR)hwnd );
++            SetPropW( GetDesktopWindow(), class_name, window );
++        }
++    }
++    return ret;
++}
++
+ /***********************************************************************
+  *              GetWindowMinimizeRect   (USER32.@)
+  *
+- * Where the task bar shows a window: it answers by itself.
++ * Where the task bar shows a window
+  */
+ BOOL WINAPI GetWindowMinimizeRect( HWND hwnd, RECT *rect )
+ {
++    HWND window = GetPropW( GetDesktopWindow(), L"Win4WineMinRect" );
++    DWORD_PTR at, size;
++
+     TRACE( "%p, %p\n", hwnd, rect );
+     SetRectEmpty( rect );
+-    return FALSE;
++    if (!window || !SendMessageTimeoutW( window, WM_USER, (WPARAM)hwnd, 0, SMTO_ABORTIFHUNG, 100, &at ) ||
++        !SendMessageTimeoutW( window, WM_USER, (WPARAM)hwnd, 1, SMTO_ABORTIFHUNG, 100, &size ) || !size) return FALSE;
++    SetRect( rect, (short)LOWORD(at), (short)HIWORD(at), (short)LOWORD(at) + LOWORD(size), (short)HIWORD(at) + HIWORD(size) );
++    return TRUE;
+ }
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 22170e2..04d17c8 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -1095,7 +1095,7 @@
+ @ stdcall SetSystemCursor(long long)
+ @ stdcall SetSystemMenu(long long) NtUserSetSystemMenu
+ @ stdcall SetSystemTimer(long long long ptr)
+-@ stdcall SetTaskmanWindow(long) NtUserSetTaskmanWindow
++@ stdcall SetTaskmanWindow(long)
+ @ stdcall SetThreadDesktop(long) NtUserSetThreadDesktop
+ @ stdcall SetThreadDpiAwarenessContext(ptr)
+ @ stdcall SetThreadDpiHostingBehavior(long)
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index f57cd89..433b091 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -5543,6 +5543,28 @@ static POINT get_minimized_pos( HWND hwnd, POINT pt )
+ /***********************************************************************
+  *           window_min_maximize
+  */
++/* win4wine: with Aero a window goes to its button on the taskbar and comes from there. The compositor
++ * (winex11.drv tells it) needs to know where that is, while no lock is held. */
++static void update_minimize_rect( HWND hwnd )
++{
++    static const WCHAR windowW[] = {'W','i','n','4','W','i','n','e','M','i','n','R','e','c','t',0};
++    static const WCHAR atW[] = {'W','i','n','4','W','i','n','e','M','i','n','A','t',0};
++    static const WCHAR sizeW[] = {'W','i','n','4','W','i','n','e','M','i','n','S','i','z','e',0};
++    static int composited = -1;
++    LRESULT at = 0, size = 0;
++    HWND window;
++
++    if (composited < 0) composited = win4wine_external_shell() && getenv( "WIN4WINE_COMPOSITION" );
++    if (!composited || (get_window_long( hwnd, GWL_STYLE ) & (WS_CAPTION | WS_CHILD)) != WS_CAPTION) return;
++    if ((window = NtUserGetProp( get_desktop_window(), windowW )))
++    {
++        at = send_message_timeout( window, WM_USER, (WPARAM)hwnd, 0, SMTO_ABORTIFHUNG, 100, FALSE );
++        size = send_message_timeout( window, WM_USER, (WPARAM)hwnd, 1, SMTO_ABORTIFHUNG, 100, FALSE );
++    }
++    NtUserSetProp( hwnd, atW, LongToHandle( at ));
++    NtUserSetProp( hwnd, sizeW, LongToHandle( size ));
++}
++
+ static UINT window_min_maximize( HWND hwnd, UINT cmd, RECT *rect )
+ {
+     UINT swp_flags = 0;
+@@ -5575,6 +5597,7 @@ static UINT window_min_maximize( HWND hwnd, UINT cmd, RECT *rect )
+         }
+         if (!send_message( hwnd, WM_QUERYOPEN, 0, 0 )) return SWP_NOSIZE | SWP_NOMOVE;
+         swp_flags |= SWP_NOCOPYBITS;
++        update_minimize_rect( hwnd );
+     }
+ 
+     switch( cmd )
+@@ -5583,6 +5606,7 @@ static UINT window_min_maximize( HWND hwnd, UINT cmd, RECT *rect )
+     case SW_SHOWMINIMIZED:
+     case SW_FORCEMINIMIZE:
+     case SW_MINIMIZE:
++        update_minimize_rect( hwnd );
+         if (is_zoomed( hwnd )) win_set_flags( hwnd, WIN_RESTORE_MAX, 0 );
+         else win_set_flags( hwnd, 0, WIN_RESTORE_MAX );
+ 
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 5a0ffd4..76792c3 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2013,6 +2013,59 @@ static void keep_window_picture( struct x11drv_win_data *data, BOOL keep )
+ 
+ static BOOL is_window_cloaked( HWND hwnd );
+ 
++/* Whether Aero shows how HWND opens and closes: windows with a title bar, unless the user or the program
++ * does not want it (SPI_SETANIMATION, DWMWA_TRANSITIONS_FORCEDISABLED) */
++static BOOL has_transitions( HWND hwnd )
++{
++    static const WCHAR offW[] = {'W','i','n','4','W','i','n','e','N','o','T','r','a','n','s','i','t','i','o','n','s',0};
++    ANIMATIONINFO info = {.cbSize = sizeof(info)};
++
++    if ((NtUserGetWindowLongW( hwnd, GWL_STYLE ) & (WS_CAPTION | WS_CHILD)) != WS_CAPTION) return FALSE;
++    if (NtUserGetProp( hwnd, offW ) || is_window_cloaked( hwnd )) return FALSE;
++    return NtUserSystemParametersInfo( SPI_GETANIMATION, sizeof(info), &info, 0 ) && info.iMinAnimate;
++}
++
++/* Tell the compositor what becomes of a window, before it does: _WIN4WINE_TRANSITION, what happens and
++ * where the window's button on the taskbar is */
++static void set_transition( struct x11drv_win_data *data, UINT old_state, UINT new_state )
++{
++    enum { TRANSITION_NONE, TRANSITION_OPEN, TRANSITION_MINIMIZE, TRANSITION_RESTORE, TRANSITION_CLOSE };
++    static const WCHAR atW[] = {'W','i','n','4','W','i','n','e','M','i','n','A','t',0};
++    static const WCHAR sizeW[] = {'W','i','n','4','W','i','n','e','M','i','n','S','i','z','e',0};
++    unsigned long values[5] = {TRANSITION_NONE};
++    LONG at, size;
++
++    data->announced_state = new_state;
++    if (!data->managed || data->embedded || !is_composited()) return;
++    /* a restored window goes through WithdrawnState, and may have to wait there */
++    if (old_state == IconicState)
++    {
++        data->restoring = new_state == NormalState || data->restoring;
++        return;
++    }
++    if (new_state == NormalState && data->restoring) old_state = IconicState;
++    data->restoring = FALSE;
++    if (has_transitions( data->hwnd ))
++        values[0] = new_state == IconicState ? TRANSITION_MINIMIZE : new_state == WithdrawnState ? TRANSITION_CLOSE :
++                    old_state == IconicState ? TRANSITION_RESTORE : TRANSITION_OPEN;
++    if (values[0] == TRANSITION_MINIMIZE || values[0] == TRANSITION_RESTORE)
++    {
++        at = HandleToLong( NtUserGetProp( data->hwnd, atW ));
++        size = HandleToLong( NtUserGetProp( data->hwnd, sizeW ));
++        if (size)
++        {
++            RECT rect = {(short)LOWORD(at), (short)HIWORD(at), (short)LOWORD(at) + LOWORD(size), (short)HIWORD(at) + HIWORD(size)};
++            POINT pos = virtual_screen_to_root( rect.left, rect.top );
++            values[1] = pos.x & 0xffffffff;
++            values[2] = pos.y & 0xffffffff;
++            values[3] = rect.right - rect.left;
++            values[4] = rect.bottom - rect.top;
++        }
++    }
++    XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_TRANSITION), XA_CARDINAL, 32,
++                     PropModeReplace, (unsigned char *)values, ARRAY_SIZE(values) );
++}
++
+ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, BOOL activate )
+ {
+     UINT old_state = data->pending_state.wm_state;
+@@ -2023,7 +2076,19 @@ static void window_set_wm_state( struct x11drv_win_data *data, UINT new_state, B
+     if (!data->whole_window) return; /* no window, nothing to update */
+     if (data->wm_state_serial && !data->current_state.wm_state != !data->pending_state.wm_state)
+         return; /* another map/unmap WM_STATE update is pending, wait for it to complete */
+-    if (old_state == new_state) return; /* states are the same, nothing to update */
++    if (old_state == new_state)
++    {
++        /* win4wine: the window manager minimized or restored it by itself */
++        if (data->announced_state == IconicState && new_state == NormalState)
++        {
++            data->restoring = TRUE;
++            set_transition( data, WithdrawnState, new_state );
++        }
++        else if (data->announced_state == NormalState && new_state == IconicState)
++            set_transition( data, data->announced_state, new_state );
++        return; /* states are the same, nothing to update */
++    }
++    set_transition( data, old_state, new_state );
+ 
+     /* When transitioning a window from IconicState to NormalState and the window is managed, go
+      * through WithdrawnState. This is needed because Mutter doesn't unmap windows when making
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 70c0dd6..3c81922 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -614,6 +614,7 @@ enum x11drv_atoms
+     XATOM__WIN4WINE_GLASS,
+     XATOM__WIN4WINE_GLASS_EDGE,
+     XATOM__WIN4WINE_GLASS_GLOW,
++    XATOM__WIN4WINE_TRANSITION,
+     XATOM__WIN4WINE_THUMBNAILS,
+     XATOM__NET_WM_WINDOW_TYPE,
+     XATOM__NET_WM_WINDOW_TYPE_DIALOG,
+@@ -769,6 +770,8 @@ struct x11drv_win_data
+     UINT        band;           /* Windows 8's band that the window manager knows, 0 for the desktop's */
+     UINT        behind;         /* one of the shell's windows behind all others: 1, or 2 for the lower one */
+     Pixmap      kept_picture;   /* what a hidden app of Windows 8 showed last, for the previews of it */
++    BOOL        restoring;      /* on its way from iconic through withdrawn to normal */
++    UINT announced_state;       /* WM_STATE that the compositor was told of (_WIN4WINE_TRANSITION) */
+     RECT        told_client;    /* the client area that the compositor knows */
+     Window      embedder;       /* window id of embedder */
+     Pixmap         icon_pixmap;
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index 1ac7d33..8dfa302 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -164,6 +164,7 @@ const char * const X11DRV_atom_names[NB_XATOMS - FIRST_XATOM] =
+     "_WIN4WINE_GLASS",
+     "_WIN4WINE_GLASS_EDGE",
+     "_WIN4WINE_GLASS_GLOW",
++    "_WIN4WINE_TRANSITION",
+     "_WIN4WINE_THUMBNAILS",
+     "_NET_WM_WINDOW_TYPE",
+     "_NET_WM_WINDOW_TYPE_DIALOG",
+diff --git a/include/wine/glass.h b/include/wine/glass.h
+index 63758a6..5594d8a 100644
+--- a/include/wine/glass.h
++++ b/include/wine/glass.h
+@@ -218,7 +218,7 @@ static inline DWORD win4wine_premultiply( DWORD color, UINT percent )
+     return a << 24 | r * a / 255 << 16 | g * a / 255 << 8 | b * a / 255;
+ }
+ 
+-/* Vista's maximized windows let nothing through: 74% of the window colour over
++/* Vista's maximized windows let nothing through: 75% of the window colour over
+  * black (measured with six colours). 0 where they are glass like the others. */
+ static inline DWORD win4wine_maximized_tint(void)
+ {
+@@ -226,7 +226,7 @@ static inline DWORD win4wine_maximized_tint(void)
+ 
+     if (!win4wine_vista_glass()) return 0;
+     color = win4wine_colorization( NULL );
+-    for (i = 0; i < 24; i += 8) dark |= (color >> i & 255) * (color >> 24) * 74 / 25500 << i;
++    for (i = 0; i < 24; i += 8) dark |= (color >> i & 255) * (color >> 24) * 75 / 25500 << i;
+     return dark;
+ }
+ 

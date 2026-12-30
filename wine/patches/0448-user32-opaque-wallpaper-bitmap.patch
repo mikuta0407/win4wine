@@ -1,0 +1,59 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: opaque pixels for the wallpaper on glass sessions
+
+Purpose: the desktop's right colours after a theme changed the wallpaper.
+Windows behavior: the wallpaper is opaque.
+Wine before: painted into Explorer's 32-bit memory bitmap, it had an alpha of
+0, and the compositor added it to what is behind.
+Change: the painted area gets an alpha of 255 there.
+Evidence: the Windows 7 desktop after Classic, Aero and Architecture.
+Scope: 32-bit memory bitmaps in sessions with win4wine's compositor.
+---
+ dlls/user32/desktop.c | 20 +++++++++++++++++++-
+ 1 file changed, 19 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/user32/desktop.c b/dlls/user32/desktop.c
+index 3928929..d940c42 100644
+--- a/dlls/user32/desktop.c
++++ b/dlls/user32/desktop.c
+@@ -29,7 +29,8 @@
+ #include "winnls.h"
+ #include "wincodec.h"
+ #include "controls.h"
+-#include "wine/win4wine.h"
++#include "winreg.h"
++#include "wine/glass.h"
+ 
+ static HBRUSH hbrushPattern;
+ static HBITMAP hbitmapWallPaper;
+@@ -216,6 +217,22 @@
+     }
+ }
+ 
++/* With desktop composition, Windows 7's Explorer paints the wallpaper into a
++ * 32-bit bitmap for a layered window. GDI leaves the alpha of such a bitmap 0,
++ * and the picture would be added to what is behind the window. */
++static void make_area_opaque( HDC hdc, const RECT *area )
++{
++    static const BITMAPINFO info = {{ sizeof(BITMAPINFOHEADER), 1, -1, 1, 32, BI_RGB }};
++    static const DWORD alpha = 0xff000000;
++    DIBSECTION dib;
++
++    if (!win4wine_compositor() || GetObjectType( hdc ) != OBJ_MEMDC) return;
++    if (GetObjectW( GetCurrentObject( hdc, OBJ_BITMAP ), sizeof(dib), &dib ) != sizeof(dib) ||
++        dib.dsBm.bmBitsPixel != 32) return;
++    StretchDIBits( hdc, area->left, area->top, area->right - area->left, area->bottom - area->top, 0, 0, 1, 1,
++                   &alpha, &info, DIB_RGB_COLORS, SRCPAINT );
++}
++
+ /***********************************************************************
+  *           paint_desktop_area
+  *
+@@ -332,6 +349,7 @@
+             }
+             DeleteDC( hMemDC );
+         }
++        make_area_opaque( hdc, &rect );
+     }
+     return TRUE;
+ }

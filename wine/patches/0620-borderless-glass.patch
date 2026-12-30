@@ -1,0 +1,151 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme, dwmapi, winex11: the glass frame of windows without borders
+
+Purpose: Windows Vista's and 7's own Alt+Tab box (AltTab.dll) with the pictures of the
+windows, on glass.
+
+Change: DWMNCRP_ENABLED stands above the window's style: a window without any border
+that also extends the frame into its client area gets the frame's colour, outer edges,
+round corners and shadow. Only with the glass of Vista and Windows 7.
+
+A thumbnail is visible from the start. The box never sets DWM_TNP_VISIBLE, and showed
+none of its pictures.
+
+Origin: win4wine.
+---
+ dlls/dwmapi/dwmapi_main.c |  7 ++++++-
+ dlls/uxtheme/window.c     | 28 ++++++++++++++++++++++++++++
+ dlls/winex11.drv/window.c | 11 ++++++-----
+ include/wine/glass.h      |  1 +
+ 4 files changed, 41 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index ecbe43c..01fb8e1 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -135,6 +135,10 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
+     glass.margins[1] = margins->cyTopHeight;
+     glass.margins[2] = margins->cxRightWidth;
+     glass.margins[3] = margins->cyBottomHeight;
++    /* uxtheme draws a frame for a window without borders that has some, see DWMWA_NCRENDERING_POLICY */
++    if (glass.margins[0] || glass.margins[1] || glass.margins[2] || glass.margins[3])
++        SetPropW(hwnd, L"Win4WineGlassMargins", ULongToHandle(1));
++    else RemovePropW(hwnd, L"Win4WineGlassMargins");
+     /* What was opaque is drawn again with its own alpha. Windows Vista's
+      * Explorer calls this whenever it paints: only after a change. */
+     if (win4wine_set_glass(hwnd, &glass, sizeof(glass)) & 2)
+@@ -611,7 +615,8 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
+ HRESULT WINAPI DwmRegisterThumbnail(HWND dest, HWND src, PHTHUMBNAIL thumbnail_id)
+ {
+     TRACE("%p %p %p\n", dest, src, thumbnail_id);
+-    return register_thumbnail(dest, src, FALSE, FALSE, thumbnail_id);
++    /* seen as soon as it has a place: Alt+Tab's box of Windows Vista and 7 never sets fVisible */
++    return register_thumbnail(dest, src, FALSE, TRUE, thumbnail_id);
+ }
+ 
+ static int get_display_frequency(void)
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index a1cfa8b..d21c8c4 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -1211,6 +1211,33 @@ static void set_frame_bounds(HWND hwnd, int outset, int border)
+     else RemovePropW(hwnd, L"Win4WineFrameBounds");
+ }
+ 
++/* DWMNCRP_ENABLED stands above the window's style: without borders the glass
++ * that DwmExtendFrameIntoClientArea gives it has the frame's colour, edges and
++ * shadow (Alt+Tab's box of Windows Vista and 7). */
++static void set_borderless_glass(HWND hwnd, DWORD style, DWORD exstyle)
++{
++    struct set_glass params = {0};
++    struct glass_theme glass;
++
++    if ((style & (WS_CHILD | WS_BORDER | WS_DLGFRAME | WS_THICKFRAME)) || !win4wine_composited() ||
++        HandleToUlong(GetPropW(hwnd, L"Win4WineNcRendering")) != DWMNCRP_ENABLED ||
++        !MSSTYLES_ActiveThemeFormat4() || win4wine_own_layer(hwnd, exstyle) || !open_glass_theme(hwnd, &glass))
++        return;
++    if (!glass.flat)
++    {
++        BOOL active = caption_active(hwnd);
++
++        params.set = GLASS_SET_FRAME;
++        if (GetPropW(hwnd, L"Win4WineGlassMargins"))
++        {
++            params.state = GLASS_BORDERLESS | (active ? 0 : GLASS_INACTIVE);
++            params.tint = win4wine_frame_tint(active);
++        }
++        win4wine_set_glass(hwnd, &params, sizeof(params));
++    }
++    close_glass_theme(&glass);
++}
++
+ /* Whether the window has the glass frame now; it then is drawn. TARGET, a
+  * bitmap for a window animation, has no glass behind it. */
+ static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle)
+@@ -1751,6 +1778,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+         || ((exstyle & WS_EX_TOOLWINDOW) && (!IsThemeActive() || !themed_tool_window(exstyle))))
+     {
+         if (!target) caption_region_update(hwnd, NULL, NULL, FALSE);
++        if (!target && paint && IsWindowVisible(hwnd)) set_borderless_glass(hwnd, style, exstyle);
+         return !target && composited_frame(hwnd, style, exstyle) && IsThemeActive() &&
+                (!paint || !IsWindowVisible(hwnd) || draw_glass_frame(hwnd, style, exstyle));
+     }
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 76792c3..e41ac4b 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -3596,7 +3596,8 @@ void sync_window_glass( struct x11drv_win_data *data )
+     OffsetRect( &window, -data->rects.visible.left, -data->rects.visible.top );
+     width = window.right;
+     height = window.bottom;
+-    frame = glass->frame[0] || glass->frame[1] || glass->frame[2] || glass->frame[3];
++    frame = glass->frame[0] || glass->frame[1] || glass->frame[2] || glass->frame[3] ||
++            (glass->frame_state & 64 /* GLASS_BORDERLESS */);
+ 
+     opaque = window;
+     if (frame) SetRect( &opaque, glass->frame[0], glass->frame[1], width - glass->frame[2], height - glass->frame[3] );
+@@ -3617,7 +3618,7 @@ void sync_window_glass( struct x11drv_win_data *data )
+      * that are not seen, of the width in the second byte; 64: a tool window's;
+      * 128: glass that turns dark with the maximized windows of Vista; 256: blurred on Windows 10 too;
+      * the third byte: how far the frame goes on outside of the window */
+-    *out++ = !frame ? glass->accent ? glass->accent_blur ? 256 : 0 : glass->blur && glass->transition ? 128 : 0 : 1 | glass->frame_state << 1 | glass->outset << 16 |
++    *out++ = !frame ? glass->accent ? glass->accent_blur ? 256 : 0 : glass->blur && glass->transition ? 128 : 0 : 1 | (glass->frame_state & 63) << 1 | glass->outset << 16 |
+              (glass->frame_state & 8 /* GLASS_CLEAR */ ?
+               min( 255, max( 0, glass->frame[0] + glass->outset - !(glass->frame_state & 16 /* GLASS_NO_LINE */) )) << 8 : 0);
+     *out++ = glass->accent ? glass->accent_tint : glass->blur ? glass->tint : glass->frame_tint;
+@@ -3805,12 +3806,12 @@ INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT size )
+             memcpy( glass->frame, params->frame, sizeof(glass->frame) );
+             changed = TRUE;
+         }
+-        if (glass->frame_tint != params->tint || glass->frame_state != (params->state & 63) ||
++        if (glass->frame_tint != params->tint || glass->frame_state != (params->state & 127) ||
+             glass->outset != (params->state >> 8 & 255))
+         {
+             glass->outset = params->state >> 8 & 255;
+             glass->frame_tint = params->tint;
+-            glass->frame_state = params->state & 63;
++            glass->frame_state = params->state & 127;
+             changed = TRUE;
+         }
+     }
+@@ -3847,7 +3848,7 @@ INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT size )
+         glass->accent_tint = params->tint;
+         changed = TRUE;
+     }
+-    any = glass->blur || glass->accent || glass->frame[0] || glass->frame[1] || glass->frame[2] || glass->frame[3] ||
++    any = glass->blur || glass->accent || (glass->frame_state & 64) || glass->frame[0] || glass->frame[1] || glass->frame[2] || glass->frame[3] ||
+           glass->margins[0] || glass->margins[1] || glass->margins[2] || glass->margins[3];
+     if (!any)
+     {
+diff --git a/include/wine/glass.h b/include/wine/glass.h
+index 5594d8a..52affb7 100644
+--- a/include/wine/glass.h
++++ b/include/wine/glass.h
+@@ -45,6 +45,7 @@
+ #define GLASS_CLEAR     8  /* Windows 10's: only the outermost line of the borders is seen, and none of them above */
+ #define GLASS_NO_LINE  16  /* its tool windows': not even that line */
+ #define GLASS_SMALL    32  /* Vista's and 7's tool windows': square corners, and the theme's small edges */
++#define GLASS_BORDERLESS 64  /* a window without borders that asked for a frame (DWMNCRP_ENABLED): only its outer edges */
+ 
+ /* and how many pixels the frame goes on outside of the window: Windows draws it as
+  * wide as all others round windows with thin borders too, as old programs' dialogs */

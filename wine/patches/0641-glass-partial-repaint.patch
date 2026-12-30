@@ -1,0 +1,101 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: a part of a glass frame that is painted again stays glass
+
+Purpose: With Aero, a window lost the glass of its title bar when its title changed,
+as each window of Windows Vista's Explorer does when it opens, and that of its other
+borders when they were exposed.
+
+Change: user32 repaints only the title bar, or only the borders, on a device context
+of the window. That was taken for a bitmap, which has no glass behind it, and got the
+frame of Windows without composition. Only a bitmap gets that now.
+
+Origin: win4wine.
+---
+ dlls/uxtheme/window.c | 27 +++++++++++++++------------
+ 1 file changed, 15 insertions(+), 12 deletions(-)
+
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index d21c8c4..49b0914 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -304,7 +304,7 @@ static void uxtheme_draw_menu_button(HTHEME theme, HWND hwnd, HDC hdc, enum NONC
+ }
+ 
+ static BOOL composited_frame(HWND hwnd, DWORD style, DWORD exstyle);
+-static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle);
++static BOOL draw_glass_frame(HWND hwnd, HDC target, DWORD style, DWORD exstyle);
+ 
+ /* The title bar button that the mouse button went down on, until it goes up */
+ static HWND held_window;
+@@ -376,7 +376,7 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
+         exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
+         if (down) held_window = hwnd, held_button = index;
+         else if (GetKeyState(VK_LBUTTON) >= 0) held_window = NULL;
+-        if (composited_frame(hwnd, style, exstyle) && draw_glass_frame(hwnd, style, exstyle)) break;
++        if (composited_frame(hwnd, style, exstyle) && draw_glass_frame(hwnd, NULL, style, exstyle)) break;
+         GetCursorPos(&cursor);
+         hit = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(cursor.x, cursor.y));
+         state = grayed ? CBS_DISABLED : down ? CBS_PUSHED : hit == expected ? CBS_HOT : CBS_NORMAL;
+@@ -1238,9 +1238,9 @@ static void set_borderless_glass(HWND hwnd, DWORD style, DWORD exstyle)
+     close_glass_theme(&glass);
+ }
+ 
+-/* Whether the window has the glass frame now; it then is drawn. TARGET, a
+- * bitmap for a window animation, has no glass behind it. */
+-static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle)
++/* Whether the window has the glass frame now; it then is drawn. TARGET is NULL,
++ * or a DC of the window that shows only a part of it. */
++static BOOL draw_glass_frame(HWND hwnd, HDC target, DWORD style, DWORD exstyle)
+ {
+     static const UINT button_hits[3] = {HTCLOSE, HTMAXBUTTON, HTMINBUTTON};
+     struct set_glass params = {0};
+@@ -1366,7 +1366,7 @@ static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle)
+         else frame.text.left = max(frame.text.left, frame.ribbon_rect.right + 1);
+     }
+ 
+-    if ((dc = GetWindowDC(hwnd)))
++    if ((dc = target ? target : GetWindowDC(hwnd)))
+     {
+         SetRect(&side, 0, 0, frame.window.right, frame.inside.top);
+         draw_glass_side(dc, &glass, &frame, side);
+@@ -1378,7 +1378,7 @@ static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle)
+         draw_glass_side(dc, &glass, &frame, side);
+         if (outset) draw_glass_edge(hwnd, dc, &glass, &frame);
+         set_button_glow(hwnd, dc, &glass, &frame);
+-        ReleaseDC(hwnd, dc);
++        if (!target) ReleaseDC(hwnd, dc);
+     }
+     if (frame.font) DeleteObject(frame.font);
+     close_glass_theme(&glass);
+@@ -1772,6 +1772,9 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     WCHAR title[512];
+     HICON icon;
+     DWORD options;
++    /* user32 repaints only the title bar, or only the borders, on a DC of the window: that is glass
++     * too. A bitmap (WM_PRINT, a window animation) has none behind it. */
++    BOOL own = !target || WindowFromDC(target) == hwnd;
+ 
+     if (!win4wine_external_shell()
+         || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD)
+@@ -1779,16 +1782,16 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     {
+         if (!target) caption_region_update(hwnd, NULL, NULL, FALSE);
+         if (!target && paint && IsWindowVisible(hwnd)) set_borderless_glass(hwnd, style, exstyle);
+-        return !target && composited_frame(hwnd, style, exstyle) && IsThemeActive() &&
+-               (!paint || !IsWindowVisible(hwnd) || draw_glass_frame(hwnd, style, exstyle));
++        return own && composited_frame(hwnd, style, exstyle) && IsThemeActive() &&
++               (!paint || !IsWindowVisible(hwnd) || draw_glass_frame(hwnd, target, style, exstyle));
+     }
+     tool = themed_tool_window(exstyle);
+-    if (!target && composited_frame(hwnd, style, exstyle) && themed_frame(hwnd))
++    if (own && composited_frame(hwnd, style, exstyle) && themed_frame(hwnd))
+     {
+         /* its corners are transparent: no region */
+-        caption_region_update(hwnd, NULL, NULL, FALSE);
++        if (!target) caption_region_update(hwnd, NULL, NULL, FALSE);
+         /* a hidden window has no glass yet, but needs no other frame */
+-        if (!paint || !IsWindowVisible(hwnd) || draw_glass_frame(hwnd, style, exstyle)) return TRUE;
++        if (!paint || !IsWindowVisible(hwnd) || draw_glass_frame(hwnd, target, style, exstyle)) return TRUE;
+     }
+     if (!themed_frame(hwnd))
+     {

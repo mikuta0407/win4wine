@@ -1,0 +1,63 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: gray letters for text on glass that has a font of its own
+
+Purpose: the hint of the Start menu's and the folder windows' search box.
+Windows behavior: text on glass has gray edges.
+Wine before: a DrawThemeTextEx callback that selects its own font brought
+ClearType back, whose three coverages do not fit into one alpha: yellow and
+blue edges.
+Change: where the coverages differ, the pixel gets their mean and the text's
+colour in that strength.
+Evidence: "Search programs and files" on Windows 7 SP1 x64 and here.
+Scope: text on glass (DTT_COMPOSITED or a composited theme class).
+---
+ dlls/uxtheme/draw.c | 22 +++++++++++++++++++---
+ 1 file changed, 19 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+index 394eb53..596cbde 100644
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -2218,6 +2218,7 @@
+     BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), 0, 0, 1, 32, BI_RGB}};
+     BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+     HGDIOBJ old_bitmap, old_font;
++    COLORREF text_color = GetTextColor(hdc);
+     BYTE *cover = NULL;
+     DWORD *bits, *under;
+     LOGFONTW logfont;
+@@ -2246,7 +2247,7 @@
+     old_bitmap = SelectObject(memory, bitmap);
+     old_font = SelectObject(memory, font);
+     SetBkMode(memory, TRANSPARENT);
+-    SetTextColor(memory, GetTextColor(hdc));
++    SetTextColor(memory, text_color);
+     for (i = 0; i < 2; i++)
+     {
+         /* the callback may look at the text's place: the same coordinates as on the surface */
+@@ -2262,8 +2263,23 @@
+     under = bits + pixels;
+     for (i = 0; i < pixels; i++)
+     {
+-        int through = (int)(under[i] >> 8 & 255) - (int)(bits[i] >> 8 & 255);
+-        bits[i] = (bits[i] & 0xffffff) | (DWORD)(255 - max(0, min(255, through))) << 24;
++        int cover[3], alpha, c;
++        for (c = 0; c < 3; c++)
++            cover[c] = 255 - max(0, (int)(under[i] >> 8 * c & 255) - (int)(bits[i] >> 8 * c & 255));
++        alpha = (cover[0] + cover[1] + cover[2]) / 3;
++        if (cover[0] != cover[1] || cover[1] != cover[2])
++        {
++            /* A font of the callback's own (the search box's hint), with ClearType:
++             * the surface has one alpha for a pixel, so its letters are gray there. */
++            DWORD value = 0;
++            for (c = 0; c < 3; c++)
++            {
++                int color = cover[c] ? min(255, (int)(bits[i] >> 8 * c & 255) * 255 / cover[c]) : (int)(text_color >> 8 * (2 - c) & 255);
++                value |= color * alpha / 255 << 8 * c;
++            }
++            bits[i] = value;
++        }
++        bits[i] = (bits[i] & 0xffffff) | (DWORD)alpha << 24;
+     }
+     if (glow && (cover = malloc(pixels)))
+     {
