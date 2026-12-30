@@ -158,6 +158,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `winegstreamer-avi-decoded-formats` | winegstreamer: GStreamer がデコードする AVI の映像（MPEG-4 v2・Xvid・H.264・Motion JPEG など）を、I420 のほかの形式でも提示する。Windows Media Player の映像レンダラーは I420 を受け取らず、音声だけになっていた。ファイルの中で無圧縮の映像は、Windows と同じく 1 つの形式だけ | すべて |
 | `services-query-dependencies` | services・sechost: `QueryServiceConfig` が、サービスの依存関係を返す（いつも空だった） | すべて |
 | `wbemprox-service-dependencies` | wbemprox: サービスの依存関係を WMI で答える（`Win32_DependentService`、`ASSOCIATORS OF` の `AssocClass`・`ResultClass`・`Role`）。`IWbemServices` を別のスレッドに渡せる。Windows 7 の「サービス」のプロパティの「依存関係」タブが使う | すべて |
+| `kernelbase-PathIsValidChar-letters` | kernelbase: `PathIsValidCharA`・`PathIsValidCharW` が、英字（A〜Z、a〜z）にはどのクラスでも 1 を返す（Windows 8.1 で測った。`tests/path-valid-char.c`）。前はクラスの値そのもの（484 なら 484）を返し、クラス 0 では 0 だった。Windows 8.1 の shell32 はパスの文字ごとに 484 で呼び、1 を待つ | すべて |
 
 ### `shell-base`: 外部シェルの基盤
 
