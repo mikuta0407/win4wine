@@ -1,0 +1,97 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: the Linux program of a window, for Task Manager
+
+Purpose: the Applications tab of Task Manager, for windows of Linux programs.
+Windows behavior: GetWindowThreadProcessId gives the process of a window, and
+IsHungAppWindow says whether it responds; End Task ends that process.
+Wine before: the window that frames a Linux program's belongs to win4wine's proxy.
+Change: the proxy writes the Linux process (Win4WineLinuxProcess) and whether it answers
+(Win4WineLinuxHung) on the window; Task Manager gets the former, everyone the latter.
+GetModernAppWindow finds none.
+Evidence: a frozen Linux window is "Not Responding" and ends with End Task in the Task
+Managers of Windows 2000 to 7; "Go To Process" was not tried.
+Scope: GetWindowThreadProcessId: taskmgr.exe. IsHungAppWindow: windows of Linux programs.
+---
+ dlls/user32/message.c   |  3 +++
+ dlls/user32/user32.spec |  2 +-
+ dlls/user32/win.c       | 29 ++++++++++++++++++++++++++++-
+ 3 files changed, 32 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/user32/message.c b/dlls/user32/message.c
+index 222094a..285d98c 100644
+--- a/dlls/user32/message.c
++++ b/dlls/user32/message.c
+@@ -25,6 +25,7 @@
+ #include "controls.h"
+ #include "dde.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ #include "wine/exception.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(msg);
+@@ -1342,6 +1343,8 @@ BOOL WINAPI IsGUIThread( BOOL convert )
+  */
+ BOOL WINAPI IsHungAppWindow( HWND hWnd )
+ {
++    /* win4wine: a Linux program's window, which the proxy frames (hung.h) */
++    if (win4wine_external_shell() && GetPropW( hWnd, L"Win4WineLinuxHung" )) return TRUE;
+     return HandleToUlong( NtUserQueryWindow( hWnd, WindowIsHung ));
+ }
+ 
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 2879f28..c4aecbb 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -81,7 +81,7 @@
+ 2566 stub @
+ 2567 stub -noname EnableShellWindowManagementBehavior  # NtUserEnableShellWindowManagementBehavior
+ 2568 stub -noname SetModernAppWindow  # NtUserSetModernAppWindow
+-2569 stub -noname GetModernAppWindow  # NtUserGetModernAppWindow
++2569 stdcall -noname GetModernAppWindow(long)
+ 2570 stub @
+ 2571 stub SetCoreWindow  # NtUserSetCoreWindow
+ 2572 stub @
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+index 62aa094..55fe6fc 100644
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -1287,7 +1287,22 @@ BOOL WINAPI IsWindow( HWND hwnd )
+  */
+ DWORD WINAPI GetWindowThreadProcessId( HWND hwnd, LPDWORD process )
+ {
+-    return NtUserGetWindowThread( hwnd, process );
++    static int task_manager = -1;
++    DWORD ret = NtUserGetWindowThread( hwnd, process ), linux_process;
++
++    /* win4wine: the proxy only frames a Linux program's window (hung.h) */
++    if (!ret || !process || !win4wine_external_shell()) return ret;
++    if (task_manager == -1)
++    {
++        WCHAR path[MAX_PATH], *name;
++
++        GetModuleFileNameW( NULL, path, MAX_PATH );
++        name = wcsrchr( path, '\\' );
++        task_manager = name && !wcsicmp( name + 1, L"taskmgr.exe" );
++    }
++    if (task_manager && (linux_process = HandleToULong( GetPropW( hwnd, L"Win4WineLinuxProcess" ))))
++        *process = WIN4WINE_HOST_PID_BASE + linux_process;
++    return ret;
+ }
+ 
+ 
+@@ -1899,3 +1914,15 @@ WORD WINAPI TileChildWindows( HWND parent, UINT flags )
+ {
+     return TileWindows( parent, flags, NULL, 0, NULL );
+ }
++
++
++/***********************************************************************
++ *           GetModernAppWindow   (USER32.2569)
++ *
++ * The app's own window behind the frame window of a modern app: there are none here
++ */
++HWND WINAPI GetModernAppWindow( HWND hwnd )
++{
++    TRACE( "%p\n", hwnd );
++    return 0;
++}

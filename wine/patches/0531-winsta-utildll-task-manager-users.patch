@@ -1,0 +1,299 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winsta, utildll, kernel32: the users in Task Manager
+
+Purpose: the user names of processes, the Users tab and "Show processes from all users"
+in Task Manager.
+Windows behavior: WinStationGetProcessSid gives the user of a process, also of one that
+the caller must not open; utildll.dll makes names and dates from these.
+Wine before: stubs, whose call ends the program (utildll.dll had no code).
+Change: the functions that Task Manager calls. Those for other sessions say that there
+are none. Windows 2000's shows the box and the names only with Terminal Services: it is
+told that they are there.
+Evidence: the Processes and Users tabs of the Task Managers of Windows 2000 to 7.
+Scope: all processes; the last only taskmgr.exe with Windows 2000's shell.
+---
+ dlls/kernel32/version.c   | 11 ++++++
+ dlls/utildll/Makefile.in  |  4 +++
+ dlls/utildll/main.c       | 88 +++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/utildll/utildll.spec |  8 ++---
+ dlls/winsta/main.c        | 70 ++++++++++++++++++++++++++++++++++---
+ dlls/winsta/winsta.spec   |  7 ++--
+ 6 files changed, 176 insertions(+), 12 deletions(-)
+
+diff --git a/dlls/kernel32/version.c b/dlls/kernel32/version.c
+index f64a393..8f084fa 100644
+--- a/dlls/kernel32/version.c
++++ b/dlls/kernel32/version.c
+@@ -34,6 +34,7 @@
+ #include "winternl.h"
+ #include "winerror.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ver);
+ 
+@@ -140,6 +141,16 @@ BOOL WINAPI VerifyVersionInfoW( LPOSVERSIONINFOEXW info, DWORD dwTypeMask,
+         if (!version_compare_values(ver.wProductType, info->wProductType, dwlConditionMask >> 7*3 & 0x07))
+             goto mismatch;
+     }
++    if ((dwTypeMask & VER_SUITENAME) && win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    {
++        /* win4wine: Windows 2000's Task Manager has "Show processes from all users",
++         * and the users' names, with Terminal Services only: it is to show Linux
++         * processes with it (dlls/ntdll/unix/hostproc.c) */
++        WCHAR path[MAX_PATH];
++        DWORD len = GetModuleFileNameW( NULL, path, MAX_PATH );
++
++        if (len > 12 && !lstrcmpiW( path + len - 12, L"\\taskmgr.exe" )) ver.wSuiteMask |= VER_SUITE_TERMINAL;
++    }
+     if (dwTypeMask & VER_SUITENAME)
+         switch (dwlConditionMask >> 6*3 & 0x07)
+         {
+diff --git a/dlls/utildll/Makefile.in b/dlls/utildll/Makefile.in
+index 6a04261..3343a37 100644
+--- a/dlls/utildll/Makefile.in
++++ b/dlls/utildll/Makefile.in
+@@ -1,3 +1,7 @@
+ MODULE    = utildll.dll
++IMPORTS   = advapi32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
++
++SOURCES = \
++	main.c
+diff --git a/dlls/utildll/main.c b/dlls/utildll/main.c
+new file mode 100644
+index 0000000..6e566fc
+--- /dev/null
++++ b/dlls/utildll/main.c
+@@ -0,0 +1,88 @@
++/*
++ * Terminal Services utility functions
++ *
++ * Copyright 2026 the win4wine project
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winnls.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(utildll);
++
++/***********************************************************************
++ *           GetUserFromSid  (UTILDLL.@)
++ *
++ * The user's name for the Task Manager's list, or "(unknown)"
++ */
++void WINAPI GetUserFromSid( PSID sid, WCHAR *name, DWORD len )
++{
++    WCHAR user[256], domain[256];
++    DWORD user_len = ARRAY_SIZE(user), domain_len = ARRAY_SIZE(domain);
++    SID_NAME_USE use;
++
++    TRACE( "(%p, %p, %lu)\n", sid, name, len );
++
++    if (!len) return;
++    if (!LookupAccountSidW( NULL, sid, user, &user_len, domain, &domain_len, &use )) lstrcpyW( user, L"(unknown)" );
++    lstrcpynW( name, user, len );
++}
++
++/***********************************************************************
++ *           CachedGetUserFromSid  (UTILDLL.@)
++ *
++ * The same, with a cache there; the length comes back without the final 0
++ */
++void WINAPI CachedGetUserFromSid( PSID sid, WCHAR *name, ULONG *len )
++{
++    GetUserFromSid( sid, name, *len );
++    *len = lstrlenW( name );
++}
++
++/***********************************************************************
++ *           DateTimeString  (UTILDLL.@)
++ *
++ * Date and time in the user's short formats
++ */
++void WINAPI DateTimeString( LARGE_INTEGER *time, WCHAR *str )
++{
++    FILETIME local;
++    SYSTEMTIME st;
++    int len;
++
++    TRACE( "(%p, %p)\n", time, str );
++
++    *str = 0;
++    if (!FileTimeToLocalFileTime( (FILETIME *)time, &local ) || !FileTimeToSystemTime( &local, &st )) return;
++    if (!(len = GetDateFormatW( LOCALE_USER_DEFAULT, DATE_SHORTDATE, &st, NULL, str, 64 ))) return;
++    str[len - 1] = ' ';
++    if (!GetTimeFormatW( LOCALE_USER_DEFAULT, TIME_NOSECONDS, &st, NULL, str + len, 64 )) str[len - 1] = 0;
++}
++
++/***********************************************************************
++ *           CurrentDateTimeString  (UTILDLL.@)
++ */
++void WINAPI CurrentDateTimeString( WCHAR *str )
++{
++    FILETIME now;
++
++    GetSystemTimeAsFileTime( &now );
++    DateTimeString( (LARGE_INTEGER *)&now, str );
++}
+diff --git a/dlls/utildll/utildll.spec b/dlls/utildll/utildll.spec
+index bb04166..c6dbfce 100644
+--- a/dlls/utildll/utildll.spec
++++ b/dlls/utildll/utildll.spec
+@@ -1,12 +1,12 @@
+ @ stub AsyncDeviceEnumerate
+-@ stub CachedGetUserFromSid
++@ stdcall CachedGetUserFromSid(ptr ptr ptr)
+ @ stub CalculateDiffTime
+ @ stub CalculateElapsedTime
+ @ stub CompareElapsedTime
+ @ stub ConfigureModem
+ @ stub CtxGetAnyDCName
+-@ stub CurrentDateTimeString
+-@ stub DateTimeString
++@ stdcall CurrentDateTimeString(ptr)
++@ stdcall DateTimeString(ptr ptr)
+ @ stub ElapsedTimeString
+ @ stub EnumerateMultiUserServers
+ @ stub FormDecoratedAsyncDeviceName
+@@ -14,7 +14,7 @@
+ @ stub GetSystemMessageA
+ @ stub GetSystemMessageW
+ @ stub GetUnknownString
+-@ stub GetUserFromSid
++@ stdcall GetUserFromSid(ptr ptr long)
+ @ stub HaveAnonymousUsersChanged
+ @ stub InitializeAnonymousUserCompareList
+ @ stub InstallModem
+diff --git a/dlls/winsta/main.c b/dlls/winsta/main.c
+index d7fe14d..6f448b5 100644
+--- a/dlls/winsta/main.c
++++ b/dlls/winsta/main.c
+@@ -126,11 +126,48 @@ BOOLEAN WINAPI WinStationGetAllProcesses( HANDLE server, ULONG level,
+ BOOLEAN WINAPI WinStationGetProcessSid( HANDLE server, ULONG process_id, FILETIME process_start_time,
+                                         PVOID process_user_sid, PULONG sid_size )
+ {
+-    FIXME( "(%p, %ld, %I64x, %p, %p): stub\n", server, process_id,
+-           ((UINT64)process_start_time.dwHighDateTime << 32) | process_start_time.dwLowDateTime,
+-           process_user_sid, sid_size);
+-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
+-    return FALSE;
++    static const SID local_system = { SID_REVISION, 1, { SECURITY_NT_AUTHORITY }, { SECURITY_LOCAL_SYSTEM_RID } };
++    char buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
++    const TOKEN_USER *user = (const TOKEN_USER *)buffer;
++    const void *sid = NULL;
++    HANDLE process, token;
++    DWORD size;
++
++    TRACE( "(%p, %ld, %p, %p)\n", server, process_id, process_user_sid, sid_size );
++
++    /* it asks a service, which may look at all processes */
++    if (!(process = OpenProcess( PROCESS_QUERY_INFORMATION, FALSE, process_id ))) return FALSE;
++    if (OpenProcessToken( process, TOKEN_QUERY, &token ))
++    {
++        if (GetTokenInformation( token, TokenUser, buffer, sizeof(buffer), &size )) sid = user->User.Sid;
++        CloseHandle( token );
++    }
++    else if (GetLastError() == ERROR_ACCESS_DENIED) sid = &local_system;
++    CloseHandle( process );
++    if (!sid) return FALSE;
++
++    size = GetLengthSid( (void *)sid );
++    if (!process_user_sid || *sid_size < size)
++    {
++        *sid_size = size;
++        SetLastError( ERROR_INSUFFICIENT_BUFFER );
++        return FALSE;
++    }
++    *sid_size = size;
++    return CopySid( size, process_user_sid, (void *)sid );
++}
++
++BOOLEAN WINAPI WinStationTerminateProcess( HANDLE server, ULONG process_id, ULONG exit_code )
++{
++    HANDLE process;
++    BOOL ret;
++
++    TRACE( "(%p, %ld, %ld)\n", server, process_id, exit_code );
++
++    if (!(process = OpenProcess( PROCESS_TERMINATE, FALSE, process_id ))) return FALSE;
++    ret = TerminateProcess( process, exit_code );
++    CloseHandle( process );
++    return ret;
+ }
+ 
+ BOOL WINAPI WinStationVirtualOpen( PVOID a, PVOID b, PVOID c )
+@@ -221,3 +258,26 @@ BOOLEAN WINAPI WinStationSetInformationW( HANDLE server, ULONG logon_id, ULONG c
+     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
+     return FALSE;
+ }
++
++/* There is one session here, the user's own: nothing to connect to, or to watch. */
++
++BOOLEAN WINAPI WinStationConnectW( HANDLE server, ULONG logon_id, ULONG target, WCHAR *password, BOOLEAN wait )
++{
++    TRACE( "%p, %lu, %lu, %d.\n", server, logon_id, target, wait );
++    SetLastError( ERROR_CTX_WINSTATION_NOT_FOUND );
++    return FALSE;
++}
++
++BOOLEAN WINAPI WinStationConnectAndLockDesktop( HANDLE server, ULONG logon_id, WCHAR *password, BOOLEAN wait )
++{
++    TRACE( "%p, %lu, %d.\n", server, logon_id, wait );
++    SetLastError( ERROR_CTX_WINSTATION_NOT_FOUND );
++    return FALSE;
++}
++
++BOOLEAN WINAPI WinStationShadow( HANDLE server, WCHAR *target_server, ULONG target, BYTE key, USHORT modifiers )
++{
++    TRACE( "%p, %s, %lu, %u, %u.\n", server, debugstr_w(target_server), target, key, modifiers );
++    SetLastError( ERROR_CTX_WINSTATION_NOT_FOUND );
++    return FALSE;
++}
+diff --git a/dlls/winsta/winsta.spec b/dlls/winsta/winsta.spec
+index 393c6f2..4abf2a6 100644
+--- a/dlls/winsta/winsta.spec
++++ b/dlls/winsta/winsta.spec
+@@ -23,8 +23,9 @@
+ @ stub WinStationCheckLoopBack
+ @ stub WinStationCloseServer
+ @ stub WinStationConnectA
++@ stdcall WinStationConnectAndLockDesktop(ptr long wstr long)
+ @ stub WinStationConnectCallback
+-@ stub WinStationConnectW
++@ stdcall WinStationConnectW(ptr long long wstr long)
+ @ stdcall WinStationDisconnect(long long long)
+ @ stub WinStationEnumerateA
+ @ stub WinStationEnumerateLicenses
+@@ -66,10 +67,10 @@
+ @ stub WinStationSetInformationA
+ @ stdcall WinStationSetInformationW(ptr long long ptr long)
+ @ stub WinStationSetPoolCount
+-@ stub WinStationShadow
++@ stdcall WinStationShadow(ptr wstr long long long)
+ @ stub WinStationShadowStop
+ @ stub WinStationShutdownSystem
+-@ stub WinStationTerminateProcess
++@ stdcall WinStationTerminateProcess(ptr long long)
+ @ stdcall WinStationUnRegisterConsoleNotification(ptr ptr)
+ @ stdcall WinStationVirtualOpen(ptr ptr ptr)
+ @ stub WinStationWaitSystemEvent

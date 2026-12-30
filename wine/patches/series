@@ -519,6 +519,9 @@
 0526-server-win32u-mouse-leaves-a-window.patch
 0527-dcomp-windows-10-tray-flyouts.patch
 0528-win32u-window-menu-symbols-from-the-style.patch
+0529-ntdll-linux-processes-in-task-manager.patch
+0530-user32-linux-windows-in-task-manager.patch
+0531-winsta-utildll-task-manager-users.patch
 0532-kernelbase-pcwum-task-manager-of-windows-8.patch
 0533-comctl32-v6-opaque-edit-background.patch
 0534-win32u-tooltips-of-topmost-owners.patch
