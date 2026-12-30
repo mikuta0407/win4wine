@@ -159,6 +159,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `services-query-dependencies` | services・sechost: `QueryServiceConfig` が、サービスの依存関係を返す（いつも空だった） | すべて |
 | `wbemprox-service-dependencies` | wbemprox: サービスの依存関係を WMI で答える（`Win32_DependentService`、`ASSOCIATORS OF` の `AssocClass`・`ResultClass`・`Role`）。`IWbemServices` を別のスレッドに渡せる。Windows 7 の「サービス」のプロパティの「依存関係」タブが使う | すべて |
 | `kernelbase-PathIsValidChar-letters` | kernelbase: `PathIsValidCharA`・`PathIsValidCharW` が、英字（A〜Z、a〜z）にはどのクラスでも 1 を返す（Windows 8.1 で測った。`tests/path-valid-char.c`）。前はクラスの値そのもの（484 なら 484）を返し、クラス 0 では 0 だった。Windows 8.1 の shell32 はパスの文字ごとに 484 で呼び、1 を待つ | すべて |
+| `server-dump-deleted-keys` | server: SIGHUP で書き出すオブジェクトの一覧に、開いたまま削除されたレジストリのキーがあっても落ちない。セッションを強制終了したとき（`loginctl terminate-session` など）に wineserver が落ちていた | なし |
 
 ### `shell-base`: 外部シェルの基盤
 

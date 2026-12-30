@@ -550,3 +550,4 @@ wine-fixes/riched20-cjk-line-breaks.patch
 wine-fixes/user32-winhlp32-context-popups.patch
 theme/win32u-user32-external-classic-caption-help-button.patch
 wine-fixes/kernelbase-PathIsValidChar-letters.patch
+wine-fixes/server-dump-deleted-keys.patch
