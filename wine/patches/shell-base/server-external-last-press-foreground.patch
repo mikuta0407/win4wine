@@ -1,0 +1,62 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server: the process that got the last key press or click may set the foreground
+
+Purpose: a folder that is open already comes to the front when it is run or
+opened again.
+Windows behavior: a process that received the last input event may set the
+foreground window (SetForegroundWindow's documented rules).
+Wine before: such a call was refused when the foreground window's input was
+used later than the caller's. Start, Run, c:\windows with that folder open
+behind Notepad: Enter closes the dialog, the window manager gives Notepad the
+foreground, which counts as use, and Explorer's SetForegroundWindow for the
+folder came after that and got ACCESS_DENIED. Nothing seemed to happen.
+Change: in external shell sessions the process that got the last key or button
+press (recorded by
+server-external-starting-program-foreground-lock) is not refused for ten seconds after it. The time
+limit is there as a press in a Linux window is not known to the server. The
+shell's desktop window is left out: Explorer's Run dialog is owned by it, and
+its closing asks for it before the next window is active.
+Evidence: a +server trace of the refused call. On the bench, with Notepad in
+front: c:\windows run again came up 10 of 10 (0 of 3 before), minimized 3 of 3, My
+Documents opened again from the desktop and from the Start menu 4 of 4 each. A
+click on an xterm with the Start menu open still leaves the xterm active, 10 of 10.
+Scope: external shell sessions.
+Upstream: no: behind the opt-in; the rule is documented, but the time limit and the desktop's exception are ours, and Wine would need tests of the whole foreground lock
+---
+ server/queue.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/server/queue.c b/server/queue.c
+index 455b9dd..ff20db6 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -691,6 +691,19 @@ static int pressed_elsewhere_since_start( struct process *process )
+            monotonic_time - process->create_time < 30 * TICKS_PER_SEC;
+ }
+ 
++/* win4wine: as on Windows, the process that got the user's last key or button
++ * press may set the foreground, also when another window has been given it since:
++ * Start, Run on a folder that is open had the program below the closed dialog
++ * active before Explorer brought the folder's window up. Not for long, as a
++ * press in a Linux window is not known here, and not for the desktop's window:
++ * it owns the dialog, and would get the foreground as that closes. */
++static int may_set_foreground_after_press( struct desktop *desktop, struct process *process, user_handle_t win )
++{
++    return win4wine_external_shell() && last_press_process == process->id &&
++           monotonic_time - last_press_time < 10 * TICKS_PER_SEC &&
++           get_user_object( win, NTUSER_OBJ_WINDOW ) != desktop->shell_window;
++}
++
+ /* change the foreground input and reset the cursor clip rect */
+ static void set_foreground_input( struct desktop *desktop, struct thread_input *input )
+ {
+@@ -3893,7 +3906,8 @@ DECL_HANDLER(set_foreground_window)
+     {
+         if (!current->process->set_foreground) current->process->set_foreground = 1;
+         else if (!is_current_process_foreground( desktop ) && queue->input && desktop->foreground_input &&
+-                 queue->input->user_time < desktop->foreground_input->user_time)
++                 queue->input->user_time < desktop->foreground_input->user_time &&
++                 !may_set_foreground_after_press( desktop, current->process, req->handle ))
+         {
+             set_error( STATUS_ACCESS_DENIED );
+             goto done;

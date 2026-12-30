@@ -1,0 +1,71 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: DSA_DeleteItem keeps the memory of an emptied array
+
+Purpose: on XP, "Select the program from a list" for a file of an unknown
+type ended with a crash of rundll32 in place of the list.
+Windows behavior: DSA_DeleteItem returns TRUE or FALSE. It gives memory back
+when more than cItemGrow items are free, cItemGrow items at a time, so an
+emptied array still has memory. XP's shell32 reads an item after it deleted
+the last one.
+Wine before: it returned the item's number or -1, and shrank the array to its
+items when cItemGrow were free: to nothing when the last item went.
+Change: the return values and the amount of memory are those of Windows.
+Evidence: tests/dsa.c on Windows XP SP3, common controls 5.82 and 6.
+Scope: every program.
+---
+diff --git a/dlls/comctl32/dsa.c b/dlls/comctl32/dsa.c
+index 03652a3f..0a0cdbfd 100644
+--- a/dlls/comctl32/dsa.c
++++ b/dlls/comctl32/dsa.c
+@@ -309,10 +309,10 @@ INT WINAPI DSA_InsertItem (HDSA hdsa, INT nIndex, LPVOID pSrc)
+  *     nIndex [I] index for the element to delete
+  *
+  * RETURNS
+- *     Success: number of the deleted element
+- *     Failure: -1
++ *     Success: TRUE
++ *     Failure: FALSE
+  */
+-INT WINAPI DSA_DeleteItem (HDSA hdsa, INT nIndex)
++BOOL WINAPI DSA_DeleteItem (HDSA hdsa, INT nIndex)
+ {
+     LPVOID lpDest,lpSrc;
+     INT  nSize;
+@@ -320,9 +320,9 @@ INT WINAPI DSA_DeleteItem (HDSA hdsa, INT nIndex)
+     TRACE("(%p %d)\n", hdsa, nIndex);
+ 
+     if (!hdsa)
+-        return -1;
++        return FALSE;
+     if (nIndex < 0 || nIndex >= hdsa->nItemCount)
+-        return -1;
++        return FALSE;
+ 
+     /* do we need to move ? */
+     if (nIndex < hdsa->nItemCount - 1) {
+@@ -336,19 +336,19 @@ INT WINAPI DSA_DeleteItem (HDSA hdsa, INT nIndex)
+ 
+     hdsa->nItemCount--;
+ 
+-    /* free memory ? */
+-    if ((hdsa->nMaxCount - hdsa->nItemCount) >= hdsa->nGrow) {
+-        nSize = hdsa->nItemSize * hdsa->nItemCount;
++    /* free memory ? An empty array keeps its last item's memory: XP's shell32 still reads it. */
++    if ((hdsa->nMaxCount - hdsa->nItemCount) > hdsa->nGrow) {
++        nSize = hdsa->nItemSize * (hdsa->nMaxCount - hdsa->nGrow);
+ 
+         lpDest = ReAlloc (hdsa->pData, nSize);
+         if (!lpDest)
+-            return -1;
++            return FALSE;
+ 
+-        hdsa->nMaxCount = hdsa->nItemCount;
++        hdsa->nMaxCount -= hdsa->nGrow;
+         hdsa->pData = lpDest;
+     }
+ 
+-    return nIndex;
++    return TRUE;
+ }
+ 
+ 

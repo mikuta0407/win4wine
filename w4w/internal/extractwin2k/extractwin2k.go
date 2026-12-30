@@ -47,7 +47,7 @@ const (
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 49
+const ExtractVersion = 50
 
 type bitmap struct{ stem, ja, en string }
 
@@ -986,6 +986,11 @@ func run(source, output string) {
 		if strings.HasSuffix(name, ".wav") || strings.HasSuffix(name, ".mid") {
 			x.copyOne(name, "media", "")
 		}
+	}
+	help := extract.HelpFiles(x.paths)
+	for name, target := range help.All() {
+		x.renamed.Set(name, target)
+		x.copyOne(name, extract.HelpGroup, "")
 	}
 	for _, name := range cursorFiles(x.paths) {
 		x.copyOne(name, "cursors", "")

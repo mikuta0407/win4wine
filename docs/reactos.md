@@ -48,6 +48,8 @@ GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、
 - ReactOS の explorer は、`HKLM\...\Winlogon` の `Shell` に自分のファイル名があるときだけシェルになります。`ros-explorer.exe` にします。
 - COM の登録などは、ReactOS の shell32、browseui、shdocvw 自身の `DllRegisterServer` に書かせます（32bit の view）。
 - フォルダの「開く」と「エクスプローラ」は ros-explorer.exe で開きます（ReactOS の hivecls.inf と同じ形）。
+- ファイルの種類の名前は、ReactOS の shell32 にあるものはそこから読ませ、prefix に入れていないプログラム（ReactOS のメモ帳、画像ビューア、
+  レジストリ エディタ）にあるものはレジストリに直接書きます。読めない名前があると、一覧は 1 行を描くたびにそのファイルを開き直します。
 - 日本語では、Tahoma などの UI のフォントに DroidSansFallback を FontLink でつなぎます。Wine はロケールの違う起動で
   FontLink を作り直すので、prefix はそのロケールで作り、セッションの前の `stage` で入れ直します。
   FontLink の届かない所（フォルダの窓のアドレス欄など）と Linux のアプリのために、`setup.sh` は日本語のとき `fonts-noto-cjk` も入れます。

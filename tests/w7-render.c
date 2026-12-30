@@ -4,7 +4,8 @@
  *   w7-render ASSETS OUT.png WIDTHxHEIGHT STATE
  *
  * STATE is a JSON object: "users" [[name, picture or null]], "user" and
- * "picture" (the chosen one), "listing", "selected", "password", "focus",
+ * "picture" (the chosen one), "listing", "selected", "scroll" (pixels), "show" (scroll to
+ * the selected user), "password", "focus",
  * "hover", "pressed" (targets' names), "caret", "message" (a text, or a number
  * of authui's strings), "busy", "menu" [[action or null, text or a string's
  * number]], "menu_hover", "locked", "subpixel"; what is left out is as a new
@@ -64,6 +65,10 @@ int main(int argc, char **argv)
         s->listing = json_truthy(state, "listing", FALSE);
     if ((v = json_get(state, "selected")) && v->type == J_NUMBER)
         s->selected = (int)v->number;
+    if ((v = json_get(state, "scroll")) && v->type == J_NUMBER)
+        s->scroll.offset = (int)v->number;
+    if (json_truthy(state, "show", FALSE))
+        w7_show_selected(s, width, height);
     g_string_assign(s->password, json_str(state, "password", ""));
     if (json_get(state, "focus"))
         w7_set(s->focus, json_str(state, "focus", ""));

@@ -50,3 +50,16 @@ func TestRunAgain(t *testing.T) {
 		}
 	}
 }
+
+// Wine writes no file types into the user's Linux desktop.
+func TestWithoutMenuBuilder(t *testing.T) {
+	for _, c := range [][2]string{
+		{"", "winemenubuilder.exe=d"},
+		{"mscoree=", "mscoree=;winemenubuilder.exe=d"},
+		{"mscoree=;winemenubuilder.exe=d", "mscoree=;winemenubuilder.exe=d"},
+	} {
+		if got, _ := Getenv(withoutMenuBuilder([]string{"A=1", "WINEDLLOVERRIDES=" + c[0]}), "WINEDLLOVERRIDES"); got != c[1] {
+			t.Errorf("%q: %q, want %q", c[0], got, c[1])
+		}
+	}
+}

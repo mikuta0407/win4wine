@@ -1,0 +1,33 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server: dump deleted registry keys without a crash
+
+Purpose: wineserver crashed when it got SIGHUP, as it does when a session
+is ended by force (loginctl terminate-session), and left a core dump.
+Wine before: on SIGHUP the server lists its objects on stderr. A key that
+was deleted while a program has it open has no name any more, and
+dump_path read the name and the parent from it.
+Change: dump_path writes "<deleted>" for such a key.
+Evidence: in the Windows 7 session in the test VM, kill -HUP ended
+wineserver with SIGSEGV in dump_path; now it lists such keys and goes on.
+Scope: every program.
+
+---
+ server/registry.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/server/registry.c b/server/registry.c
+index 0b5f7b7e..6cd63f82 100644
+--- a/server/registry.c
++++ b/server/registry.c
+@@ -232,6 +232,11 @@ static inline struct key *get_parent( const struct key *key )
+ /* dump the full path of a key */
+ static void dump_path( const struct key *key, const struct key *base, FILE *f )
+ {
++    if (!key->obj.name)  /* deleted, but still open */
++    {
++        fprintf( f, "<deleted>" );
++        return;
++    }
+     if (get_parent( key ) && get_parent( key ) != base)
+     {
+         dump_path( get_parent( key ), base, f );

@@ -5,9 +5,9 @@
  *
  * STATE is a JSON object: "users" [[name, display, picture or null, note]],
  * "mode" (list, logon, welcome, status), "hover", "selected" (an index or
- * null), "password", "prompt", "error", "status", "power", "power_hover",
+ * null), "scroll" (pixels), "show" (scroll to the selected account), "password", "prompt", "error", "status", "power", "power_hover",
  * "dialog", "dialog_hover", "dialog_pressed", "dialog_focus" (standby, off,
- * restart, cancel or null), "tooltip" [button, x, y], "can_standby", "caret",
+ * restart, cancel or null), "tooltip" [button, x, y], "can_standby", "can_hibernate", "shift", "caret",
  * "fade", "status_string" (winlogon's string of that number as "status"); what is left out is as a new screen has it. With "points" [[x, y]]
  * it also prints the account under each point (-1 for none), and the
  * rectangles of the password box and "Turn off computer".
@@ -66,6 +66,9 @@ int main(int argc, char **argv)
               : !strcmp(mode, "status") ? MODE_STATUS : MODE_LIST;
     s->hover = index_of(state, "hover");
     s->selected = index_of(state, "selected");
+    s->scroll.offset = MAX(0, index_of(state, "scroll"));
+    if (json_truthy(state, "show", FALSE))
+        welcome_show_user(s, width, height, s->selected);
     g_string_assign(s->password, json_str(state, "password", ""));
     s->prompt = json_truthy(state, "prompt", TRUE);
     s->error = json_truthy(state, "error", FALSE);
@@ -83,6 +86,8 @@ int main(int argc, char **argv)
     s->dialog_pressed = button(state, "dialog_pressed", BUTTON_NONE);
     s->dialog_focus = button(state, "dialog_focus", BUTTON_OFF);
     s->can_standby = json_truthy(state, "can_standby", FALSE);
+    s->can_hibernate = json_truthy(state, "can_hibernate", FALSE);
+    s->shift = json_truthy(state, "shift", FALSE);
     s->caret = json_truthy(state, "caret", TRUE);
     Json *tooltip = json_get(state, "tooltip");
     if (tooltip && tooltip->type == J_ARRAY && tooltip->items->len == 3) {

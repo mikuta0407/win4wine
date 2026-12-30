@@ -1,0 +1,316 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] conhost: Use and save the console settings in a shortcut
+
+Purpose: a console opened with a shortcut has the shortcut's font, colors and
+layout, and its Properties change the shortcut.
+Windows behavior: the property sheet of XP and 2000 asks whether to change the
+shortcut, that of Windows 7 just does; the settings go to the link's
+NT_CONSOLE_PROPS block, not to the registry. The sheet's title is the
+shortcut's name.
+Wine before: the settings in shortcuts were ignored, and the sheet offered to
+save them for windows with the same title, in the registry.
+Change: conhost reads the block, over the registry's values. rundll32, where
+the sheet runs, is started with the shortcut in its startup information, as
+the console's process is on Windows; for Windows 7's sheet it also passes the
+path. ReactOS's sheet knows no shortcuts: there the registry's values for the
+title, which it writes, go over the shortcut's.
+Evidence: the same shortcut changed on Windows XP SP3 and Windows 7 SP1; a
+relay trace of console.dll (GetStartupInfoW). The layout is in shlobj.h.
+Not done: the code page (NT_FE_CONSOLE_PROPS) is saved but not used.
+Scope: the external shells.
+---
+diff --git a/programs/conhost/window.c b/programs/conhost/window.c
+--- a/programs/conhost/window.c
++++ b/programs/conhost/window.c
+@@ -23,6 +23,7 @@
+ 
+ #include <commctrl.h>
+ #include <winreg.h>
++#include <shlobj.h>
+ #include <shlwapi.h>
+ 
+ #include "wine/debug.h"
+@@ -58,6 +59,7 @@
+     BOOL              properties_defaults;
+     FILETIME          properties_written; /* when the settings were last written, before */
+     WCHAR            *original_title;  /* the title that the console started with */
++    WCHAR            *link;            /* the shortcut that the console was opened with */
+     WCHAR            *sheet_key;       /* the property sheet's name for config_key */
+     unsigned int      history_buffers; /* these three are for the property sheet */
+     BOOL              fixed_pos;       /* the window opens at WindowPosition */
+@@ -330,8 +332,104 @@
+     config->font_pitch_family = FF_MODERN | TMPF_TRUETYPE | TMPF_VECTOR;
+ }
+ 
+-/* load config from registry */
+-static void load_config( const WCHAR *key_name, const WCHAR *sheet_key, struct console_config *config )
++static BOOL read_file( HANDLE file, void *buffer, DWORD size )
++{
++    DWORD read;
++    return ReadFile( file, buffer, size, &read, NULL ) && read == size;
++}
++
++/* A shortcut (the public shell link file format) */
++enum { LINK_HAS_IDLIST = 1, LINK_HAS_LINKINFO = 2, LINK_HAS_NAME = 4, LINK_HAS_ICON = 0x40, LINK_IS_UNICODE = 0x80 };
++
++/* Opens a shortcut and goes to its strings */
++static HANDLE open_link( const WCHAR *link, DWORD header[19] )
++{
++    HANDLE file;
++    DWORD size;
++    WORD len;
++
++    file = CreateFileW( link, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                        NULL, OPEN_EXISTING, 0, 0 );
++    if (file == INVALID_HANDLE_VALUE) return 0;
++    if (!read_file( file, header, 19 * sizeof(DWORD) ) || header[0] != 19 * sizeof(DWORD)) goto failed;
++    if (header[5] & LINK_HAS_IDLIST)
++    {
++        if (!read_file( file, &len, sizeof(len) )) goto failed;
++        SetFilePointer( file, len, NULL, FILE_CURRENT );
++    }
++    if (header[5] & LINK_HAS_LINKINFO)
++    {
++        if (!read_file( file, &size, sizeof(size) ) || size < sizeof(size) || size > 0x100000) goto failed;
++        SetFilePointer( file, size - sizeof(size), NULL, FILE_CURRENT );
++    }
++    return file;
++
++failed:
++    CloseHandle( file );
++    return 0;
++}
++
++/* The console settings in a shortcut: what Windows' property sheet saves there */
++static void load_link( const WCHAR *link, struct console_config *config )
++{
++    DWORD header[19], flag;
++    NT_CONSOLE_PROPS props;
++    HANDLE file;
++    WORD len;
++
++    if (!(file = open_link( link, header ))) return;
++    for (flag = LINK_HAS_NAME; flag <= LINK_HAS_ICON; flag <<= 1)
++    {
++        if (!(header[5] & flag)) continue;
++        if (!read_file( file, &len, sizeof(len) )) goto done;
++        SetFilePointer( file, header[5] & LINK_IS_UNICODE ? len * sizeof(WCHAR) : len, NULL, FILE_CURRENT );
++    }
++    for (;;)
++    {
++        if (!read_file( file, &props.dbh, sizeof(props.dbh) ) || props.dbh.cbSize < sizeof(props.dbh) ||
++            props.dbh.cbSize > 0x100000) goto done;
++        if (props.dbh.dwSignature == NT_CONSOLE_PROPS_SIG) break;
++        SetFilePointer( file, props.dbh.cbSize - sizeof(props.dbh), NULL, FILE_CURRENT );
++    }
++    if (props.dbh.cbSize < sizeof(props) ||
++        !read_file( file, (char *)&props + sizeof(props.dbh), sizeof(props) - sizeof(props.dbh) )) goto done;
++
++    TRACE( "Loading console settings of %s\n", debugstr_w(link) );
++    config->attr         = props.wFillAttribute & 0xff;
++    config->popup_attr   = props.wPopupFillAttribute & 0xff;
++    config->win_width    = max( 1, props.dwWindowSize.X );
++    config->win_height   = max( 1, props.dwWindowSize.Y );
++    config->sb_width     = max( config->win_width, props.dwScreenBufferSize.X );
++    config->sb_height    = max( config->win_height, props.dwScreenBufferSize.Y );
++    config->fixed_pos    = !props.bAutoPosition;
++    config->screen_pos.x = props.dwWindowOrigin.X;
++    config->screen_pos.y = props.dwWindowOrigin.Y;
++    config->cursor_size  = max( 1, min( props.uCursorSize, 100 ));
++    config->quick_edit   = !!props.bQuickEdit;
++    config->insert_mode  = !!props.bInsertMode;
++    config->history_mode = !!props.bHistoryNoDup;
++    config->history_size = max( 1, min( props.uHistoryBufferSize, 999 ));
++    config->history_buffers = props.uNumberOfHistoryBuffers;
++    memcpy( config->color_map, props.ColorTable, sizeof(config->color_map) );
++
++    props.FaceName[LF_FACESIZE - 1] = 0;
++    if (props.FaceName[0] && props.dwFontSize.Y > 0)
++    {
++        /* pixels; the width of a TrueType font comes from its height */
++        wcscpy( config->face_name, props.FaceName );
++        config->font_pitch_family = props.uFontFamily;
++        config->font_weight = props.uFontWeight;
++        config->cell_height = props.dwFontSize.Y;
++        config->cell_width  = props.uFontFamily & TMPF_TRUETYPE ? 0 : max( 0, props.dwFontSize.X );
++    }
++
++done:
++    CloseHandle( file );
++}
++
++/* load config from registry, and from the shortcut that the console was opened with */
++static void load_config( const WCHAR *key_name, const WCHAR *sheet_key, const WCHAR *link,
++                         struct console_config *config )
+ {
+     static const COLORREF color_map[] =
+     {
+@@ -384,6 +482,9 @@
+             RegQueryValueExW( key, L"Win4WineScreenColors", 0, NULL, NULL, NULL ))
+             config->attr = 0x0007;
+ 
++        /* ReactOS's property sheet does not write shortcuts: what it saved in the registry is newer */
++        if (link && win4wine_shell() == WIN4WINE_SHELL_REACTOS) load_link( link, config );
++
+         /* Load app-specific console settings (if any) */
+         if (key_name && !RegOpenKeyW( key, key_name, &app_key ))
+         {
+@@ -400,6 +501,7 @@
+         }
+         RegCloseKey( key );
+     }
++    if (link && win4wine_shell() != WIN4WINE_SHELL_REACTOS) load_link( link, config );
+     if (win4wine_external_shell()) map_raster_font( config );
+     TRACE( "%s\n", debugstr_config( config ));
+ }
+@@ -413,7 +515,7 @@
+     TRACE( "%s\n", debugstr_config( config ));
+ 
+     if (!save_all)
+-        load_config( NULL, NULL, &default_config );
++        load_config( NULL, NULL, NULL, &default_config );
+ 
+     if (save_all || config->close_on_exit != default_config.close_on_exit)
+     {
+@@ -2379,7 +2481,7 @@
+     if (current)
+         current_config( console, &di.config );
+     else
+-        load_config( NULL, NULL, &di.config );
++        load_config( NULL, NULL, NULL, &di.config );
+ 
+     prev_config = di.config;
+ 
+@@ -2510,7 +2612,7 @@
+     DWORD size;
+     HKEY key;
+ 
+-    load_config( NULL, NULL, &config );
++    load_config( NULL, NULL, NULL, &config );
+     if (RegOpenKeyExW( HKEY_CURRENT_USER, L"Console", 0, KEY_READ | KEY_WRITE, &key )) return;
+     {
+         const struct { const WCHAR *name; DWORD value; } values[] =
+@@ -2550,13 +2652,23 @@
+ static HANDLE create_console_state( struct console *console )
+ {
+     const WCHAR *title = console->window->original_title ? console->window->original_title : L"";
+-    size_t len = wcslen( title ), size = offsetof( struct console_state, title[len + 1] );
++    size_t len, size;
+     SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
+     struct console_config config;
+     struct console_state *state;
++    WCHAR name[MAX_PATH];
+     HANDLE section;
+     RECT rect;
+ 
++    /* Windows shows a shortcut's name; ReactOS makes the registry key of it */
++    if (console->window->link && win4wine_shell() != WIN4WINE_SHELL_REACTOS)
++    {
++        STARTUPINFOW si = { .dwFlags = STARTF_TITLEISLINKNAME, .lpTitle = console->window->link };
++        get_startup_title( &si, name, ARRAY_SIZE(name) );
++        title = name;
++    }
++    len  = wcslen( title );
++    size = offsetof( struct console_state, title[len + 1] );
+     if (!(section = CreateFileMappingW( INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, size, NULL ))) return NULL;
+     if (!(state = MapViewOfFile( section, FILE_MAP_ALL_ACCESS, 0, 0, 0 )))
+     {
+@@ -2666,6 +2778,12 @@
+     window->properties_defaults = !current;
+     if (!current) prepare_defaults();
+     mark_font_size( console, TRUE );
++    if (current && window->link)
++    {
++        /* On Windows the sheet is in a process of the console, and looks at its startup information */
++        si.StartupInfo.dwFlags |= STARTF_TITLEISLINKNAME;
++        si.StartupInfo.lpTitle = window->link;
++    }
+     if (section)
+     {
+         InitializeProcThreadAttributeList( NULL, 1, 0, &size );
+@@ -3367,16 +3485,9 @@
+     if ((ext = wcsrchr( title, '.' )) && (!wcsicmp( ext, L".lnk" ) || !wcsicmp( ext, L".pif" ))) *ext = 0;
+ }
+ 
+-static BOOL read_file( HANDLE file, void *buffer, DWORD size )
+-{
+-    DWORD read;
+-    return ReadFile( file, buffer, size, &read, NULL ) && read == size;
+-}
+-
+ /* The icon that a shortcut names itself (the public shell link file format). */
+ static BOOL get_link_icon( const WCHAR *link, WCHAR *path, int *index )
+ {
+-    enum { HAS_IDLIST = 1, HAS_LINKINFO = 2, HAS_NAME = 4, HAS_ICON = 0x40, IS_UNICODE = 0x80 };
+     DWORD header[19], size, flag;
+     WCHAR text[MAX_PATH];
+     char textA[MAX_PATH];
+@@ -3384,31 +3495,19 @@
+     HANDLE file;
+     WORD len;
+ 
+-    file = CreateFileW( link, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+-                        NULL, OPEN_EXISTING, 0, 0 );
+-    if (file == INVALID_HANDLE_VALUE) return FALSE;
+-    if (!read_file( file, header, sizeof(header) ) || header[0] != sizeof(header) || !(header[5] & HAS_ICON)) goto done;
++    if (!(file = open_link( link, header ))) return FALSE;
++    if (!(header[5] & LINK_HAS_ICON)) goto done;
+     *index = header[14];
+-    if (header[5] & HAS_IDLIST)
+-    {
+-        if (!read_file( file, &len, sizeof(len) )) goto done;
+-        SetFilePointer( file, len, NULL, FILE_CURRENT );
+-    }
+-    if (header[5] & HAS_LINKINFO)
+-    {
+-        if (!read_file( file, &size, sizeof(size) ) || size < sizeof(size) || size > 0x100000) goto done;
+-        SetFilePointer( file, size - sizeof(size), NULL, FILE_CURRENT );
+-    }
+     /* the name, relative path, working directory and arguments come first */
+-    for (flag = HAS_NAME; flag <= HAS_ICON; flag <<= 1)
++    for (flag = LINK_HAS_NAME; flag <= LINK_HAS_ICON; flag <<= 1)
+     {
+         if (!(header[5] & flag)) continue;
+         if (!read_file( file, &len, sizeof(len) )) goto done;
+-        size = header[5] & IS_UNICODE ? len * sizeof(WCHAR) : len;
+-        if (flag != HAS_ICON) SetFilePointer( file, size, NULL, FILE_CURRENT );
++        size = header[5] & LINK_IS_UNICODE ? len * sizeof(WCHAR) : len;
++        if (flag != LINK_HAS_ICON) SetFilePointer( file, size, NULL, FILE_CURRENT );
+         else if (len && len < MAX_PATH)
+         {
+-            if (header[5] & IS_UNICODE) ret = read_file( file, text, size );
++            if (header[5] & LINK_IS_UNICODE) ret = read_file( file, text, size );
+             else if (read_file( file, textA, size ))
+                 ret = (len = MultiByteToWideChar( CP_ACP, 0, textA, len, text, MAX_PATH - 1 )) != 0;
+         }
+@@ -3512,11 +3611,13 @@
+             console->window->config_key[i] = si.lpTitle[i] == '\\' ? '_' : si.lpTitle[i];
+         console->window->config_key[title_len] = 0;
+         console->window->original_title = wcsdup( si.lpTitle );
++        if (win4wine_external_shell() && (si.dwFlags & STARTF_TITLEISLINKNAME))
++            console->window->link = wcsdup( si.lpTitle );
+         if (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_REACTOS)
+             console->window->sheet_key = get_sheet_key( console->window->config_key );
+     }
+ 
+-    load_config( console->window->config_key, console->window->sheet_key, &config );
++    load_config( console->window->config_key, console->window->sheet_key, console->window->link, &config );
+     if (si.dwFlags & STARTF_USECOUNTCHARS)
+     {
+         config.sb_width  = si.dwXCountChars;
+diff --git a/programs/rundll32/rundll32.c b/programs/rundll32/rundll32.c
+--- a/programs/rundll32/rundll32.c
++++ b/programs/rundll32/rundll32.c
+@@ -397,9 +397,12 @@
+ {
+     struct console_state_win7 info = { .window = window, .defaults = !section };
+     struct console_state *state = NULL;
++    STARTUPINFOW si;
+ 
+     if (section)
+     {
++        GetStartupInfoW( &si );
++        if (si.dwFlags & STARTF_TITLEISLINKNAME) info.link_title = si.lpTitle;
+         if (!(state = MapViewOfFile( section, FILE_MAP_ALL_ACCESS, 0, 0, 0 ))) return;
+         info.buffer_size     = state->buffer_size;
+         info.window_size     = state->window_size;

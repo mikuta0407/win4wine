@@ -78,7 +78,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "67"
+const Version = "69"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -865,7 +865,8 @@ func lowerName(name string) string {
 // fileTypesText is file_types(hivecls, shell32, present): the .reg text
 // that gives FILE_TYPES what XP's setup registers for them (HIVECLS, its
 // INF's text): the extension's class, the class's name, AlwaysShowExt and
-// icon, and what runs a batch file; and the extensions of PERCEIVED_TYPES their kind (SHELL32, its
+// icon, and what runs a batch file; the names of the classes that Wine names in
+// English; and the extensions of PERCEIVED_TYPES their kind (SHELL32, its
 // REGINST's text). Only values missing from PRESENT (an export of HKCR)
 // are added, and an extension that has another class keeps it.
 func fileTypesText(hivecls, shell32, presentText string) string {
@@ -889,6 +890,22 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 				added.Set(root+key, values)
 			}
 			values.Set(name, line)
+		}
+	}
+	// The names that Wine gives in English.
+	var english []string
+	for class, name := range xpreg.WineNames {
+		if defaultOf(present, class) == name {
+			key, _ := present.Get(pystr.Lower(root + class))
+			delete(key.Values, xpreg.NoneName)
+			english = append(english, class)
+		}
+	}
+	sort.Strings(english)
+	for _, class := range english {
+		own := xpreg.RegValues(xpreg.HiveEntries(hivecls, "HKCR", []string{class}, xpreg.Options{}))
+		if line, _ := xpreg.Lookup(own, root+class, xpreg.NoneName); line != "" {
+			add(class, xpreg.NoneName, line)
 		}
 	}
 	extensions := xpreg.RegValues(xpreg.HiveEntries(hivecls, "HKCR", fileTypes, xpreg.Options{}))
@@ -979,6 +996,59 @@ func addFileTypes(assets, prefix, wine string) {
 	}()
 	shell32 := reginst(filepath.Join(assets, "system32/shell32.dll"), "")
 	regedit(wine, prefix, fileTypesText(readINF(inf), shell32, present))
+	regedit(wine, prefix, mediaTypesText(present))
+}
+
+// mediaTypes are Windows Media Player's classes, which XP's unregmp2.exe
+// registers in code: those of a file's kind (audio, video) are for Explorer
+// alone, and ShellExecute found no program for the others' files. TITLE is the
+// number of the name in unregmp2.exe. (.avi, .mid and .wav have HIVECLS.INF's.)
+var mediaTypes = []struct {
+	class, name string
+	title       int
+	extensions  []string
+}{
+	{"mp3file", "MP3 Format Sound", 9925, []string{".mp3"}},
+	{"m3ufile", "M3U file", 9926, []string{".m3u"}},
+	{"mpegfile", "Movie Clip", 9902, []string{".m1v", ".mp2", ".mp2v", ".mpa", ".mpe", ".mpeg", ".mpg", ".mpv2"}},
+	{"WMAFile", "Windows Media Audio file", 9912, []string{".wma"}},
+	{"WMVFile", "Windows Media Audio/Video file", 9914, []string{".wmv"}},
+	{"ASFFile", "Windows Media Audio/Video file", 9909, []string{".asf", ".wm"}},
+	{"ASXFile", "Windows Media Audio/Video playlist", 9910, []string{".asx", ".wmx"}},
+	{"WAXFile", "Windows Media Audio shortcut", 9911, []string{".wax"}},
+	{"WVXFile", "Windows Media Audio/Video playlist", 9913, []string{".wvx"}},
+	{"WPLFile", "Windows Media playlist", 9923, []string{".wpl"}},
+	{"AUFile", "AU Format Sound", 9904, []string{".au", ".snd"}},
+	{"AIFFFile", "AIFF Format Sound", 9903, []string{".aif", ".aifc", ".aiff"}},
+	{"CDAFile", "CD Audio Track", 9918, []string{".cda"}},
+}
+
+// mediaTypesText is the .reg text of mediaTypes. An extension that has a class
+// in PRESENT, an export of HKEY_CLASSES_ROOT, keeps it.
+func mediaTypesText(present string) string {
+	const root, folder = `HKEY_CLASSES_ROOT\`, `C:\Program Files (x86)\Windows Media Player\`
+	values := xpreg.RegValues(present)
+	r := xpprefix.NewReg()
+	for _, t := range mediaTypes {
+		for _, extension := range t.extensions {
+			line, _ := xpreg.Lookup(values, root+extension, xpreg.NoneName)
+			if class := strings.Trim(strings.TrimPrefix(line, "@="), `"`); class == "" {
+				r.Add(`HKCR\`+extension, def, t.class)
+			}
+		}
+		class := `HKCR\` + t.class
+		if _, ok := xpreg.Lookup(values, root+t.class+`\shell\play\command`, xpreg.NoneName); ok {
+			continue
+		}
+		r.Add(class, def, t.name)
+		r.Add(class, "FriendlyTypeName", fmt.Sprintf("@%sunregmp2.exe,-%d", folder, t.title))
+		r.Add(class+`\DefaultIcon`, def, folder+"wmplayer.exe,-120")
+		r.Add(class+`\shell`, def, "play")
+		for _, vo := range [][2]string{{"open", "/Open"}, {"play", "/Play"}} {
+			r.Add(class+`\shell\`+vo[0]+`\command`, def, `"`+folder+`wmplayer.exe" `+vo[1]+` "%L"`)
+		}
+	}
+	return r.Text()
 }
 
 func upperPrefix(line string, n int) string {

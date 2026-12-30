@@ -30,6 +30,7 @@ typedef struct {
     char **return_sound_command;    /* and when the switched-from session is unlocked */
     const char *logon_config;       /* XP's logon options, watched; NULL for none */
     bool no_switch;                 /* Fast User Switching is off: Switch User only locks */
+    const char *power_supply; /* NULL: /sys/class/power_supply; another for tests */
 } ScreenConfig;
 
 typedef struct Screen Screen;
@@ -74,5 +75,7 @@ int screen_test_fds(Screen *s, int *fds, int size);
 int screen_test_pid(Screen *s, const char *which);
 /* screen_close, ending each process alone. */
 void screen_test_close(Screen *s);
+/* What a uevent of a power supply does. */
+void screen_test_power_changed(Screen *s);
 
 #endif

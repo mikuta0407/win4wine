@@ -16,6 +16,7 @@ HKCR,"inifile\shell\open\command","",0x00020002,"%SystemRoot%\System32\NOTEPAD.E
 HKCR,".log","",0x00000002,"txtfile"
 HKCR,".ttf","",0x00000002,"ttffile"
 HKCR,"ttffile\shell\open\command","",0x00020002,"%SystemRoot%\System32\fontview.exe %1"
+HKCR,"Unknown\shell\openas\command","",0x00020002,"%SystemRoot%\system32\rundll32.exe %SystemRoot%\system32\shell32.dll,OpenAs_RunDLL %1"
 HKCR,".wav","",0x00000002,"SoundRec"
 HKCR,"SoundRec\shell\record\command","",0x00000002,"sndrec32.exe ""%L"""
 [Strings]
@@ -63,6 +64,7 @@ func TestTypesText(t *testing.T) {
 		`@="C:\\win2k\\res\\iexplore-win2k.exe,9"`,
 		"[HKEY_CLASSES_ROOT\\pngfile\\shell\\open\\command]\r\n" + `@="\"C:\\windows\\system32\\winebrowser.exe\" \"%1\""`,
 		`[HKEY_CLASSES_ROOT\SoundRec\shell\record\command]`, `mplayer2.exe\" /Play \"%L\""`, "ビットマップ イメージ",
+		`[HKEY_CLASSES_ROOT\Unknown\shell\openas\command]`,
 	} {
 		if !strings.Contains(text, want) {
 			t.Errorf("no %q", want)

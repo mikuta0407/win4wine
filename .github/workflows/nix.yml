@@ -1,0 +1,46 @@
+# NixOS (docs/nixos.md): what flake.nix builds still builds, and the module still
+# evaluates. Without Wine, whose build is wine.yml's and takes long.
+name: Nix
+
+on:
+  pull_request:
+    paths:
+      - 'flake.*'
+      - 'nix/**'
+      - 'w4w/**'
+      - 'bridge-wm/**'
+      - 'session/**'
+      - 'greeter/**'
+      - 'prefix/**'
+      - 'xp-explorer/helpers/**'
+      - 'wayland/**'
+      - 'wine/upstream.env'
+      - '.github/workflows/nix.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Nix
+        run: |
+          curl -fsSL https://releases.nixos.org/nix/nix-2.36.1/install -o "$RUNNER_TEMP/install-nix"
+          sh "$RUNNER_TEMP/install-nix" --daemon --yes
+          echo 'experimental-features = nix-command flakes' | sudo tee -a /etc/nix/nix.conf
+          sudo systemctl restart nix-daemon
+          echo /nix/var/nix/profiles/default/bin >> "$GITHUB_PATH"
+
+      - name: Build
+        run: nix build --no-link -L .#w4w .#bridge .#labwc
+
+      - name: Module
+        run: nix eval --raw .#nixosConfigurations.check.config.system.build.toplevel.drvPath
