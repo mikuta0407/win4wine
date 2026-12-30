@@ -1093,7 +1093,7 @@ static void show_welcome(const char *mode)
         g_free(lang);
     }
     /* Not one of S.processes: close_session keeps it until the end. */
-    SpawnOptions o = { .log = log, .pipe_in = true, .new_session = true };
+    SpawnOptions o = { .log = log, .pipe_in = true, .new_session = true, .env = S.env }; /* WINEPREFIX, for the wallpaper */
     S.welcome = proc_spawn(command, &o);
     if (!S.welcome)
         say("cannot start the welcome screen: %s", strerror(errno));
@@ -1512,6 +1512,18 @@ static bool keep_lock_waiting(char **lock)
     return S.xp && lock && g_str_has_suffix(lock[0], "xp-lock");
 }
 
+/* The wallpaper on the X root window, which XP's explorer covered until it left. */
+static void show_desktop(void)
+{
+    char *program = bridge("win2k-security");
+    if (!S.compositor && is_executable(program)) {
+        char **command = strv_new(program, "--desktop", NULL);
+        spawn(command, "desktop");
+        g_strfreev(command);
+    }
+    g_free(program);
+}
+
 /* User Accounts (or greeter/install.sh) changed how users log on: without a
  * new session. */
 static void apply_logon_options(void)
@@ -1521,6 +1533,10 @@ static void apply_logon_options(void)
     char **lock = lock_command();
     screen_set_logon(S.guard, lock, keep_lock_waiting(lock), !user_switching());
     g_strfreev(lock);
+    /* Behind the desktop is still the Welcome screen that the user logged on with: it would show at the
+     * log-off, between the desktop and the classic dialog. */
+    if (classic_logon())
+        show_desktop();
 }
 
 /* Whether the display manager shows XP's logon screen: greeter/install.sh writes
@@ -2157,11 +2173,14 @@ static bool end_requested(Proc *shell)
         g_strfreev(record);
         g_free(helper);
     }
+    tell_welcome("saved");
     S.stopping = true;
     char **command = !strcmp(request, "shutdown") ? S.shutdown_command
                    : !strcmp(request, "reboot")   ? S.reboot_command : NULL;
     if (command) {
         tell_welcome("shutdown");
+        if (!S.compositor)
+            tell_welcome("stay"); /* systemd ends the session's programs together, this one too */
         sleep_seconds(0.5); /* for the screen to show the line */
         S.powering_off = true;
         /* Not one of the session's processes, which close_session ends. */
@@ -2281,18 +2300,6 @@ static void fallback(void)
         Proc *procs[] = { S.wm, browser, terminal };
         wait_for(procs, 3, -1);
     }
-}
-
-/* The wallpaper on the X root window, which XP's explorer covered until it left. */
-static void show_desktop(void)
-{
-    char *program = bridge("win2k-security");
-    if (!S.compositor && is_executable(program)) {
-        char **command = strv_new(program, "--desktop", NULL);
-        spawn(command, "desktop");
-        g_strfreev(command);
-    }
-    g_free(program);
 }
 
 static void run(void)
@@ -2549,8 +2556,10 @@ static void close_session(void)
         struct pollfd p = { S.wakeup[0], POLLIN, 0 };
         poll(&p, 1, POWER_OFF_WAIT * 1000);
     }
-    /* The log-off screen leaves its last image as the root window's background. */
-    hide_welcome();
+    /* The log-off screen leaves its last image as the root window's background. When the
+     * computer goes off it stays itself, moving, until the X server ends. */
+    if (!S.powering_off || S.compositor)
+        hide_welcome();
     reap();
     if (S.x)
         xcb_disconnect(S.x);

@@ -172,7 +172,9 @@ typedef struct {
     gboolean shift;               /* held down: the dialog offers hibernation instead of standby */
     gboolean caret;
     Scroll scroll;                /* the list of accounts */
+    int caret_at, selected_from, selected_to;   /* characters of the password (textedit.h) */
     /* private */
+    int password_scroll;
     cairo_surface_t *layers[2];
     int layer_width, layer_height;
 } WelcomeScreen;
@@ -208,6 +210,8 @@ ScrollArea welcome_scroll_area(WelcomeScreen *s, int width, int height);
 void welcome_show_user(WelcomeScreen *s, int width, int height, int index);
 Rect welcome_power_rect(WelcomeScreen *s, int width, int height);
 void welcome_password_rects(WelcomeScreen *s, int width, int height, Rect *edit, Rect *go);
+/* The character of the password that X is before: the nearest gap. */
+int welcome_password_at(WelcomeScreen *s, int width, int height, int x);
 /* The shutdown dialog's button (BUTTON_STANDBY... BUTTON_CANCEL) or its frame (BUTTON_NONE). */
 Rect welcome_dialog_rect(WelcomeScreen *s, int width, int height, WelcomeButton button);
 

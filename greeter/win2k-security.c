@@ -107,9 +107,13 @@ static void leave(void)
 
 static void go(W2kPage page, guint32 focus)
 {
-    screen->page = page;
-    screen->focus = focus;
-    screen->pressed = 0;
+    /* What Windows Security opens shows over it. */
+    if (page == W2K_SECURITY && screen->under == W2K_SECURITY)
+        w2k_close_over(screen, focus);
+    else if (screen->page == W2K_SECURITY && page != W2K_SECURITY)
+        w2k_open_over(screen, page, focus);
+    else
+        w2k_turn_to(screen, page, focus);
     screen->combo_open = FALSE;
 }
 
@@ -135,10 +139,8 @@ static void try_change(void)
         s->focus = W2K_IDC_NEW_PASSWORD;
         return;
     }
-    s->authenticating = TRUE;   /* greyed while passwd works */
-    draw();
+    draw();   /* XP greys nothing meanwhile */
     changed_password = password_change(s->change[0]->str, s->change[1]->str, &problem);
-    s->authenticating = FALSE;
     if (changed_password)
         w2k_set_information(s, "Change Password", "The password is changed.");
     else
@@ -154,14 +156,6 @@ static void close_message(void)
     if (changed_password)
         go(W2K_SECURITY, W2K_IDC_CHANGE_PASSWORD);
     changed_password = FALSE;
-}
-
-/* The password field with the focus, or NULL. */
-static GString *field(void)
-{
-    guint32 id = screen->focus;
-    return screen->page == W2K_PASSWORD && id >= W2K_IDC_OLD_PASSWORD && id <= W2K_IDC_CONFIRM_PASSWORD
-               ? screen->change[id - W2K_IDC_OLD_PASSWORD] : NULL;
 }
 
 static void activate(guint32 id)
@@ -221,19 +215,9 @@ static void key(const char *name, gunichar character, unsigned int state)
             close_message();
         return;
     }
-    if (field() && !alt && !(state & ControlMask)) {
-        GString *text = field();
-        if (!strcmp(name, "BackSpace")) {
-            if (text->len)
-                g_string_truncate(text, g_utf8_find_prev_char(text->str, text->str + text->len) - text->str);
-            return;
-        }
-        if (character >= 32 && character != 127 && !is(name, "Return", "KP_Enter") && !is(name, "Escape", "Tab")) {
-            if (text->len < 256)
-                g_string_append_unichar(text, character);
-            return;
-        }
-    }
+    if (!alt && !is(name, "Return", "KP_Enter") && !is(name, "Escape", "Tab") &&
+        w2k_edit_key(s, name, character, state & ControlMask, state & ShiftMask))
+        return;
     if (s->page == W2K_SHUTDOWN && s->combo_open) {
         if (is(name, "Up", "Down"))
             s->combo_highlight = CLAMP(s->combo_highlight + (!strcmp(name, "Down") ? 1 : -1), 0, s->action_count - 1);
@@ -252,10 +236,10 @@ static void key(const char *name, gunichar character, unsigned int state)
             if (order[i] == s->focus)
                 at = i;
         if (count)
-            s->focus = order[((at + step) % count + count) % count];
+            w2k_set_focus(s, order[((at + step) % count + count) % count]);
     } else if (is(name, "Return", "KP_Enter"))
         /* The focused button; the default (OK) from the drop-down and the fields. */
-        activate(s->focus == W2K_IDC_ACTION || field() ? W2K_IDOK : s->focus);
+        activate(s->focus == W2K_IDC_ACTION || w2k_field(s) ? W2K_IDOK : s->focus);
     else if (!strcmp(name, "space") && s->focus != W2K_IDC_ACTION)
         activate(s->focus);
     else if (!strcmp(name, "Escape"))
@@ -274,9 +258,11 @@ static void key(const char *name, gunichar character, unsigned int state)
     }
 }
 
-static void press(int x, int y)
+static void press(int x, int y, gboolean shift)
 {
     W2kScreen *s = screen;
+    if (w2k_pointer_press(s, width, height, x, y, shift))
+        return;
     if (s->message) {
         s->message_pressed = w2k_message_ok_hit(s, width, height, x, y);
         return;
@@ -303,6 +289,8 @@ static void press(int x, int y)
 
 static void release(int x, int y)
 {
+    if (w2k_pointer_release(screen))
+        return;
     if (screen->message) {
         gboolean held = screen->message_pressed;
         screen->message_pressed = FALSE;
@@ -343,13 +331,17 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
             key(name, character, e.xkey.state);
             changed = TRUE;
         } else if (e.type == ButtonPress && e.xbutton.button == 1) {
-            press(e.xbutton.x, e.xbutton.y);
+            press(e.xbutton.x, e.xbutton.y, (e.xbutton.state & ShiftMask) != 0);
             changed = TRUE;
         } else if (e.type == ButtonRelease && e.xbutton.button == 1) {
             release(e.xbutton.x, e.xbutton.y);
             changed = TRUE;
         } else if (e.type == MotionNotify) {
-            if (w2k_hover(screen, width, height, e.xmotion.x, e.xmotion.y))
+            /* Only the last of the motions that wait. */
+            while (XCheckTypedWindowEvent(d, window, MotionNotify, &e))
+                ;
+            if (w2k_pointer_move(screen, width, height, e.xmotion.x, e.xmotion.y) ||
+                w2k_hover(screen, width, height, e.xmotion.x, e.xmotion.y))
                 changed = TRUE;
             int target = screen->page == W2K_SHUTDOWN && screen->combo_open
                              ? w2k_combo_target(screen, width, height, e.xmotion.x, e.xmotion.y)

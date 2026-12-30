@@ -7,7 +7,8 @@
  * For tests: with WIN4WINE_GREETER_FAKE=FILE no library is loaded. FILE is a
  * JSON object: "users" [{"name", "display", "image", "session", "password"}],
  * "sessions" [...], "default" (the default session), "select" (the user's name
- * that LightDM hints at), "can_suspend", "can_hibernate", and "log",
+ * that LightDM hints at), "can_suspend", "can_hibernate", "refuses", "check_ms" (a string:
+ * how long a password check takes), and "log",
  * a file that gets a line for each session started and each power action; a
  * started session ends the program as LightDM would. */
 #define _GNU_SOURCE
@@ -29,8 +30,9 @@ static int user_count;
 
 static gboolean fake;
 static char **fake_passwords, **fake_sessions, *fake_default, *fake_log, *fake_user;
-static gboolean fake_can_suspend, fake_can_hibernate, fake_authenticating, fake_authenticated;
+static gboolean fake_can_suspend, fake_can_hibernate, fake_refuses, fake_authenticating, fake_authenticated;
 static char *fake_select, *fake_state;
+static guint fake_check_ms;   /* how long a password check takes */
 /* The user being authenticated, for ldm_last_user. */
 static char *auth_user;
 static gboolean no_users_allowed;
@@ -119,7 +121,11 @@ static gboolean fake_open(const char *file, char **problem)
     fake_log = member(text, "log");
     fake_select = member(text, "select");
     fake_state = member(text, "state");
+    char *check = member(text, "check_ms");
+    fake_check_ms = check ? strtoul(check, NULL, 10) : 0;
+    g_free(check);
     fake_can_suspend = g_regex_match_simple("\"can_suspend\"\\s*:\\s*true", text, 0, 0);
+    fake_refuses = g_regex_match_simple("\"refuses\"\\s*:\\s*true", text, 0, 0);   /* to go off or restart */
     fake_can_hibernate = g_regex_match_simple("\"can_hibernate\"\\s*:\\s*true", text, 0, 0);
     g_free(text);
     fake = TRUE;
@@ -318,7 +324,7 @@ void ldm_respond(const char *text)
             if (!g_strcmp0(users[i].name, fake_user))
                 fake_authenticated = !strcmp(fake_passwords[i], text);
         fake_authenticating = FALSE;
-        g_idle_add(fake_complete, NULL);
+        g_timeout_add(fake_check_ms, fake_complete, NULL);
         return;
     }
     l.respond(greeter, text, NULL);
@@ -482,20 +488,20 @@ void ldm_suspend(void)
         l.suspend(NULL);
 }
 
-void ldm_shutdown(void)
+gboolean ldm_shutdown(void)
 {
-    if (fake)
-        fake_note("shutdown");
-    else
-        l.shutdown(NULL);
+    if (!fake)
+        return l.shutdown(NULL);
+    fake_note("shutdown");
+    return !fake_refuses;
 }
 
-void ldm_restart(void)
+gboolean ldm_restart(void)
 {
-    if (fake)
-        fake_note("restart");
-    else
-        l.restart(NULL);
+    if (!fake)
+        return l.restart(NULL);
+    fake_note("restart");
+    return !fake_refuses;
 }
 
 void ldm_fallback(const char *program, const char *config, const char *reason)

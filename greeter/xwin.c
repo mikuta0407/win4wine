@@ -55,7 +55,7 @@ int xwin_ignore_error(Display *d, XErrorEvent *event)
     return 0;
 }
 
-void xwin_set_root_background(Display *d, cairo_surface_t *surface)
+Pixmap xwin_set_root_background(Display *d, cairo_surface_t *surface)
 {
     Window root = DefaultRootWindow(d);
     Atom esetroot = XInternAtom(d, "ESETROOT_PMAP_ID", False), xrootpmap = XInternAtom(d, "_XROOTPMAP_ID", False);
@@ -82,6 +82,14 @@ void xwin_set_root_background(Display *d, cairo_surface_t *surface)
     XChangeProperty(d, root, esetroot, XA_PIXMAP, 32, PropModeReplace, (unsigned char *)&image, 1);
     XSetCloseDownMode(d, RetainPermanent);
     XSync(d, False);
+    return image;
+}
+
+void xwin_note_strip(Display *d, int x, int y)
+{
+    long place[2] = {x, y};
+    XChangeProperty(d, DefaultRootWindow(d), XInternAtom(d, XWIN_STRIP, False), XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)place, 2);
 }
 
 Window xwin_cover(Display *d, long event_mask, int *width, int *height)

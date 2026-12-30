@@ -554,7 +554,8 @@ static const ResDialog *template_of(W2kScreen *s, guint32 number)
 static guint32 dialog_number(W2kPage page)
 {
     static const guint32 numbers[] = {0, W2K_IDD_WELCOME, W2K_IDD_LOGON, W2K_IDD_SHUTDOWN, W2K_IDD_LOCKED,
-                                      W2K_IDD_UNLOCK, W2K_IDD_SECURITY, W2K_IDD_LOGOFF, W2K_IDD_PASSWORD};
+                                      W2K_IDD_UNLOCK, W2K_IDD_SECURITY, W2K_IDD_LOGOFF, W2K_IDD_PASSWORD,
+                                      W2K_IDD_HELP};
     return numbers[page];
 }
 
@@ -648,6 +649,8 @@ static void message_sound(const W2kAssets *assets, const char *name)
 
 static void show_message(W2kScreen *s, const char *title, const char *text, W2kMessage kind)
 {
+    s->message_moved.w = 0;
+    s->drag = 0;
     g_free(s->message_title);
     g_free(s->message);
     s->message_title = text ? g_strdup(title ? title : "") : NULL;
@@ -710,14 +713,14 @@ static char *action_name(W2kScreen *s, int index)
 
 /* ---- the layout --------------------------------------------------------------------------------- */
 
-typedef enum { K_TEXT, K_ICON, K_EDIT, K_BUTTON, K_CHECK, K_COMBO, K_GROUP, K_LINK } Kind;
+typedef enum { K_TEXT, K_ICON, K_EDIT, K_BUTTON, K_CHECK, K_COMBO, K_GROUP, K_LINK, K_NOTE, K_ANIMATION } Kind;
 
 typedef struct {
     Kind kind;
     const char *text;
     guint32 icon, id, style;
     Rect r;                 /* from the client area's corner */
-    gboolean disabled, wrap;
+    gboolean disabled, wrap, bold;
     int px;                 /* the text's size; 0: the dialog's */
 } Control;
 
@@ -745,6 +748,12 @@ static gboolean logon_family(W2kPage page)
     return page == W2K_WELCOME || page == W2K_LOGON || page == W2K_LOCKED || page == W2K_UNLOCK;
 }
 
+/* Whether PAGE has the higher banner: XP's lock dialogs have the other. */
+static gboolean high_banner(W2kScreen *s, W2kPage page)
+{
+    return s->assets->xp ? page == W2K_WELCOME || page == W2K_LOGON : logon_family(page);
+}
+
 static int band_of(W2kScreen *s, W2kPage page)
 {
     double f = s->base_y / 12.0;
@@ -753,7 +762,7 @@ static int band_of(W2kScreen *s, W2kPage page)
         return 0;
     /* Windows 2000's banners give 93 and 77; XP's may be of another height. */
     if (s->assets->xp) {
-        const Bitmap *banner = logon ? s->assets->banner_logon : s->assets->banner_shutdown;
+        const Bitmap *banner = high_banner(s, page) ? s->assets->banner_logon : s->assets->banner_shutdown;
         return banner->height + round_even(STRIP_HEIGHT * f);
     }
     return round_even((logon ? BAND_LOGON : BAND_SHUTDOWN) * f);
@@ -764,7 +773,7 @@ static Control *add(Layout *l, Kind kind, const char *text, guint32 id, Rect r, 
     if (l->count >= MAX_CONTROLS)
         return &l->c[MAX_CONTROLS - 1];
     Control *c = &l->c[l->count++];
-    *c = (Control){kind, text ? text : "", 0, id, style, r, FALSE, FALSE, 0};
+    *c = (Control){kind, text ? text : "", 0, id, style, r, FALSE, FALSE, FALSE, 0};
     return c;
 }
 
@@ -848,8 +857,6 @@ static void xp_welcome_layout(W2kScreen *s, Layout *l, const ResDialog *t)
     int lift = locked ? muldiv(locked->y + locked->height, s->base_y, 8) : 0;
     int left = reader && keyboard ? muldiv(keyboard->x, s->base_x, 4) - muldiv(reader->x, s->base_x, 4) : 0;
     template_controls(s, l, t);
-    /* The template's width, though the banner is a little wider. */
-    l->client_w = muldiv(t->width, s->base_x, 4);
     l->client_h -= lift;
     int kept = 0;
     for (int i = 0; i < l->count; i++) {
@@ -925,46 +932,43 @@ static const ResControl *label_beside(const ResDialog *t, const ResControl *fiel
     return best;
 }
 
-/* XP's logon dialog: the template's own places, since XP's was never measured
- * here (and other languages have other widths). The rows of a stand-alone
- * machine: name, password, the dial-up box with "Options", and the buttons.
- * open_assets has checked for the fields and the buttons. */
+enum { XP_DOMAIN_ROW = 18, XP_DIALUP_ROW = 16 };   /* dialog units, measured */
+
+/* XP's logon dialog, as measured on a stand-alone XP Professional: the template without what such a computer
+ * has no use for (Unlock Computer's controls, the legal notice, the domain, the dial-up connection), whose
+ * rows' heights it loses. open_assets has checked for the fields and the buttons. */
 static void xp_logon_layout(W2kScreen *s, Layout *l, const ResDialog *t)
 {
     const ResControl *user = res_control(t, W2K_IDC_USERNAME), *password = res_control(t, W2K_IDC_PASSWORD),
-                     *dialup = res_control(t, W2K_IDC_DIALUP);
-    int row = MAX(password->y - user->y, password->height + 4), top = 8;
+                     *legal = res_control(t, W2K_IDC_LEGAL),
+                     *group = res_control(t, W2K_IDC_UNLOCK_GROUP);
+    int above = legal && group ? muldiv(group->height, s->base_y, 8) + muldiv(legal->height, s->base_y, 8)
+                               : muldiv(user->y - 12, s->base_y, 8);
+    int below = muldiv(XP_DOMAIN_ROW, s->base_y, 8) + muldiv(XP_DIALUP_ROW, s->base_y, 8);
     const ResControl *fields[2] = {user, password};
     for (int i = 0; i < 2; i++) {
         const ResControl *field = fields[i], *label = label_beside(t, field);
         if (label)
             add(l, K_TEXT, label->label, label->id & 0xffff,
-                du(s, label->x, top + i * row + label->y - field->y, label->width, label->height, l->band), 0);
-        add(l, K_EDIT, "", field->id & 0xffff, du(s, field->x, top + i * row, field->width, field->height, l->band),
+                du(s, label->x, label->y, label->width, label->height, l->band - above), 0);
+        add(l, K_EDIT, "", field->id & 0xffff, du(s, field->x, field->y, field->width, field->height, l->band - above),
             field->style);
     }
-    int bottom = top + row + password->height;
-    if (s->expanded && dialup) {
-        add(l, K_CHECK, dialup->label, W2K_IDC_DIALUP,
-            du(s, dialup->x, bottom + 4, dialup->width, dialup->height, l->band), dialup->style);
-        bottom += 4 + dialup->height;
-    }
     static const guint32 numbers[] = {W2K_IDOK, W2K_IDCANCEL, W2K_IDC_SHUTDOWN, W2K_IDC_OPTIONS};
-    int y = bottom + 7, right = 0, height = 14;
+    int right = 0;
     Control *buttons[4];
     int count = 0;
     for (gsize i = 0; i < G_N_ELEMENTS(numbers); i++) {
         const ResControl *rc = res_control(t, numbers[i]);
         right = MAX(right, rc->x + rc->width);
-        height = rc->height;
         if (numbers[i] == W2K_IDC_SHUTDOWN && !s->expanded)
             continue;
-        buttons[count] = add(l, K_BUTTON, rc->label, numbers[i], du(s, rc->x, y, rc->width, rc->height, l->band),
-                             rc->style);
+        buttons[count] = add(l, K_BUTTON, rc->label, numbers[i], du(s, rc->x, rc->y, rc->width, rc->height,
+                             l->band - above - below), rc->style);
         if (numbers[i] == W2K_IDC_OPTIONS)
             buttons[count]->text = w2k_string(s->assets, s->expanded ? W2K_IDS_OPTIONS_LESS : W2K_IDS_OPTIONS_MORE);
         if (numbers[i] == W2K_IDCANCEL)
-            buttons[count]->disabled = TRUE;
+            buttons[count]->disabled = !s->can_cancel;
         count++;
     }
     /* Right-aligned, the template's distance apart. */
@@ -974,7 +978,7 @@ static void xp_logon_layout(W2kScreen *s, Layout *l, const ResDialog *t)
         buttons[i]->r.x = x;
         x -= gap;
     }
-    l->client_h = l->band + muldiv(y + height + 7, s->base_y, 8);
+    l->client_h -= above + below;
 }
 
 /* Shut Down's and Unlock Computer's rows: OK, Cancel, Help (or Options). */
@@ -1040,7 +1044,7 @@ static void shutdown_layout(W2kScreen *s, Layout *l, const ResDialog *t)
                     buttons[count++] = &sorted.c[sorted.count - 1];
             }
     /* Measured: one pixel right of the plain template mapping. */
-    right_slots(s, buttons, count, ROW, 3, 1);
+    right_slots(s, buttons, count, ROW, 3, s->assets->xp ? 0 : 1);
     *l = sorted;
 }
 
@@ -1049,7 +1053,7 @@ static void unlock_layout(W2kScreen *s, Layout *l, const ResDialog *t)
     /* Inferred: folded as the logon dialog, without the domain row and Options. */
     const ResControl *password = res_control(t, W2K_IDC_UNLOCK_PASSWORD),
                      *domain = res_control(t, W2K_IDC_UNLOCK_DOMAIN);
-    int fold = password && domain ? domain->y - password->y : 0;
+    int fold = !password || !domain ? 0 : s->assets->xp ? XP_DOMAIN_ROW : domain->y - password->y;
     template_controls(s, l, t);
     Control *buttons[3];
     int count = 0, kept = 0;
@@ -1070,7 +1074,7 @@ static void unlock_layout(W2kScreen *s, Layout *l, const ResDialog *t)
     for (int i = 0; i < l->count; i++)
         if (l->c[i].kind == K_BUTTON && count < 3)
             buttons[count++] = &l->c[i];
-    right_slots(s, buttons, count, ROW, 3, 1);
+    right_slots(s, buttons, count, ROW, 3, s->assets->xp ? 0 : 1);
     l->client_h -= muldiv(fold, s->base_y, 8);
 }
 
@@ -1118,10 +1122,6 @@ static void layout(W2kScreen *s, Layout *l)
     l->band = band_of(s, s->page);
     l->client_w = muldiv(t->width, s->base_x, 4);
     l->client_h = l->band + muldiv(t->height, s->base_y, 8);
-    /* XP's banner is a few pixels wider than the templates: the dialog takes it. */
-    if (s->assets->xp && l->band)
-        l->client_w = MAX(l->client_w, (logon_family(s->page) ? s->assets->banner_logon
-                                                              : s->assets->banner_shutdown)->width);
     switch (s->page) {
     case W2K_WELCOME:
         if (s->assets->xp)
@@ -1143,6 +1143,18 @@ static void layout(W2kScreen *s, Layout *l)
         break;
     case W2K_PASSWORD:
         password_layout(s, l, t);
+        break;
+    case W2K_HELP:
+        template_controls(s, l, t);
+        for (int i = 0; i < l->count; i++) {
+            Control *c = &l->c[i];
+            if (c->id == W2K_IDC_HELP_TEXT)
+                c->kind = K_NOTE, c->text = w2k_string(s->assets, W2K_IDS_HELP);
+            else if (c->id == W2K_IDC_HELP_ANIMATION)
+                c->kind = K_ANIMATION;
+            else if (c->kind == K_TEXT)   /* the title and the keys' names (measured) */
+                c->bold = TRUE, c->px = muldiv(13, s->base_y, 13);
+        }
         break;
     default:
         template_controls(s, l, t);
@@ -1174,13 +1186,79 @@ static int caption_of(W2kScreen *s)
     return s->assets->luna ? 26 : CAPTION_HEIGHT + 1;
 }
 
+/* XP's msgina places its logon and unlock dialogs before it takes away the rows that this computer has no
+ * use for: their height, as measured, with the logon dialog's OUTER_H now. */
+static int hidden_rows(W2kScreen *s, int outer_h)
+{
+    if (!s->assets->xp || (s->page != W2K_LOGON && s->page != W2K_UNLOCK))
+        return 0;
+    if (s->page == W2K_UNLOCK)
+        return muldiv(30, s->base_y, 13);
+    Layout l;
+    gboolean expanded = s->expanded;
+    s->expanded = TRUE;
+    layout(s, &l);
+    s->expanded = expanded;
+    return l.client_h + 2 * FRAME + caption_of(s) - outer_h + muldiv(74, s->base_y, 13);
+}
+
+/* Where the dialog was dragged to; w: whether it was. */
+static Rect *moved_of(W2kScreen *s)
+{
+    static Rect none;
+    none = (Rect){0, 0, 0, 0};
+    return s->under != W2K_NONE ? &s->over_moved : s->moved_page == s->page ? &s->moved : &none;
+}
+
+void w2k_turn_to(W2kScreen *s, W2kPage page, guint32 focus)
+{
+    /* XP's logon dialog stays where the welcome dialog was dragged to. */
+    if (s->assets->xp && s->page == W2K_WELCOME && page == W2K_LOGON && s->moved_page == W2K_WELCOME)
+        s->moved_page = W2K_LOGON;
+    else
+        s->moved.w = 0;
+    s->from = s->page;
+    s->page = page, s->under = W2K_NONE;
+    s->pressed = s->hot = 0;
+    w2k_set_focus(s, focus);
+}
+
+void w2k_open_over(W2kScreen *s, W2kPage page, guint32 focus)
+{
+    s->over_moved.w = 0;
+    s->under = s->page;
+    s->page = page;
+    s->pressed = s->hot = 0;
+    w2k_set_focus(s, focus);
+}
+
+void w2k_close_over(W2kScreen *s, guint32 focus)
+{
+    s->page = s->under, s->under = W2K_NONE;
+    s->pressed = s->hot = 0;
+    w2k_set_focus(s, focus);
+}
+
 void w2k_geometry(W2kScreen *s, int width, int height, Rect *outer, int *client_x, int *client_y)
 {
     Layout l;
     layout(s, &l);
     int outer_w = l.client_w + 2 * FRAME, outer_h = l.client_h + 2 * FRAME + caption_of(s);
     /* A winlogon dialog sits one third down the free space. */
-    int x = floor_div(width - outer_w, 2), y = MAX(0, floor_div(height - outer_h, 3));
+    int x = floor_div(width - outer_w, 2), y = MAX(0, floor_div(height - outer_h - hidden_rows(s, outer_h), 3));
+    const Rect *moved = moved_of(s);
+    if (moved->w)
+        x = moved->x, y = moved->y;
+    else if (s->page == W2K_HELP || (s->assets->xp && s->page == W2K_LOGON && s->from == W2K_WELCOME)) {
+        /* XP: the logon dialog comes where the welcome dialog was; its help beside that (measured). */
+        W2kPage page = s->page, under = s->under;
+        Rect welcome;
+        s->page = W2K_WELCOME, s->under = W2K_NONE;
+        w2k_geometry(s, width, height, &welcome, NULL, NULL);
+        s->page = page, s->under = under;
+        x = welcome.x + (page == W2K_HELP ? muldiv(70, s->base_x, 6) : 0);
+        y = welcome.y + (page == W2K_HELP ? muldiv(20, s->base_y, 13) : 0);
+    }
     if (outer)
         *outer = (Rect){x, y, outer_w, outer_h};
     if (client_x)
@@ -1191,13 +1269,15 @@ void w2k_geometry(W2kScreen *s, int width, int height, Rect *outer, int *client_
 
 static gboolean focusable(const Control *c)
 {
-    return !c->disabled && (c->kind == K_EDIT || c->kind == K_BUTTON || c->kind == K_COMBO || c->kind == K_CHECK);
+    return !c->disabled && (c->kind == K_EDIT || c->kind == K_BUTTON || c->kind == K_COMBO || c->kind == K_CHECK ||
+                            c->id == W2K_IDC_HELP_LINK);
 }
 
 /* Windows 2000's Shut Down; on XP Log Off and Change Password too. */
 static gboolean has_close(const W2kScreen *s)
 {
-    return s->page == W2K_SHUTDOWN || (s->assets->xp && (s->page == W2K_LOGOFF || s->page == W2K_PASSWORD));
+    return s->page == W2K_SHUTDOWN || s->page == W2K_HELP ||
+           (s->assets->xp && (s->page == W2K_LOGOFF || s->page == W2K_PASSWORD));
 }
 
 static Rect close_rect(W2kScreen *s, Rect outer)
@@ -1238,13 +1318,39 @@ int w2k_tab_order(W2kScreen *s, guint32 *ids, int most)
     return count;
 }
 
-gboolean w2k_message_ok_hit(W2kScreen *s, int width, int height, int x, int y);
+gboolean w2k_open_help(W2kScreen *s)
+{
+    gsize size;
+    if (!s->assets->xp || !template_of(s, W2K_IDD_HELP))
+        return FALSE;
+    if (!s->assets->help) {
+        const guint8 *data = res_find_in(s->assets->msgina, RES_TEXT("AVI"), RES_NUMBER(W2K_IDR_HELP_ANIMATION),
+                                         s->assets->language, &size);
+        s->assets->help = data ? rle_avi_read(data, size) : NULL;
+    }
+    w2k_open_over(s, W2K_HELP, W2K_IDOK);
+    s->help_since = g_get_monotonic_time();
+    return TRUE;
+}
+
+static int help_frame_ms(const W2kScreen *s)
+{
+    return s->assets->help ? s->assets->help->frame_ms : 1000;
+}
+
+int w2k_help_wait(const W2kScreen *s)
+{
+    gint64 passed = (g_get_monotonic_time() - s->help_since) / 1000;
+    return help_frame_ms(s) - (int)(passed % help_frame_ms(s));
+}
+
+int w2k_message_ok_hit(W2kScreen *s, int width, int height, int x, int y);
 
 gboolean w2k_hover(W2kScreen *s, int width, int height, int x, int y)
 {
     if (!s->assets->luna)
         return FALSE;   /* the classic scheme lights nothing */
-    gboolean over_ok = s->message && w2k_message_ok_hit(s, width, height, x, y);
+    int over_ok = !s->message ? 0 : w2k_message_ok_hit(s, width, height, x, y);
     guint32 hot = s->message ? 0 : w2k_hit(s, width, height, x, y);
     if (hot == s->hot && over_ok == s->message_hot)
         return FALSE;
@@ -1264,6 +1370,168 @@ guint32 w2k_mnemonic(W2kScreen *s, gunichar character)
             return c->id;
     }
     return 0;
+}
+
+static char *field_text(W2kScreen *s, guint32 id);
+static int place_of(PangoLayout *text, int at);
+static void message_box(W2kScreen *s, cairo_t *cr, int width, int height, Rect *box, Rect *ok, int *text_h);
+
+/* ---- the text fields, and dragging ---------------------------------------------------------------- */
+
+static GString *field_of(W2kScreen *s, guint32 id)
+{
+    if (id == W2K_IDC_USERNAME || id == W2K_IDC_UNLOCK_USERNAME)
+        return s->user;
+    if (id == W2K_IDC_PASSWORD || id == W2K_IDC_UNLOCK_PASSWORD)
+        return s->password;
+    return id >= W2K_IDC_OLD_PASSWORD && id <= W2K_IDC_CONFIRM_PASSWORD ? s->change[id - W2K_IDC_OLD_PASSWORD] : NULL;
+}
+
+static gboolean secret_field(guint32 id)
+{
+    return id != W2K_IDC_USERNAME && id != W2K_IDC_UNLOCK_USERNAME;
+}
+
+GString *w2k_field(W2kScreen *s)
+{
+    gboolean fields = s->page == W2K_LOGON || s->page == W2K_UNLOCK || s->page == W2K_PASSWORD;
+    return fields && !s->authenticating ? field_of(s, s->focus) : NULL;
+}
+
+/* The caret and the selection are those of the field with the focus: one that got it otherwise
+ * than by a click has all its text selected. */
+static void own_edit(W2kScreen *s)
+{
+    GString *text = field_of(s, s->focus);
+    if (s->edit_field == s->focus || !text)
+        return;
+    s->edit_field = s->focus;
+    s->edit_scroll = 0;
+    text_edit_forget(&s->edit);
+    text_edit_select_all(&s->edit, text);
+}
+
+void w2k_set_focus(W2kScreen *s, guint32 id)
+{
+    s->focus = id;
+    s->edit_field = 0;
+    s->caret = TRUE;
+    own_edit(s);
+}
+
+gboolean w2k_edit_key(W2kScreen *s, const char *name, gunichar character, gboolean ctrl, gboolean shift)
+{
+    GString *text = w2k_field(s);
+    if (!text)
+        return FALSE;
+    own_edit(s);
+    s->caret = TRUE;
+    return text_edit_key(&s->edit, text, name, character, ctrl, shift, 127, secret_field(s->focus));
+}
+
+/* From a field's border to its text. */
+static int text_inset(W2kScreen *s)
+{
+    return s->assets->xp ? 6 : 4;
+}
+
+/* The character of the field with the focus that the point is before: the nearest gap. */
+static int character_at(W2kScreen *s, int width, int height, int px)
+{
+    Layout l;
+    int cx, cy, at = 0;
+    layout(s, &l);
+    w2k_geometry(s, width, height, NULL, &cx, &cy);
+    for (int i = 0; i < l.count; i++)
+        if (l.c[i].id == s->focus)
+            px -= cx + l.c[i].r.x + text_inset(s) - s->edit_scroll;
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1, 1);
+    cairo_t *cr = cairo_create(surface);
+    char *value = field_text(s, s->focus);
+    PangoLayout *text = layout_of(s, cr, value, FALSE, NULL, 0);
+    int n = (int)g_utf8_strlen(pango_layout_get_text(text), -1);
+    while (at < n && (place_of(text, at) + place_of(text, at + 1)) / 2 < px)
+        at++;
+    g_object_unref(text);
+    g_free(value);
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+    return at;
+}
+
+/* The message box's outer rectangle. */
+static Rect message_rect(W2kScreen *s, int width, int height)
+{
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1, 1);
+    cairo_t *cr = cairo_create(surface);
+    Rect box, ok;
+    int text_h;
+    message_box(s, cr, width, height, &box, &ok, &text_h);
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+    return box;
+}
+
+gboolean w2k_pointer_press(W2kScreen *s, int width, int height, int x, int y, gboolean shift)
+{
+    Rect outer;
+    if (s->page == W2K_NONE)
+        return FALSE;
+    if (s->message)
+        outer = message_rect(s, width, height);
+    else
+        w2k_geometry(s, width, height, &outer, NULL, NULL);
+    if (!s->combo_open && outer.x <= x && x < outer.x + outer.w && outer.y <= y &&
+        y < outer.y + FRAME + caption_of(s) && (s->message ? !w2k_message_ok_hit(s, width, height, x, y) : !w2k_hit(s, width, height, x, y))) {
+        s->drag = s->message ? 2 : 1;
+        s->drag_x = x - outer.x, s->drag_y = y - outer.y;
+        return TRUE;
+    }
+    guint32 target = s->message ? 0 : w2k_hit(s, width, height, x, y);
+    if (!target || !field_of(s, target))
+        return FALSE;
+    /* Windows' double click: half a second, 4 pixels. */
+    gint64 now = g_get_monotonic_time();
+    gboolean again = s->focus == target && now - s->clicked < 500000 && ABS(x - s->click_x) <= 2 &&
+                     ABS(y - s->click_y) <= 2;
+    s->clicks = again ? s->clicks + 1 : 1;
+    s->clicked = now, s->click_x = x, s->click_y = y;
+    if (s->focus != target) {
+        w2k_set_focus(s, target);
+        shift = FALSE;
+    }
+    own_edit(s);
+    text_edit_press(&s->edit, field_of(s, target), character_at(s, width, height, x), shift, s->clicks,
+                    secret_field(target));
+    s->caret = TRUE;
+    return TRUE;
+}
+
+gboolean w2k_pointer_move(W2kScreen *s, int width, int height, int x, int y)
+{
+    if (s->drag) {
+        Rect to = {x - s->drag_x, y - s->drag_y, 1, 1};
+        if (s->drag == 2 && s->message)
+            s->message_moved = to;
+        else if (s->drag == 1 && s->under != W2K_NONE)
+            s->over_moved = to;
+        else if (s->drag == 1)
+            s->moved = to, s->moved_page = s->page;
+        return TRUE;
+    }
+    if (!s->edit.held || !w2k_field(s))
+        return FALSE;
+    text_edit_move(&s->edit, w2k_field(s), character_at(s, width, height, x));
+    s->caret = TRUE;
+    return TRUE;
+}
+
+gboolean w2k_pointer_release(W2kScreen *s)
+{
+    gboolean ours = s->drag || s->edit.held;
+    s->drag = 0;
+    s->edit.held = FALSE;
+    return ours;
 }
 
 /* The combo's field in client pixels, or FALSE without one. */
@@ -1348,26 +1616,32 @@ static void luna_window(W2kScreen *s, cairo_t *cr, int x, int y, int w, int h, c
     Luna *luna = s->assets->luna;
     int top = FRAME + caption_of(s), side = FRAME;
     classic_fill(cr, face_of(s), x + side, y + top, w - 2 * side, h - top - side);
-    luna_part(luna, cr, "Window.Caption", 0, (Rect){x, y, w, top}, 96);
-    luna_part(luna, cr, "Window.FrameLeft", 0, (Rect){x, y + top, side, h - top - side}, 96);
-    luna_part(luna, cr, "Window.FrameRight", 0, (Rect){x + w - side, y + top, side, h - top - side}, 96);
-    luna_part(luna, cr, "Window.FrameBottom", 0, (Rect){x, y + h - side, w, side}, 96);
+    luna_part(luna, cr, "Window.Caption", s->inactive ? 1 : 0, (Rect){x, y, w, top}, 96);
+    luna_part(luna, cr, "Window.FrameLeft", s->inactive ? 1 : 0, (Rect){x, y + top, side, h - top - side}, 96);
+    luna_part(luna, cr, "Window.FrameRight", s->inactive ? 1 : 0, (Rect){x + w - side, y + top, side, h - top - side}, 96);
+    luna_part(luna, cr, "Window.FrameBottom", s->inactive ? 1 : 0, (Rect){x, y + h - side, w, side}, 96);
     PangoLayout *layout = layout_of(s, cr, caption, TRUE, "Trebuchet MS", 13);
     PangoRectangle extent;
     pango_layout_get_pixel_extents(layout, NULL, &extent);
     int ty = y + 3 + floor_div(top - 3 - extent.height, 2);
-    double shadow[3];
-    luna_color(luna, "Window", "TextShadowColor", shadow);
-    cairo_set_source_rgb(cr, shadow[0], shadow[1], shadow[2]);
-    cairo_move_to(cr, x + side + 5, ty + 1);
-    pango_cairo_show_layout(cr, layout);
-    classic_rgb(cr, CLASSIC_HIGHLIGHT);
+    if (s->inactive) {
+        guint8 pale[3];
+        theme_rgb(s, "SysMetrics", "InactiveTitleText", 216, 228, 248, pale);
+        classic_rgb(cr, pale);
+    } else {
+        double shadow[3];
+        luna_color(luna, "Window", "TextShadowColor", shadow);
+        cairo_set_source_rgb(cr, shadow[0], shadow[1], shadow[2]);
+        cairo_move_to(cr, x + side + 5, ty + 1);
+        pango_cairo_show_layout(cr, layout);
+        classic_rgb(cr, CLASSIC_HIGHLIGHT);
+    }
     cairo_move_to(cr, x + side + 4, ty);
     pango_cairo_show_layout(cr, layout);
     g_object_unref(layout);
     if (close) {
         Rect button = close_rect(s, (Rect){x, y, w, h});
-        int state = s->hot == W2K_IDCANCEL && !s->message ? 1 : 0;
+        int state = s->inactive ? 4 : s->message ? (s->message_hot == 2 ? 1 : 0) : s->hot == W2K_IDCANCEL ? 1 : 0;
         luna_part(luna, cr, "Window.CloseButton", state, button, 96);
         if (!luna_glyph(luna, cr, "Window.CloseButton", state, button, 96)) {
             /* The theme's cross is not where it is looked for: one like it. */
@@ -1400,7 +1674,8 @@ static void window(W2kScreen *s, cairo_t *cr, int x, int y, int w, int h, const 
     for (int i = 0; i < width; i++) {
         guint8 color[3];
         for (int k = 0; k < 3; k++)
-            color[k] = (guint8)(CLASSIC_CAPTION[k] + (int)(((gint64)step[k] * i) >> 16));
+            color[k] = s->inactive ? (guint8)(CLASSIC_SHADOW[k] + (CLASSIC_FACE[k] - CLASSIC_SHADOW[k]) * i / width)
+                       : (guint8)(CLASSIC_CAPTION[k] + (int)(((gint64)step[k] * i) >> 16));
         classic_fill(cr, color, x + FRAME + i, y + FRAME, 1, CAPTION_HEIGHT);
     }
     Style style = STYLE;
@@ -1463,7 +1738,7 @@ static void draw_band(W2kScreen *s, cairo_t *cr, int cx, int cy, int client_w, W
     if (!band)
         return;
     double f = s->base_y / 12.0;
-    gboolean logon = logon_family(page);
+    gboolean logon = high_banner(s, page);
     classic_fill(cr, CLASSIC_WINDOW, cx, cy, client_w, band);
     Bitmap *banner = logon ? s->assets->banner_logon : s->assets->banner_shutdown;
     cairo_set_source_surface(cr, banner->surface, cx, cy);
@@ -1498,37 +1773,80 @@ static void field_box(W2kScreen *s, cairo_t *cr, int px, int py, int pw, int ph)
     cairo_stroke(cr);
 }
 
+/* What field ID shows, with "&" doubled for layout_of. */
+static char *field_text(W2kScreen *s, guint32 id)
+{
+    const GString *text = field_of(s, id);
+    GString *out = g_string_new(NULL);
+    if (!text) {
+        /* A field that this program does not fill, as in Windows 2000's Shut Down. */
+    } else if (!secret_field(id)) {
+        for (const char *p = text->str; *p; p++) {
+            if (*p == '&')
+                g_string_append_c(out, '&');
+            g_string_append_c(out, *p);
+        }
+    } else
+        /* XP's themed password fields show bullets, the classic ones asterisks. */
+        for (glong i = g_utf8_strlen(text->str, -1); i > 0; i--)
+            g_string_append(out, s->assets->luna ? "\u25cf" : "*");
+    return g_string_free(out, FALSE);
+}
+
+/* The left edge of character AT in TEXT, in pixels. */
+static int place_of(PangoLayout *text, int at)
+{
+    const char *plain = pango_layout_get_text(text);
+    int n = (int)g_utf8_strlen(plain, -1);
+    PangoRectangle r;
+    pango_layout_index_to_pos(text, (int)(g_utf8_offset_to_pointer(plain, MIN(at, n)) - plain), &r);
+    return PANGO_PIXELS(r.x);
+}
+
 static void draw_edit(W2kScreen *s, cairo_t *cr, const Control *c, int px, int py, gboolean focused)
 {
     int pw = c->r.w, ph = c->r.h;
     field_box(s, cr, px, py, pw, ph);
-    gboolean user = c->id == W2K_IDC_USERNAME || c->id == W2K_IDC_UNLOCK_USERNAME;
-    const GString *secret = c->id >= W2K_IDC_OLD_PASSWORD && c->id <= W2K_IDC_CONFIRM_PASSWORD
-                                ? s->change[c->id - W2K_IDC_OLD_PASSWORD] : s->password;
-    /* XP's themed password fields show bullets, the classic ones asterisks. */
-    char *stars = g_strnfill((gsize)g_utf8_strlen(secret->str, -1), '*');
-    if (s->assets->luna) {
-        GString *dots = g_string_new(NULL);
-        for (const char *p = stars; *p; p++)
-            g_string_append(dots, "\u25cf");
-        g_free(stars);
-        stars = g_string_free(dots, FALSE);
-    }
-    const char *value = user ? s->user->str : stars;
+    char *value = field_text(s, c->id);
+    PangoLayout *text = layout_of(s, cr, value, FALSE, NULL, 0);
     /* The text starts below the 2-pixel border (measured: the ink top is the
-     * border's inner edge) and scrolls so that the caret at its end shows. */
-    int inner = pw - 8, end = *value ? text_width(s, cr, value) : 0, scroll = MAX(0, end - inner);
+     * border's inner edge) and scrolls so that the caret shows. */
+    int inset = text_inset(s);
+    int inner = pw - 2 * inset, end = place_of(text, G_MAXINT), scroll = 0, from = 0, to = 0, caret = 0;
+    if (focused && field_of(s, c->id)) {
+        const GString *held = field_of(s, c->id);
+        own_edit(s);
+        if (text_edit_selection(&s->edit, held, &from, &to))
+            from = place_of(text, from), to = place_of(text, to);
+        else
+            from = to = 0;
+        caret = place_of(text, s->edit.at);
+        s->edit_scroll = MAX(0, MIN(s->edit_scroll, end - inner));
+        s->edit_scroll = CLAMP(s->edit_scroll, caret - inner, caret);
+        scroll = s->edit_scroll;
+    }
     cairo_save(cr);
     cairo_rectangle(cr, px + 2, py + 2, pw - 4, ph - 4);
     cairo_clip(cr);
     /* XP: the caret in the field's middle, the letters' ink in the caret's. */
     int top = s->assets->xp ? floor_div(ph - s->base_y, 2) : 2, up = s->assets->xp ? 1 : 0;
-    if (*value)
-        text_at(s, cr, value, px + 4 - scroll, py + top - up, STYLE);
-    if (focused && s->caret)
-        classic_fill(cr, CLASSIC_TEXT, px + 4 - scroll + end, py + top, 1, s->base_y);
+    int left = px + inset - scroll;
+    classic_rgb(cr, CLASSIC_TEXT);
+    cairo_move_to(cr, left, py + top - up);
+    pango_cairo_show_layout(cr, text);
+    if (from < to) {
+        classic_fill(cr, selection_of(s), left + from, py + top, to - from, s->base_y);
+        cairo_rectangle(cr, left + from, py + top, to - from, s->base_y);
+        cairo_clip(cr);
+        classic_rgb(cr, CLASSIC_HIGHLIGHT);
+        cairo_move_to(cr, left, py + top - up);
+        pango_cairo_show_layout(cr, text);
+    }
     cairo_restore(cr);
-    g_free(stars);
+    if (focused && s->caret)
+        text_edit_caret(cr, left + caret, py + top, s->base_y);
+    g_object_unref(text);
+    g_free(value);
 }
 
 static void draw_combo(W2kScreen *s, cairo_t *cr, const Control *c, int px, int py, gboolean focused)
@@ -1708,6 +2026,30 @@ static void luna_group(W2kScreen *s, cairo_t *cr, const Control *c, int px, int 
     text_at(s, cr, c->text, px + 9, py - 2, style);
 }
 
+/* "Logon Help"'s text: a read-only field of several lines. */
+static void draw_note(W2kScreen *s, cairo_t *cr, const Control *c, int px, int py)
+{
+    Style style = STYLE;
+    style.width = c->r.w, style.wrap = TRUE;
+    cairo_save(cr);
+    cairo_rectangle(cr, px, py, c->r.w, c->r.h);
+    cairo_clip(cr);
+    text_at(s, cr, c->text, px + 2, py - 1, style);
+    cairo_restore(cr);
+}
+
+static void draw_animation(W2kScreen *s, cairo_t *cr, const Control *c, int px, int py)
+{
+    const RleAvi *a = s->assets->help;
+    if (!a)
+        return;
+    gint64 frame = (g_get_monotonic_time() - s->help_since) / 1000 / a->frame_ms;
+    /* ACS_CENTER */
+    cairo_set_source_surface(cr, a->frames[frame % a->count], px + floor_div(c->r.w - a->width, 2),
+                             py + floor_div(c->r.h - a->height, 2));
+    cairo_paint(cr);
+}
+
 static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
 {
     Layout l;
@@ -1719,7 +2061,7 @@ static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
     layout(s, &l);
     w2k_geometry(s, width, height, &outer, &cx, &cy);
     window(s, cr, outer.x, outer.y, outer.w, outer.h, t->caption, has_close(s));
-    if (s->page == W2K_WELCOME)
+    if (s->page == W2K_WELCOME || s->page == W2K_HELP)
         classic_fill(cr, CLASSIC_WINDOW, cx, cy, l.client_w, l.client_h);
     draw_band(s, cr, cx, cy, l.client_w, s->page);
     double f = s->base_y / 12.0;
@@ -1733,7 +2075,7 @@ static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
     for (int i = 0; i < l.count; i++) {
         const Control *c = &l.c[i];
         int px = c->r.x + cx, py = c->r.y + cy;
-        gboolean focused = s->focus == c->id && focusable(c) && !s->message;
+        gboolean focused = s->focus == c->id && focusable(c) && !s->message && !s->inactive;
         if (c->id == W2K_IDC_LEGAL)
             continue;   /* the legal notice: none is configured for a Linux logon */
         if (c->kind == K_LINK) {
@@ -1749,7 +2091,7 @@ static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
                 /* The label's leading space is inside the rectangle, whose dots are every other
                  * pixel of the screen, not counted from its corner; the bottom row has the others. */
                 text_at(s, cr, label->str, px, py - round_even(f), style);
-                int w = text_width(s, cr, label->str), h = s->base_y;
+                int w = s->inactive ? 0 : text_width(s, cr, label->str), h = s->base_y;
                 classic_rgb(cr, CLASSIC_TEXT);
                 for (int y = 0; y < h; y++)
                     for (int x = 0; x < w; x++)
@@ -1758,7 +2100,8 @@ static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
                 cairo_fill(cr);
             } else {
                 text_at(s, cr, label->str, px + round_even(2 * f), py, style);
-                classic_focus_rect(cr, px, py, text_width(s, cr, stripped), round_even(12 * f));
+                if (!s->inactive)
+                    classic_focus_rect(cr, px, py, text_width(s, cr, stripped), round_even(12 * f));
             }
             g_free(stripped);
             g_string_free(label, TRUE);
@@ -1778,7 +2121,7 @@ static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
              * line's one pixel higher than Pango puts it (measured); XP's are alike. */
             py -= c->wrap && !s->assets->xp ? round_even(2 * f) : round_even(f);
             Style style = STYLE;
-            style.width = c->r.w, style.wrap = c->wrap, style.px = c->px;
+            style.width = c->r.w, style.wrap = c->wrap, style.px = c->px, style.bold = c->bold;
             if (c->disabled && s->assets->luna)
                 style.color = CLASSIC_SHADOW;
             else if (c->disabled) {
@@ -1794,6 +2137,10 @@ static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
             draw_combo(s, cr, c, px, py, focused);
         else if (c->kind == K_CHECK)
             draw_check(s, cr, c, px, py, focused);
+        else if (c->kind == K_NOTE)
+            draw_note(s, cr, c, px, py);
+        else if (c->kind == K_ANIMATION)
+            draw_animation(s, cr, c, px, py);
         else if (c->kind == K_GROUP && s->assets->luna) {
             luna_group(s, cr, c, px, py);
         } else if (c->kind == K_GROUP) {
@@ -1805,7 +2152,8 @@ static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
             text_at(s, cr, c->text, px + 9, py - 2, style);
         } else if (c->kind == K_BUTTON)
             draw_button(s, cr, c, px, py, focused,
-                        (c->style & 1) || (!any_default && !button_focused && c->id == W2K_IDOK));
+                        !s->inactive && ((c->style & 1) || (!any_default && !button_focused && c->id == W2K_IDOK &&
+                                                             !(s->assets->xp && s->page == W2K_UNLOCK))));
     }
     if (s->page == W2K_SHUTDOWN && s->combo_open)
         draw_combo_list(s, cr, cx, cy);   /* above every other control */
@@ -1824,11 +2172,13 @@ static void message_box(W2kScreen *s, cairo_t *cr, int width, int height, Rect *
     *text_h = MAX(extent.height, icon ? 32 : 0);
     int h = 2 * FRAME + caption_of(s) + 12 + *text_h + 14 + 23 + 12;
     int x = floor_div(width - w, 2), y = floor_div(height - h, 2);
+    if (s->message_moved.w)
+        x = s->message_moved.x, y = s->message_moved.y;
     *box = (Rect){x, y, w, h};
     *ok = (Rect){x + floor_div(w - 75, 2), y + FRAME + caption_of(s) + 12 + *text_h + 14, 75, 23};
 }
 
-gboolean w2k_message_ok_hit(W2kScreen *s, int width, int height, int px, int py)
+int w2k_message_ok_hit(W2kScreen *s, int width, int height, int px, int py)
 {
     if (!s->message)
         return FALSE;
@@ -1839,6 +2189,9 @@ gboolean w2k_message_ok_hit(W2kScreen *s, int width, int height, int px, int py)
     message_box(s, cr, width, height, &box, &ok, &text_h);
     cairo_destroy(cr);
     cairo_surface_destroy(surface);
+    Rect x = close_rect(s, box);
+    if (s->assets->xp && x.x <= px && px < x.x + x.w && x.y <= py && py < x.y + x.h)
+        return 2;
     return ok.x <= px && px < ok.x + ok.w && ok.y <= py && py < ok.y + ok.h;
 }
 
@@ -1848,7 +2201,7 @@ static void draw_message(W2kScreen *s, cairo_t *cr, int width, int height)
     Rect box, ok;
     int text_h;
     message_box(s, cr, width, height, &box, &ok, &text_h);
-    window(s, cr, box.x, box.y, box.w, box.h, s->message_title, FALSE);
+    window(s, cr, box.x, box.y, box.w, box.h, s->message_title, s->assets->xp);
     Style style = STYLE;
     int top = box.y + FRAME + caption_of(s) + 12, left = box.x + 12;
     if (s->assets->xp) {
@@ -1877,7 +2230,7 @@ static void draw_message(W2kScreen *s, cairo_t *cr, int width, int height)
     style.width = box.x + box.w - 12 - left, style.wrap = TRUE;
     text_at(s, cr, s->message, left, top, style);
     if (s->assets->luna) {
-        luna_part(s->assets->luna, cr, "Button.PushButton", s->message_pressed ? 2 : s->message_hot ? 1 : 4, ok, 96);
+        luna_part(s->assets->luna, cr, "Button.PushButton", s->message_pressed == 1 ? 2 : s->message_hot == 1 ? 1 : 4, ok, 96);
         style = STYLE;
         style.width = ok.w, style.height = ok.h, style.center = TRUE;
         text_at(s, cr, "OK", ok.x, ok.y, style);
@@ -1886,7 +2239,7 @@ static void draw_message(W2kScreen *s, cairo_t *cr, int width, int height)
     }
     classic_fill(cr, CLASSIC_FACE, ok.x, ok.y, ok.w, ok.h);
     frame_line(cr, ok.x, ok.y, ok.w, ok.h);
-    int shift = s->message_pressed ? 1 : 0;
+    int shift = s->message_pressed == 1 ? 1 : 0;
     classic_edge(cr, ok.x + 1, ok.y + 1, ok.w - 2, ok.h - 2, shift ? &CLASSIC_SUNKEN : &CLASSIC_RAISED);
     style = STYLE;
     style.width = ok.w, style.height = ok.h, style.center = TRUE;
@@ -1902,8 +2255,21 @@ cairo_surface_t *w2k_render(W2kScreen *s, int width, int height)
         cairo_set_source_surface(cr, s->desktop, 0, 0);
         cairo_paint(cr);
     }
-    if (s->page != W2K_NONE)
+    if (s->under != W2K_NONE && s->assets->xp) {   /* not known of Windows 2000 */
+        W2kPage page = s->page;
+        gboolean open = s->combo_open;
+        s->page = s->under, s->under = W2K_NONE, s->inactive = TRUE, s->combo_open = FALSE;
+        guint32 hot = s->hot, pressed = s->pressed;
+        s->hot = s->pressed = 0;
         draw_dialog(s, cr, width, height);
+        s->under = s->page, s->page = page, s->inactive = FALSE, s->combo_open = open;
+        s->hot = hot, s->pressed = pressed;
+    }
+    if (s->page != W2K_NONE) {
+        s->inactive = s->message && s->assets->xp;
+        draw_dialog(s, cr, width, height);
+        s->inactive = FALSE;
+    }
     if (s->message)
         draw_message(s, cr, width, height);
     cairo_destroy(cr);
@@ -1913,20 +2279,37 @@ cairo_surface_t *w2k_render(W2kScreen *s, int width, int height)
 
 /* ---- the status dialog ---------------------------------------------------------------------------- */
 
+/* The strip of STATUS's picture: CLIENT_W wide, its foot at BOTTOM. */
+static void take_strip(W2kStatus *status, W2kScreen *s, int x, int bottom, int client_w)
+{
+    int strip_h = round_even(STRIP_HEIGHT * s->base_y / 12.0);
+    status->place = (Rect){x, bottom - strip_h, client_w, strip_h};
+    status->strip = cairo_image_surface_create(CAIRO_FORMAT_RGB24, client_w, strip_h);
+    cairo_t *cr = cairo_create(status->strip);
+    cairo_set_source_surface(cr, status->base, -status->place.x, -status->place.y);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(status->strip);
+}
+
 W2kStatus *w2k_status_new(W2kScreen *s, const char *line, int width, int height)
 {
     const ResDialog *t = template_of(s, W2K_IDD_STATUS);
     int client_w = t ? muldiv(t->width, s->base_x, 4) : s->assets->banner_shutdown->width;
     int client_h = t ? muldiv(t->height, s->base_y, 8) : 2 * s->base_y;
-    if (s->assets->xp)
-        client_w = MAX(client_w, s->assets->banner_shutdown->width);
     int band = band_of(s, W2K_SHUTDOWN), client_y = FRAME + caption_of(s);
     int outer_w = client_w + 2 * FRAME, outer_h = client_h + band + 2 * FRAME + caption_of(s);
     int x = floor_div(width - outer_w, 2), y = MAX(0, floor_div(height - outer_h, 3));
+    if (s->status_moved.w)
+        x = s->status_moved.x, y = s->status_moved.y;
 
     W2kStatus *status = g_new0(W2kStatus, 1);
     status->base = w2k_background(width, height);
     cairo_t *cr = cairo_create(status->base);
+    if (s->desktop) {
+        cairo_set_source_surface(cr, s->desktop, 0, 0);
+        cairo_paint(cr);
+    }
     cairo_translate(cr, x, y);
     /* Status and Shut Down share the short banner, without the tagline. */
     window(s, cr, 0, 0, outer_w, outer_h, t ? t->caption : "", FALSE);
@@ -1938,15 +2321,47 @@ W2kStatus *w2k_status_new(W2kScreen *s, const char *line, int width, int height)
     cairo_destroy(cr);
     cairo_surface_flush(status->base);
 
-    int strip_h = round_even(STRIP_HEIGHT * s->base_y / 12.0);
-    status->place = (Rect){x + FRAME, y + client_y + band - strip_h, client_w, strip_h};
-    status->strip = cairo_image_surface_create(CAIRO_FORMAT_RGB24, client_w, strip_h);
-    cr = cairo_create(status->strip);
-    cairo_set_source_surface(cr, status->base, -status->place.x, -status->place.y);
-    cairo_paint(cr);
-    cairo_destroy(cr);
-    cairo_surface_flush(status->strip);
+    take_strip(status, s, x + FRAME, y + client_y + band, client_w);
+    status->outer = (Rect){x, y, outer_w, outer_h};
     return status;
+}
+
+W2kStatus *w2k_status_of_page(W2kScreen *s, int width, int height)
+{
+    Layout l;
+    int x, y;
+    layout(s, &l);
+    w2k_geometry(s, width, height, NULL, &x, &y);
+    W2kStatus *status = g_new0(W2kStatus, 1);
+    status->base = w2k_render(s, width, height);
+    cairo_surface_flush(status->base);
+    take_strip(status, s, x, y + band_of(s, s->page), l.client_w);
+    return status;
+}
+
+gboolean w2k_status_press(W2kScreen *s, const W2kStatus *status, int x, int y)
+{
+    Rect r = status->outer;
+    if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + FRAME + caption_of(s))
+        return FALSE;
+    s->drag = 3;
+    s->drag_x = x - r.x, s->drag_y = y - r.y;
+    return TRUE;
+}
+
+gboolean w2k_status_move(W2kScreen *s, int x, int y)
+{
+    if (s->drag != 3)
+        return FALSE;
+    s->status_moved = (Rect){x - s->drag_x, y - s->drag_y, 1, 1};
+    return TRUE;
+}
+
+void w2k_status_place(W2kScreen *s, int x, int y, int grip_x, int grip_y)
+{
+    s->status_moved = (Rect){x, y, 1, 1};
+    s->drag = 3;
+    s->drag_x = grip_x, s->drag_y = grip_y;
 }
 
 void w2k_status_free(W2kStatus *status)
@@ -1956,6 +2371,12 @@ void w2k_status_free(W2kStatus *status)
     cairo_surface_destroy(status->base);
     cairo_surface_destroy(status->strip);
     g_free(status);
+}
+
+int w2k_status_now(const W2kStatus *status)
+{
+    gint64 frames = MAX(1, status->place.w / W2K_STATUS_STEP);
+    return (int)(status->place.w * (g_get_monotonic_time() / (1000 * W2K_STATUS_FRAME_MS) % frames) / frames);
 }
 
 void w2k_status_wave(W2kStatus *status, cairo_t *cr, int x, int y, int phase)

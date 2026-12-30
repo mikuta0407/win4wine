@@ -13,6 +13,7 @@ greeter/welcome.c, whose layout tests/greeter_layout.py checks against XP.
 import os
 from pathlib import Path
 import signal
+import struct
 import subprocess
 import sys
 import time
@@ -103,16 +104,24 @@ class Splash(screens.Display):
         self.wait_for(self.window, 'the window')
         self.assertEqual(pixels(self.shown('logoff')), pixels(self.rendered('logoff')))
         self.assertNotEqual(pixels(self.rendered('logoff')), pixels(self.rendered('logoff', 'saving')))
-        for word in ('saving', 'nonsense', 'shutdown'):
+        for word in ('saving', 'nonsense', 'saved', 'shutdown'):
             splash.stdin.write(f'{word}\n'.encode())
             splash.stdin.flush()
             time.sleep(0.6)
-            expected = self.rendered('logoff', 'saving' if word == 'nonsense' else word)
+            expected = self.rendered('logoff', 'saving' if word in ('nonsense', 'saved') else word)
             self.assertEqual(pixels(self.shown(word)), pixels(expected), word)
         # The supervisor gone: it stays.
         splash.stdin.close()
         time.sleep(0.5)
         self.assertIsNone(splash.poll())
+        # A program that has not ended still has a window: it does not show when the screen goes.
+        from Xlib import display
+        d = display.Display(self.display)
+        other = d.screen().root.create_window(10, 10, 300, 200, 0, d.screen().root_depth, background_pixel=0xffffff)
+        other.map()
+        d.sync()
+        self.addCleanup(d.close)
+        time.sleep(0.5)
         splash.send_signal(signal.SIGTERM)
         self.assertEqual(splash.wait(timeout=10), 0)
         # The last line stays on the root window until the X server ends.
@@ -121,6 +130,55 @@ class Splash(screens.Display):
         properties = self.tool('xprop', '-root')
         self.assertIn('ESETROOT_PMAP_ID(PIXMAP)', properties)
         self.assertIn('_XROOTPMAP_ID(PIXMAP)', properties)
+
+    def test_hides_open_windows_before_the_compositor_ends(self):
+        """At "saved", which the supervisor says before it ends the compositor and the window manager; and what a
+        program maps after the end does not stay."""
+        from Xlib import X, display
+        splash = self.start('logoff')
+        self.wait_for(self.window, 'the window')
+        d = display.Display(self.display)
+        self.addCleanup(d.close)
+        other = d.screen().root.create_window(10, 10, 300, 200, 0, d.screen().root_depth, background_pixel=0xffffff)
+        other.map()
+        d.sync()
+        time.sleep(0.3)
+        self.assertEqual(other.get_attributes().map_state, X.IsViewable)
+        splash.stdin.write(b'saving\nsaved\nshutdown\nstay\n')
+        splash.stdin.flush()
+        self.wait_for(lambda: other.get_attributes().map_state == X.IsUnmapped, 'the window to go')
+        splash.send_signal(signal.SIGTERM)
+        time.sleep(0.3)
+        other.map()
+        d.sync()
+        self.wait_for(lambda: other.get_attributes().map_state == X.IsUnmapped, 'the late window to go')
+        self.assertEqual(pixels(self.shown('late')), pixels(self.rendered('logoff', 'shutdown')))
+        splash.kill()   # it would stay
+
+    def test_stays_while_the_computer_goes_off(self):
+        """After "stay", SIGTERM and SIGHUP, which systemd sends to the whole session, uncover no window."""
+        from Xlib import display
+        splash = self.start('logoff')
+        self.wait_for(self.window, 'the window')
+        d = display.Display(self.display)
+        self.addCleanup(d.close)
+        splash.stdin.write(b'shutdown\nstay\n')
+        splash.stdin.close()
+        time.sleep(0.6)
+        splash.send_signal(signal.SIGTERM)
+        splash.send_signal(signal.SIGHUP)
+        # The window manager ends too: X maps the windows that it had framed.
+        other = d.screen().root.create_window(10, 10, 300, 200, 0, d.screen().root_depth, background_pixel=0xffffff)
+        other.map()
+        d.sync()
+        time.sleep(1)
+        self.assertIsNone(splash.poll())
+        self.assertEqual(pixels(self.shown('staying')), pixels(self.rendered('logoff', 'shutdown')))
+        # The X server closes its window some time before it goes: the picture is behind it too.
+        splash.kill()
+        splash.wait()
+        time.sleep(0.3)
+        self.assertEqual(self.tool('xprop', '-root').count('_XROOTPMAP_ID(PIXMAP)'), 1)
 
     def test_not_set_up(self):
         done = subprocess.run([SPLASH, 'logon', '--assets', str(self.dir / 'none')], env=self.env,

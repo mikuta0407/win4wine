@@ -183,7 +183,7 @@ helper samba-setup session/samba-setup.c glib-2.0
 helper network-shortcuts session/network-shortcuts.c gio-2.0 -I"$root/session" "$root/session/w4w.c" -lm
 # XP's lock screen, its Welcome screen (greeter/welcome.c).
 helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
-    "$root/greeter/welcome.c" "$root/greeter/lockpam.c" "$root/greeter/res.c" -ldl -lpthread -lm
+    "$root/greeter/welcome.c" "$root/greeter/textedit.c" "$root/greeter/lockpam.c" "$root/greeter/res.c" -ldl -lpthread -lm
 # XP's Welcome screen while the shell starts and its log-off screen while the
 # session ends (the supervisor runs it).
 helper xp-splash greeter/xp-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
@@ -193,7 +193,7 @@ helper boot-art boot/boot-art.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root
     "$root/greeter/welcome.c" "$root/greeter/res.c" -ldl -lm
 # LightDM's greeter that looks like XP's Welcome screen (greeter/install.sh installs it).
 helper xp-greeter greeter/xp-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
-    "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/greeter.c" \
+    "$root/greeter/welcome.c" "$root/greeter/textedit.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/greeter.c" \
     "$root/greeter/ldm.c" -ldl -lm
 # Windows 7's Welcome, log-off and shut-down screens (the supervisor runs it).
 helper w7-splash greeter/w7-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
@@ -208,7 +208,7 @@ helper cursor-theme greeter/cursors.c "glib-2.0 cairo" -I"$root/greeter" "$root/
 # Windows 7's, ReactOS's and Windows 2000's lock screens (the supervisor runs it when the screen locks).
 helper shell-lock greeter/shell-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/rosdialog.c" "$root/greeter/classic.c" \
-    "$root/greeter/w2kdialog.c" "$root/greeter/luna.c" "$root/session/w4w.c" \
+    "$root/greeter/w2kdialog.c" "$root/greeter/textedit.c" "$root/greeter/rleavi.c" "$root/greeter/luna.c" "$root/session/w4w.c" \
     "$root/greeter/lockpam.c" "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" \
     "$root/greeter/wallpaper.c" -ldl -lm
 # LightDM's ReactOS logon screen (greeter/install.sh --reactos installs it).
@@ -221,13 +221,14 @@ helper ros-splash greeter/ros-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -
     "$root/greeter/xwin.c" "$root/greeter/splash.c" -ldl -lm
 # LightDM's Windows 2000 logon screen (greeter/install.sh --win2k installs it).
 helper win2k-greeter greeter/win2k-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
-    -I"$root/session" "$root/greeter/w2kdialog.c" "$root/greeter/luna.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" \
+    -I"$root/session" "$root/greeter/w2kdialog.c" "$root/greeter/textedit.c" "$root/greeter/rleavi.c" "$root/greeter/luna.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" \
     "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/greeter.c" \
     "$root/greeter/ldm.c" "$root/session/w4w.c" -ldl -lm
 # Windows 2000's status dialog while its shell starts and while the session ends (the supervisor runs it).
 helper w2k-splash greeter/w2k-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
-    "$root/greeter/w2kdialog.c" "$root/greeter/luna.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" \
-    "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/splash.c" "$root/session/w4w.c" -ldl -lm
+    "$root/greeter/w2kdialog.c" "$root/greeter/textedit.c" "$root/greeter/rleavi.c" "$root/greeter/luna.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" \
+    "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/splash.c" "$root/session/w4w.c" \
+    "$root/greeter/wallpaper.c" -ldl -lm
 # Print Screen and Alt+Print Screen: the picture on the clipboard (the WM, or
 # labwc, runs it). With wayland-client, it takes the Wayland session's picture
 # from the compositor (wlr-screencopy, wayland/protocols).
@@ -244,7 +245,7 @@ else
 fi
 # Windows 2000's Ctrl+Alt+Delete dialog (the WM runs it in the Windows 2000 session).
 helper win2k-security greeter/win2k-security.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
-    -I"$root/session" "$root/greeter/w2kdialog.c" "$root/greeter/luna.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" \
+    -I"$root/session" "$root/greeter/w2kdialog.c" "$root/greeter/textedit.c" "$root/greeter/rleavi.c" "$root/greeter/luna.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" \
     "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/session/w4w.c" \
     "$root/greeter/wallpaper.c" "$root/greeter/passwd.c" -ldl -lm
 # The permission prompt, which the session's polkit agent runs for each request.
@@ -262,7 +263,7 @@ helper ros-render tests/ros-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greete
     "$root/session/w4w.c" -lm
 # Windows 2000's logon screens' drawing (greeter/w2kdialog.c) alone, for tests/win2k_greeter.py.
 helper w2k-render tests/w2k-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
-    "$root/greeter/w2kdialog.c" "$root/greeter/luna.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" \
+    "$root/greeter/w2kdialog.c" "$root/greeter/textedit.c" "$root/greeter/rleavi.c" "$root/greeter/luna.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" \
     "$root/greeter/res.c" "$root/session/w4w.c" -lm
 # Windows 7's logon screen's drawing (greeter/w7logon.c) alone, for tests/win7_greeter.py.
 helper w7-render tests/w7-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \

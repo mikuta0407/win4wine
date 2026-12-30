@@ -16,6 +16,7 @@ xdotool and ImageMagick's import. Skipped where the greeter is set up
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import time
@@ -26,6 +27,7 @@ import screens  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 GREETER = os.environ.get('WIN4WINE_XP_GREETER', str(ROOT / '.local/bridge/xp-greeter'))
+CLASSIC = os.environ.get('WIN4WINE_XP_CLASSIC_GREETER', str(ROOT / '.local/bridge/win2k-greeter'))
 RENDER = str(ROOT / '.local/bridge/welcome-render')
 ASSETS = None
 
@@ -238,12 +240,69 @@ class Greeter(screens.Greeter):
         self.assertEqual(self.log(), ['suspend'])
         self.xdo('click', 1)
         self.xdo('key', 'Right', 'Return')
-        self.assertEqual(self.log(), ['suspend', 'restart'])
-        self.xdo('key', 'Escape')
+        self.logged(['suspend', 'restart'])
+        self.shutting_down('restart')
         self.xdo('click', 1)
         self.xdo('key', 'u')
-        self.assertEqual(self.log(), ['suspend', 'restart', 'shutdown'])
+        self.assertEqual(self.log(), ['suspend', 'restart'])
+        # LightDM ends it before the X server does.
+        self.greeter.send_signal(signal.SIGTERM)
+        time.sleep(0.5)
         self.assertIsNone(self.greeter.poll())
+        self.greeter.kill()
+        self.greeter.wait()
+        time.sleep(0.3)
+        self.shutting_down('left')   # on the root window
+
+    def shutting_down(self, name):
+        """The screen is the one that the session ends with."""
+        path = self.dir / 'shutdown.png'
+        subprocess.run([str(ROOT / '.local/bridge/xp-splash'), 'logoff', '--assets', str(ASSETS), '--render', str(path),
+                        '--size', '%dx%d' % self.SIZE, '--word', 'shutdown'], env=self.env, check=True)
+        self.assertEqual(screens.pixels(self.shown(name)), screens.pixels(path))
+
+    def test_a_refused_shutdown(self):
+        """logind refuses while someone else is logged on: back to the accounts."""
+        self.start(refuses=True)
+        power = self.geometry()['power']
+        self.xdo('mousemove', power[0] + 10, power[1] + 10)
+        self.xdo('click', 1)
+        self.xdo('mousemove', 5, 5)
+        self.xdo('key', 'u')
+        self.logged(['shutdown'])
+        self.check('refused', prompt=False)
+
+    def test_ctrl_alt_delete_twice_opens_the_classic_logon(self):
+        self.start()
+        self.xdo('mousemove', 5, 5)
+        self.xdo('key', 'ctrl+alt+Delete')
+        self.check('once', prompt=False)
+        self.xdo('key', 'ctrl+alt+Delete')
+        self.wait_for_window('win2k-greeter')
+        self.assertNotIn('"xp-greeter"', self.tool('xwininfo', '-root', '-children'))
+        self.xdo('key', 'Escape')
+        self.wait_for_window('"xp-greeter"')
+        self.check('back', prompt=False)
+        self.xdo('key', 'ctrl+alt+Delete', 'ctrl+alt+Delete')
+        self.wait_for_window('win2k-greeter')
+        self.xdo('key', 'shift+Tab')
+        self.xdo('type', 'ben')
+        self.xdo('key', 'Tab')
+        self.xdo('type', 'b pw')
+        self.xdo('key', 'Return')
+        self.assertEqual(self.greeter.wait(timeout=10), 0)
+        self.assertEqual(self.log(), ['session ben xp-shell'])
+
+    def test_the_password_is_edited(self):
+        self.start()
+        self.xdo('mousemove', *self.account(0))
+        self.xdo('click', 1)
+        self.xdo('type', 'xpwz')
+        self.xdo('key', 'BackSpace', 'Home', 'shift+Right')
+        self.xdo('type', 'a')
+        self.xdo('key', 'Return')
+        self.assertEqual(self.greeter.wait(timeout=10), 0)
+        self.assertEqual(self.log(), ['session anna xp-shell-wayland'])
 
     def test_without_standby(self):
         self.start(can_suspend=False)
@@ -266,11 +325,109 @@ class Greeter(screens.Greeter):
                       self.usual_greeter(GREETER, '--assets', str(ASSETS), WIN4WINE_GREETER_FAKE=str(fake)))
 
 
+class Classic(screens.Greeter):
+    """The classic logon (greeter/win2k-greeter.c --xp)."""
+    NAME = 'win2k-greeter'
+
+    def test_the_strip_moves_while_the_password_is_checked(self):
+        self.fake = {'users': [{'name': 'ben', 'password': 'b', 'session': 'xp-shell'}], 'sessions': ['xp-shell'],
+                     'default': 'xp-shell', 'check_ms': '3000'}
+        self.launch(CLASSIC, '--xp', '--assets', str(ASSETS))
+        self.xdo('type', 'wrong')
+        before = screens.pixels(self.shown('before'))
+        self.xdo('key', 'Return')
+        time.sleep(0.3)
+        shots = [screens.pixels(self.shown(f'checking-{i}')) for i in range(3)]
+        moved = {y for shot in shots[1:] for y, row in enumerate(shot) if row != shots[0][y]}
+        self.assertEqual(len(moved), 5)   # the strip's rows and no other
+        self.assertEqual(max(moved) - min(moved), 4)
+        # The controls below it are greyed meanwhile.
+        self.assertTrue(any(row != before[y] for y, row in enumerate(shots[0]) if y > max(moved)))
+        time.sleep(4)   # the message box, and the strip at rest
+        self.assertEqual(screens.pixels(self.shown('wrong')), screens.pixels(self.shown('wrong-still')))
+
+    def classic(self, *options):
+        self.fake = {'users': [{'name': 'ben', 'password': 'b c', 'session': 'xp-shell'}], 'sessions': ['xp-shell'],
+                     'default': 'xp-shell'}
+        self.launch(CLASSIC, '--xp', *options, '--assets', str(ASSETS))
+        self.xdo('mousemove', 1, 1)
+
+    def box(self, name):
+        """The rectangle on the screen that is not the desktop's colour."""
+        rows = screens.pixels(self.shown(name))
+        size = len(rows[0]) // self.SIZE[0]
+        plain = rows[-1][:size]
+        ys = [y for y, row in enumerate(rows) if row != plain * self.SIZE[0]]
+        xs = [x for x in range(self.SIZE[0]) if any(rows[y][x * size:(x + 1) * size] != plain for y in ys)]
+        return xs[0], ys[0], xs[-1] - xs[0] + 1, ys[-1] - ys[0] + 1
+
+    def test_logon_help(self):
+        self.classic('--ctrl-alt-del')
+        welcome = screens.pixels(self.shown('welcome'))
+        x, y, w, _ = self.box('welcome')
+        self.xdo('key', 'Return')
+        self.assertEqual(self.box('help')[:2], (x, y))   # the welcome dialog stays behind it
+        self.assertGreater(self.box('help')[2], w)
+        shots = [screens.pixels(self.shown(f'help-{i}')) for i in range(6)]
+        self.assertTrue(any(shot != shots[0] for shot in shots[1:]))   # the keys are pressed
+        self.xdo('key', 'Escape')
+        self.assertEqual(screens.pixels(self.shown('closed')), welcome)
+
+    def test_dialogs_are_dragged(self):
+        self.classic('--ctrl-alt-del')
+        x, y, w, h = self.box('welcome')
+        self.xdo('mousemove', x + 100, y + 12, 'mousedown', 1)
+        self.xdo('mousemove', x + 40, y + 92, 'mouseup', 1)
+        self.assertEqual(self.box('dragged'), (x - 60, y + 80, w, h))
+        self.xdo('mousemove', 1, 1)
+        self.xdo('key', 'ctrl+alt+Delete')
+        self.assertEqual(self.box('logon')[:3], (x - 60, y + 80, w))   # in the welcome dialog's place
+        self.xdo('key', 'Escape')
+        self.assertEqual(self.box('again'), (x, y, w, h))
+
+    def test_the_status_dialog_is_dragged(self):
+        """While the session starts the greeter is gone, and the session's splash goes on where the dialog is."""
+        self.classic()
+        self.xdo('type', 'b c')
+        self.xdo('key', 'Return')
+        self.wait_for(lambda: any('session' in line for line in self.log()), 'the session')
+        self.greeter.kill()
+        self.greeter.wait()
+        time.sleep(1)
+        x, y, w, h = self.box('status')
+        self.xdo('mousemove', x + 100, y + 12, 'mousedown', 1)
+        self.xdo('mousemove', x + 60, y + 72)
+        self.xdo('mousemove', x + 40, y + 92)
+        self.assertEqual(self.box('dragged'), (x - 60, y + 80, w, h))
+        splash = subprocess.Popen([str(ROOT / '.local/bridge/w2k-splash'), 'logon', '--xp', '--assets', str(ASSETS)],
+                                  env={k: v for k, v in self.env.items() if k != 'WINEPREFIX'})
+        self.addCleanup(self.stop, splash)
+        self.wait_for_window('win4wine-splash')
+        self.assertEqual(self.box('splash'), (x - 60, y + 80, w, h))
+        self.xdo('mousemove', x + 100, y + 132)   # the button is still down
+        self.assertEqual(self.box('held'), (x, y + 120, w, h))
+        self.xdo('mouseup', 1)
+        self.xdo('mousemove', 1, 1)
+        self.assertEqual(self.box('let-go'), (x, y + 120, w, h))
+
+    def test_the_fields_are_edited(self):
+        self.classic()
+        self.xdo('key', 'shift+Tab')   # the name, selected
+        self.xdo('type', 'xbeno')
+        self.xdo('key', 'BackSpace', 'Home', 'Delete')
+        self.xdo('key', 'End', 'shift+Home', 'ctrl+c', 'End', 'ctrl+v', 'ctrl+z')
+        self.xdo('key', 'Tab')
+        self.xdo('type', 'b cxx')
+        self.xdo('key', 'shift+Left', 'shift+Left', 'BackSpace', 'Return')
+        self.assertEqual(self.greeter.wait(timeout=10), 0)
+        self.assertEqual(self.log(), ['session ben xp-shell'])
+
+
 if __name__ == '__main__':
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     ASSETS = Path(sys.argv.pop(1)).resolve()
-    for program in (GREETER, RENDER):
+    for program in (GREETER, CLASSIC, RENDER):
         if not os.access(program, os.X_OK):
             sys.exit(f'{program} is not built (bridge-wm/build.sh)')
     if Path('/etc/win4wine/greeter.json').is_file():

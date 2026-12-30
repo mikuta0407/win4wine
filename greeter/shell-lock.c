@@ -402,6 +402,8 @@ static const char *ros_secret(void)
 static const Shell REACTOS = {ros_caret_shown, ros_set_caret, ros_caret, ros_draw, ros_checking, ros_wrong,
                               ros_reset, ros_press, ros_release, ros_motion, ros_key, ros_secret};
 
+static gboolean shift_held;   /* at the last press of the pointer's button */
+
 /* Windows 2000's "Computer Locked" and "Unlock Computer" (greeter/w2kdialog.c). */
 static W2kScreen *w2k;
 static gboolean w2k_cad = TRUE;   /* "Computer Locked" and Ctrl+Alt+Delete before "Unlock Computer" */
@@ -409,8 +411,7 @@ static gboolean w2k_xp;
 
 static gboolean w2k_caret_shown(void)
 {
-    return w2k->page == W2K_UNLOCK && !w2k->message && !w2k->authenticating &&
-           (w2k->focus == W2K_IDC_UNLOCK_USERNAME || w2k->focus == W2K_IDC_UNLOCK_PASSWORD);
+    return !w2k->message && w2k_field(w2k);
 }
 
 static void w2k_set_caret(gboolean on)
@@ -433,7 +434,8 @@ static cairo_surface_t *w2k_draw(int width, int height)
 
 static void w2k_checking(gboolean busy)
 {
-    w2k->authenticating = busy;
+    /* XP's looks as before meanwhile: nothing is greyed, and its strip does not move. */
+    w2k->authenticating = busy && !w2k_xp;
 }
 
 static void w2k_wrong(void)
@@ -461,6 +463,8 @@ static void w2k_reset(void)
 
 static void w2k_press(int width, int height, int x, int y)
 {
+    if (w2k_pointer_press(w2k, width, height, x, y, shift_held))
+        return;
     if (w2k->message) {
         w2k->message_pressed = w2k_message_ok_hit(w2k, width, height, x, y);
         return;
@@ -469,9 +473,7 @@ static void w2k_press(int width, int height, int x, int y)
         return;
     guint32 target = w2k_hit(w2k, width, height, x, y);
     if (target) {
-        w2k->focus = target;
-        if (target != W2K_IDC_UNLOCK_USERNAME && target != W2K_IDC_UNLOCK_PASSWORD)
-            w2k->pressed = target;
+        w2k->focus = w2k->pressed = target;
     }
 }
 
@@ -522,6 +524,8 @@ static Action w2k_activate(guint32 id)
 
 static Action w2k_release(int width, int height, int x, int y)
 {
+    if (w2k_pointer_release(w2k))
+        return NOTHING;
     if (w2k->message) {
         gboolean held = w2k->message_pressed;
         w2k->message_pressed = FALSE;
@@ -536,7 +540,7 @@ static Action w2k_release(int width, int height, int x, int y)
 
 static gboolean w2k_motion(int width, int height, int x, int y)
 {
-    return w2k_hover(w2k, width, height, x, y);
+    return w2k_pointer_move(w2k, width, height, x, y) || w2k_hover(w2k, width, height, x, y);
 }
 
 static Action w2k_key(const char *name, gunichar character, gboolean ctrl, gboolean alt, gboolean shift)
@@ -562,17 +566,15 @@ static Action w2k_key(const char *name, gunichar character, gboolean ctrl, gbool
         for (int i = 0; i < count; i++)
             if (order[i] == w2k->focus)
                 current = i;
-        w2k->focus = order[((current + step) % count + count) % count];
+        w2k_set_focus(w2k, order[((current + step) % count + count) % count]);
     } else if (is(name, "Return", "KP_Enter"))
         return w2k_activate(w2k->focus == W2K_IDCANCEL ? W2K_IDCANCEL : W2K_IDOK);
     else if (!strcmp(name, "Escape"))
         return w2k_activate(W2K_IDCANCEL);
     else if (!strcmp(name, "space") && (w2k->focus == W2K_IDOK || w2k->focus == W2K_IDCANCEL))
         return w2k_activate(w2k->focus);
-    else if (w2k->focus == W2K_IDC_UNLOCK_USERNAME || w2k->focus == W2K_IDC_UNLOCK_PASSWORD) {
-        edit(w2k->focus == W2K_IDC_UNLOCK_USERNAME ? w2k->user : w2k->password, name, character, ctrl, alt);
-        w2k->caret = TRUE;
-    }
+    else if (!alt)
+        w2k_edit_key(w2k, name, character, ctrl, shift);
     return NOTHING;
 }
 
@@ -804,12 +806,16 @@ static int run(gboolean start_behind)
                                     (state & ShiftMask) != 0);
                 draw();
             } else if ((e.type == ButtonPress || e.type == ButtonRelease) && e.xbutton.button == 1) {
+                shift_held = (e.xbutton.state & ShiftMask) != 0;
                 if (e.type == ButtonPress)
                     shell->press(width, height, e.xbutton.x_root, e.xbutton.y_root);
                 else
                     action = shell->release(width, height, e.xbutton.x_root, e.xbutton.y_root);
                 draw();
             } else if (e.type == MotionNotify) {
+                /* Only the last of the motions that wait. */
+                while (XCheckTypedWindowEvent(d, window, MotionNotify, &e))
+                    ;
                 if (shell->motion(width, height, e.xmotion.x_root, e.xmotion.y_root))
                     draw();
             } else if (e.type == VisibilityNotify && e.xvisibility.state != VisibilityUnobscured) {

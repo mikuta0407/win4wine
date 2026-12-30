@@ -71,6 +71,7 @@ int main(int argc, char **argv)
     if (json_truthy(state, "show", FALSE))
         welcome_show_user(s, width, height, s->selected);
     g_string_assign(s->password, json_str(state, "password", ""));
+    s->caret_at = (int)g_utf8_strlen(s->password->str, -1);   /* as after typing it */
     s->prompt = json_truthy(state, "prompt", TRUE);
     s->error = json_truthy(state, "error", FALSE);
     s->error_title = json_str(state, "error_title", NULL);

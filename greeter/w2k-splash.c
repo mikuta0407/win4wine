@@ -1,7 +1,7 @@
 /* Show Windows 2000's "Please wait..." status dialog while its shell starts,
  * or while the session ends: the Windows 2000 counterpart of xp-splash
  * (greeter/xp-splash.c), with its arguments and the words it reads from stdin
- * ('logoff', 'updating', 'saving', 'shutdown'). After yuyukkuri's greeter/w2k-splash.py in
+ * ('logoff', 'updating', 'saving', 'saved', 'shutdown'). After yuyukkuri's greeter/w2k-splash.py in
  * PR #14.
  *
  *   w2k-splash logon|logoff [--dpi N] [--xp [--assets DIR]]
@@ -20,7 +20,10 @@
  *
  * --xp is XP's with the Welcome screen turned off (greeter/xp-splash.c runs it
  * so): XP's msgina and winlogon.exe, from --assets or the greeter's
- * configuration (/etc/win4wine/greeter.json). When they cannot draw it, XP's
+ * configuration (/etc/win4wine/greeter.json). The user's desktop (WINEPREFIX's
+ * wallpaper) is behind the dialog while XP's shell starts, and then stays on the
+ * root window, and while the user is logged off, until the settings are saved.
+ * When they cannot draw it, XP's
  * Welcome screen is shown after all.
  *
  * For tests: --assets DIR [--lang LANG] stands for those files; --render
@@ -37,12 +40,14 @@
 
 #include "splash.h"
 #include "w2kdialog.h"
+#include "wallpaper.h"
 #include "welcome.h"
 
 static W2kScreen *screen;
 static W2kStatus *status;
 static char *assets_option, *lang_option;
 static gboolean xp;
+static gboolean on_desktop;   /* the last line's place is the user's desktop */
 static char **given;   /* the command line: parsing takes the options out of argv */
 
 /* XP's winlogon has the "Logging off..." line that Windows 2000's has not. */
@@ -54,13 +59,29 @@ static char *line(SplashWord word)
 {
     static const guint32 numbers[] = {W2K_IDS_STATUS_PERSONAL, W2K_IDS_STATUS_LOGOFF, W2K_IDS_STATUS_SAVING,
                                       W2K_IDS_STATUS_SHUTDOWN};
+    on_desktop = word != SPLASH_SHUTDOWN;
+    /* XP goes on to "Applying your personal settings..." only when there is group policy to apply
+     * (seen on XP Professional, with and without a logon script); win4wine has none. */
+    if (xp && word == SPLASH_LOGON)
+        return w2k_winlogon_string(screen->assets, W2K_IDS_STATUS_LOADING);
     if (xp && word == SPLASH_LOGOFF)
         return w2k_winlogon_string(screen->assets, XP_IDS_STATUS_LOGOFF);
     return word == SPLASH_UPDATING ? NULL : w2k_winlogon_string(screen->assets, numbers[word]);
 }
 
+static void saved(void)
+{
+    on_desktop = FALSE;
+}
+
 static cairo_surface_t *render(int width, int height, const char *text)
 {
+    /* XP shows the user's desktop behind it until the user's settings are saved, and
+     * the winlogon desktop's colour from there on. */
+    static cairo_surface_t *wallpaper;
+    if (xp && on_desktop && !wallpaper)
+        wallpaper = wallpaper_desktop(g_getenv("WINEPREFIX"), width, height);
+    screen->desktop = on_desktop ? wallpaper : NULL;
     w2k_status_free(status);
     status = w2k_status_new(screen, text, width, height);
     return cairo_surface_reference(status->base);
@@ -75,6 +96,32 @@ static cairo_surface_t *moving(gint64 phase, int *x, int *y)
     cairo_destroy(cr);
     *x = r.x, *y = r.y;
     return part;
+}
+
+static gint64 now(void)
+{
+    return w2k_status_now(status);
+}
+
+/* The dialog is dragged by its title bar. */
+static gboolean press(int x, int y)
+{
+    return w2k_status_press(screen, status, x, y);
+}
+
+static gboolean drag(int x, int y)
+{
+    return w2k_status_move(screen, x, y);
+}
+
+static void place(int x, int y, int grip_x, int grip_y)
+{
+    w2k_status_place(screen, x, y, grip_x, grip_y);
+}
+
+static cairo_surface_t *desktop(void)
+{
+    return screen->desktop;
 }
 
 /* XP's Welcome screen in this program's place, with its arguments less --xp;
@@ -138,8 +185,11 @@ int main(int argc, char **argv)
     static const Splash win2k = {
         .name = "w2k-splash", .usage = " [--xp [--assets DIR]]", .options = options,
         .summary = "Show Windows 2000's status dialog while its shell starts, or while the session ends.",
-        .frame_ms = W2K_STATUS_FRAME_MS, .step = W2K_STATUS_STEP, .keeps_frame = TRUE,
-        .open = open_files, .line = line, .render = render, .moving = moving,
+        .frame_ms = W2K_STATUS_FRAME_MS, .step = W2K_STATUS_STEP, .now = now, .keeps_frame = TRUE,
+        .open = open_files, .line = line, .render = render, .moving = moving, .press = press, .drag = drag,
+        .place = place,
+        .desktop = desktop,
+        .saved = saved,
     };
     given = g_strdupv(argv);
     return splash_run(&win2k, argc, argv);

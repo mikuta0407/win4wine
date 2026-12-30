@@ -67,6 +67,7 @@
 #include <X11/Xutil.h>
 
 #include "lockpam.h"
+#include "textedit.h"
 #include "welcome.h"
 
 #define CONFIG "/etc/win4wine/greeter.json"
@@ -113,6 +114,7 @@ typedef struct {
 } LockScreen;
 
 static LockScreen screen;
+static TextEdit password_edit;
 
 /* The state into the Welcome screen, before it is asked or drawn. */
 static void sync_screen(void)
@@ -124,6 +126,8 @@ static void sync_screen(void)
     welcome->prompt = screen.prompt;
     welcome->error = screen.error;
     welcome->caret = screen.caret;
+    text_edit_selection(&password_edit, welcome->password, &welcome->selected_from, &welcome->selected_to);
+    welcome->caret_at = password_edit.at;
     if (screen.picture_path) {   /* given once; one that cannot be read is given up by the screen */
         g_free(user->picture);
         user->picture = screen.picture_path;
@@ -670,31 +674,19 @@ static void checked(void)
     }
 }
 
-static gboolean printable(gunichar c)
-{
-    GUnicodeType type = g_unichar_type(c);
-    return c == ' ' || !(type == G_UNICODE_CONTROL || type == G_UNICODE_FORMAT || type == G_UNICODE_UNASSIGNED ||
-                         type == G_UNICODE_PRIVATE_USE || type == G_UNICODE_SURROGATE ||
-                         type == G_UNICODE_LINE_SEPARATOR || type == G_UNICODE_PARAGRAPH_SEPARATOR ||
-                         type == G_UNICODE_SPACE_SEPARATOR);
-}
-
 /* The keys of the Welcome screen (as greeter/xp-greeter.c's key), for the lock's one user. */
-static void key(const char *name, gunichar character)
+static void key(const char *name, gunichar character, gboolean ctrl, gboolean shift)
 {
     if (screen.selected && screen.prompt) {
         if (!strcmp(name, "Return") || !strcmp(name, "KP_Enter")) {
             submit();
         } else if (!strcmp(name, "Escape")) {
             select_user(FALSE);
-        } else if (!strcmp(name, "BackSpace")) {
-            if (screen.password->len) {
-                const char *last = g_utf8_prev_char(screen.password->str + screen.password->len);
-                g_string_truncate(screen.password, last - screen.password->str);
-            }
-        } else if (character && printable(character) && g_utf8_strlen(screen.password->str, -1) < LONGEST) {
-            g_string_append_unichar(screen.password, character);
-            screen.error = FALSE;
+        } else {
+            gsize before = screen.password->len;
+            text_edit_key(&password_edit, screen.password, name, character, ctrl, shift, LONGEST, TRUE);
+            if (screen.password->len > before)
+                screen.error = FALSE;
         }
         screen.caret = TRUE;
         refresh();
@@ -728,7 +720,9 @@ static void keyboard(XKeyEvent *event)
     if (event->state & (ControlMask | Mod1Mask | Mod4Mask))
         code = 0; /* Win+L's own L, Alt and Ctrl combinations type nothing (AltGr is Mod5) */
     name = XKeysymToString(keysym);
-    key(name ? name : "", code);
+    if (event->state & (Mod1Mask | Mod4Mask) && !(event->state & ControlMask))
+        name = NULL;
+    key(name ? name : "", code, (event->state & ControlMask) != 0, (event->state & ShiftMask) != 0);
 }
 
 /* What is under the pointer: 1 the user, 2 the go button, 0 nothing. */
@@ -744,6 +738,28 @@ static int target(int x, int y)
 }
 
 static int pressed = -1;
+
+/* The password box was pressed, if X, Y is in it. */
+static void press_password(const XButtonEvent *e)
+{
+    static Time last;
+    static int last_x, last_y, clicks;
+    Rect box, go;
+    int x = e->x_root, y = e->y_root;
+
+    if (!screen.selected || !screen.prompt)
+        return;
+    password_rects(width, height, &box, &go);
+    if (x < box.x || x >= box.x + box.w || y < box.y || y >= box.y + box.h)
+        return;
+    /* Windows' double click: half a second, 4 pixels. */
+    clicks = e->time - last < 500 && ABS(x - last_x) <= 2 && ABS(y - last_y) <= 2 ? clicks + 1 : 1;
+    last = e->time, last_x = x, last_y = y;
+    text_edit_press(&password_edit, screen.password, welcome_password_at(welcome, width, height, x),
+                    (e->state & ShiftMask) != 0, clicks, TRUE);
+    screen.caret = TRUE;
+    refresh();
+}
 
 static void event(XEvent *e)
 {
@@ -762,6 +778,10 @@ static void event(XEvent *e)
             return;
         if (e->type == ButtonPress) {
             pressed = target(e->xbutton.x_root, e->xbutton.y_root);
+            press_password(&e->xbutton);
+        } else if (password_edit.held) {
+            password_edit.held = FALSE;
+            pressed = -1;
         } else {
             int now = target(e->xbutton.x_root, e->xbutton.y_root), was = pressed;
             pressed = -1;
@@ -780,6 +800,9 @@ static void event(XEvent *e)
             }
             refresh();
         }
+    } else if (e->type == MotionNotify && state == FRONT && password_edit.held && screen.prompt) {
+        text_edit_move(&password_edit, screen.password, welcome_password_at(welcome, width, height, e->xmotion.x_root));
+        refresh();
     } else if (e->type == MotionNotify && state == FRONT) {
         int now = target(e->xmotion.x_root, e->xmotion.y_root);
         gboolean over = now == 1, is_hand;

@@ -32,6 +32,7 @@
 #include <unistd.h>
 
 #include "greeter.h"
+#include "textedit.h"
 #include "welcome.h"
 #include "xwin.h"
 
@@ -42,6 +43,8 @@
 
 static WelcomeScreen *screen;
 static Assets *assets;
+static TextEdit password_edit;
+static const char *test_root;   /* --assets */
 static double fade_start = -1;   /* when the dialog opened; < 0: not fading */
 static guint tooltip_timer;
 static int pointer_x, pointer_y;
@@ -57,6 +60,8 @@ static double fade(void)
 
 static cairo_surface_t *render(void)
 {
+    text_edit_selection(&password_edit, screen->password, &screen->selected_from, &screen->selected_to);
+    screen->caret_at = password_edit.at;
     return welcome_render(screen, width, height, fade());
 }
 
@@ -258,6 +263,11 @@ static gboolean motion(int x, int y)
         if (screen->scroll.pressed != SCROLL_NONE)
             return FALSE;
     }
+    if (password_edit.held && screen->prompt) {
+        text_edit_move(&password_edit, screen->password, welcome_password_at(screen, width, height, x));
+        refresh();
+        return FALSE;
+    }
     if (dialog_hover != screen->dialog_hover) {
         /* The dialog's buttons explain themselves after the pointer rests on them. */
         if (tooltip_timer)
@@ -306,6 +316,27 @@ static void shift(gboolean down)
         refresh();
 }
 
+/* The session's log-off screen (greeter/xp-splash.c) with "Windows is shutting down...". */
+static void not_off(void)
+{
+    screen->mode = MODE_LIST;
+    welcome_set_status(screen, "");
+}
+
+static void power_off(gboolean (*command)(void))
+{
+    char *status = assets_string(screen->assets, MODULE_WINLOGON, 1684);
+    screen->dialog = FALSE;
+    fade_start = -1;
+    screen->mode = MODE_STATUS;
+    screen->selected = screen->hover = -1;
+    welcome_set_status(screen, status);
+    g_free(status);
+    cairo_surface_t *shown = welcome_render(screen, width, height, 1.0);
+    show_now(shown);
+    stay_until_off(shown, command, not_off);
+}
+
 static void dialog_action(WelcomeButton name)
 {
     screen->tooltip = BUTTON_NONE;
@@ -318,9 +349,9 @@ static void dialog_action(WelcomeButton name)
         screen->dialog = FALSE;
         ldm_suspend();
     } else if (name == BUTTON_OFF) {
-        ldm_shutdown();
+        power_off(ldm_shutdown);
     } else if (name == BUTTON_RESTART) {
-        ldm_restart();
+        power_off(ldm_restart);
     }
     refresh();
 }
@@ -330,6 +361,9 @@ static Target pressed;
 /* The left button went down. */
 static void press(int x, int y)
 {
+    static gint64 last;
+    static int last_x, last_y, clicks;
+    Rect box, go;
     if (screen->mode == MODE_LIST && !screen->dialog) {
         ScrollArea area = welcome_scroll_area(screen, width, height);
         if (scroll_press(&screen->scroll, &area, x, y)) {
@@ -338,6 +372,20 @@ static void press(int x, int y)
         }
     }
     pressed = target_at(x, y);
+    if (screen->mode == MODE_LIST && !screen->dialog && screen->selected >= 0 && screen->prompt) {
+        welcome_password_rects(screen, width, height, &box, &go);
+        if (inside(box, x, y)) {
+            /* Windows' double click: half a second, 4 pixels. */
+            gint64 now = g_get_monotonic_time();
+            gboolean again = now - last < 500000 && ABS(x - last_x) <= 2 && ABS(y - last_y) <= 2;
+            clicks = again ? clicks + 1 : 1;
+            last = now, last_x = x, last_y = y;
+            text_edit_press(&password_edit, screen->password, welcome_password_at(screen, width, height, x),
+                            (pointer_state & ShiftMask) != 0, clicks, TRUE);
+            screen->caret = TRUE;
+            refresh();
+        }
+    }
     if (pressed.kind == DIALOG) {
         screen->dialog_pressed = pressed.index;
         refresh();
@@ -352,6 +400,10 @@ static void release(int x, int y)
     if (screen->scroll.pressed != SCROLL_NONE) {
         screen->scroll.pressed = SCROLL_NONE;
         refresh();
+        return;
+    }
+    if (password_edit.held) {
+        password_edit.held = FALSE;
         return;
     }
     screen->dialog_pressed = BUTTON_NONE;
@@ -397,6 +449,19 @@ static void wheel(int step)
 /* A key by its X keysym name, with the character it types (0 for none). */
 static void key(const char *name, gunichar character, unsigned int state)
 {
+    /* XP: twice Ctrl+Alt+Delete, however far apart, is the way to the classic logon. */
+    static int presses;
+    if (screen->mode == MODE_LIST && !screen->dialog && (state & ControlMask) && (state & Mod1Mask) &&
+        is(name, "Delete", "KP_Delete", NULL)) {
+        if (++presses < 2)
+            return;
+        presses = 0;
+        char *program = sibling_program("win4wine-xp-classic-greeter", "win2k-greeter");
+        char *command[] = {program, "--xp", "--from-welcome", test_root ? "--assets" : NULL, (char *)test_root, NULL};
+        become(command);
+        g_free(program);
+        return;
+    }
     if (screen->dialog) {
         WelcomeButton order[3];
         int count = 0, current = 0;
@@ -433,8 +498,12 @@ static void key(const char *name, gunichar character, unsigned int state)
             submit();
         } else if (!strcmp(name, "Escape")) {
             select_user(-1);
-        } else if (edit(screen->password, name, character)) {
-            screen->error = FALSE;
+        } else if (!(state & Mod1Mask)) {
+            gsize before = screen->password->len;
+            text_edit_key(&password_edit, screen->password, name, character, (state & ControlMask) != 0,
+                          (state & ShiftMask) != 0, 127, TRUE);
+            if (screen->password->len > before)
+                screen->error = FALSE;
         }
         screen->caret = TRUE;
         refresh();
@@ -503,6 +572,7 @@ static gboolean open_files(const char *root, const char *config, const char *cac
         g_free(program);
     }
     /* XP's beach.bmp, as the XP prefix gives them. */
+    test_root = config ? NULL : root;
     char *picture_name = config ? json_value(config, "picture") : NULL;
     standard = g_build_filename(root, "pictures", picture_name ? picture_name : "beach.bmp", NULL);
     dpi = config_dpi(config);

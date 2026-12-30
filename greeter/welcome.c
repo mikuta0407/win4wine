@@ -5,6 +5,7 @@
  * were measured on the reference XP. At other DPI settings XP scales the
  * layout, the fonts and most images with the DPI. */
 #define _GNU_SOURCE
+#include "textedit.h"
 #include "welcome.h"
 
 #include <fcntl.h>
@@ -1550,14 +1551,41 @@ static void draw_balloon(WelcomeScreen *s, cairo_t *cr, int tip_x, int tip_y, co
     g_free(body_text);
 }
 
+/* COUNT bullets of the password box; its text's width. */
+static Block *password_dots(Assets *a, WelcomeScreen *s, int count, int *w)
+{
+    GString *bullets = g_string_new(NULL);
+    TextStyle style = TEXT_PLAIN;
+    for (int i = 0; i < count; i++)
+        g_string_append(bullets, "●");
+    style.family = "Arial";
+    Block *dots = text_layout(a, bullets->str, pt(16), style);
+    g_string_free(bullets, TRUE);
+    *w = 0;
+    if (count)
+        text_size(dots, w, NULL);
+    return dots;
+}
+
+int welcome_password_at(WelcomeScreen *s, int width, int height, int x)
+{
+    Rect edit, go;
+    int w, count = (int)g_utf8_strlen(s->password->str, -1);
+    welcome_password_rects(s, width, height, &edit, &go);
+    text_free(password_dots(s->assets, s, count, &w));
+    if (!count || !w)
+        return 0;
+    /* The bullets are all of one width. */
+    return CLAMP(floor_div((x - edit.x - px(3 + 6) + s->password_scroll) * count * 2 + w, 2 * w), 0, count);
+}
+
 static void draw_password(WelcomeScreen *s, cairo_t *cr, int width, int height, gboolean dimmed)
 {
     Assets *a = s->assets;
     Rect edit, go;
     char *label_text = assets_string(a, MODULE_LOGONUI, 6), *label_face = assets_string(a, MODULE_LOGONUI, 48);
     Block *label, *dots;
-    int lw, lh, tx, ty, count = g_utf8_strlen(s->password->str, -1);
-    GString *bullets = g_string_new(NULL);
+    int lw, lh, tx, ty, dw, count = g_utf8_strlen(s->password->str, -1);
     TextStyle style = TEXT_PLAIN;
     guint8 color[3];
 
@@ -1569,26 +1597,30 @@ static void draw_password(WelcomeScreen *s, cairo_t *cr, int width, int height, 
     draw_nine(cr, bitmap(a, 102, KEY_MAGENTA, FALSE, dimmed), edit.x, edit.y, edit.w, edit.h, 3, 3, 5, 5);
     /* The edit's formatting rectangle starts inside the 3px border; the EDIT control
      * leaves 6px before the first character of Arial 16pt (measured). */
-    for (int i = 0; i < count; i++)
-        g_string_append(bullets, "●");
-    style.family = "Arial";
-    dots = text_layout(a, bullets->str, pt(16), style);
-    g_string_free(bullets, TRUE);
-    tx = edit.x + px(3 + 6);
+    dots = password_dots(a, s, count, &dw);
+    /* It scrolls so that the caret shows. */
+    int inner = edit.w - px(8 + 6) - 1, at = MIN(s->caret_at, count);
+    int caret = count ? dw * at / count : 0;
+    s->password_scroll = CLAMP(MAX(0, MIN(s->password_scroll, dw - inner)), caret - inner, caret);
+    tx = edit.x + px(3 + 6) - s->password_scroll;
     ty = edit.y + px(3);
     cairo_save(cr);
     cairo_rectangle(cr, edit.x + px(3), edit.y + px(3), edit.w - px(8), edit.h - px(8));
     cairo_clip(cr);
     if (count)
         text_draw(cr, dots, tx, ty, tint(dimmed, BLACK, color));
-    if (s->caret && !s->dialog) {
-        int dw = 0;
-        if (count)
-            text_size(dots, &dw, NULL);
-        cairo_set_source_rgb(cr, 0, 0, 0);
-        cairo_rectangle(cr, tx + dw, ty, 1, text_line_height(dots));
-        cairo_fill(cr);
+    int from = MIN(s->selected_from, count), to = MIN(s->selected_to, count);
+    if (from < to) {
+        static const guint8 selection[3] = {49, 106, 197};   /* Luna's Highlight */
+        tint(dimmed, selection, color);
+        cairo_set_source_rgb(cr, color[0] / 255.0, color[1] / 255.0, color[2] / 255.0);
+        cairo_rectangle(cr, tx + dw * from / count, ty, dw * to / count - dw * from / count, text_line_height(dots));
+        cairo_fill_preserve(cr);
+        cairo_clip(cr);
+        text_draw(cr, dots, tx, ty, tint(dimmed, WHITE, color));
     }
+    if (s->caret && !s->dialog)
+        text_edit_caret(cr, tx + caret, ty, text_line_height(dots));
     cairo_restore(cr);
     draw_blit(cr, bitmap(a, 103, KEY_CORNER, FALSE, dimmed), go.x, go.y, go.w, go.h, 1, TRUE);
     text_free(label);

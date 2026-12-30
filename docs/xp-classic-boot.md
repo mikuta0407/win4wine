@@ -70,6 +70,33 @@ Windows Classic's). Their message boxes play XP's exclamation, its asterisk for 
 critical stop for a wrong unlock password, through `paplay`, `pw-play` or `aplay`; `greeter/install.sh`
 copies the sounds for the logon screen.
 
+While you log on, the status dialog says "Loading your personal settings..."; your desktop's wallpaper comes up
+behind it, and then the taskbar and the icons on that. (XP goes on to "Applying your personal settings..." only
+when there is group policy to apply; win4wine has none.) "Please wait..." is the dialog's title. The wallpaper is
+also behind "Logging off..." and "Saving your settings...", until the settings are saved: from there on the
+background is plain blue. The dialog's strip moves all the time.
+
+Windows that are still open when the settings are saved are hidden then, before the compositor
+ends, and none is mapped after the window manager has ended. When the computer goes off, the dialog stays until the X server ends.
+
+While the password is checked, the logon dialog is greyed and its strip moves. Unlock Computer and Change
+Password stay as they are, as on XP.
+
+The dialogs are dragged by their title bars, the status dialog too: at the logon from the start, and the session's
+splash goes on where it was dragged to (`_WIN4WINE_DIALOG` on the root window). "Log On to Windows" comes where the
+"Welcome to Windows" dialog was dragged to; the others open at their own places. A dialog that another one
+opened stays behind it, with an inactive title bar.
+
+The fields are edited as on XP: Shift with the arrows, Home and End, Ctrl with the arrows, a double click for a
+word (or the whole password), Tab selects a field's text, Ctrl+C, X and V, and Ctrl+Z for the last change and back.
+A password is not copied. What is copied there stays there: the session's clipboard is another.
+
+**Help** in "Welcome to Windows" opens "Logon Help" with msgina's animation of the three keys
+(`greeter/rleavi.c` reads it from your `msgina.dll`).
+
+On the Welcome screen, Ctrl+Alt+Del pressed twice opens the classic logon, for an account that is not in the list;
+Cancel or Esc goes back.
+
 The security dialog and the lock dialogs stand in front of your desktop's wallpaper. The security dialog's
 Change Password changes your Linux password (through `passwd`); without one, leave the old password empty.
 
@@ -138,8 +165,9 @@ disk; not tested on other distributions.
 
 ## Not yet checked against real XP
 
-- The classic logon dialogs' spacing is taken from the dialog templates and was not compared with XP.
-- The Luna frames, and the Start menu's classic dialogs under Wine.
+- The classic logon dialogs were compared with XP Professional (English, 800x600, 96 DPI, not in a domain):
+  other languages and font sizes follow the dialog templates.
+- The width of the message boxes, and the Start menu's classic dialogs under Wine.
 - The progress bar's position and speed follow ReactOS.
 - The edition text ("Professional", "Home Edition") is not drawn.
 
