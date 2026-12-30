@@ -1839,10 +1839,13 @@ static void focus(xcb_window_t w)
     if (c && c->kind == KIND_POPUP)
     {
         /* An XP Start popup needs real X keyboard focus for Wine activation,
-         * without becoming the active application task or an Alt+Tab entry. */
+         * without becoming the active application task or an Alt+Tab entry.
+         * Not mapped here (manage_window has done it): a menu that closed in
+         * the meantime would be on the screen again, and its UnmapNotify then
+         * unmanaged it. Wine's next XMapWindow asked for nothing, and the
+         * Start menu stayed behind the windows. */
         int before_count;
         xcb_window_t *before;
-        xcb_map_window(conn, w);
         before = stacking(&before_count);
         configure_stack(w, XCB_STACK_MODE_ABOVE);
         keep_unmanaged_above(before, before_count, &w, 1);

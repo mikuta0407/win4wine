@@ -17,6 +17,7 @@ import io
 import os
 from pathlib import Path
 import shlex
+import signal
 import struct
 import subprocess
 import sys
@@ -294,6 +295,16 @@ try:
 
     popup = make('popup', 200, 200, 100, 100, 'DV2ControlHost', hwnd=0x40)
     dump('popup')
+    # The Start menu closes while the WM has yet to read that it is to be active: it stays
+    # closed, and the WM manages it when it opens again.
+    os.kill(wm.pid, signal.SIGSTOP)
+    message(popup, '_NET_ACTIVE_WINDOW', [1])
+    popup.unmap()
+    d.sync()
+    os.kill(wm.pid, signal.SIGCONT)
+    dump('popup closed as it is activated')
+    popup.map()
+    dump('popup opened again')
     overlay = make('start-button', 0, g.height - 30, 50, 30, 'Win4WineStartButton', override=True)
     dump('overlay')
     menu = make('menu', 10, 300, 100, 200, override=True)
