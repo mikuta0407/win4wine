@@ -35,6 +35,26 @@ icon icon-native-a-small.argb 16 16 d358fd1601dd
 icon icon-native-a.argb 48 48 0f7a792e9e38
 commands left []
 received []
+== native a with a large icon only
+root active ['native-a'] workarea [0, 0, 1024, 570]
+root clients ['desktop', 'dock', 'native-a']
+root stacking ['desktop', 'native-a', 'dock']
+stack ['desktop', 'native-a', 'dock']
+focus native-a
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+native-a viewable (0, 0, 500, 300, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t1\t1\tTab here é ÿ�(\n'
+classes.tsv 'native-a\tXTerm\n'
+pids.tsv 'native-a\tPID\n'
+owners.tsv ''
+geometry.tsv 'native-a 0 0 500 300 0 0 0 1024 570\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 6930c78a4e12
+icon icon-native-a.argb 256 256 ce8954a073e1
+commands left []
+received []
 == native b with a WM_HINTS icon
 root active ['native-b'] workarea [0, 0, 1024, 570]
 root clients ['desktop', 'dock', 'native-a', 'native-b']
