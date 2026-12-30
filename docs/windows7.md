@@ -245,6 +245,8 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   変更ができます。プロパティの「回復」の設定は保存されず、「拡張」の表示はありません。「依存関係」のタブに、読み込み順グループへの依存は出ません。
   デバイス マネージャーに出るのは Wine が持つデバイスです。デバイスの種類の名前とアイコンは Windows 7 の登録から入れます
   （クラスのインストーラーとフィルターは入れません）。
+- 電源のアイコン: 充電器の抜き差しと電池の残量は、Windows が全部の窓に送る `WM_POWERBROADCAST`（`PBT_APMPOWERSTATUSCHANGE`）で変わります。
+  Wine は送らないので、proxy が 2 秒ごと（電池が無ければ 30 秒ごと）に `GetSystemPowerStatus` を見て、変わったときに送ります。
 - 時計のフライアウト: 時計のクリックで開くフライアウトのカレンダー（Windows 7 の Common Controls 6 の月のカレンダー）は、Vista からの
   暦の関数を使うので、Wine の `kernelbase-calendar-date-functions` がそれを持ちます（引数の順や範囲、エラーは Windows 7 で測ったとおり）。日本語の日付の書式
   （長い日付に曜日が無く、曜日は時計の下に出る。短い日付は `yyyy/MM/dd`）、省略した月の名前、元号の数え方も `kernelbase-calendar-date-functions` で Windows 7 に
