@@ -171,6 +171,13 @@ def check_run(base, system):
         assert how('W4W-Window') == 'w4w-window'
         assert how('w4w-text') == 'terminal: w4w-text'
         assert how('w4w-plain') == 'terminal, held: w4w-plain'
+        # A script is what it ends in (Debian's firefox starts firefox-esr).
+        program('w4w-to-window', '#!/bin/sh\nX="$(command -v x)"\n[ -x "$X.real" ] && exec "$X.real" "$@"\n\nexec w4w-window "$@"\n')
+        program('w4w-to-text', '#!/bin/sh\nexec w4w-text "$@"\n')
+        program('w4w-to-any', '#!/bin/sh\nexec "$SOMETHING" "$@"\n')
+        assert how('w4w-to-window') == 'w4w-to-window'
+        assert how('w4w-to-text') == 'terminal: w4w-to-text'
+        assert how('w4w-to-any') == 'terminal, held: w4w-to-any'
         assert how('elsewhere') == '/bin/true --flatpak org.example.Elsewhere'
         assert how('sh').startswith('terminal: '), how('sh')
         assert how('w4w-no-such-program') == ''
