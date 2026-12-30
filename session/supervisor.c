@@ -42,6 +42,7 @@
 #include <unistd.h>
 #include <xcb/randr.h>
 #include <xcb/xcb.h>
+#include <xcb/xcbext.h>
 
 #ifndef PR_SET_THP_DISABLE
 #define PR_SET_THP_DISABLE 41
@@ -117,6 +118,8 @@ static struct {
     GHashTable *monitors;     /* the outputs that are connected (their ids) */
     GPtrArray *plugged;       /* the names of those connected since hotplug() last ran */
     double hotplug_at;        /* when it runs; 0: not now */
+    uint8_t xinput;           /* the X Input extension's opcode; 0: input devices are not watched */
+    double input_at;          /* when input_again() runs; 0: not now */
     xcb_window_t root_window;
     int screen_number;
     xcb_atom_t class_atom;
@@ -1516,6 +1519,88 @@ static void hotplug(void)
     g_free(helper);
 }
 
+/* Mice, touchpads and keyboards connected on X (session/settings.c,
+ * "input-again"): a new device has the X server's defaults. */
+
+/* The two requests of the X Input extension 2 and the event that this needs
+ * (X Input Extension 2, XI2proto.txt). Written out here: libxcb-xinput is a
+ * library of its own, which an installed session may not have. */
+static xcb_extension_t xinput_extension = { "XInputExtension", 0 };
+enum { XI_SELECT_EVENTS = 46, XI_QUERY_VERSION = 47 };       /* requests */
+enum { XI_HIERARCHY_CHANGED = 11 };                          /* event */
+enum { XI_SLAVE_ADDED = 1 << 2, XI_DEVICE_ENABLED = 1 << 6 }; /* its flags */
+
+typedef struct {
+    uint8_t major, minor;
+    uint16_t length;
+    uint16_t major_version, minor_version;
+} XIQueryVersion;
+
+typedef struct {
+    uint8_t major, minor;
+    uint16_t length;
+    xcb_window_t window;
+    uint16_t count, pad;
+    uint16_t device, mask_length; /* device 0: all */
+    uint32_t mask;
+} XISelectEvents;
+
+typedef struct {
+    uint8_t type, extension;
+    uint16_t sequence;
+    uint32_t length;
+    uint16_t event, device;
+    xcb_timestamp_t time;
+    uint32_t flags;
+} XIHierarchyEvent;
+
+/* Send REQUEST (its first four bytes are filled in by libxcb). */
+static unsigned xinput_request(void *request, size_t size, uint8_t opcode, bool is_void, int flags)
+{
+    struct iovec parts[4] = { [2] = { request, size }, [3] = { NULL, -size & 3 } };
+    const xcb_protocol_request_t protocol = { 2, &xinput_extension, opcode, is_void };
+    return xcb_send_request(S.x, flags, parts + 2, &protocol);
+}
+
+static void watch_input(void)
+{
+    const xcb_query_extension_reply_t *extension = xcb_get_extension_data(S.x, &xinput_extension);
+    if (!extension || !extension->present)
+        return;
+    /* (The server sends XI2's events to clients that said their version.) */
+    XIQueryVersion version = { .major_version = 2, .minor_version = 0 };
+    xcb_generic_error_t *error = NULL;
+    void *reply = xcb_wait_for_reply(S.x, xinput_request(&version, sizeof(version), XI_QUERY_VERSION, false,
+                                                         XCB_REQUEST_CHECKED), &error);
+    free(error);
+    if (!reply)
+        return;
+    free(reply);
+    XISelectEvents select = { .window = S.root_window, .count = 1, .mask_length = 1,
+                              .mask = 1 << XI_HIERARCHY_CHANGED };
+    xinput_request(&select, sizeof(select), XI_SELECT_EVENTS, true, 0);
+    S.xinput = extension->major_opcode;
+}
+
+/* A new device's settings wait for its properties, and for the others of a docking station. */
+static void input_event(const xcb_generic_event_t *e)
+{
+    const XIHierarchyEvent *event = (const void *)e;
+    if (S.xinput && (e->response_type & 0x7f) == XCB_GE_GENERIC && event->extension == S.xinput &&
+        event->event == XI_HIERARCHY_CHANGED && event->flags & (XI_SLAVE_ADDED | XI_DEVICE_ENABLED))
+        S.input_at = monotonic() + 0.5;
+}
+
+static void input_again(void)
+{
+    S.input_at = 0;
+    char *helper = bridge("settings");
+    char **command = strv_new(helper, "input-again", NULL);
+    spawn(command, "settings");
+    g_strfreev(command);
+    g_free(helper);
+}
+
 static void check_x(void)
 {
     if (xcb_connection_has_error(S.x)) {
@@ -1564,10 +1649,12 @@ static void wait_for(Proc **procs, int count, double timeout)
             for (guint i = 0; i < fds->len; i++)
                 pfds[i].revents = 0;
             double sleep = timeout;
-            if (S.hotplug_at) {
-                double left = fmax(0, S.hotplug_at - monotonic());
-                sleep = timeout < 0 ? left : fmin(timeout, left);
-            }
+            const double due[] = { S.hotplug_at, S.input_at };
+            for (size_t i = 0; i < G_N_ELEMENTS(due); i++)
+                if (due[i]) {
+                    double left = fmax(0, due[i] - monotonic());
+                    sleep = sleep < 0 ? left : fmin(sleep, left);
+                }
             int r = poll(pfds, fds->len, sleep < 0 ? -1 : (int)ceil(sleep * 1000));
             if (r > 0)
                 for (guint i = 1; i < fds->len; i++)
@@ -1580,11 +1667,14 @@ static void wait_for(Proc **procs, int count, double timeout)
         for (xcb_generic_event_t *e = queued ? queued : xcb_poll_for_event(S.x); e; e = xcb_poll_for_event(S.x)) {
             moves = (e->response_type & 0x7f) == XCB_CONFIGURE_NOTIFY && moves;
             monitor_event(e);
+            input_event(e);
             free(e);
         }
         check_x();
         if (S.hotplug_at && monotonic() >= S.hotplug_at && !S.stopping)
             hotplug();
+        if (S.input_at && monotonic() >= S.input_at && !S.stopping)
+            input_again();
         /* Without a timeout the taskbar is up: windows that only move or
          * change size (each step of a drag) need no check. */
         if (timeout >= 0 || !moves || S.stopping || other) {
@@ -2063,6 +2153,7 @@ static void run(void)
         g_strfreev(command);
         g_free(helper);
         watch_monitors();
+        watch_input();
     }
     Proc *frames = start_frames();
     show_welcome("logon");
@@ -2106,8 +2197,8 @@ static void run(void)
     GArray *im_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     /* The keyboard layout is set meanwhile; Wine reads it when it starts. */
     Proc *layout = keyboard();
-    /* The mouse and keyboard settings of Mouse and Keyboard Properties, which
-     * Wine passes on as they change (session/settings.c). */
+    /* The mouse and keyboard settings of Mouse and Keyboard Properties, which Wine
+     * and the Scrolling page pass on as they change (session/settings.c). */
     char *settings = bridge("settings");
     char **input = strv_new(settings, "input-prefix", S.prefix, NULL);
     spawn(input, "input");

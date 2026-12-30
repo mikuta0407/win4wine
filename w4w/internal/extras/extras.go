@@ -78,7 +78,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "68"
+const Version = "69"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -86,7 +86,7 @@ const Marker = ".xp-extras"
 var (
 	// What goes from .local/bridge to C:\xp\bin.
 	helpers = []string{"xptray.exe", "autoplay.exe", "startmenu.exe", "iexplore.exe", "linux-links.exe", "linux-launch.exe",
-		"linuxcols.dll", "linuxrun.dll", "iso-mount", "iso-disc.ico", "linuxnp.dll", "smb-connect", "linuxshare.dll",
+		"linuxcols.dll", "linuxrun.dll", "linuxscroll.dll", "iso-mount", "iso-disc.ico", "linuxnp.dll", "smb-connect", "linuxshare.dll",
 		"smb-share", "linuxaccounts.dll", "account", "swsynth.dll"}
 	// The Python helpers that C programs took over, taken out of C:\xp\bin.
 	oldHelpers = []string{"iso_mount.py", "smb_connect.py", "smb_share.py", "posix_acl.py", "wine_dacl.py",
@@ -122,7 +122,9 @@ const (
 	linuxTerminal = "{8524E83F-A4B4-4B25-8120-520029CC6172}"
 	// linuxrun.dll's hook (xp-explorer/helpers/linuxrun.c): Linux commands in Run.
 	linuxRun = "{3BD1F6A4-52C7-4E0B-8D5E-961A7C40E2B8}"
-	comProxy = "{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
+	// linuxscroll.dll's page in Mouse Properties (xp-explorer/helpers/linuxscroll.c).
+	linuxScroll = "{7C2E5B90-1D4A-4F63-B807-5AE931C64D72}"
+	comProxy    = "{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
 	// The class of .iso files, whose "Mount" starts linux-launch.exe --mount-iso.
 	isoClass = "win4wine.isoimage"
 	// The class of .desktop files, which linux-launch.exe --desktop starts.
@@ -416,6 +418,14 @@ func registry(language string) *xpprefix.Reg {
 	r.Add(run+`\InprocServer32`, def, `C:\xp\bin\linuxrun.dll`)
 	r.Add(run+`\InprocServer32`, "ThreadingModel", "Apartment")
 	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\ShellExecuteHooks`, linuxRun, "Linux commands")
+	// The Scrolling page, which main.cpl adds to Mouse Properties.
+	scroll := `HKCR\CLSID\` + linuxScroll
+	r.Add(scroll, def, "Mouse scrolling page")
+	r.Add(scroll+`\InprocServer32`, def, `C:\xp\bin\linuxscroll.dll`)
+	r.Add(scroll+`\InprocServer32`, "ThreadingModel", "Apartment")
+	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\Controls Folder\Mouse\shellex\PropertySheetHandlers\Win4WineScroll`,
+		def, linuxScroll)
+	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved`, linuxScroll, "Mouse scrolling page")
 	iso := `HKCR\` + isoClass
 	r.Add(iso, def, word("Disc Image File"))
 	r.Add(iso+`\DefaultIcon`, def, `C:\xp\bin\iso-disc.ico`)
