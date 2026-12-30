@@ -1,0 +1,748 @@
+diff --git a/gtk/gtkcssgadget.c b/gtk/gtkcssgadget.c
+index 167e0a4..60cce14 100644
+--- a/gtk/gtkcssgadget.c
++++ b/gtk/gtkcssgadget.c
+@@ -20,6 +20,7 @@
+ #include "config.h"
+ 
+ #include "gtkcssgadgetprivate.h"
++#include "gtkthemeengine.h"
+ 
+ #include <math.h>
+ 
+@@ -832,6 +833,7 @@ gtk_css_gadget_draw (GtkCssGadget *gadget,
+   int x, y, width, height;
+   int contents_x, contents_y, contents_width, contents_height;
+   GtkAllocation margin_box;
++  int drew;
+ 
+   if (!gtk_css_gadget_get_visible (gadget))
+     return;
+@@ -860,34 +862,50 @@ gtk_css_gadget_draw (GtkCssGadget *gadget,
+   get_box_border (style, &border);
+   get_box_padding (style, &padding);
+ 
+-  gtk_css_style_render_background (style,
++  drew = _gtk_theme_engine_draw (priv->node, GTK_THEME_PART_BOX, cr,
++                                 x + margin.left,
++                                 y + margin.top,
++                                 width - margin.left - margin.right,
++                                 height - margin.top - margin.bottom,
++                                 0, 0, 0);
++
++  if (!(drew & GTK_THEME_DREW_BOX))
++    {
++      gtk_css_style_render_background (style,
++                                       cr,
++                                       x + margin.left,
++                                       y + margin.top,
++                                       width - margin.left - margin.right,
++                                       height - margin.top - margin.bottom,
++                                       gtk_css_node_get_junction_sides (priv->node));
++      gtk_css_style_render_border (style,
+                                    cr,
+                                    x + margin.left,
+                                    y + margin.top,
+                                    width - margin.left - margin.right,
+                                    height - margin.top - margin.bottom,
++                                   0,
+                                    gtk_css_node_get_junction_sides (priv->node));
+-  gtk_css_style_render_border (style,
+-                               cr,
+-                               x + margin.left,
+-                               y + margin.top,
+-                               width - margin.left - margin.right,
+-                               height - margin.top - margin.bottom,
+-                               0,
+-                               gtk_css_node_get_junction_sides (priv->node));
++    }
+ 
+   contents_x = x + margin.left + border.left + padding.left;
+   contents_y = y + margin.top + border.top + padding.top;
+   contents_width = width - margin.left - margin.right - border.left - border.right - padding.left - padding.right;
+   contents_height = height - margin.top - margin.bottom - border.top - border.bottom - padding.top - padding.bottom;
+ 
+-  if (contents_width > 0 && contents_height > 0)
++  if (contents_width > 0 && contents_height > 0 && !(drew & GTK_THEME_DREW_CONTENT))
+     draw_focus = GTK_CSS_GADGET_GET_CLASS (gadget)->draw (gadget,
+                                                           cr,
+                                                           contents_x, contents_y,
+                                                           contents_width, contents_height);
+ 
+-  if (draw_focus)
++  if (draw_focus &&
++      !_gtk_theme_engine_draw (priv->node, GTK_THEME_PART_OUTLINE, cr,
++                               x + margin.left,
++                               y + margin.top,
++                               width - margin.left - margin.right,
++                               height - margin.top - margin.bottom,
++                               0, 0, 0))
+     gtk_css_style_render_outline (style,
+                                   cr,
+                                   x + margin.left,
+diff --git a/gtk/gtkcssnode.c b/gtk/gtkcssnode.c
+index 3567b3e..8266d3d 100644
+--- a/gtk/gtkcssnode.c
++++ b/gtk/gtkcssnode.c
+@@ -825,7 +825,10 @@ gtk_css_node_reposition (GtkCssNode *node,
+                                  | GTK_CSS_CHANGE_ANY_SIBLING
+                                  | GTK_CSS_CHANGE_NTH_CHILD
+                                  | (node->previous_sibling ? 0 : GTK_CSS_CHANGE_FIRST_CHILD)
+-                                 | (node->next_sibling ? 0 : GTK_CSS_CHANGE_LAST_CHILD));
++                                 | (node->next_sibling ? 0 : GTK_CSS_CHANGE_LAST_CHILD)
++                                 /* What is inherited, also where no rule asks for the parent: without this,
++                                  * a widget keeps the text color it had before (white, with no parent). */
++                                 | (old_parent != new_parent ? GTK_CSS_CHANGE_PARENT_STYLE : 0));
+ 
+   g_object_unref (node);
+ }
+diff --git a/gtk/gtkheaderbar.c b/gtk/gtkheaderbar.c
+index 0ef94e3..59e5654 100644
+--- a/gtk/gtkheaderbar.c
++++ b/gtk/gtkheaderbar.c
+@@ -20,6 +20,7 @@
+ #include "config.h"
+ 
+ #include "gtkheaderbar.h"
++#include "gtkthemeengine.h"
+ #include "gtkheaderbarprivate.h"
+ #include "gtkintl.h"
+ #include "gtkprivate.h"
+@@ -300,6 +301,14 @@ _gtk_header_bar_update_window_buttons (GtkHeaderBar *bar)
+ 
+   priv->titlebar_icon = NULL;
+ 
++  /* The window manager's frame has the title and the buttons. */
++  if (_gtk_theme_engine_frames (gtk_widget_get_display (widget)))
++    {
++      if (priv->label_box && gtk_widget_get_parent (widget) == toplevel)
++        gtk_widget_hide (priv->label_box);
++      return;
++    }
++
+   if (!priv->shows_wm_decorations)
+     return;
+ 
+diff --git a/gtk/gtkmain.c b/gtk/gtkmain.c
+index 3c4a010..89ddb85 100644
+--- a/gtk/gtkmain.c
++++ b/gtk/gtkmain.c
+@@ -118,6 +118,7 @@
+ #include "gtkdebug.h"
+ #include "gtkdndprivate.h"
+ #include "gtkmain.h"
++#include "gtkthemeengine.h"
+ #include "gtkmenu.h"
+ #include "gtkmodules.h"
+ #include "gtkmodulesprivate.h"
+@@ -728,6 +729,8 @@ do_post_parse_initialization (int    *argc,
+   if (gtk_initialized)
+     return;
+ 
++  _gtk_theme_engine_load ();
++
+   gettext_initialization ();
+ 
+ #ifdef SIGPIPE
+diff --git a/gtk/gtkrender.c b/gtk/gtkrender.c
+index c883d6d..c769d51 100644
+--- a/gtk/gtkrender.c
++++ b/gtk/gtkrender.c
+@@ -18,6 +18,7 @@
+ #include "config.h"
+ 
+ #include "gtkrender.h"
++#include "gtkthemeengine.h"
+ #include "gtkrenderprivate.h"
+ 
+ #include <math.h>
+@@ -94,6 +95,10 @@ gtk_render_check (GtkStyleContext *context,
+   if (width <= 0 || height <= 0)
+     return;
+ 
++  if (_gtk_theme_engine_draw (gtk_style_context_get_node (context), GTK_THEME_PART_CHECK, cr,
++                              x, y, width, height, 0, 0, 0))
++    return;
++
+   gtk_do_render_check (context, cr, x, y, width, height);
+ }
+ 
+@@ -152,6 +157,10 @@ gtk_render_option (GtkStyleContext *context,
+   if (width <= 0 || height <= 0)
+     return;
+ 
++  if (_gtk_theme_engine_draw (gtk_style_context_get_node (context), GTK_THEME_PART_OPTION, cr,
++                              x, y, width, height, 0, 0, 0))
++    return;
++
+   gtk_do_render_option (context, cr, x, y, width, height);
+ }
+ 
+@@ -222,6 +231,10 @@ gtk_render_arrow (GtkStyleContext *context,
+   if (size <= 0)
+     return;
+ 
++  if (_gtk_theme_engine_draw (gtk_style_context_get_node (context), GTK_THEME_PART_ARROW, cr,
++                              x, y, size, size, angle, 0, 0))
++    return;
++
+   gtk_do_render_arrow (context, cr, angle, x, y, size);
+ }
+ 
+@@ -257,6 +270,10 @@ gtk_render_background (GtkStyleContext *context,
+   if (width <= 0 || height <= 0)
+     return;
+ 
++  if (_gtk_theme_engine_draw (gtk_style_context_get_node (context), GTK_THEME_PART_BACKGROUND, cr,
++                              x, y, width, height, 0, 0, 0))
++    return;
++
+   gtk_css_style_render_background (gtk_style_context_lookup_style (context),
+                                    cr, x, y, width, height,
+                                    gtk_style_context_get_junction_sides (context));
+@@ -327,6 +344,10 @@ gtk_render_frame (GtkStyleContext *context,
+   if (width <= 0 || height <= 0)
+     return;
+ 
++  if (_gtk_theme_engine_draw (gtk_style_context_get_node (context), GTK_THEME_PART_FRAME, cr,
++                              x, y, width, height, 0, 0, 0))
++    return;
++
+   gtk_css_style_render_border (gtk_style_context_lookup_style (context),
+                                cr,
+                                x, y, width, height,
+@@ -405,6 +426,10 @@ gtk_render_expander (GtkStyleContext *context,
+   if (width <= 0 || height <= 0)
+     return;
+ 
++  if (_gtk_theme_engine_draw (gtk_style_context_get_node (context), GTK_THEME_PART_EXPANDER, cr,
++                              x, y, width, height, 0, 0, 0))
++    return;
++
+   gtk_do_render_expander (context, cr, x, y, width, height);
+ }
+ 
+@@ -439,6 +464,10 @@ gtk_render_focus (GtkStyleContext *context,
+   if (width <= 0 || height <= 0)
+     return;
+ 
++  if (_gtk_theme_engine_draw (gtk_style_context_get_node (context), GTK_THEME_PART_FOCUS, cr,
++                              x, y, width, height, 0, 0, 0))
++    return;
++
+   gtk_css_style_render_outline (gtk_style_context_lookup_style (context),
+                                 cr,
+                                 x, y, width, height);
+@@ -632,6 +661,10 @@ gtk_render_slider (GtkStyleContext *context,
+   if (width <= 0 || height <= 0)
+     return;
+ 
++  if (_gtk_theme_engine_draw (gtk_style_context_get_node (context), GTK_THEME_PART_SLIDER, cr,
++                              x, y, width, height, 0, orientation, 0))
++    return;
++
+   gtk_do_render_slider (context, cr, x, y, width, height, orientation);
+ }
+ 
+@@ -871,6 +904,10 @@ gtk_render_extension (GtkStyleContext *context,
+   if (width <= 0 || height <= 0)
+     return;
+ 
++  if (_gtk_theme_engine_draw (gtk_style_context_get_node (context), GTK_THEME_PART_EXTENSION, cr,
++                              x, y, width, height, 0, 0, gap_side))
++    return;
++
+   gtk_css_style_render_extension (gtk_style_context_lookup_style (context),
+                                   cr,
+                                   x, y, width, height,
+@@ -959,6 +996,10 @@ gtk_render_handle (GtkStyleContext *context,
+   if (width <= 0 || height <= 0)
+     return;
+ 
++  if (_gtk_theme_engine_draw (gtk_style_context_get_node (context), GTK_THEME_PART_HANDLE, cr,
++                              x, y, width, height, 0, 0, 0))
++    return;
++
+   gtk_do_render_handle (context, cr, x, y, width, height);
+ }
+ 
+@@ -991,6 +1032,10 @@ gtk_render_activity (GtkStyleContext *context,
+   if (width <= 0 || height <= 0)
+     return;
+ 
++  if (_gtk_theme_engine_draw (gtk_style_context_get_node (context), GTK_THEME_PART_ACTIVITY, cr,
++                              x, y, width, height, 0, 0, 0))
++    return;
++
+   gtk_css_style_render_icon (gtk_style_context_lookup_style (context), cr, x, y, width, height, GTK_CSS_IMAGE_BUILTIN_SPINNER);
+ }
+ 
+diff --git a/gtk/gtksettings.c b/gtk/gtksettings.c
+index 22b1420..4b09273 100644
+--- a/gtk/gtksettings.c
++++ b/gtk/gtksettings.c
+@@ -25,6 +25,7 @@
+ #include "gtkmodules.h"
+ #include "gtkmodulesprivate.h"
+ #include "gtksettingsprivate.h"
++#include "gtkthemeengine.h"
+ #include "gtkintl.h"
+ #include "gtkwidget.h"
+ #include "gtkprivate.h"
+@@ -2001,6 +2002,7 @@ gtk_settings_create_for_display (GdkDisplay *display)
+   settings_update_resolution (settings);
+   settings_update_font_options (settings);
+   settings_update_font_values (settings);
++  _gtk_theme_engine_settings (settings);
+ 
+   return settings;
+ }
+@@ -3307,6 +3309,16 @@ get_theme_name (GtkSettings  *settings,
+   *theme_name = g_strdup (DEFAULT_THEME_NAME);
+ }
+ 
++/* An engine may well use style properties that are deprecated but still work. */
++static void
++engine_css_error (GtkCssProvider *provider,
++                  GtkCssSection  *section,
++                  const GError   *error)
++{
++  if (!g_error_matches (error, GTK_CSS_PROVIDER_ERROR, GTK_CSS_PROVIDER_ERROR_DEPRECATED))
++    g_warning ("Theme engine's CSS, line %u: %s", gtk_css_section_get_start_line (section) + 1, error->message);
++}
++
+ static void
+ settings_update_theme (GtkSettings *settings)
+ {
+@@ -3316,6 +3328,16 @@ settings_update_theme (GtkSettings *settings)
+   const gchar *theme_dir;
+   gchar *path;
+ 
++  path = _gtk_theme_engine_css ();
++  if (path)
++    {
++      if (!g_signal_handler_find (priv->theme_provider, G_SIGNAL_MATCH_FUNC, 0, 0, NULL, engine_css_error, NULL))
++        g_signal_connect (priv->theme_provider, "parsing-error", G_CALLBACK (engine_css_error), NULL);
++      gtk_css_provider_load_from_data (priv->theme_provider, path, -1, NULL);
++      g_free (path);
++      return;
++    }
++
+   get_theme_name (settings, &theme_name, &theme_variant);
+ 
+   _gtk_css_provider_load_named (priv->theme_provider,
+diff --git a/gtk/gtkspinbutton.c b/gtk/gtkspinbutton.c
+index af116d3..72827a7 100644
+--- a/gtk/gtkspinbutton.c
++++ b/gtk/gtkspinbutton.c
+@@ -28,6 +28,7 @@
+ #include "config.h"
+ 
+ #include "gtkspinbutton.h"
++#include "gtkthemeengine.h"
+ 
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -846,6 +847,15 @@ gtk_spin_button_init (GtkSpinButton *spin_button)
+                                 -1, priv->up_button,
+                                 FALSE, GTK_ALIGN_FILL);
+ 
++  /* An engine draws the arrows; their size is the CSS's alone. */
++  if (_gtk_theme_engine_active ())
++    {
++      /* also for an application's own kind, whose node has another name */
++      gtk_style_context_add_class (gtk_widget_get_style_context (GTK_WIDGET (spin_button)), GTK_STYLE_CLASS_SPINBUTTON);
++      _gtk_icon_helper_set_pixel_size (GTK_ICON_HELPER (priv->up_button), 1);
++      _gtk_icon_helper_set_pixel_size (GTK_ICON_HELPER (priv->down_button), 1);
++    }
++
+   gtk_spin_button_set_adjustment (spin_button, NULL);
+ 
+   update_node_ordering (spin_button);
+@@ -1240,6 +1250,24 @@ gtk_spin_button_size_allocate (GtkWidget     *widget,
+                            gtk_widget_get_allocated_baseline (widget),
+                            &clip);
+ 
++  /* Up over down, in the room that both have side by side */
++  if (_gtk_theme_engine_active () && priv->orientation == GTK_ORIENTATION_HORIZONTAL)
++    {
++      GtkAllocation up, down, both, unused;
++
++      gtk_css_gadget_get_margin_box (priv->up_button, &up);
++      gtk_css_gadget_get_margin_box (priv->down_button, &down);
++      gdk_rectangle_union (&up, &down, &both);
++      both.x += allocation->x;
++      both.y += allocation->y;
++      up = down = both;
++      up.height = both.height / 2;
++      down.height = both.height - up.height;
++      down.y += up.height;
++      gtk_css_gadget_allocate (priv->up_button, &up, -1, &unused);
++      gtk_css_gadget_allocate (priv->down_button, &down, -1, &unused);
++    }
++
+   gtk_widget_set_clip (widget, &clip);
+ 
+   if (gtk_widget_get_realized (widget))
+diff --git a/gtk/gtkthemeengine.c b/gtk/gtkthemeengine.c
+new file mode 100644
+index 0000000..af0d921
+--- /dev/null
++++ b/gtk/gtkthemeengine.c
+@@ -0,0 +1,185 @@
++/* GTK - theme engines for GTK 3; see gtkthemeengine.h */
++#include "config.h"
++
++#include "gtkthemeengine.h"
++#include "gtkcssnodeprivate.h"
++#include "gtkcsswidgetnodeprivate.h"
++#include "gtkcssarrayvalueprivate.h"
++#include "gtkcssimagevalueprivate.h"
++#include "gtkcssrgbavalueprivate.h"
++#include "gtkcssstyleprivate.h"
++
++#ifdef GDK_WINDOWING_X11
++#include <gdk/gdkx.h>
++#endif
++
++#include <gmodule.h>
++#include <string.h>
++
++typedef int    (* InitFunc) (int abi);
++typedef int    (* DrawFunc) (cairo_t *cr, const GtkThemePart *part, double x, double y, double width, double height);
++typedef char * (* CssFunc)  (void);
++typedef void   (* SettingsFunc) (GtkSettings *settings);
++typedef void   (* ShowFunc) (GtkWidget *window);
++
++static DrawFunc engine_draw;
++static CssFunc engine_css;
++static SettingsFunc engine_settings;
++static ShowFunc engine_show;
++
++void
++_gtk_theme_engine_load (void)
++{
++  static gboolean loaded;
++  const char *path = g_getenv ("GTK3_THEME_ENGINE");
++  gpointer init = NULL, draw = NULL, css = NULL, settings = NULL, show = NULL;
++  GModule *module;
++
++  if (loaded)
++    return;
++  loaded = TRUE;
++
++  if (!path || !*path || g_getenv ("GTK_THEME"))
++    return;
++
++  module = g_module_open (path, G_MODULE_BIND_LOCAL);
++  if (!module)
++    {
++      g_warning ("GTK3_THEME_ENGINE: %s", g_module_error ());
++      return;
++    }
++
++  if (!g_module_symbol (module, "gtk_theme_engine_init", &init) ||
++      !g_module_symbol (module, "gtk_theme_engine_draw", &draw) ||
++      !((InitFunc) init) (GTK_THEME_ENGINE_ABI))
++    {
++      g_module_close (module);
++      return;
++    }
++
++  g_module_make_resident (module);
++  if (g_module_symbol (module, "gtk_theme_engine_css", &css))
++    engine_css = (CssFunc) css;
++  if (g_module_symbol (module, "gtk_theme_engine_settings", &settings))
++    engine_settings = (SettingsFunc) settings;
++  if (g_module_symbol (module, "gtk_theme_engine_show", &show))
++    engine_show = (ShowFunc) show;
++  engine_draw = (DrawFunc) draw;
++}
++
++gboolean
++_gtk_theme_engine_active (void)
++{
++  return engine_draw != NULL;
++}
++
++gboolean
++_gtk_theme_engine_frames (GdkDisplay *display)
++{
++#ifdef GDK_WINDOWING_X11
++  return engine_draw != NULL && GDK_IS_X11_DISPLAY (display);
++#else
++  return FALSE;
++#endif
++}
++
++void
++_gtk_theme_engine_settings (GtkSettings *settings)
++{
++  if (engine_settings)
++    engine_settings (settings);
++}
++
++void
++_gtk_theme_engine_show (GtkWidget *window)
++{
++  if (engine_show)
++    engine_show (window);
++}
++
++char *
++_gtk_theme_engine_css (void)
++{
++  return engine_css ? engine_css () : NULL;
++}
++
++/* "name.class1.class2" */
++static void
++append_node (GString    *path,
++             GtkCssNode *node)
++{
++  const char *name = gtk_css_node_get_name (node);
++  const GQuark *classes;
++  guint n, i;
++
++  g_string_append (path, name ? name : "*");
++  classes = gtk_css_node_list_classes (node, &n);
++  for (i = 0; i < n; i++)
++    {
++      g_string_append_c (path, '.');
++      g_string_append (path, g_quark_to_string (classes[i]));
++    }
++}
++
++int
++_gtk_theme_engine_draw (gpointer          cssnode,
++                        GtkThemePartKind  kind,
++                        cairo_t          *cr,
++                        double            x,
++                        double            y,
++                        double            width,
++                        double            height,
++                        double            angle,
++                        int               orientation,
++                        int               gap_side)
++{
++  GtkCssNode *node = cssnode, *chain[32], *n;
++  GtkCssStyle *style;
++  GtkThemePart part = { GTK_THEME_ENGINE_ABI, kind, };
++  GString *path;
++  int depth = 0, drew;
++
++  if (!engine_draw || !node)
++    return 0;
++
++  for (n = node; n && depth < G_N_ELEMENTS (chain); n = gtk_css_node_get_parent (n))
++    {
++      chain[depth++] = n;
++      if (!part.widget && GTK_IS_CSS_WIDGET_NODE (n))
++        part.widget = gtk_css_widget_node_get_widget (GTK_CSS_WIDGET_NODE (n));
++    }
++
++  path = g_string_sized_new (160);
++  while (depth > 0)
++    {
++      append_node (path, chain[--depth]);
++      if (depth)
++        g_string_append_c (path, '/');
++    }
++
++  part.name = gtk_css_node_get_name (node);
++  part.path = path->str;
++  part.state = gtk_css_node_get_state (node);
++  part.junction = gtk_css_node_get_junction_sides (node);
++  part.angle = angle;
++  part.orientation = orientation;
++  part.gap_side = gap_side;
++  for (n = gtk_css_node_get_previous_sibling (node); n && !gtk_css_node_get_visible (n); )
++    n = gtk_css_node_get_previous_sibling (n);
++  part.first = n == NULL;
++  for (n = gtk_css_node_get_next_sibling (node); n && !gtk_css_node_get_visible (n); )
++    n = gtk_css_node_get_next_sibling (n);
++  part.last = n == NULL;
++
++  style = gtk_css_node_get_style (node);
++  part.color = *_gtk_css_rgba_value_get_rgba (gtk_css_style_get_value (style, GTK_CSS_PROPERTY_COLOR));
++  part.background = *_gtk_css_rgba_value_get_rgba (gtk_css_style_get_value (style, GTK_CSS_PROPERTY_BACKGROUND_COLOR));
++  part.picture = _gtk_css_image_value_get_image (_gtk_css_array_value_get_nth (gtk_css_style_get_value (style, GTK_CSS_PROPERTY_BACKGROUND_IMAGE), 0)) != NULL;
++
++  cairo_save (cr);
++  drew = engine_draw (cr, &part, x, y, width, height);
++  cairo_restore (cr);
++  g_string_free (path, TRUE);
++
++  return drew;
++}
+diff --git a/gtk/gtkthemeengine.h b/gtk/gtkthemeengine.h
+new file mode 100644
+index 0000000..a470e85
+--- /dev/null
++++ b/gtk/gtkthemeengine.h
+@@ -0,0 +1,90 @@
++/* GTK - theme engines for GTK 3
++ *
++ * GTK 2 drew its widgets through theme engines. GTK 3 draws them from CSS
++ * alone since 3.14, which cannot draw what a desktop's own theme files hold.
++ * With GTK3_THEME_ENGINE=/path/to/module.so, the module supplies the theme's
++ * CSS (sizes, colors, fonts), and is offered every CSS box and gtk_render_*()
++ * call before GTK draws it. GTK_THEME turns this off.
++ *
++ * The module exports
++ *   int gtk_theme_engine_init (int abi);
++ *       Nonzero when it can be used.
++ *   int gtk_theme_engine_draw (cairo_t *cr, const GtkThemePart *part,
++ *                              double x, double y, double width, double height);
++ *       What it has drawn, as GTK_THEME_DREW_* flags; GTK draws the rest.
++ *   char *gtk_theme_engine_css (void);
++ *       Optional: the theme, freed with g_free(). Asked for again when the
++ *       setting "gtk-theme-name" is notified.
++ *   void gtk_theme_engine_settings (GtkSettings *settings);
++ *       Optional: may change a new display's settings, before there are widgets.
++ *   void gtk_theme_engine_show (GtkWidget *window);
++ *       Optional: a window is about to be measured and shown. Here an engine
++ *       can set what is neither in the CSS nor a setting.
++ *
++ * With an engine, windows keep the window manager's frame under X11: a title
++ * bar of the application's own becomes a strip below it, without buttons.
++ * Spin buttons have their arrows one above the other.
++ */
++#ifndef __GTK_THEME_ENGINE_H__
++#define __GTK_THEME_ENGINE_H__
++
++#include <gtk/gtk.h>
++
++G_BEGIN_DECLS
++
++#define GTK_THEME_ENGINE_ABI 2
++
++typedef enum {
++  GTK_THEME_PART_BOX,         /* a CSS box: its background and border */
++  GTK_THEME_PART_OUTLINE,     /* the box's focus */
++  GTK_THEME_PART_BACKGROUND,  /* gtk_render_background() and so on */
++  GTK_THEME_PART_FRAME,
++  GTK_THEME_PART_CHECK,
++  GTK_THEME_PART_OPTION,
++  GTK_THEME_PART_ARROW,       /* with angle */
++  GTK_THEME_PART_SLIDER,      /* with orientation */
++  GTK_THEME_PART_ACTIVITY,
++  GTK_THEME_PART_EXTENSION,   /* with gap_side */
++  GTK_THEME_PART_FOCUS,
++  GTK_THEME_PART_EXPANDER,
++  GTK_THEME_PART_HANDLE,
++  GTK_THEME_PART_LINE
++} GtkThemePartKind;
++
++enum {
++  GTK_THEME_DREW_BOX = 1,     /* not the CSS background and border */
++  GTK_THEME_DREW_CONTENT = 2  /* nor what the box draws in itself, such as its icon */
++};
++
++typedef struct {
++  int abi;
++  GtkThemePartKind kind;
++  GtkWidget *widget;       /* that the box belongs to; may be NULL */
++  const char *name;        /* of the CSS node */
++  const char *path;        /* from the top one, with classes: "window.background/box/button.text-button" */
++  GtkStateFlags state;
++  GtkJunctionSides junction;
++  double angle;
++  GtkOrientation orientation;
++  GtkPositionType gap_side;
++  gboolean first, last;    /* of the visible nodes in its parent */
++  GdkRGBA color;           /* what the CSS, the application's too, says: the text */
++  GdkRGBA background;      /* transparent where it says nothing */
++  gboolean picture;        /* there is a background-image */
++} GtkThemePart;
++
++/* GTK's own side */
++void      _gtk_theme_engine_load   (void);
++gboolean  _gtk_theme_engine_active (void);
++/* Whether windows on DISPLAY have the window manager's frame, whatever title bar they set */
++gboolean  _gtk_theme_engine_frames (GdkDisplay *display);
++char *    _gtk_theme_engine_css    (void);
++void      _gtk_theme_engine_settings (GtkSettings *settings);
++void      _gtk_theme_engine_show   (GtkWidget *window);
++int       _gtk_theme_engine_draw   (gpointer node, GtkThemePartKind kind, cairo_t *cr,
++                                    double x, double y, double width, double height,
++                                    double angle, int orientation, int gap_side);
++
++G_END_DECLS
++
++#endif
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index 7572bf1..b63a074 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -25,6 +25,7 @@
+ #include "config.h"
+ 
+ #include "gtkwindow.h"
++#include "gtkthemeengine.h"
+ 
+ #include <string.h>
+ #include <stdlib.h>
+@@ -4258,7 +4259,10 @@ gtk_window_set_titlebar (GtkWindow *window,
+ 
+   priv->use_client_shadow = gtk_window_supports_client_shadow (window);
+ 
+-  gtk_window_enable_csd (window);
++  if (_gtk_theme_engine_frames (gtk_widget_get_display (widget)))
++    priv->use_client_shadow = FALSE;
++  else
++    gtk_window_enable_csd (window);
+   priv->title_box = titlebar;
+   gtk_widget_set_parent (priv->title_box, widget);
+   if (GTK_IS_HEADER_BAR (titlebar))
+@@ -4306,7 +4310,8 @@ _gtk_window_titlebar_shows_app_menu (GtkWindow *window)
+ {
+   GtkWindowPrivate *priv = window->priv;
+ 
+-  if (GTK_IS_HEADER_BAR (priv->title_box))
++  if (GTK_IS_HEADER_BAR (priv->title_box) &&
++      !_gtk_theme_engine_frames (gtk_widget_get_display (GTK_WIDGET (window))))
+     return _gtk_header_bar_shows_app_menu (GTK_HEADER_BAR (priv->title_box));
+ 
+   return FALSE;
+@@ -6130,6 +6135,9 @@ gtk_window_should_use_csd (GtkWindow *window)
+   GtkWindowPrivate *priv = window->priv;
+   const gchar *csd_env;
+ 
++  if (_gtk_theme_engine_frames (gtk_widget_get_display (GTK_WIDGET (window))))
++    return FALSE;
++
+   if (priv->csd_requested)
+     return TRUE;
+ 
+@@ -6203,6 +6211,8 @@ gtk_window_show (GtkWidget *widget)
+       return;
+     }
+ 
++  _gtk_theme_engine_show (widget);
++
+   _gtk_widget_set_visible_flag (widget, TRUE);
+ 
+   gtk_css_node_validate (gtk_widget_get_css_node (widget));
+@@ -8334,6 +8344,9 @@ get_active_region_type (GtkWindow *window, GdkEventAny *event, gint x, gint y)
+         return i;
+     }
+ 
++  if (_gtk_theme_engine_frames (gtk_widget_get_display (GTK_WIDGET (window))))
++    return GTK_WINDOW_REGION_CONTENT;
++
+   if (priv->title_box != NULL &&
+       gtk_widget_get_visible (priv->title_box) &&
+       gtk_widget_get_child_visible (priv->title_box))
+diff --git a/gtk/meson.build b/gtk/meson.build
+index ea866d8..6935ce0 100644
+--- a/gtk/meson.build
++++ b/gtk/meson.build
+@@ -295,6 +295,7 @@ gtk_sources = files(
+   'gtkrecentfilter.c',
+   'gtkrecentmanager.c',
+   'gtkrender.c',
++  'gtkthemeengine.c',
+   'gtkrenderbackground.c',
+   'gtkrenderborder.c',
+   'gtkrendericon.c',

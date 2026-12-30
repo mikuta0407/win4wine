@@ -1,0 +1,7 @@
+# GTK 2 in the shell's look (docs/gtk.md). The engine adds the sizes, colors and fonts itself,
+# as they are in the shell's settings.
+style "win4wine-engine"
+{
+  engine "win4wine" { }
+}
+class "GtkWidget" style "win4wine-engine"
