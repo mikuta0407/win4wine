@@ -676,6 +676,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   矢印キー。800x600、15 人の実機で測りました）。入らない名前は「...」で切ります。
 - ログオン画面の休止状態は、logind ができると答えたときに出ます。XP は実機と同じく「コンピュータの電源を切る」で
   Shift を押している間「スタンバイ」が「休止状態」になり（スタンバイができなければ最初から）、H キーでも選べます。
+- 同じ所（X のリソース）で、xterm に Ctrl+Shift+C（コピー）と Ctrl+Shift+V・Shift+Insert（貼り付け）を足します。xterm は X の PRIMARY しか
+  使わず、Windows のプログラムとやり取りできなかったためです。利用者が自分で決めた `XTerm*VT100.translations` があれば、そちらが優先されます。
 - ようこそ画面の DPI は `/etc/win4wine/greeter.json` の `dpi` で決めます（XP でもマシン全体の設定です）。
 
 ## フォントのスムージング（ClearType）
