@@ -344,6 +344,16 @@ def64=$work/linuxrun64.def
 sed 's/@[0-9]*\( PRIVATE\)*$/\1/' "$helpers/linuxrun.def" > "$def64"
 MINGW_CC=x86_64-w64-mingw32-gcc job compile linuxrun64.dll -std=gnu11 -shared "$helpers/linuxrun.c" "$def64" \
     -static-libgcc -lole32 -luser32 -ladvapi32 -luuid
+# The Scrolling page of Mouse Properties, for the 32-bit main.cpl of XP, Windows
+# 2000 and ReactOS and the 64-bit one of Windows 7.
+i686-w64-mingw32-windres -I "$helpers" "$helpers/linuxscroll.rc" -O coff -o "$work/linuxscroll.res"
+job compile linuxscroll.dll -std=gnu11 -shared "$helpers/linuxscroll.c" "$work/linuxscroll.res" \
+    "$helpers/linuxscroll.def" -Wl,--kill-at -static-libgcc -lcomctl32 -lole32 -luser32 -ladvapi32 -luuid
+x86_64-w64-mingw32-windres -I "$helpers" "$helpers/linuxscroll.rc" -O coff -o "$work/linuxscroll64.res"
+def64=$work/linuxscroll64.def
+sed 's/@[0-9]*\( PRIVATE\)*$/\1/' "$helpers/linuxscroll.def" > "$def64"
+MINGW_CC=x86_64-w64-mingw32-gcc job compile linuxscroll64.dll -std=gnu11 -shared "$helpers/linuxscroll.c" \
+    "$work/linuxscroll64.res" "$def64" -static-libgcc -lcomctl32 -lole32 -luser32 -ladvapi32 -luuid
 # ReactOS's list of file names while typing, one call at a time (w4w reactos puts it in C:\ros).
 job compile roscomplete.dll -std=gnu11 -shared "$helpers/roscomplete.c" "$helpers/roscomplete.def" \
     -Wl,--kill-at -static-libgcc -lole32 -luuid

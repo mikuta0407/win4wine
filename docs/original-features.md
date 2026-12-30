@@ -21,6 +21,16 @@ Win+R に `firefox` や `gedit ~/memo.txt` のように打つと、Linux のプ�
 仕組み: `linuxrun.dll`（`xp-explorer/helpers/linuxrun.c`）が ShellExecute のフック（`IShellExecuteHook`）として、シェルのプロセスの中だけで
 働きます。詳しくは [architecture.md](architecture.md) にあります。
 
+## スクロールの向き
+
+「マウスのプロパティ」の「スクロール」タブで、スクロールの向きを逆にできます（ナチュラル スクロール）。タッチパッドとマウスを別々に
+選べ、Linux のアプリにも効きます。どのシェルでも、X11 と Wayland のどちらでも使えます。
+
+タブで変えるまでは、Linux 側の設定のままです。タッチパッドが無いときは、その欄は灰色になります。X11 で synaptics ドライバーを使う
+タッチパッドには効きません。
+
+仕組みは [architecture.md](architecture.md) の「マウスとキーボード」にあります。
+
 ## 窓の寄せ（`window_snap`）
 
 Windows 7 の Aero Snap のように、窓を画面の左右の半分に寄せたり、最大化したりできます。どのシェルでも既定でオンです。
