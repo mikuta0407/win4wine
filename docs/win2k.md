@@ -44,6 +44,8 @@ Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、イン
 - 「ファイル名を指定して実行」の `control` と `control printers` が Windows 2000 のコントロール パネルとプリンタのフォルダを、
   `control desk.cpl` などが Windows 2000 のアプレットを開きます（Wine `control-external-shell-folders`）。最小化・最大化のアニメーション（Wine `user32-external-xp-caption-animation`）、
   ブリーフケース（Wine `ntdll-external-xp-readonly-folders`）、ストリームの名前のファイルを作らない（Wine `ntdll-external-xp-no-stream-files`）は XP と同じです
+- ダイアログの部品の説明: 部品を右クリックして「ヘルプ」、または F1 で、メディアのヘルプファイル（`windows\help`）の説明を吹き出しで出します
+  （XP と同じ Wine `user32-winhlp32-context-popups`）
 - 「ユーザーとパスワード」: Linux のユーザーとグループ（Administrators は sudo などの管理者）を出し、追加、削除、
   フル ネームと説明、グループ メンバシップ、パスワードの設定が Linux に届きます（管理者の許可を求めます）。XP の
   「ユーザー アカウント」と同じ仕組みです（Wine `netapi32-local-accounts` のアカウントの提供者と `session/account.c`）

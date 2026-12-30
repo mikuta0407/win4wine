@@ -92,6 +92,9 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `ntdll-gsbase-restored` | ntdll: x86-64 で、16bit のプログラム（SimCity 2000 のセットアップ）が %gs を読み込んだ後も GS ベースを戻す。FSGSBASE の無い CPU（Atom N550）で落ちていた（LunaticOS 0206） | すべて（x86-64） |
 | `comctl32-wizard-proptitle` | comctl32: PSH_PROPTITLE のウィザードと題の無いページで、XP と同じくページの題を窓の題にする（「ショートカットの作成」が「Wizard」だった）（LunaticOS 0213） | すべて |
 | `riched20-empty-face-name` | riched20: EM_SETCHARFORMAT の CFM_FACE が空の名前なら、XP の RichEdit と同じく Arial にする（WordPad の新しい文書の書式バー）（LunaticOS 0214） | すべて |
+| `riched20-line-spacing` | riched20: 段落の行間（`\sl`）を行の高さに反映する。「最小」「固定」は余りを文字の上に、倍数は下に付ける（XP の RichEdit で測定） | すべて |
+| `riched20-cjk-line-breaks` | riched20: 日本語・中国語の文章を文字の間で折り返す。行頭・行末の禁則も XP の RichEdit と同じ | すべて |
+| `user32-winhlp32-context-popups` | user32・comctl32・shlwapi・winhlp32: ダイアログの「?」・F1・右クリックの「ヘルプ」で、部品の説明を吹き出しで出す（WinHelp の HELP_WM_HELP と HELP_CONTEXTMENU、winhlp32 の PopupContext・PopupId・PopupHash）。日本語のヘルプファイルの文字化けも直す。ヘルプファイルが無ければ何も出さない | すべて |
 | `msxml3-load-dispatch` | msxml3: load の引数に DOMDocument（IDispatch）を受け付ける（文書のとおり）。XP の「ネットワーク プレースの追加ウィザード」が転送のマニフェストを読む（LunaticOS 0217） | すべて |
 | `msxml3-dtd-default-attributes` | msxml3: DTD が既定値を宣言する属性を、要素が持っていなくても要素の属性として返す（MSXML と同じ。libxml2 の `XML_COMPLETE_ATTRS`）。Windows 7 のワードパッドが設定の XML で `getQualifiedItem` が値の無い S_OK を返して落ちていた（`tests/msxml-dtd-defaults.c`） | すべて |
 | `comctl32-wizard-watermark-repaint` | comctl32: Wizard97 のウィザードで、ようこそページの透かしの絵が次のページの横と下に残らないよう描き直す（LunaticOS 0218） | すべて |
