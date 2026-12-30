@@ -1013,8 +1013,10 @@ static void frame_geometry(void)
                     else RemovePropW(c->hwnd, L"Win4WineMaximized");
                     RedrawWindow(c->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
                 }
-                /* (not while a drag restores it: the WM has not had "restore" yet) */
-                if (!!IsZoomed(c->hwnd) != !!maximized && !snap_moving(c->hwnd))
+                /* (not while a drag restores it: the WM has not had "restore" yet.
+                 * Nor one minimized just now, which the WM still has maximized:
+                 * Show Desktop brought it back, and later forgot it) */
+                if (!!IsZoomed(c->hwnd) != !!maximized && !IsIconic(c->hwnd) && !snap_moving(c->hwnd))
                     ShowWindow(c->hwnd, maximized ? SW_MAXIMIZE : SW_RESTORE);
                 c->x = x; c->y = y; c->width = width; c->height = height;
                 /* Wine sizes a maximized frame itself (Wine patch winex11-external-owner-maximize) and the WM
@@ -3878,18 +3880,50 @@ static UINT_PTR stacking_timer;
  * with them (the WM's answers, Wine's own for the X focus) raised some again
  * later: the windows came back in another order, Linux ones among themselves
  * mostly. XP has them as they were. */
-static HWND minimized_order[64], minimized_foreground;
-static unsigned minimized_count, restores;
+struct order
+{
+    HWND windows[64], foreground;
+    unsigned count;
+};
+static struct order minimized;
+static unsigned restores;
 static DWORD last_minimize;
+
+/* The order when nothing had changed for a moment. The first minimization's
+ * event comes too late to look: the next window has become the active one by
+ * then, and is on top. */
+static struct order settled;
+static UINT_PTR settled_timer;
 
 static BOOL CALLBACK order_window(HWND hwnd, LPARAM lparam)
 {
-    (void)lparam;
-    if (minimized_count >= ARRAYSIZE(minimized_order)) return FALSE;
+    struct order *order = (struct order *)lparam;
+    if (order->count >= ARRAYSIZE(order->windows)) return FALSE;
     if (IsWindowVisible(hwnd) && !(GetWindowLongW(hwnd, GWL_EXSTYLE) & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) &&
         (GetWindowLongW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && !GetWindow(hwnd, GW_OWNER))
-        minimized_order[minimized_count++] = hwnd;
+        order->windows[order->count++] = hwnd;
     return TRUE;
+}
+
+static void get_order(struct order *order)
+{
+    order->count = 0;
+    order->foreground = GetForegroundWindow();
+    EnumWindows(order_window, (LPARAM)order);
+}
+
+static void CALLBACK settled_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    (void)hwnd; (void)msg; (void)id; (void)time;
+    KillTimer(NULL, settled_timer);
+    settled_timer = 0;
+    get_order(&settled);
+}
+
+static void order_changes(void)
+{
+    if (settled_timer) KillTimer(NULL, settled_timer);
+    settled_timer = SetTimer(NULL, 0, 200, settled_timer_proc);
 }
 
 /* After two or more windows came back at once: put them back in the order
@@ -3904,12 +3938,12 @@ static BOOL CALLBACK order_window(HWND hwnd, LPARAM lparam)
  * restored that one on top. */
 static void restore_order(void)
 {
-    HWND list[ARRAYSIZE(minimized_order)];
+    HWND list[ARRAYSIZE(minimized.windows)];
     unsigned i, count = 0;
-    for (i = 0; i < minimized_count; ++i)
-        if (IsWindow(minimized_order[i]) && IsWindowVisible(minimized_order[i]) && !IsIconic(minimized_order[i]))
-            list[count++] = minimized_order[i];
-    if (count && list[0] == minimized_foreground && GetForegroundWindow() != list[0] &&
+    for (i = 0; i < minimized.count; ++i)
+        if (IsWindow(minimized.windows[i]) && IsWindowVisible(minimized.windows[i]) && !IsIconic(minimized.windows[i]))
+            list[count++] = minimized.windows[i];
+    if (count && list[0] == minimized.foreground && GetForegroundWindow() != list[0] &&
         !IsHungAppWindow(list[0]))
         make_foreground(list[0]);
     for (i = 1; i < count; ++i)
@@ -3940,7 +3974,8 @@ static void CALLBACK stacking_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD
     stacking_timer = 0;
     if (restores >= 2) restore_order();
     restores = 0;
-    minimized_count = 0;
+    minimized.count = 0;
+    order_changes();
     EnumWindows(stacking_window, (LPARAM)data);
     strcat(data, "\n");
     write_command(data);
@@ -3959,13 +3994,12 @@ static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG 
     if (event == EVENT_SYSTEM_MINIMIZESTART && object == OBJID_WINDOW && hwnd &&
         GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow())
     {
-        /* Minimizing does not change the order: the first of a run sees it. */
         if (GetTickCount() - last_minimize > 1500)
         {
-            minimized_count = 0;
-            minimized_foreground = GetForegroundWindow();
-            EnumWindows(order_window, 0);
+            if (settled.count) minimized = settled;
+            else get_order(&minimized);
         }
+        order_changes();
         last_minimize = GetTickCount();
         restores = 0;
     }
@@ -3976,7 +4010,11 @@ static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG 
         if (stacking_timer) KillTimer(NULL, stacking_timer);
         stacking_timer = SetTimer(NULL, 0, 400, stacking_timer_proc);
     }
-    if (event == EVENT_SYSTEM_FOREGROUND) dirty = TRUE;
+    if (event == EVENT_SYSTEM_FOREGROUND)
+    {
+        dirty = TRUE;
+        order_changes();
+    }
     else if (event == EVENT_SYSTEM_MOVESIZESTART || event == EVENT_SYSTEM_MOVESIZEEND) snap_move_size(event, hwnd);
     else if (object != OBJID_WINDOW || child != CHILDID_SELF || !hwnd) return;
     else if (event == EVENT_OBJECT_DESTROY) dirty |= contains(previous, previous_count, hwnd);
