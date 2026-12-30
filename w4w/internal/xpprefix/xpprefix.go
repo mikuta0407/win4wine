@@ -29,6 +29,7 @@ import (
 	"win4wine/w4w/internal/pyshutil"
 	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/samefile"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xattr"
@@ -70,12 +71,19 @@ var (
 		"imgutil", "pngfilt", "msrating", "dxtrans", "dxtmsft", "iedkcs32"}
 	IERegister = []string{"urlmon.dll", "mshtml.dll", "jscript.dll", "vbscript.dll", "mlang.dll", "iepeers.dll",
 		"imgutil.dll", "pngfilt.dll", "mshtmled.dll", "dxtrans.dll", "dxtmsft.dll"}
-	CPL = []string{"desk.cpl", "themeui.dll", "deskadp.dll", "deskmon.dll", "logon.scr",
+	CPL = []string{"desk.cpl", "themeui.dll", "deskadp.dll", "deskmon.dll", "deskperf.dll", "logon.scr",
 		// Image thumbnails and previews (shell group of the assets).
 		"shimgvw.dll"}
 	Native = []string{"shell32", "shdocvw", "browseui", "shlwapi", "comctl32", "linkinfo", "browselc", "shdoclc",
 		"msgina", "mydocs", "duser"}
 )
+
+// displayDevice has the page handlers of Display Properties' Advanced dialog,
+// and displayPages are their classes (deskadp.dll, deskmon.dll, deskperf.dll).
+const displayDevice = `SOFTWARE\Microsoft\Windows\CurrentVersion\Controls Folder\Device`
+
+var displayPages = []string{`CLSID\{42071712-76d4-11d1-8b24-00a0c9068ff3}`,
+	`CLSID\{42071713-76d4-11d1-8b24-00a0c9068ff3}`, `CLSID\{f92e8c40-3d33-11d2-b1aa-080036a75b03}`}
 
 // Server is a COM class and its DLL.
 type Server struct{ CLSID, DLL string }
@@ -253,9 +261,7 @@ func registry() *Reg {
 	r.Add(`HKCU\Software\Wine`, "Version", "winxp")
 	r.Add(`HKCU\Software\Wine\Drivers`, "Graphics", "x11")
 	r.Add(`HKCU\Software\Wine\DllOverrides`, "win4wine-controls", "builtin")
-	for _, dll := range []string{"mscoree", "mshtml"} {
-		r.Add(`HKCU\Software\Wine\DllOverrides`, dll, "")
-	}
+	r.Add(`HKCU\Software\Wine\DllOverrides`, "mshtml", "")
 	// XP's Internet Explorer 6 (and our Linux browser stand-in, helpers/iexplore.c,
 	// also named iexplore.exe) instead of Wine's; IE6's engine is native in it only.
 	IERegistry(r)
@@ -279,10 +285,7 @@ func registry() *Reg {
 	r.Add(advanced, "WebView", "1", "REG_DWORD")
 	r.Add(advanced, "Start_ShowRun", "1", "REG_DWORD")
 	r.Add(advanced, "Start_ShowNetPlaces", "1", "REG_DWORD")
-	// XP's own list of most used programs stays empty under Wine; the pins of
-	// startmenu.exe recent stand in for it (`w4w pins`), without empty rows.
 	// StartMenuInit: XP's first logon would clear the usage data and the pins.
-	r.Add(advanced, "Start_MinMFU", "0", "REG_DWORD")
 	r.Add(advanced, "StartMenuInit", "2", "REG_DWORD")
 	r.Add(cu+`Policies\Explorer`, "NoSimpleStartMenu", "0", "REG_DWORD")
 	r.Add(cu+"Explorer", "Logon User Name", User())
@@ -361,9 +364,18 @@ var xpClasses = []struct {
 		// ShellTreeWalker, which folder windows ask for, and the history of
 		// a folder view, saved when a window navigates back or closes.
 		"{95ce8412-7027-11d1-b879-006008059382}", "{7febaf7c-18cf-11d2-993f-00a0c91f3880}"}},
+	// Search: its toolbar button and Start menu item, its pane, and the
+	// completion of what is typed into it, which Wine registers to its shell32
+	// (Wine 0230 gives it to other programs from its browseui).
+	{"browseui.dll", []string{"{169a0691-8df9-11d1-a1c4-00c04fd75d13}", "{21569614-b795-46b1-85f4-e737a8dc09ad}",
+		"{00bb2763-6a77-11d0-a535-00c04fd7d062}", "{00bb2764-6a77-11d0-a535-00c04fd7d062}",
+		"{00bb2765-6a77-11d0-a535-00c04fd7d062}", "{03c036f1-a186-11d0-824a-00aa005b4383}",
+		"{6935db93-21e8-4ccc-beb9-9fe3c77a297a}"}},
 	// The desktop's Internet icon (it opens Internet Explorer 6) and ShellWindows,
 	// which IE6 asks for; Wine registers both to its own ieframe.dll.
-	{"shdocvw.dll", []string{"{871c5380-42a0-1069-a2ea-08002b30309d}", "{9ba05972-f6a8-11cf-a442-00a0c90a8f39}"}},
+	{"shdocvw.dll", []string{"{871c5380-42a0-1069-a2ea-08002b30309d}", "{9ba05972-f6a8-11cf-a442-00a0c90a8f39}",
+		// The Search pane's control.
+		"{2e71fd0f-aab1-42c0-9146-6d2c4edcf07d}", "{9461b922-3c5a-11d2-bf8b-00c04fb93661}"}},
 }
 
 // XPRegistrations is xp_registrations(assets): XP's own registry entries
@@ -387,7 +399,40 @@ func XPRegistrations(assets string) string {
 	// The association element behind them, which XP's shell32 registers itself.
 	lines = append(lines, `[HKEY_CLASSES_ROOT\CLSID\{3c81e7fa-1f3b-464a-a350-114a25beb2a2}\InProcServer32]`,
 		`@="shell32.dll"`, `"ThreadingModel"="Apartment"`, "")
-	return strings.Join(lines, "\r\n") + "\r\n"
+	// The handlers of shortcuts, which XP's shell32 registers itself. XP
+	// Explorer's Start menu reads a shortcut's target through them: without
+	// them its list of most used programs stays empty.
+	for _, iid := range []string{"{000214EE-0000-0000-C000-000000000046}", "{000214F9-0000-0000-C000-000000000046}",
+		"{00021500-0000-0000-C000-000000000046}", "{BB2E617C-0920-11d1-9A0B-00C04FC2D6C1}"} {
+		lines = append(lines, `[HKEY_CLASSES_ROOT\.lnk\ShellEx\`+iid+`]`, `@="{00021401-0000-0000-C000-000000000046}"`, "")
+	}
+	return strings.Join(lines, "\r\n") + "\r\n" + searchKeys(assets)
+}
+
+// searchKeys are the keys of XP's shell32 outside its classes that Search
+// needs, without a .reg file's header: the search commands, and the folders of
+// the files and computers found. Without the folders a search never started.
+func searchKeys(assets string) string {
+	encoding := "cp1252"
+	if language(assets) == "ja" {
+		encoding = "cp932"
+	}
+	commands, desktop := explorerKey+`\FindExtensions\Static\ShellSearch`, explorerKey+`\Desktop\NameSpace\`
+	text := xpreg.HiveEntries(reginst(filepath.Join(assets, "system32/shell32.dll"), encoding), "HKLM",
+		[]string{commands, desktop + "{e17d4fc0-5564-11d1-83f2-00a0c90dc849}", desktop + "{1f4de370-d627-11d1-ba4f-00a0c91eedba}"},
+		// The printers of an Active Directory.
+		xpreg.Options{Extra: module("shell32.dll"), Exclude: []string{commands + `\2`}})
+	_, keys, _ := strings.Cut(text, "\r\n\r\n")
+	// IFileSearchBand, of shell32's type library: through it a new search
+	// window shows the folder of the files found before the search starts.
+	band := NewReg()
+	key := `HKCR\Interface\{2D91EEA1-9932-11D2-BE86-00A0C9A83DA1}`
+	band.Add(key, Default, "IFileSearchBand")
+	band.Add(key+`\ProxyStubClsid32`, Default, "{00020424-0000-0000-C000-000000000046}")
+	band.Add(key+`\TypeLib`, Default, "{50A7E9B0-70EF-11D1-B75A-00A0C90564FE}")
+	band.Add(key+`\TypeLib`, "Version", "1.0")
+	_, entry, _ := strings.Cut(band.Text(), "\r\n\r\n")
+	return keys + entry
 }
 
 func same(source, target string) bool { return samefile.Same(source, target) }
@@ -611,8 +656,15 @@ func XPDefaults(assets, prefix, wine string, folders bool) {
 		// applies visual styles and color schemes (themeui's ApplyPressed).
 		texts = append(texts, xpreg.HiveEntries(hivesft, "HKLM", []string{explorerKey,
 			`SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions`,
-			`SOFTWARE\Microsoft\Windows\CurrentVersion\Controls Folder\Desk`},
-			xpreg.Options{Exclude: []string{explorerKey + `\Shell Folders`, explorerKey + `\User Shell Folders`, blankNetworkItem}}))
+			`SOFTWARE\Microsoft\Windows\CurrentVersion\Controls Folder\Desk`,
+			displayDevice},
+			// (No Color Management page: it is icmui.dll's, which is not extracted.)
+			xpreg.Options{Exclude: []string{displayDevice + `\shellex\PropertySheetHandlers\ICM Monitor Management`,
+				explorerKey + `\Shell Folders`, explorerKey + `\User Shell Folders`, blankNetworkItem}}))
+	}
+	// The classes of its Advanced dialog's Adapter, Monitor and Troubleshoot pages.
+	if hivecls := filepath.Join(inf, "hivecls.inf"); pyshutil.IsFile(hivecls) {
+		texts = append(texts, xpreg.HiveEntries(readINF(hivecls), "HKCR", displayPages, xpreg.Options{}))
 	}
 	// Prefixes made before it was left out have it.
 	texts = append(texts, "Windows Registry Editor Version 5.00\r\n\r\n[-HKEY_LOCAL_MACHINE\\"+blankNetworkItem+"]\r\n")
@@ -742,7 +794,12 @@ func InstallIE(assets, prefix, wine string) {
 	}
 	env := wineEnv(prefix, "WINEDLLOVERRIDES=mscoree=")
 	// Bring the prefix up to date with this Wine first.
-	xputil.Run(env, false, 0, wine, "wineboot", "-u")
+	// Always: Wine's registrations come after those of XP's DLLs that the
+	// additions made before this, where both write the same values.
+	must(shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+		xputil.Run(env, false, 0, append([]string{wine}, args...)...)
+		return nil
+	}))
 	wineserver := filepath.Join(filepath.Dir(xputil.Which(wine)), "wineserver")
 	// Then with the wineserver stopped (KnownDlls), XP's files go in place.
 	xputil.Run(env, false, 0, wineserver, "-k")
@@ -794,7 +851,10 @@ func installWMP(assets, prefix, wine string, env []string) {
 	for _, program := range []string{"wmplayer.exe", "setup_wm.exe", "unregmp2.exe", "mplayer2.exe", "regsvr32.exe"} {
 		for _, dll := range natives {
 			value := "native"
-			if program == "regsvr32.exe" {
+			// The decoders (wmadmod, wmvdmod, ...) that COM loads are Wine's, by
+			// their path in system32: as "native" they were refused, and the
+			// player asked for a codec for every WMV file.
+			if program == "regsvr32.exe" || strings.HasSuffix(strings.ToLower(dll), "dmod") {
 				value = "native,builtin"
 			}
 			r.Add(`HKCU\Software\Wine\AppDefaults\`+program+`\DllOverrides`, dll, value)
@@ -813,9 +873,13 @@ func installWMP(assets, prefix, wine string, env []string) {
 	}
 	texts := []string{r.Text()}
 	inf := readINF(filepath.Join(source, "wmp.inf"))
-	folder := `%ProgramFiles%\Windows Media Player`
+	// The folders themselves, as XP's setup writes them: most of the values are
+	// REG_SZ, which nobody expands. Among them is App Paths' Path, from which the
+	// player's context menu handler starts it: "Play", the default of .wav and
+	// .avi files, did nothing.
+	folder := `C:\Program Files (x86)\Windows Media Player`
 	// wmp.inf's system32 files are beside wmplayer.exe here.
-	dirs := map[string]string{"11": folder, "16422": "%ProgramFiles%", "49001": "%ProgramFiles%", "49301": folder,
+	dirs := map[string]string{"11": folder, "16422": `C:\Program Files (x86)`, "49001": `C:\Program Files (x86)`, "49301": folder,
 		"24": "C:", "10": "%SystemRoot%"}
 	runonce := []string{`Software\Microsoft\Windows\CurrentVersion\RunOnce`}
 	for _, root := range []string{"HKLM", "HKCR", "HKCU"} {
@@ -841,8 +905,7 @@ func installWMP(assets, prefix, wine string, env []string) {
 		r.Add(verb, "MUIVerb", "Play with Windows Media Player")
 		r.Add(verb+`\command`, Default, player+` /Play "%1"`, "REG_EXPAND_SZ")
 	}
-	// wmp.inf's media icon, expandable: XP's setup writes the folder's path
-	// there, and the shell does not expand %ProgramFiles% in a REG_SZ.
+	// wmp.inf's media icon.
 	for _, key := range []string{`SystemFileAssociations\audio`, `SystemFileAssociations\video`, `Applications\wmplayer.exe`} {
 		r.Add(`HKCR\`+key+`\DefaultIcon`, Default, `%ProgramFiles%\Windows Media Player\wmplayer.exe,-120`, "REG_EXPAND_SZ")
 	}
@@ -859,14 +922,14 @@ func installWMP(assets, prefix, wine string, env []string) {
 // win4wine's patch digest, or the version.
 func WineBuild(wine string) string {
 	install := filepath.Dir(filepath.Dir(xputil.Which(wine)))
-	// "+media3": IE6, Windows Media Player 9 and its Start menu integration.
+	// "+media4": IE6, Windows Media Player 9 and its Start menu integration.
 	if patches := filepath.Join(install, "win4wine-patches"); pyshutil.IsFile(patches) {
 		text, err := xputil.ReadText(patches)
 		must(err)
-		return pystr.Strip(text) + "+media3"
+		return pystr.Strip(text) + "+media4"
 	}
 	out, _, _ := xputil.Capture(nil, 0, nil, false, wine, "--version")
-	return pystr.Strip(out) + "+media3"
+	return pystr.Strip(out) + "+media4"
 }
 
 // wallpaper is wallpaper(assets, prefix, size): XP converts its JPEG
@@ -932,7 +995,10 @@ func create(assets, prefix, wine string) error {
 	}
 
 	fmt.Println("* Initialising the Wine prefix (a minute or two)...")
-	wineRun(nil, "wineboot", "-u")
+	must(shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+		wineRun(nil, args...)
+		return nil
+	}))
 	xputil.Run(env, true, 0, wineserver, "-w")
 	windows := filepath.Join(prefix, "drive_c/windows")
 	system := filepath.Join(windows, "syswow64")

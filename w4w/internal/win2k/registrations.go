@@ -32,6 +32,7 @@ func labelValue(labels *pyjson.Object, key string) (string, bool) {
 // currentValue is registrations()'s current_value: a REG_SZ value as
 // Wine's reg tool shows it, or ok false (None).
 func (p *prefix) currentValue(key, name string, view int) (string, bool) {
+	p.flush()
 	out, status, err := winerun.Output(winerun.Opts{Env: p.env, Timeout: 60 * time.Second, Stderr: winerun.Discard},
 		p.wine, "reg", "query", key, "/v", name, fmt.Sprintf("/reg:%d", view))
 	must(err)
@@ -80,11 +81,29 @@ func (p *prefix) regsvr(path string) {
 	}
 }
 
+// consoleFont drops, once, the font that Wine's console chose and saved by
+// itself before it offered the bitmap fonts of Windows 2000 (Wine 0441):
+// without a font it starts with those. Another font is the user's.
+func (p *prefix) consoleFont() {
+	const marker = "Win4WineRasterFonts"
+	values := registryValues(filepath.Join(p.path, "user.reg"), "Console")
+	if _, done := values[marker]; done {
+		return
+	}
+	if values["FaceName"] == `"Courier New"` && values["FontSize"] == "dword:00100008" {
+		for _, name := range []string{"FaceName", "FontSize", "FontFamily"} {
+			p.run("reg", "delete", `HKCU\Console`, "/v", name, "/f")
+		}
+	}
+	p.sz(`HKCU\Console`, marker, "1")
+}
+
 // registrations is what a Wine update of the prefix rewrites or a locale
 // change resets.
 func (p *prefix) registrations(assets string) {
 	p.deactivateTheme(false)
 	p.windowMetrics(false)
+	p.consoleFont()
 	p.visualEffects(false)
 	p.installDefaults(assets)
 	p.schemeFonts()
@@ -191,6 +210,8 @@ func (p *prefix) registrations(assets string) {
 		p.regsvr(`C:\windows\system32\` + name)
 	}
 	p.consoleDocuments()
+	p.search(assets)
+	p.fileTypes(assets)
 	// Outlook Express's servers (OE_REGISTER).
 	for _, path := range oeRegister {
 		p.regsvr(path)
@@ -420,6 +441,13 @@ func (p *prefix) applicationRegistrations(assets string) {
 		key := `HKCR\CLSID\` + c[0] + `\InprocServer32`
 		p.sz32(key, ve, c[1])
 		p.sz32(key, "ThreadingModel", "Apartment")
+	}
+	// The handlers of shortcuts, as shell32 registers them (the XP prefix's in
+	// xpprefix.XPRegistrations, where XP's Start menu needs them). Windows
+	// 2000's fourth, its thumbnail extractor, is not registered here.
+	for _, iid := range []string{"{000214EE-0000-0000-C000-000000000046}", "{000214F9-0000-0000-C000-000000000046}",
+		"{00021500-0000-0000-C000-000000000046}"} {
+		p.sz32(`HKCR\.lnk\ShellEx\`+iid, ve, "{00021401-0000-0000-C000-000000000046}")
 	}
 	// Shell command files, as shell32 registers them (the XP prefix's entries
 	// in w4w/internal/registry): Quick Launch's Show Desktop. Its icon comes
@@ -735,7 +763,7 @@ func (p *prefix) panelRegistrations() {
 }
 
 // inputDevices is input_devices: the Hardware tab's mice and keyboards
-// (Wine 0358), as in XP.
+// (Wine 0366), as in XP.
 func (p *prefix) inputDevices(assets string) {
 	setup := pypath.Join(assets, "setup")
 	for _, name := range inputInfs {

@@ -39,7 +39,7 @@ downloaded; the ISO and the extracted files stay on this machine.
 
 // The power component: the Power Options applet and the battery meter it
 // takes its battery page from. The power profile library stays Wine's
-// builtin powrprof (Wine patch 0287 gives it the schemes).
+// builtin powrprof (Wine patch 0295 gives it the schemes).
 const (
 	powerApplet  = "powercfg.cpl"
 	powerBattery = "batmeter.dll"
@@ -47,7 +47,7 @@ const (
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 46
+const ExtractVersion = 49
 
 type bitmap struct{ stem, ja, en string }
 
@@ -93,6 +93,8 @@ func concat(lists ...[]file) []file {
 // files is FILES: each file and the group (folder) it goes to, in order.
 var files = concat(
 	group("setup", "hivedef.inf"), group("setup", "hivesft.inf"), group("setup", "hivesys.inf"),
+	// The file types (`w4w win2k`).
+	group("setup", "hivecls.inf"),
 	group("setup", "syssetup.inf"), group("setup", "inseng.dll"),
 	// The Accessibility component, installed by default: the mouse
 	// pointer schemes and their cursor files (cursor_files()).
@@ -120,7 +122,7 @@ var files = concat(
 		// needs syssetup (which itself needs sfcfiles),
 		// main.cpl and mmsys.cpl need devmgr, powercfg.cpl
 		// needs batmeter (and powrprof, Wine's builtin with
-		// patch 0287). Without the
+		// patch 0295). Without the
 		// files the loader refuses the applet and the
 		// panel silently shows no item for it (measured
 		// in the shell log).
@@ -157,7 +159,7 @@ var files = concat(
 		"printui.dll", "ntprint.dll",
 		// Network drives: Wine's mpr.dll shows mprui.dll's
 		// Map Network Drive and Disconnect dialogs (patch
-		// 0258), which load the LAN Manager libraries.
+		// 0266), which load the LAN Manager libraries.
 		"mprui.dll", "netui0.dll", "netui1.dll", "netui2.dll", "netrap.dll",
 		// The Sharing tab of folders and drives.
 		"ntshrui.dll",
@@ -181,7 +183,7 @@ var files = concat(
 		// directory (cards.dll is the card library
 		// sol.exe and freecell.exe share), and the
 		// management console with its documents.
-		"accwiz.exe", "calc.exe", "cards.dll", "cdplayer.exe", "charmap.exe", "cleanmgr.exe", "cmd.exe", "eudcedit.exe", "freecell.exe", "magnify.exe", "mmc.exe", "mobsync.exe", "mspaint.exe", "notepad.exe", "ntbackup.exe", "odbcad32.exe", "osk.exe", "sndrec32.exe", "sndvol32.exe", "sol.exe", "tlntadmn.exe", "utilman.exe", "winmine.exe", "wupdmgr.exe", "compmgmt.msc", "devmgmt.msc", "dfrg.msc", "eventvwr.msc", "perfmon.msc", "secpol.msc", "services.msc",
+		"accwiz.exe", "calc.exe", "cards.dll", "cdplayer.exe", "charmap.exe", "cleanmgr.exe", "cmd.exe", "eudcedit.exe", "freecell.exe", "magnify.exe", "mmc.exe", "mobsync.exe", "mspaint.exe", "notepad.exe", "ntbackup.exe", "odbcad32.exe", "osk.exe", "sndrec32.exe", "sndvol32.exe", "sol.exe", "taskmgr.exe", "tlntadmn.exe", "utilman.exe", "winmine.exe", "wupdmgr.exe", "compmgmt.msc", "devmgmt.msc", "dfrg.msc", "eventvwr.msc", "perfmon.msc", "secpol.msc", "services.msc",
 		// The consoles' snap-in libraries and the
 		// icons their shortcuts name (the defragmenter
 		// pair, the event viewer's, the management
@@ -257,6 +259,8 @@ var files = concat(
 		"clbcatq.dll", "clbcatex.dll", "colbact.dll", "comrepl.dll",
 		"comuid.dll", "mtxclu.dll", "msdtcui.dll", "msdtclog.dll",
 		"msdtcprx.dll", "mfc42.dll",
+		// ieinfo5.ocx of some media (those with SP2) needs it.
+		"mfc40.dll",
 		"mtxex.dll", "mtxlegih.dll", "inetcomm.dll",
 		// Disk Cleanup's handlers, which cleanmgr.exe
 		// CoCreates out of the VolumeCaches registrations
@@ -303,7 +307,10 @@ var files = concat(
 		// Adapter, Monitor and Troubleshooting pages of its
 		// Advanced dialog (deskadp, deskmon, deskperf), which
 		// hivesft.inf registers as desk.cpl's extensions.
-		"plustab.dll", "deskadp.dll", "deskmon.dll", "deskperf.dll"), "system32"),
+		"plustab.dll", "deskadp.dll", "deskmon.dll", "deskperf.dll",
+		// The console windows' Properties and Defaults, which Wine's
+		// conhost opens (patch 0478).
+		"console.dll"), "system32"),
 	// The control panel applets of a default Windows 2000 Professional
 	// install, and its logon screen saver. `w4w win2k` stages them
 	// and overrides Wine's same-named builtins to the genuine files.
@@ -331,6 +338,8 @@ var files = concat(
 	group("resources", "setupapi.dll"),
 	// The desktop's browser icon is read from the local module as data.
 	group("resources", "mshtml.dll"),
+	// The icons of pages, pictures, sounds and videos.
+	group("resources", "iexplore.exe"), group("resources", "quartz.dll"),
 	// The screen savers a Windows 2000 Professional setup installs (its
 	// LAYOUT.INF), besides logon.scr in the cpl group. `w4w win2k`
 	// puts them where the Screen Saver tab looks, as the XP shell does.

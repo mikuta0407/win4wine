@@ -1,9 +1,6 @@
 package win2k
 
 import (
-	"bytes"
-	"crypto/md5"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +14,7 @@ import (
 
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/xattr"
 )
 
@@ -105,15 +103,7 @@ func cmpFiles(a, b string) (bool, error) {
 	if ia.Size() != ib.Size() {
 		return false, nil
 	}
-	da, err := os.ReadFile(a)
-	if err != nil {
-		return false, err
-	}
-	db, err := os.ReadFile(b)
-	if err != nil {
-		return false, err
-	}
-	return bytes.Equal(da, db), nil
+	return samefile.Check(a, b)
 }
 
 // copyFile is shutil.copyfile(source, target): the contents only; a new
@@ -195,10 +185,9 @@ func unlinkMissingOK(path string) {
 }
 
 func md5File(path string) string {
-	data, err := os.ReadFile(path)
+	sum, err := samefile.MD5(path)
 	must(err)
-	sum := md5.Sum(data)
-	return hex.EncodeToString(sum[:])
+	return sum
 }
 
 // installDefaultINI is install_default_ini: write BODY unless PATH exists.

@@ -148,6 +148,9 @@ static NMWIRELESS wireless_networks[CONNECTION_LIMIT];
 static unsigned wireless_count;
 static ULONGLONG wireless_connect_started, wireless_opened;
 static WCHAR wireless_connect_ssid[128];
+/* The file that the settings helper's answer to the connection goes into
+ * (and FILE.done once it is all there); empty when none is awaited. */
+static WCHAR wireless_result[MAX_PATH];
 
 /* Linux state */
 static int volume = -1, muted;
@@ -284,6 +287,25 @@ static struct
     ULONGLONG used;
 } open_files[OPEN_FILES];
 
+/* Files that /sys does not have (a battery tells its energy or its charge, not
+ * both; most interfaces have no "wireless") are remembered for ten seconds:
+ * the poll asks for them each second, and Wine reads the whole directory for
+ * a name that is not there. */
+static BOOL known_missing(const WCHAR *path, BOOL add)
+{
+    static struct { WCHAR path[MAX_PATH]; ULONGLONG time; } missing[32];
+    static int next;
+    ULONGLONG now = GetTickCount64();
+    if (wcsncmp(path, L"Z:\\sys\\", 7) || wcslen(path) >= MAX_PATH) return FALSE;
+    for (int i = 0; i < (int)ARRAYSIZE(missing); i++)
+        if (missing[i].path[0] && now - missing[i].time < 10000 && !wcscmp(missing[i].path, path)) return TRUE;
+    if (!add) return FALSE;
+    wcscpy(missing[next].path, path);
+    missing[next].time = now;
+    next = (next + 1) % ARRAYSIZE(missing);
+    return TRUE;
+}
+
 /* Reads all of a small file such as one of sysfs or procfs, at most SIZE - 1
  * bytes; returns FALSE if it is missing. */
 static BOOL read_file(const WCHAR *path, char *buffer, DWORD size)
@@ -305,8 +327,14 @@ static BOOL read_file(const WCHAR *path, char *buffer, DWORD size)
         DWORD done = 0;
         if (slot < 0)
         {
-            HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
-            if (file == INVALID_HANDLE_VALUE) return FALSE;
+            HANDLE file;
+            if (known_missing(path, FALSE)) return FALSE;
+            file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+            if (file == INVALID_HANDLE_VALUE)
+            {
+                if (GetLastError() == ERROR_FILE_NOT_FOUND) known_missing(path, TRUE);
+                return FALSE;
+            }
             slot = oldest;
             if (open_files[slot].file) CloseHandle(open_files[slot].file);
             wcsncpy(open_files[slot].path, path, MAX_PATH - 1);
@@ -348,7 +376,10 @@ static long long read_number(const WCHAR *directory, const WCHAR *name, long lon
 
 static BOOL exists(const WCHAR *path)
 {
-    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    if (known_missing(path, FALSE)) return FALSE;
+    if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) return TRUE;
+    if (GetLastError() == ERROR_FILE_NOT_FOUND) known_missing(path, TRUE);
+    return FALSE;
 }
 
 static void shell_quote_w(const WCHAR *source, WCHAR *target, size_t capacity);
@@ -451,8 +482,8 @@ static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
 /* The volume comes from a Unix helper (bash) that runs as long as xptray:
  * with PulseAudio (or pipewire-pulse) it waits on `pactl subscribe` and
  * writes "Volume: 0.62 [MUTED]" (or "none") to a state file when a sink or
- * the default sink changes; with wpctl only, it reads the volume every 2 s
- * itself. xptray reads that file each second through a handle that stays
+ * the default sink changes; with PipeWire's own tools it waits on pw-mon, and
+ * with wpctl only it reads the volume every 2 s itself. xptray reads that file each second through a handle that stays
  * open, so the volume costs it no process starts and no wineserver requests.
  * Wine starts a Unix program in a process of its own (it forks twice), so
  * the helper cannot see xptray end through its parent. Instead xptray writes
@@ -460,8 +491,18 @@ static BOOL capture(const WCHAR *script, char *buffer, DWORD size)
  * old (xptray ended or hangs); xptray starts a new one when the state file
  * is gone. */
 static const char volume_script[] =
-    "f=$1 a=$2\n"
-    "alive() { local now t; printf -v now '%(%s)T' -1; t=$(stat -c %Y \"$a\" 2>/dev/null) || return 1; (( now - t < 30 )); }\n"
+    "set -m\n" /* a process group for each coprocess, so that all of it can be ended */
+    "f=$1 a=$2 missed=0 looked=-5\n"
+    /* What a session that was ended at once left behind. */
+    "find \"${f%/*}\" -maxdepth 1 -type f -user \"$UID\" -name 'xpv*.tmp*' -mmin +1440 -delete 2>/dev/null\n"
+    /* Looks every 5 s whether "alive" was written since the last look; no process is started for it. */
+    "alive() {\n"
+    /* Once it is over it stays over: the outer loop asks again right after the inner one. */
+    "  [ -e \"$a\" ] && (( missed < 7 )) || return 1\n"
+    "  (( SECONDS - looked < 5 )) && return 0\n"
+    "  looked=$SECONDS\n"
+    "  if [ ! -e \"$f.seen\" ] || [ \"$a\" -nt \"$f.seen\" ]; then missed=0; : > \"$f.seen\"; else (( ++missed < 7 )); fi\n"
+    "}\n"
     "vol() {\n"
     "  local v m=\n"
     "  if [ -n \"$pulse\" ]; then\n"
@@ -474,28 +515,38 @@ static const char volume_script[] =
     "  fi\n"
     "}\n"
     "while alive; do\n"
+    "  pulse= watch=\n"
     "  if command -v pactl >/dev/null && pactl info >/dev/null 2>&1; then\n"
-    "    pulse=1\n"
+    "    pulse=1 watch=1\n"
     "    coproc P { exec pactl subscribe 2>/dev/null; }\n"
+    "  elif command -v wpctl >/dev/null && command -v pw-mon >/dev/null && command -v stdbuf >/dev/null; then\n"
+    "    watch=1\n"
+    /* Only sinks and devices: each wpctl is a new client, which must not lead to the next one. */
+    "    coproc P { stdbuf -oL pw-mon 2>/dev/null | grep --line-buffered -E 'type: PipeWire:Interface:(Node|Device) '; }\n"
+    "  fi\n"
+    "  if [ -n \"$watch\" ]; then\n"
+    "    group=$P_PID quiet=0\n"
     "    vol\n"
     "    while alive && [ -n \"${P[0]}\" ]; do\n"
     "      if read -r -t 5 -u \"${P[0]}\" line; then\n"
     "        case $line in\n"
-    "        *\" on sink \"*|*\" on server \"*)\n"
+    "        *\" on sink \"*|*\" on server \"*|*type:*)\n"
     /* A held volume key sends a burst: read the volume once after it. */
     "          while read -r -t 0.1 -u \"${P[0]}\" line; do :; done\n"
-    "          vol;;\n"
+    "          vol; quiet=0;;\n"
     "        esac\n"
-    "      elif (( $? <= 128 )); then break\n" /* pactl ended (the sound server restarts) */
+    "      elif (( $? <= 128 )); then break\n" /* the sound server restarts */
+    /* pw-mon does not tell that another sink became the default. */
+    "      elif [ -z \"$pulse\" ] && (( ++quiet >= 6 )); then vol; quiet=0\n"
     "      fi\n"
     "    done\n"
-    "    kill \"$P_PID\" 2>/dev/null; wait \"$P_PID\" 2>/dev/null\n"
-    "  else\n"
-    "    pulse=; command -v wpctl >/dev/null && vol || echo none > \"$f\"\n"
+    "    kill -- \"-$group\" 2>/dev/null; wait 2>/dev/null\n"
+    "  elif command -v wpctl >/dev/null; then vol\n"
+    "  else echo none > \"$f\"\n"
     "  fi\n"
     "  sleep 2\n"
     "done\n"
-    "rm -f \"$f\" \"$a\" \"$0\"\n";
+    "rm -f \"$f\" \"$f.seen\" \"$a\" \"$0\"\n";
 
 static WCHAR volume_state[MAX_PATH], volume_alive_path[MAX_PATH + 8];
 static HANDLE volume_alive = INVALID_HANDLE_VALUE;
@@ -1149,7 +1200,7 @@ static void show_network(void)
  * stobject.dll with hotplug.dll (the Safely Remove Hardware icon) and the Shell
  * Hardware Detection service (AutoPlay). Here they follow the WM_DEVICECHANGE
  * messages that Wine's mountmgr.sys broadcasts for USB sticks, memory cards and
- * mounted disc images (Wine patch 0248): the sounds, the balloons, the icon and
+ * mounted disc images (Wine patch 0256): the sounds, the balloons, the icon and
  * its menu, and autoplay.exe for each drive that arrives. Windows APIs only. */
 
 typedef struct
@@ -1974,6 +2025,7 @@ static INT_PTR CALLBACK volume_proc(HWND dialog, UINT message, WPARAM wparam, LP
 static void show_popup(void)
 {
     static HMODULE sndvol;
+    if (popup && !IsWindow(popup)) popup = NULL;
     if (popup) return;
     if (!sndvol)
     {
@@ -1986,6 +2038,11 @@ static void show_popup(void)
         sndvol = xp_module(L"sndvol32.exe");
     }
     if (sndvol) popup = CreateDialogParamW(sndvol, MAKEINTRESOURCEW(106), NULL, volume_proc, 0);
+    /* The flyout destroys itself when it loses the activation, which can be
+     * inside WM_INITDIALOG (another window took the foreground meanwhile):
+     * CreateDialog returns the handle all the same, of a window that is gone,
+     * and WM_DESTROY has already come. Kept, it would stop every later click. */
+    if (popup && !IsWindow(popup)) popup = NULL;
 }
 
 /* Power Meter: batmeter's page inside stobject's frame. */
@@ -2062,6 +2119,7 @@ static INT_PTR CALLBACK power_meter_proc(HWND dialog, UINT message, WPARAM wpara
 static void show_power_meter(void)
 {
     static HMODULE stobject;
+    if (power_meter && !IsWindow(power_meter)) power_meter = power_page = NULL;
     if (power_meter)
     {
         SetForegroundWindow(power_meter);
@@ -2874,6 +2932,25 @@ static void wireless_refresh(void)
         network->secured = *security && strcmp(security, "--") != 0;
         network->active = *in_use == '*';
     }
+    /* IN-USE is the access point that the scan list has for the device. A
+     * network is also connected when NetworkManager has an activated
+     * connection of its SSID (the settings helper's wifi-active); not asked
+     * while the helper is connecting, which answers by itself then. */
+    if (!wireless_result[0])
+    {
+        BOOL any = FALSE;
+        for (unsigned i = 0; i < wireless_count; i++) any |= wireless_networks[i].active;
+        if (!any && wireless_count &&
+            capture(L"[ -n \"$WIN4WINE_SETTINGS\" ] && \"$WIN4WINE_SETTINGS\" wifi-active 2>/dev/null",
+                    output, sizeof(output)))
+            for (line = strtok_s(output, "\r\n", &context); line; line = strtok_s(NULL, "\r\n", &context))
+            {
+                WCHAR wide_ssid[128];
+                nmcli_wide(line, wide_ssid, ARRAYSIZE(wide_ssid));
+                for (unsigned i = 0; i < wireless_count; i++)
+                    if (!wcscmp(wireless_networks[i].ssid, wide_ssid)) wireless_networks[i].active = TRUE;
+            }
+    }
     /* Keep the strongest AP first, while putting the currently connected SSID at the top. */
     for (unsigned i = 0; i < wireless_count; i++)
         for (unsigned j = i + 1; j < wireless_count; j++)
@@ -3002,6 +3079,72 @@ static BOOL wireless_known(const WCHAR *ssid)
     return FALSE;
 }
 
+/* Forgets the answer that is awaited. The helper writes it only while the
+ * file is there, so nothing stays in /tmp. */
+static void wireless_result_drop(void)
+{
+    WCHAR done[MAX_PATH + 8];
+    if (!wireless_result[0]) return;
+    swprintf(done, ARRAYSIZE(done), L"%ls.done", wireless_result);
+    DeleteFileW(wireless_result);
+    DeleteFileW(done);
+    wireless_result[0] = 0;
+}
+
+/* Starts the settings helper's wifi-connect with ARGUMENTS (quoted) without
+ * waiting for it: its "error=" line and "status=N" come into wireless_result.
+ * KEY_FILE (quoted, or empty) goes when there is no helper to read it. */
+static BOOL wireless_connect_start(const WCHAR *arguments, const WCHAR *key_file)
+{
+    WCHAR script[2400], unix_path[MAX_PATH];
+    wireless_result_drop();
+    if (!GetTempFileNameW(L"Z:\\tmp", L"xpt", 0, wireless_result))
+    {
+        wireless_result[0] = 0;
+        return FALSE;
+    }
+    wcscpy(unix_path, wireless_result + 2);
+    for (WCHAR *p = unix_path; *p; p++) if (*p == L'\\') *p = L'/';
+    swprintf(script, ARRAYSIZE(script),
+             L"r=$(if [ -n \"$WIN4WINE_SETTINGS\" ]; then \"$WIN4WINE_SETTINGS\" wifi-connect %ls 2>/dev/null; "
+             L"echo \"status=$?\"; else rm -f -- %ls; echo status=9; fi); "
+             L"if [ -e '%ls' ]; then printf '%%s\\n' \"$r\" > '%ls' && : > '%ls.done'; fi",
+             arguments, *key_file ? key_file : L"''", unix_path, unix_path, unix_path);
+    if (spawn(script, NULL)) return TRUE;
+    wireless_result_drop();
+    return FALSE;
+}
+
+/* The helper's answer, once it is there: its exit status (0 connected, 4
+ * NetworkManager is still at it, 5 the key was not accepted, others failed) and NetworkManager's words
+ * for a failure in REASON. -1 while there is none. */
+static int wireless_connect_answer(WCHAR *reason, size_t size)
+{
+    WCHAR done_path[MAX_PATH + 8];
+    char text[1024], *line, *context;
+    DWORD done = 0;
+    HANDLE file;
+    int status = 1;
+    reason[0] = 0;
+    if (!wireless_result[0]) return -1;
+    swprintf(done_path, ARRAYSIZE(done_path), L"%ls.done", wireless_result);
+    if (GetFileAttributesW(done_path) == INVALID_FILE_ATTRIBUTES) return -1;
+    file = CreateFileW(wireless_result, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (file != INVALID_HANDLE_VALUE)
+    {
+        ReadFile(file, text, sizeof(text) - 1, &done, NULL);
+        CloseHandle(file);
+    }
+    text[done] = 0;
+    for (line = strtok_s(text, "\r\n", &context); line; line = strtok_s(NULL, "\r\n", &context))
+    {
+        if (!strncmp(line, "status=", 7)) status = atoi(line + 7);
+        else if (!strncmp(line, "error=", 6)) nmcli_wide(line + 6, reason, size);
+    }
+    wireless_result_drop();
+    return status;
+}
+
 static void wireless_connect_selected(void)
 {
     NMWIRELESS *network = wireless_selected();
@@ -3021,16 +3164,18 @@ static void wireless_connect_selected(void)
         insert_text(format, network->ssid, text, ARRAYSIZE(text));
         GetWindowTextW(wireless_window, title, ARRAYSIZE(title));
         if (MessageBoxW(wireless_window, text, title, MB_YESNO | MB_ICONQUESTION) != IDYES) return;
-        swprintf(script, ARRAYSIZE(script), L"nmcli connection down id %ls >/dev/null 2>&1", ssid);
+        /* The helper takes down the active connection of the SSID: its
+         * profile may have another name. */
+        swprintf(script, ARRAYSIZE(script), L"if [ -n \"$WIN4WINE_SETTINGS\" ]; then \"$WIN4WINE_SETTINGS\" "
+                 L"wifi-disconnect %ls; else nmcli connection down id %ls; fi >/dev/null 2>&1", ssid, ssid);
         spawn(script, NULL);
         SetTimer(wireless_window, TIMER_WIRELESS, 1500, NULL);
         return;
     }
     if (!network->secured || wireless_known(network->ssid))
     {
-        swprintf(script, ARRAYSIZE(script), L"nmcli --wait 20 device wifi connect %ls bssid %ls >/dev/null 2>&1",
-                 ssid, bssid);
-        started = spawn(script, NULL);
+        swprintf(script, ARRAYSIZE(script), L"%ls %ls", ssid, bssid);
+        started = wireless_connect_start(script, L"");
     }
     else if (wcsstr(network->security, L"802.1X"))
     {
@@ -3040,15 +3185,14 @@ static void wireless_connect_selected(void)
     }
     else
     {
-        /* A new protected network: XP's network key dialog. NetworkManager
-         * gets the key on its standard input, never on a command line, keeps
-         * it in a new profile when it connects, and the profile goes again
-         * when it does not. */
+        /* A new protected network: XP's network key dialog. The settings
+         * helper reads the key from a file that it deletes, gives it to
+         * NetworkManager on its standard input, never on a command line, and
+         * keeps it in a new profile, which goes again only when the
+         * connection fails (not when it is slow). */
         WCHAR key_file[MAX_PATH], unix_file[MAX_PATH], quoted_file[MAX_PATH + 8];
         const WCHAR *method = wcsstr(network->security, L"WPA1") || wcsstr(network->security, L"WPA2")
                               ? L"wpa-psk" : wcsstr(network->security, L"WPA3") ? L"sae" : L"none";
-        const WCHAR *secret = !wcscmp(method, L"none") ? L"802-11-wireless-security.wep-key0"
-                                                       : L"802-11-wireless-security.psk";
         if (DialogBoxParamW(xp_module(L"xpsp2res.dll"), MAKEINTRESOURCEW(7200), wireless_window, network_key_proc,
                             (LPARAM)key) != IDOK)
             return;
@@ -3056,18 +3200,8 @@ static void wireless_connect_selected(void)
         SecureZeroMemory(key, sizeof(key));
         if (!started) return;
         shell_quote_w(unix_file, quoted_file, ARRAYSIZE(quoted_file));
-        swprintf(script, ARRAYSIZE(script),
-                 L"f=%ls; IFS= read -r k < \"$f\"; rm -f \"$f\"; "
-                 L"u=$(cat /proc/sys/kernel/random/uuid) && "
-                 L"nmcli connection add type wifi con-name %ls ssid %ls connection.uuid \"$u\" "
-                 L"connection.autoconnect no wifi-sec.key-mgmt %ls%ls >/dev/null 2>&1 && "
-                 L"if printf '%%s:%%s\\n' %ls \"$k\" | "
-                 L"nmcli --wait 20 connection up uuid \"$u\" passwd-file /dev/stdin >/dev/null 2>&1; "
-                 L"then nmcli connection modify uuid \"$u\" connection.autoconnect yes; "
-                 L"else nmcli connection delete uuid \"$u\"; fi >/dev/null 2>&1",
-                 quoted_file, ssid, ssid, method, !wcscmp(method, L"none") ? L" wifi-sec.wep-key-type 1" : L"",
-                 secret);
-        started = spawn(script, NULL);
+        swprintf(script, ARRAYSIZE(script), L"%ls %ls %ls %ls", ssid, bssid, method, quoted_file);
+        started = wireless_connect_start(script, quoted_file);
         if (!started) DeleteFileW(key_file);
     }
     if (!started)
@@ -3312,13 +3446,20 @@ static LRESULT CALLBACK wireless_proc(HWND hwnd, UINT message, WPARAM wparam, LP
         }
         else if (wparam == TIMER_WIRELESS_CONNECT)
         {
-            BOOL connected = FALSE;
-            /* Connected once NetworkManager uses the network (a wired
-             * connection may still carry the default route). */
+            /* The settings helper says when NetworkManager has connected or
+             * has given up, and why. When it stopped waiting (after a minute)
+             * NetworkManager may still get there: then the network's state
+             * decides, for another minute. */
+            WCHAR reason[256], text[800];
+            BOOL awaited = wireless_result[0] != 0;
+            int status = wireless_connect_answer(reason, ARRAYSIZE(reason));
+            BOOL connected = status == 0, failed = status > 0 && status != 4;
+            ULONGLONG elapsed = GetTickCount64() - wireless_connect_started;
             wireless_refresh();
-            for (unsigned i = 0; i < wireless_count; i++)
-                if (wireless_networks[i].active && !wcscmp(wireless_networks[i].ssid, wireless_connect_ssid))
-                    connected = TRUE;
+            if (!awaited || status == 4)
+                for (unsigned i = 0; i < wireless_count; i++)
+                    if (wireless_networks[i].active && !wcscmp(wireless_networks[i].ssid, wireless_connect_ssid))
+                        connected = TRUE;
             if (connected)
             {
                 KillTimer(hwnd, TIMER_WIRELESS_CONNECT);
@@ -3327,11 +3468,26 @@ static LRESULT CALLBACK wireless_proc(HWND hwnd, UINT message, WPARAM wparam, LP
                 wireless_update_button();
                 poll_network(TRUE);
             }
-            else if (GetTickCount64() - wireless_connect_started > 30000)
+            else if (failed || elapsed > 130000)
             {
                 KillTimer(hwnd, TIMER_WIRELESS_CONNECT);
                 wireless_connect_started = 0;
-                wireless_hint_text(L"xpsp2res.dll", 16071, L"Windows is unable to connect to the selected network.");
+                wireless_result_drop();
+                xp_text(L"xpsp2res.dll", 16071, L"Windows is unable to connect to the selected network.", text, 512);
+                if (status == 9) wcscpy(reason, nmcli_missing());
+                else if (status == 5)
+                    wcscpy(reason, own_text(L"The network key was not accepted. Check it and connect again.",
+                                            L"ネットワーク キーが受け付けられませんでした。キーを確かめて、接続し直してください。"));
+                else if (!failed)
+                    wcscpy(reason, own_text(L"NetworkManager did not connect in time.",
+                                            L"NetworkManager が時間内に接続できませんでした。"));
+                if (reason[0])
+                {
+                    /* NetworkManager's own words for it, under XP's. */
+                    wcscat(text, L"\n");
+                    wcsncat(text, reason, ARRAYSIZE(text) - wcslen(text) - 1);
+                }
+                SetWindowTextW(wireless_hint, text);
                 wireless_update_button();
             }
         }
@@ -3387,6 +3543,7 @@ static LRESULT CALLBACK wireless_proc(HWND hwnd, UINT message, WPARAM wparam, LP
         wireless_window = wireless_list = wireless_hint = wireless_connect_button = NULL;
         wireless_count = 0;
         wireless_connect_started = 0;
+        wireless_result_drop();
         return 0;
     }
     return DefWindowProcW(hwnd, message, wparam, lparam);

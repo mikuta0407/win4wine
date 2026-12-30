@@ -29,6 +29,8 @@ import (
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/samefile"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/winerun"
 )
 
@@ -103,7 +105,7 @@ func create(assets, dest, home, wine, lang string) {
 	checkAssets(assets, "") // H59: refuse an incomplete extract up front
 	p := newPrefix(dest, wine, lang)
 	mkdirs(filepath.Dir(dest))
-	p.runWith(runOpts{timeout: 900 * time.Second, env: winerun.Env(p.env, "WINEARCH=win64")}, "wineboot", "-u")
+	p.updateWine(runOpts{timeout: 900 * time.Second, env: winerun.Env(p.env, "WINEARCH=win64")})
 	// A new prefix's own first update may still be writing the 32-bit
 	// system directory. The first update's wine.inf install is
 	// single-threaded registry work: on the test VM it ran for minutes, so
@@ -175,6 +177,7 @@ func create(assets, dest, home, wine, lang string) {
 		stageComponents(dest, assets)
 		p.registrations(assets)
 		p.webview(assets, true, false)
+		p.linuxConsole(assets)
 		p.shortcuts(assets)
 		p.desktopPatterns(assets)
 		p.deactivateTheme(true)
@@ -251,6 +254,8 @@ func isDigit(s string) bool {
 }
 
 func stage(dest, wineArg string) {
+	samefile.Use(dest)
+	defer samefile.Save()
 	config := object(loadJSON(filepath.Join(dest, marker)), "config")
 	wine := wineArg
 	if wine == "" {
@@ -291,6 +296,12 @@ func stage(dest, wineArg string) {
 	}
 	assets := pypath.Clean(pyStr(assetsValue))
 	checkAssets(assets, "") // H59: every stage, before any change
+	if !wineCurrent {
+		// Before any other Wine program, which would start an update by itself.
+		defer p.stop()
+		p.updateWine(runOpts{timeout: 900 * time.Second})
+		p.wait(120 * time.Second)
+	}
 	quickLaunch(dest)
 	overrides := registryValues(filepath.Join(dest, "user.reg"), `Software\\Wine\\DllOverrides`)
 	if overrides["desk.cpl"] == `"builtin"` {
@@ -319,9 +330,12 @@ func stage(dest, wineArg string) {
 	if isFile(rundll) && isFile(rundllSource) && sameFile(rundllSource, rundll) {
 		must(os.Remove(rundll))
 	}
-	if wineCurrent && len(applied) == 2 && applied[0] == strconv.Itoa(Version) && applied[1] == current && localeCurrent(dest, lang) {
+	if wineCurrent && len(applied) == 2 && applied[0] == strconv.Itoa(Version) && applied[1] == current &&
+		(shellprefix.OtherLocale(locales[lang]) || localeCurrent(dest, lang)) {
 		// Nothing changed, but a first wineboot or an update may have replaced files.
 		p.placeFiles()
+		// The session's own prefix update makes them as well.
+		dropVistaFolders(filepath.Join(dest, "drive_c/Documents and Settings"), winerun.LoginName())
 		if legacyCommonFolders(dest) {
 			fmt.Println("Restoring the Windows 2000 common profile folders")
 			func() {
@@ -338,10 +352,6 @@ func stage(dest, wineArg string) {
 	}
 	fmt.Println("Updating the Windows 2000 shell prefix")
 	defer p.stop()
-	if !wineCurrent {
-		p.runWith(runOpts{timeout: 900 * time.Second}, "wineboot", "-u")
-		p.wait(120 * time.Second)
-	}
 	p.placeFiles()
 	stageComponents(dest, assets)
 	// Prefixes recorded by version 20 or earlier were planted with a
@@ -354,6 +364,7 @@ func stage(dest, wineArg string) {
 	}
 	p.registrations(assets)
 	p.webview(assets, false, true)
+	p.linuxConsole(assets)
 	p.shortcuts(assets)
 	p.desktopPatterns(assets)
 	checkAssets(assets, "")   // H59, as in create()

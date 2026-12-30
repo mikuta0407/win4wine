@@ -17,9 +17,11 @@ import (
 
 	"win4wine/w4w/internal/argparse"
 	"win4wine/w4w/internal/exit"
+	"win4wine/w4w/internal/fontreg"
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
@@ -49,7 +51,7 @@ starts under another locale.
 const (
 	marker = "reactos-shell.json"
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 14
+	VERSION = 18
 	// TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 	tcpipInstance = "{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}"
 	sxs           = "x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
@@ -409,6 +411,60 @@ func (p *prefix) folderOptions(assets string) {
 	p.regeditAll("folder.reg", []string{xpreg.HiveEntries(text, "HKLM", []string{key}, xpreg.Options{})})
 }
 
+// fileTypes are ReactOS's file types that Wine does not register, as far as
+// this prefix has the programs that open them.
+var fileTypes = []struct {
+	class      string
+	extensions []string
+}{
+	{"txtfile", []string{".txt", ".log", ".c", ".cpp", ".h", ".hpp"}},
+	{"batfile", []string{".bat"}}, {"cmdfile", []string{".cmd"}}, {"regfile", []string{".reg"}},
+	{"bmpfile", []string{".bmp", ".dib"}}, {"jpegfile", []string{".jpg", ".jpeg", ".jpe", ".jfif"}},
+	{"pngfile", []string{".png"}}, {"giffile", []string{".gif"}}, {"TIFImage.Document", []string{".tif", ".tiff"}},
+	{"dllfile", []string{".dll"}}, {"sysfile", []string{".sys"}}, {"drvfile", []string{".drv"}},
+	{"ocxfile", []string{".ocx"}}, {"tlbfile", []string{".tlb"}}, {"nlsfile", []string{".nls"}},
+	{"vxdfile", []string{".vxd", ".386"}}, {"dbfile", []string{".db"}},
+	{"curfile", []string{".cur"}}, {"anifile", []string{".ani"}},
+}
+
+// registerFileTypes registers fileTypes from ReactOS's own registry.inf. An
+// extension that the prefix has, of a program installed since, stays.
+func (p *prefix) registerFileTypes(assets string) {
+	inf := pypath.Join(assets, "inf/registry.inf")
+	if !shellprefix.IsFile(inf) {
+		return
+	}
+	text, ok := firstContaining(infTexts(inf), `HKCR,".txt"`)
+	if !ok {
+		return
+	}
+	present := ""
+	for _, hive := range []string{"system.reg", "user.reg"} {
+		present += pystr.Lower(shellprefix.ReadTextReplace(filepath.Join(p.Path, hive)))
+	}
+	var keys []string
+	for _, t := range fileTypes {
+		var missing []string
+		for _, extension := range t.extensions {
+			if !strings.Contains(present, `[software\\classes\\`+extension+"]") {
+				missing = append(missing, extension)
+			}
+		}
+		if len(missing) > 0 {
+			keys = append(append(keys, missing...), t.class)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	paint := `C:\reactos\apps\mspaint.exe`
+	p.regeditAll("types.reg", []string{xpreg.HiveEntries(text, "HKCR", keys, xpreg.Options{Renames: []xpreg.Rename{
+		// The image viewer is not extracted: Paint opens the pictures.
+		{Old: `rundll32.exe %SystemRoot%\system32\shimgvw.dll,ImageView_Fullscreen %1`, New: paint + ` "%1"`},
+		{Old: `%SystemRoot%\system32\mspaint.exe`, New: paint},
+	}})})
+}
+
 func (p *prefix) network(assets string) {
 	settings, inf := pypath.Join(assets, "settings"), pypath.Join(assets, "inf/nettcpip.inf")
 	if !shellprefix.IsFile(filepath.Join(settings, "netshell.dll")) || !shellprefix.IsFile(inf) {
@@ -441,15 +497,9 @@ func (p *prefix) network(assets string) {
 	p.Run(`C:\windows\syswow64\regsvr32.exe`, "/s", `C:\windows\system32\netshell.dll`)
 }
 
-func (p *prefix) volumeLines() {
-	key := `Software\Microsoft\Windows\CurrentVersion\Applets\Volume Control\PulseAudio Output\Master Volume`
-	if strings.Contains(shellprefix.ReadTextReplace(filepath.Join(p.Path, "user.reg")),
-		"["+strings.ReplaceAll(key, `\`, `\\`)+"]") {
-		return
-	}
-	state := make([]byte, 4+128)
-	copy(state[4:], textenc.UTF16LEBytes("Master Volume"))
-	p.regKind(`HKCU\`+key, "LineStates", hex.EncodeToString(state), "REG_BINARY")
+// completionHelper is our DLL in front of ReactOS's list of file names.
+func completionHelper() string {
+	return pypath.Join(winerun.Root(), ".local/bridge/roscomplete.dll")
 }
 
 func (p *prefix) placeFiles() {
@@ -459,6 +509,9 @@ func (p *prefix) placeFiles() {
 		p.place(filepath.Join(native, name+".dll"), filepath.Join(p.system(), name+".dll"))
 	}
 	p.place(filepath.Join(native, "sxs/comctl32.dll"), filepath.Join(p.Path, "drive_c/ros/comctl32.dll"))
+	if helper := completionHelper(); shellprefix.IsFile(helper) {
+		p.place(helper, filepath.Join(p.Path, "drive_c/ros/roscomplete.dll"))
+	}
 	rundll32 := filepath.Join(p.WineRoot(), "lib/wine/i386-windows/rundll32.exe")
 	if shellprefix.IsFile(rundll32) {
 		p.place(rundll32, filepath.Join(p.Path, "drive_c/ros/ros-rundll32.exe"))
@@ -498,13 +551,24 @@ func (p *prefix) registrations() {
 			p.Run(`C:\windows\syswow64\regsvr32.exe`, "/s", `C:\windows\system32\stobject.dll`)
 		}
 	}()
+	// The file names offered while typing: ReactOS's list crashes when it is
+	// started again while a thread reads it (xp-explorer/helpers/roscomplete.c).
+	if shellprefix.IsFile(filepath.Join(p.Path, "drive_c/ros/roscomplete.dll")) {
+		p.regDefault(`HKCR\CLSID\{03C036F1-A186-11D0-824A-00AA005B4383}\InprocServer32`, `C:\ros\roscomplete.dll`, 32)
+	}
 	p.regDefault(`HKCR\Folder\shell\open\command`, `C:\ros\ros-explorer.exe "%1"`, 0)
 	p.regDefault(`HKCR\Folder\shell\explore\command`, `C:\ros\ros-explorer.exe /e,"%1"`, 0)
+	// Only the commands, as in ReactOS's hivecls.inf: through the ddeexec of
+	// Wine's wine.inf a folder typed in the Run dialog did not open.
+	p.Try("reg", "delete", `HKCR\Folder\shell\open\ddeexec`, "/f")
 	for _, extension := range []string{".exe", ".com"} {
 		p.regDefault(`HKCR\`+extension, "exefile", 0)
 	}
 	p.regDword(`HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`, "NoSMHelp", 1)
 	p.menuFolders()
+	for _, font := range fontreg.Missing(p.Path) {
+		p.reg(fontreg.Key, font.Name, font.File)
+	}
 	if p.Lang == "ja" {
 		for _, face := range linkedFonts {
 			for _, view := range []int{32, 64} {
@@ -513,6 +577,17 @@ func (p *prefix) registrations() {
 			}
 		}
 	}
+	// Japanese text in a font without it (the folder windows' address bar,
+	// Notepad): Wine's Uniscribe, which edit controls draw with, takes the
+	// characters from SimSun, which the prefix lacks, and they showed as
+	// boxes. The scripts' tags: hani, kana (as `w4w extras`).
+	for _, tag := range []string{"696e6168", "616e616b"} {
+		p.reg(`HKCU\Software\Wine\Uniscribe\Fallback`, tag, "Droid Sans Fallback")
+	}
+	// It asks for that font with the ANSI character set, which ReactOS's file
+	// does not claim to have: another font without the characters was taken.
+	p.reg(`HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontSubstitutes`,
+		"Droid Sans Fallback,0", "Droid Sans Fallback,128")
 }
 
 func (p *prefix) menuFolders() {
@@ -779,8 +854,9 @@ func create(assets, dest, home, wine, lang, themeName string) {
 	shellprefix.Must(err)
 	p := newPrefix(dest, wine, lang)
 	shellprefix.Must(os.MkdirAll(filepath.Dir(dest), 0o777))
-	p.Call(shellprefix.Call{Timeout: 900 * time.Second, Env: winerun.Env(p.Env, "WINEARCH=win64")}, "wineboot", "-u")
-	p.Wait()
+	p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second, Env: winerun.Env(p.Env, "WINEARCH=win64")})
+	// The update is Wine's own first one, which may go on after wineboot.
+	p.ServerRun("-w", 900*time.Second)
 	if !shellprefix.IsDir(p.system()) {
 		panic(exit.Fail("Expected a 64-bit prefix: use the WoW64 build of the patched Wine"))
 	}
@@ -819,10 +895,11 @@ func create(assets, dest, home, wine, lang, themeName string) {
 		p.powerSchemes(assets)
 		p.pointerSchemes(assets)
 		p.folderOptions(assets)
+		p.registerFileTypes(assets)
 		p.network(assets)
-		p.volumeLines()
 		p.appearance(themeName)
 	}()
+	shellprefix.MarkFolders(dest)
 	update := pystr.Strip(shellprefix.ReadText(filepath.Join(dest, ".update-timestamp")))
 	shellprefix.WriteText(filepath.Join(dest, ".ros-registry-version"), fmt.Sprintf("%d %s\n", VERSION, update))
 	reactosVersion, ok := manifest.(*pyjson.Object).Get("reactos")
@@ -903,6 +980,8 @@ func wineOr(wine string, config *pyjson.Object) string {
 }
 
 func stage(dest, wine string) {
+	samefile.Use(dest)
+	defer samefile.Save()
 	config := loadConfig(dest)
 	p := newPrefix(dest, wineOr(wine, config), configGet(config, "lang", "en"))
 	inf := filepath.Join(p.WineRoot(), "share/wine/wine.inf")
@@ -922,8 +1001,9 @@ func stage(dest, wine string) {
 	}
 	lang := configGet(config, "lang", "en")
 	quickLaunch(dest)
+	shellprefix.MarkFolders(dest)
 	if wineCurrent && len(applied) == 2 && applied[0] == strconv.Itoa(VERSION) && applied[1] == current &&
-		localeCurrent(dest, lang) {
+		(shellprefix.OtherLocale(locales[lang]) || localeCurrent(dest, lang)) {
 		p.placeFiles()
 		p.placeSettings(configString(config, "assets"))
 		if p.apps(configString(config, "assets")) {
@@ -934,7 +1014,7 @@ func stage(dest, wine string) {
 	fmt.Println("Updating the ReactOS shell prefix")
 	defer p.stop()
 	if !wineCurrent {
-		p.Call(shellprefix.Call{Timeout: 900 * time.Second}, "wineboot", "-u")
+		p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second})
 		p.Wait()
 	}
 	p.placeFiles()
@@ -943,8 +1023,8 @@ func stage(dest, wine string) {
 	p.powerSchemes(configString(config, "assets"))
 	p.pointerSchemes(configString(config, "assets"))
 	p.folderOptions(configString(config, "assets"))
+	p.registerFileTypes(configString(config, "assets"))
 	p.network(configString(config, "assets"))
-	p.volumeLines()
 	p.apps(configString(config, "assets"))
 	current = ""
 	if shellprefix.IsFile(timestamp) {
@@ -1003,6 +1083,11 @@ func Main(args []string) int {
 	copyThemes(configString(config, "assets"), path)
 	pr := newPrefix(path, wineOr(ns.String("wine"), config), configGet(config, "lang", "en"))
 	defer pr.stop()
+	// The first Wine program in a prefix of another Wine build has Wine
+	// update it (setup.sh sets the theme before the stage): once.
+	if shellprefix.WineOutdated(pr.Path, pr.Wine) {
+		pr.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second})
+	}
 	pr.setTheme(ns.String("name"))
 	return 0
 }

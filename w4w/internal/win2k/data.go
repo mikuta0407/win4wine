@@ -48,7 +48,7 @@ var wineCpls = []string{"appwiz", "joy"}
 //
 // DLLs the applets import, staged beside them: intl needs syssetup
 // (which itself needs sfcfiles), main and mmsys need devmgr, powercfg
-// needs batmeter (and powrprof: Wine's builtin, with Wine patch 0287).
+// needs batmeter (and powrprof: Wine's builtin, with Wine patch 0295).
 // inetcplc is inetcpl's MUI satellite (its dialog templates live
 // there), gcdef and vjoy are joy's support files; the applets load
 // all three by name from the system directory.
@@ -85,14 +85,16 @@ var fontFiles = []string{"8514fix.fon", "8514oem.fon", "8514sys.fon", "app850.fo
 // directory (`w4w extract-win2k`'s 'system32' group), with the card
 // library the two card games share and the management console's
 // snap-in libraries.
-var appFiles = []string{"accwiz.exe", "calc.exe", "cards.dll", "cdplayer.exe", "charmap.exe", "cleanmgr.exe", "cmd.exe", "compmgmt.msc", "devmgmt.msc", "dfrg.msc", "DfrgRes.dll", "dfrgsnap.dll", "dfrgui.dll", "dfrgfat.exe", "dfrgntfs.exe", "els.dll", "eudcedit.exe", "eventvwr.msc", "filemgmt.dll", "freecell.exe", "magnify.exe", "mmc.exe", "mmcndmgr.dll", "mobsync.exe", "mspaint.exe", "mycomput.dll", "notepad.exe", "ntbackup.exe", "odbcad32.exe", "osk.exe", "perfmon.msc", "secpol.msc", "services.msc", "sndrec32.exe", "sndvol32.exe", "sol.exe", "sysmon.ocx", "tlntadmn.exe", "utilman.exe", "winmine.exe", "wsecedit.dll", "wupdmgr.exe", "gpedit.dll", "gptext.dll", "fdeploy.dll", "appmgmts.dll", "scesrv.dll", "gpedit.msc", "catsrv.dll", "catsrvut.dll", "catsrvps.dll", "mfcsubs.dll", "comsnap.dll", "clbcatq.dll", "clbcatex.dll", "colbact.dll", "comrepl.dll", "mtxex.dll", "mtxlegih.dll", "comuid.dll", "mtxclu.dll", "msdtcui.dll", "msdtclog.dll", "msdtcprx.dll", "mfc42.dll", "inetcomm.dll", "msident.dll", "msidntld.dll", "icfgnt5.dll", "dataclen.dll", "occache.dll", "internat.exe", "indicdll.dll", "stobject.dll", "webcheck.dll"}
+var appFiles = []string{"accwiz.exe", "calc.exe", "cards.dll", "cdplayer.exe", "charmap.exe", "cleanmgr.exe", "cmd.exe", "compmgmt.msc", "devmgmt.msc", "dfrg.msc", "DfrgRes.dll", "dfrgsnap.dll", "dfrgui.dll", "dfrgfat.exe", "dfrgntfs.exe", "els.dll", "eudcedit.exe", "eventvwr.msc", "filemgmt.dll", "freecell.exe", "magnify.exe", "mmc.exe", "mmcndmgr.dll", "mobsync.exe", "mspaint.exe", "mycomput.dll", "notepad.exe", "ntbackup.exe", "odbcad32.exe", "osk.exe", "perfmon.msc", "secpol.msc", "services.msc", "sndrec32.exe", "sndvol32.exe", "sol.exe", "sysmon.ocx", "taskmgr.exe", "tlntadmn.exe", "utilman.exe", "winmine.exe", "wsecedit.dll", "wupdmgr.exe", "gpedit.dll", "gptext.dll", "fdeploy.dll", "appmgmts.dll", "scesrv.dll", "gpedit.msc", "catsrv.dll", "catsrvut.dll", "catsrvps.dll", "mfcsubs.dll", "comsnap.dll", "clbcatq.dll", "clbcatex.dll", "colbact.dll", "comrepl.dll", "mtxex.dll", "mtxlegih.dll", "comuid.dll", "mtxclu.dll", "msdtcui.dll", "msdtclog.dll", "msdtcprx.dll", "mfc42.dll", "inetcomm.dll", "msident.dll", "msidntld.dll", "icfgnt5.dll", "dataclen.dll", "occache.dll", "internat.exe", "indicdll.dll", "stobject.dll", "webcheck.dll"}
 
 // OPTIONAL_APP_FILES.
 //
 // Placed with APP_FILES when the media has them, never required.
 // mmcbase.dll comes with MMC 2.0 and later (an update to Windows 2000);
 // stock SP4 media has MMC 1.2, whose mmc.exe does not load it.
-var optionalAppFiles = []string{"mmcbase.dll"}
+// taskmgr.exe, mfc40.dll and console.dll (the console windows' Properties and Defaults;
+// Wine's own dialog opens without it) were added later: what was unpacked before has none.
+var optionalAppFiles = []string{"mmcbase.dll", "taskmgr.exe", "mfc40.dll", "console.dll"}
 
 // WMP_FILES.
 //
@@ -211,7 +213,7 @@ var classDlls = []string{"batt", "mdminst", "netcfgx", "sti_ci", "msports"}
 //
 // Network drives and sharing (`w4w extract-win2k` since EXTRACT_VERSION 43):
 // mprui.dll's Map Network Drive and Disconnect dialogs, which Wine's mpr.dll
-// shows (patch 0258), the LAN Manager libraries they load, and the Sharing
+// shows (patch 0266), the LAN Manager libraries they load, and the Sharing
 // tab (ntshrui.dll). Optional: older extractions lack them.
 var networkDlls = []string{"mprui", "netui0", "netui1", "netui2", "netrap", "ntshrui"}
 
@@ -225,7 +227,7 @@ var screenSavers = []string{"scrnsave.scr", "ss3dfo.scr", "ssbezier.scr", "ssflw
 // NETMAN_CLASSES.
 //
 // Wine's netman.dll serves the connections in the process (Wine patches
-// 0308, 0309 and 0316), as Windows 2000's Network Connections service
+// 0316, 0317 and 0324), as Windows 2000's Network Connections service
 // does: the connection manager, its LAN class manager, the LAN
 // connection and the group policies.
 var netmanClasses = []string{"{BA126AD1-2166-11D1-B1D0-00805FC1270E}", "{BA126AE5-2166-11D1-B1D0-00805FC1270E}", "{BA126ADB-2166-11D1-B1D0-00805FC1270E}", "{BA126AD8-2166-11D1-B1D0-00805FC1270E}"}
@@ -238,7 +240,7 @@ var networkInfs = []string{"nettcpip.inf", "netmscli.inf", "netserv.inf"}
 
 // INPUT_INFS.
 //
-// The INFs that Wine (patch 0358) matches the Linux mice and keyboards
+// The INFs that Wine (patch 0366) matches the Linux mice and keyboards
 // against for the Mouse and Keyboard applets' Hardware tab.
 var inputInfs = []string{"msmouse.inf", "keyboard.inf", "input.inf"}
 
@@ -443,6 +445,7 @@ var shortcutDefs = []shortcutDef{
 	{Common: "smc", Sub: byLang{"ja": `プログラム\管理ツール`, "en": `Programs\Administrative Tools`}, Target: `C:\windows\system32\compmgmt.msc`, Args: "/s", Workdir: "%HOMEDRIVE%%HOMEPATH%", Icon: `%SystemRoot%\system32\mycomput.dll`, IconIndex: 2, Relpath: `..\..\..\..\..\..\windows\system32\compmgmt.msc`, Replaces: "", Names: map[string][2]string{"ja": {"コンピュータの管理.lnk", ""}, "en": {"Computer Management.lnk", ""}}},
 	{Common: "smc", Sub: byLang{"ja": `プログラム\管理ツール`, "en": `Programs\Administrative Tools`}, Target: `C:\windows\system32\Com\comexp.msc`, Args: "", Workdir: "", Icon: "", IconIndex: 0, Relpath: `..\..\..\..\..\..\windows\system32\Com\comexp.msc`, Replaces: "", Names: map[string][2]string{"ja": {"コンポーネント サービス.lnk", ""}, "en": {"Component Services.lnk", ""}}},
 	{Common: "smc", Sub: byLang{"ja": `プログラム\管理ツール`, "en": `Programs\Administrative Tools`}, Target: `C:\windows\system32\services.msc`, Args: "/s", Workdir: "%HOMEDRIVE%%HOMEPATH%", Icon: `%SystemRoot%\system32\filemgmt.dll`, IconIndex: 0, Relpath: `..\..\..\..\..\..\windows\system32\services.msc`, Replaces: "", Names: map[string][2]string{"ja": {"サービス.lnk", ""}, "en": {"Services.lnk", ""}}},
+	{Common: "smc", Sub: byLang{"ja": `プログラム\管理ツール`, "en": `Programs\Administrative Tools`}, Target: `C:\windows\system32\services-linux.msc`, Args: "/s", Workdir: "%HOMEDRIVE%%HOMEPATH%", Icon: `%SystemRoot%\system32\filemgmt.dll`, IconIndex: 0, Relpath: `..\..\..\..\..\..\windows\system32\services-linux.msc`, Replaces: "", Names: map[string][2]string{"ja": {"サービス (Linux).lnk", ""}, "en": {"Services (Linux).lnk", ""}}},
 	{Common: "smc", Sub: byLang{"ja": `プログラム\管理ツール`, "en": `Programs\Administrative Tools`}, Target: `C:\windows\system32\odbcad32.exe`, Args: "", Workdir: "%HOMEDRIVE%%HOMEPATH%", Icon: `%SystemRoot%\system32\odbcad32.exe`, IconIndex: 0, Relpath: `..\..\..\..\..\..\windows\system32\odbcad32.exe`, Replaces: "", Names: map[string][2]string{"ja": {"データ ソース (ODBC).lnk", ""}, "en": {"Data Sources (ODBC).lnk", ""}}},
 	{Common: "smc", Sub: byLang{"ja": `プログラム\管理ツール`, "en": `Programs\Administrative Tools`}, Target: `C:\windows\system32\perfmon.msc`, Args: "/s", Workdir: "%HOMEDRIVE%%HOMEPATH%", Icon: `%SystemRoot%\system32\sysmon.ocx`, IconIndex: 0, Relpath: `..\..\..\..\..\..\windows\system32\perfmon.msc`, Replaces: "", Names: map[string][2]string{"ja": {"パフォーマンス.lnk", ""}, "en": {"Performance.lnk", ""}}},
 	{Common: "smc", Sub: byLang{"ja": `プログラム\管理ツール`, "en": `Programs\Administrative Tools`}, Target: `C:\windows\system32\secpol.msc`, Args: "/s", Workdir: "%HOMEDRIVE%%HOMEPATH%", Icon: `%SystemRoot%\system32\wsecedit.dll`, IconIndex: 0, Relpath: `..\..\..\..\..\..\windows\system32\secpol.msc`, Replaces: "", Names: map[string][2]string{"ja": {"ローカル セキュリティ ポリシー.lnk", ""}, "en": {"Local Security Policy.lnk", ""}}},
@@ -637,8 +640,8 @@ var metrics = [][2]string{
 
 // FONTS: name, weight.
 //
-// A genuine install's window-metric fonts are all regular weight (400);
-// the caption font is not bold.
+// The weights of the Japanese HIVEDEF.INF, all regular; the English one's
+// captions are bold (windowMetrics).
 var fonts = []struct {
 	Name   string
 	Weight int32
@@ -745,7 +748,7 @@ const activexCacheFolder = "{88C6C381-2E85-11d0-94DE-444553540000}"
 // VERSION.
 //
 // Bump when the registry settings below change; stage then applies them again.
-const Version = 82
+const Version = 87
 
 // FLAT_MENU
 const flatMenu = 0x20000

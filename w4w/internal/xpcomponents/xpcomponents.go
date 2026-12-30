@@ -82,6 +82,8 @@ var SystemFiles = []SystemFile{
 	{"notepad.exe", []string{"10", "11"}}, {"magnify.exe", []string{"11"}}, {"osk.exe", []string{"11"}},
 	// Command Prompt
 	{"cmd.exe", []string{"11"}},
+	// Task Manager, which lists the Linux programs too, and its help
+	{"taskmgr.exe", []string{"11"}}, {"taskmgr.hlp", []string{"18"}}, {"taskmgrw.chm", []string{"18"}},
 	// Private Character Editor (every XP has it)
 	{"eudcedit.exe", []string{"11"}},
 	// On-Screen Keyboard's switch input library and its helper
@@ -98,13 +100,13 @@ var SystemFiles = []SystemFile{
 }
 
 // TargetNames are files installed under another name than their own.
-var TargetNames = map[string]string{"appwiz.cpl": "xpappwiz.cpl"}
+var TargetNames = map[string]string{"appwiz.cpl": "xpappwiz.cpl", "taskmgrw.chm": "taskmgr.chm"}
 
 // ShortcutCommand is HIVECLS.INF's command for New, Shortcut, with XP's wizard by its path.
 const ShortcutCommand = `RunDLL32 C:\xp\native\xpappwiz.cpl,NewLinkHere %1`
 
 // Native are files of these components that Wine has as well: XP's run in their place.
-var Native = []string{"notepad.exe", "cmd.exe", "wordpad.exe", "write.exe", "cards"}
+var Native = []string{"notepad.exe", "cmd.exe", "taskmgr.exe", "wordpad.exe", "write.exe", "cards"}
 
 // Classes are those that HIVECLS.INF registers whole for these: the
 // Briefcase (its folder is syncui.dll's), Sound Recorder's Wave Sound and
@@ -120,7 +122,7 @@ var Register = []string{"zipfldr.dll"}
 
 // MIDI: XP's General MIDI sound set, DirectMusic's default collection, and
 // our synth driver on DirectMusic, which winmm loads from Drivers32 (Wine
-// patch 0301) and the MIDI Mapper uses by its name.
+// patch 0309) and the MIDI Mapper uses by its name.
 const (
 	GM          = "midi/gm.dls"
 	GMPath      = `C:\windows\system32\drivers\gm.dls`
@@ -460,8 +462,29 @@ func Templates(prefix, user string) string {
 	if m == nil {
 		return pypath.Join(prefix, "drive_c/users", user, "Templates")
 	}
-	return pypath.Join(prefix, "dosdevices/"+pystr.Lower(m[1])+":",
+	return onDisk(pypath.Join(prefix, "dosdevices/"+pystr.Lower(m[1])+":"),
 		strings.TrimLeft(strings.ReplaceAll(m[2], `\\`, "/"), "/"))
+}
+
+// onDisk is the slash-separated PATH below ROOT with the case that its folders
+// have on disk; what is not there yet keeps its own. Windows 7's shell writes
+// C:\Users into the registry: taken as it is, that made a second, empty folder
+// beside Wine's "users", and Windows 7 then opened its profile there.
+func onDisk(root, path string) string {
+	for _, part := range strings.Split(path, "/") {
+		name := part
+		if _, err := os.Lstat(pypath.Join(root, part)); err != nil {
+			entries, _ := os.ReadDir(root)
+			for _, e := range entries {
+				if strings.EqualFold(e.Name(), part) {
+					name = e.Name()
+					break
+				}
+			}
+		}
+		root = pypath.Join(root, name)
+	}
+	return root
 }
 
 // CopyPlan is a source file and its targets.
@@ -619,7 +642,12 @@ func Registry(infs map[string]*Inf, user string) []string {
 func Overrides() string {
 	lines := []string{"Windows Registry Editor Version 5.00", "", `[HKEY_CURRENT_USER\Software\Wine\DllOverrides]`}
 	for _, name := range Native {
-		lines = append(lines, `"`+name+`"="native"`)
+		order := "native"
+		if name == "taskmgr.exe" {
+			// An extract from before it was a part of these leaves Wine's in place.
+			order = "native,builtin"
+		}
+		lines = append(lines, `"`+name+`"="`+order+`"`)
 	}
 	command := strings.ReplaceAll(ShortcutCommand, `\`, `\\`)
 	lines = append(lines, "", `[HKEY_CLASSES_ROOT\.lnk\ShellNew]`, `"Command"="`+command+`"`)

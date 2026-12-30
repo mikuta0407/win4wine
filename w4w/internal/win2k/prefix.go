@@ -17,6 +17,7 @@ import (
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/win2kdefaults"
 	"win4wine/w4w/internal/winerun"
@@ -30,10 +31,11 @@ const space = `[\t\n\v\f\r\x1c-\x1f \x{85}\x{a0}\x{1680}\x{2000}-\x{200a}\x{2028
 
 // prefix is Python's Prefix: one Windows 2000 prefix and its Wine.
 type prefix struct {
-	path string
-	wine string
-	lang string
-	env  []string
+	path  string
+	wine  string
+	lang  string
+	env   []string
+	queue regQueue
 }
 
 func newPrefix(path, wine, lang string) *prefix {
@@ -76,6 +78,10 @@ type runOpts struct {
 }
 
 func (p *prefix) runWith(o runOpts, args ...string) int {
+	if o.env == nil && p.queue.add(args) {
+		return 0
+	}
+	p.flush()
 	if o.timeout == 0 {
 		o.timeout = 300 * time.Second
 	}
@@ -89,6 +95,15 @@ func (p *prefix) runWith(o runOpts, args ...string) int {
 }
 
 func (p *prefix) run(args ...string) { p.runWith(runOpts{}, args...) }
+
+// updateWine is the prefix's Wine update, once (shellprefix.UpdateWine); O
+// is for the wineboot it runs.
+func (p *prefix) updateWine(o runOpts) {
+	must(shellprefix.UpdateWine(p.path, p.wine, func(args ...string) error {
+		p.runWith(o, args...)
+		return nil
+	}))
+}
 
 // runUnchecked is Prefix.run(..., check=False).
 func (p *prefix) runUnchecked(args ...string) { p.runWith(runOpts{noCheck: true}, args...) }
@@ -132,6 +147,7 @@ func dec(n int64) string { return strconv.FormatInt(n, 10) }
 // it even before the server has flushed anything. Used to plant first-run
 // state without putting a lived-in prefix's own settings back.
 func (p *prefix) regValuePresent(key, name string, view int) bool {
+	p.flush()
 	args := append([]string{p.wine, "reg", "query", key}, regArgs(name)...)
 	args = append(args, viewArgs(view)...)
 	status, err := winerun.Run(winerun.Opts{Env: p.env, Timeout: 60 * time.Second, Quiet: true}, args...)
@@ -141,12 +157,14 @@ func (p *prefix) regValuePresent(key, name string, view int) bool {
 
 // wait is `wineserver -w` (check=False).
 func (p *prefix) wait(timeout time.Duration) {
+	p.flush()
 	_, err := winerun.Run(winerun.Opts{Env: p.env, Timeout: timeout}, p.server(), "-w")
 	must(err)
 }
 
 // stop is `wineserver -k`, then the wait.
 func (p *prefix) stop() {
+	p.flush()
 	_, err := winerun.Run(winerun.Opts{Env: p.env, Timeout: 15 * time.Second}, p.server(), "-k")
 	must(err)
 	p.wait(120 * time.Second)
@@ -163,6 +181,7 @@ func (p *prefix) seedQuickLaunch() {
 	helper := pypath.Join(winerun.Root(), ".local/bridge/win2k-defaults.exe")
 	env := winerun.Env(p.env, "WINEDLLOVERRIDES=explorer=b;w2k-explorer=n;mscoree,mshtml=;uxtheme=b")
 	env = winerun.Unset(env, "WIN4WINE_SESSION_REQUEST")
+	p.flush()
 	func() {
 		defer p.stop()
 		_, err := winerun.Run(winerun.Opts{Env: env, Timeout: 60 * time.Second, Check: true},
@@ -184,7 +203,7 @@ func (p *prefix) placeFiles() {
 		place(filepath.Join(bridge, "xptray.exe"), filepath.Join(win2k, "xptray.exe"))
 	}
 	// Users and Passwords over the Linux users, as XP's User Accounts:
-	// Wine's netapi32 passes them to the provider (Wine patch 0264), which
+	// Wine's netapi32 passes them to the provider (Wine patch 0272), which
 	// asks the "account" helper beside it. The applet runs in the 32-bit
 	// rundll32, so the provider is the 32-bit build.
 	for _, h := range binHelpers {
@@ -198,7 +217,7 @@ func (p *prefix) placeFiles() {
 		}
 	}
 	// Not hosted on its own any more: rundll32 runs the applets in
-	// win2k-rundll32.exe (Wine patch 0353).
+	// win2k-rundll32.exe (Wine patch 0361).
 	unlinkMissingOK(filepath.Join(win2k, "win2k-system.exe"))
 	if rundll := filepath.Join(p.system(), "rundll32.exe"); isFile(rundll) {
 		place(rundll, filepath.Join(win2k, "win2k-rundll32.exe"))
@@ -299,7 +318,11 @@ func (p *prefix) windowMetrics(overwrite bool) {
 	}
 	for _, f := range fonts {
 		if overwrite || !p.regValuePresent(key, f.Name, 0) {
-			p.reg(key, f.Name, logfont(height, f.Weight, face), "REG_BINARY")
+			weight := f.Weight
+			if p.lang != "ja" && strings.HasSuffix(f.Name, "CaptionFont") {
+				weight = 700
+			}
+			p.reg(key, f.Name, logfont(height, weight, face), "REG_BINARY")
 		}
 	}
 }
@@ -329,6 +352,7 @@ func (p *prefix) schemeFonts() {
 		return
 	}
 	key := `HKCU\Control Panel\Appearance\Schemes`
+	p.flush()
 	// reg writes to a pipe in the console code page; the names are Japanese.
 	out, _, err := winerun.Output(winerun.Opts{Env: p.env, Timeout: 60 * time.Second, Stderr: winerun.Discard},
 		p.wine, "reg", "query", key)
@@ -383,6 +407,7 @@ var binaryValue = regexp.MustCompile(`REG_BINARY` + space + `+([0-9A-Fa-f]*)`)
 // regBinary is reg_binary: the bytes of a REG_BINARY value in the live
 // registry, or nil (None).
 func (p *prefix) regBinary(key, name string) []byte {
+	p.flush()
 	out, status, err := winerun.Output(winerun.Opts{Env: p.env, Timeout: 60 * time.Second, Stderr: winerun.Discard},
 		p.wine, "reg", "query", key, "/v", name)
 	must(err)

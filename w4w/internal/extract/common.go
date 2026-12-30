@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 
 	"win4wine/w4w/internal/pyjson"
@@ -222,6 +223,50 @@ func Manifest(entries []*pyjson.Object) string {
 		list[i] = e
 	}
 	return pyjson.DumpsIndent(list, 2) + "\n"
+}
+
+// ANSICodePage is the ANSI code page of the medium's language: the number
+// that TXTSETUP.SIF (the first of PATHS so named) gives as AnsiCodepage in
+// [nls] ("c_932.nls,932"), or 0 when it does not say.
+func ANSICodePage(paths []string) int {
+	for _, p := range paths {
+		if pystr.Lower(Name(p)) != "txtsetup.sif" {
+			continue
+		}
+		data, err := os.ReadFile(p)
+		Must(err)
+		section := ""
+		for _, raw := range pystr.SplitLines(textenc.Latin1(data)) {
+			line := pystr.Strip(strings.SplitN(raw, ";", 2)[0])
+			if strings.HasPrefix(line, "[") {
+				section = pystr.Lower(pystr.StripChars(line, "[]"))
+			} else if section == "nls" && strings.Contains(line, "=") {
+				kv := strings.SplitN(line, "=", 2)
+				fields := strings.Split(kv[1], ",")
+				if pystr.Lower(pystr.Strip(kv[0])) == "ansicodepage" && len(fields) > 1 {
+					page, _ := strconv.Atoi(strings.TrimSpace(fields[1]))
+					return page
+				}
+			}
+		}
+		break
+	}
+	return 0
+}
+
+// DecodeANSI is DATA, text in the ANSI code page PAGE, decoded: Japanese
+// (932), Simplified Chinese (936) and Western (1252) as such, and any other
+// page byte for byte as latin-1, which keeps ASCII and never fails.
+func DecodeANSI(data []byte, page int) string {
+	switch page {
+	case 932:
+		return textenc.CP932(data)
+	case 936:
+		return textenc.GBK(data)
+	case 1252:
+		return textenc.CP1252(data)
+	}
+	return textenc.Latin1(data)
 }
 
 // SetupSources is {installed name: name on the medium} for the files that

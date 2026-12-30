@@ -3,7 +3,6 @@ package reactos
 import (
 	"bytes"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"os"
 	"path/filepath"
@@ -75,40 +74,6 @@ func TestInfSectionValues(t *testing.T) {
 }
 
 // Volume Control shows the master line once; a choice of the user's stays.
-func TestVolumeLines(t *testing.T) {
-	p, wine := fakePrefix(t, "en")
-	p.volumeLines()
-	calls := wine.Calls(t)
-	if len(calls) != 1 {
-		t.Fatalf("%d runs", len(calls))
-	}
-	args := calls[0].Args
-	key := args[2]
-	if args[0] != "reg" || args[1] != "add" || !strings.HasPrefix(key, `HKCU\`) ||
-		!strings.HasSuffix(key, `\PulseAudio Output\Master Volume`) {
-		t.Fatalf("%q", args)
-	}
-	if testkit.Value(args, "/v") != "LineStates" || testkit.Value(args, "/t") != "REG_BINARY" {
-		t.Errorf("%q", args)
-	}
-	data, err := hex.DecodeString(testkit.Value(args, "/d"))
-	if err != nil || len(data) != 4+128 {
-		t.Fatalf("data %q", testkit.Value(args, "/d"))
-	}
-	if binary.LittleEndian.Uint32(data) != 0 {
-		t.Error("not shown")
-	}
-	if name := strings.TrimRight(textenc.UTF16LE(data[4:]), "\x00"); name != "Master Volume" {
-		t.Errorf("line %q", name)
-	}
-	appendFile(t, filepath.Join(p.Path, "user.reg"), "\n["+strings.ReplaceAll(key[5:], `\`, `\\`)+"] 1\n")
-	wine.Reset(t)
-	p.volumeLines()
-	if calls := wine.Calls(t); len(calls) != 0 {
-		t.Errorf("the user's choice written over: %q", calls)
-	}
-}
-
 // placeSettingsFixture: ReactOS's settings dialogs in ASSETS, and Wine's
 // 32-bit w32time.dll beside bin/wine, as an installed Wine has it.
 func placeSettingsFixture(t *testing.T) (*prefix, string) {
@@ -247,6 +212,28 @@ func TestPowerSchemesKept(t *testing.T) {
 	regs := imported(t, wine)
 	if len(regs) != 1 || !strings.Contains(regs[0], "Controls Folder") {
 		t.Errorf("%d .reg files", len(regs))
+	}
+}
+
+// ReactOS's file types are added where the prefix has none of its own.
+func TestFileTypes(t *testing.T) {
+	p, wine := fakePrefix(t, "en")
+	assets := t.TempDir()
+	inf := "[AddReg]\r\nHKCR,\".txt\",\"\",0x00000000,\"txtfile\"\r\nHKCR,\".bat\",\"\",0x00000000,\"batfile\"\r\n" +
+		"HKCR,\"batfile\",\"\",0x00000000,\"ReactOS Batch File\"\r\nHKCR,\".bmp\",\"\",0x00000000,\"bmpfile\"\r\n" +
+		"HKCR,\"bmpfile\\shell\\open\\command\",\"\",0x00000000,\"rundll32.exe %SystemRoot%\\system32\\shimgvw.dll,ImageView_Fullscreen %1\"\r\n"
+	if err := os.MkdirAll(filepath.Join(assets, "inf"), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := textenc.WriteUTF16(filepath.Join(assets, "inf/registry.inf"), inf); err != nil {
+		t.Fatal(err)
+	}
+	appendFile(t, filepath.Join(p.Path, "system.reg"), "\n[Software\\\\Classes\\\\.bat] 1\n")
+	p.registerFileTypes(assets)
+	regs := imported(t, wine)
+	if len(regs) != 1 || !strings.Contains(regs[0], `CLASSES_ROOT\.txt]`) || strings.Contains(regs[0], "batfile") ||
+		!strings.Contains(regs[0], `@="C:\\reactos\\apps\\mspaint.exe \"%1\""`) {
+		t.Errorf("%q", regs)
 	}
 }
 
