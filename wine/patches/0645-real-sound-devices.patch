@@ -1,0 +1,3341 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mmdevapi: the sound server's devices, their default, and the Linux programs that play
+
+Purpose: The Sound control panel and the volume mixer (SndVol) of Windows Vista to 10.
+
+Change: In a session of win4wine, with winepulse, the devices are the sound server's own:
+"PulseAudio Output" and "PulseAudio Input", which stand for the default ones, are not
+listed, and the default endpoint is the server's default device, whose changes are told.
+IPolicyConfig sets it. IAudioSessionManager2 also gives a session for each Linux program
+that plays, with its name, icon, volume, mute and meter; the undocumented session
+interfaces that SndVol asks for (Vista, 7 to 8.1 and 10 have their own) are added. The
+other drivers answer that they have none of this.
+
+Origin: win4wine.
+---
+ dlls/mmdevapi/Makefile.in           |    6 +-
+ dlls/mmdevapi/audiosessionmanager.c |   41 +-
+ dlls/mmdevapi/client.c              |   12 +
+ dlls/mmdevapi/devenum.c             |  216 ++++++-
+ dlls/mmdevapi/main.c                |    8 +-
+ dlls/mmdevapi/mmdevapi_classes.idl  |   14 +
+ dlls/mmdevapi/mmdevapi_private.h    |   31 +
+ dlls/mmdevapi/policyconfig.c        |  326 ++++++++++
+ dlls/mmdevapi/session.c             |   49 +-
+ dlls/mmdevapi/systemsession.c       | 1223 +++++++++++++++++++++++++++++++++++
+ dlls/mmdevapi/unixlib.h             |   65 ++
+ dlls/winealsa.drv/alsa.c            |   12 +
+ dlls/winecoreaudio.drv/coreaudio.c  |   12 +
+ dlls/wineoss.drv/oss.c              |   12 +
+ dlls/winepulse.drv/pulse.c          |  697 ++++++++++++++++++--
+ 15 files changed, 2627 insertions(+), 97 deletions(-)
+
+diff --git a/dlls/mmdevapi/Makefile.in b/dlls/mmdevapi/Makefile.in
+index 26f0e8e..8a11c70 100644
+--- a/dlls/mmdevapi/Makefile.in
++++ b/dlls/mmdevapi/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = mmdevapi.dll
+ IMPORTS   = ole32 oleaut32 user32 advapi32 version
+-DELAYIMPORTS = winmm
++DELAYIMPORTS = propsys winmm
+ 
+ SOURCES = \
+ 	audiosessionmanager.c \
+@@ -9,5 +9,7 @@ SOURCES = \
+ 	devenum.c \
+ 	main.c \
+ 	mmdevapi_classes.idl \
++	policyconfig.c \
+ 	session.c \
+-	spatialaudio.c
++	spatialaudio.c \
++	systemsession.c
+diff --git a/dlls/mmdevapi/audiosessionmanager.c b/dlls/mmdevapi/audiosessionmanager.c
+index e36ca10..8112058 100644
+--- a/dlls/mmdevapi/audiosessionmanager.c
++++ b/dlls/mmdevapi/audiosessionmanager.c
+@@ -54,6 +54,8 @@ struct session_enum
+     IMMDevice *device;
+     GUID *sessions;
+     int session_count;
++    IAudioSessionControl **programs;   /* win4wine: other programs, after the process's own */
++    UINT program_count;
+     LONG ref;
+ };
+ 
+@@ -101,6 +103,11 @@ static ULONG WINAPI enumerator_Release(IAudioSessionEnumerator *iface)
+ 
+     if (!ref)
+     {
++        UINT i;
++
++        for (i = 0; i < enumerator->program_count; i++)
++            IAudioSessionControl_Release(enumerator->programs[i]);
++        free(enumerator->programs);
+         IMMDevice_Release(enumerator->device);
+         free(enumerator->sessions);
+         free(enumerator);
+@@ -116,7 +123,7 @@ static HRESULT WINAPI enumerator_GetCount(IAudioSessionEnumerator *iface, int *c
+     TRACE("%p -> %p.\n", iface, count);
+ 
+     if (!count) return E_POINTER;
+-    *count = enumerator->session_count;
++    *count = enumerator->session_count + enumerator->program_count;
+     return S_OK;
+ }
+ 
+@@ -129,6 +136,12 @@ static HRESULT WINAPI enumerator_GetSession(IAudioSessionEnumerator *iface, int
+     TRACE("%p -> %d %p.\n", iface, index, session);
+ 
+     if (!session) return E_POINTER;
++    if (index >= enumerator->session_count && index - enumerator->session_count < enumerator->program_count)
++    {
++        *session = enumerator->programs[index - enumerator->session_count];
++        IAudioSessionControl_AddRef(*session);
++        return S_OK;
++    }
+     if (index >= enumerator->session_count)
+         return E_FAIL;
+ 
+@@ -170,6 +183,7 @@ static HRESULT create_session_enumerator(IMMDevice *device, IAudioSessionEnumera
+     enumerator->IAudioSessionEnumerator_iface.lpVtbl = &IAudioSessionEnumerator_vtbl;
+     IMMDevice_AddRef(device);
+     enumerator->device = device;
++    enumerator->program_count = get_program_sessions(device, &enumerator->programs);
+     enumerator->ref = 1;
+     *ppv = &enumerator->IAudioSessionEnumerator_iface;
+     return S_OK;
+@@ -300,16 +314,20 @@ static HRESULT WINAPI ASM_RegisterSessionNotification(IAudioSessionManager2 *ifa
+                                                       IAudioSessionNotification *notification)
+ {
+     struct session_mgr *This = impl_from_IAudioSessionManager2(iface);
+-    FIXME("(%p)->(%p) - stub\n", This, notification);
+-    return E_NOTIMPL;
++    HRESULT hr = register_program_notification(This->device, notification);
++
++    if (hr == E_NOTIMPL) FIXME("(%p)->(%p) - stub\n", This, notification);
++    return hr;
+ }
+ 
+ static HRESULT WINAPI ASM_UnregisterSessionNotification(IAudioSessionManager2 *iface,
+                                                         IAudioSessionNotification *notification)
+ {
+     struct session_mgr *This = impl_from_IAudioSessionManager2(iface);
+-    FIXME("(%p)->(%p) - stub\n", This, notification);
+-    return E_NOTIMPL;
++    HRESULT hr = unregister_program_notification(This->device, notification);
++
++    if (hr == E_NOTIMPL) FIXME("(%p)->(%p) - stub\n", This, notification);
++    return hr;
+ }
+ 
+ static HRESULT WINAPI ASM_RegisterDuckNotification(IAudioSessionManager2 *iface,
+@@ -318,7 +336,8 @@ static HRESULT WINAPI ASM_RegisterDuckNotification(IAudioSessionManager2 *iface,
+ {
+     struct session_mgr *This = impl_from_IAudioSessionManager2(iface);
+     FIXME("(%p)->(%s, %p) - stub\n", This, debugstr_w(session_id), notification);
+-    return E_NOTIMPL;
++    /* win4wine: no communications program lowers the others: nothing to tell */
++    return system_devices() ? S_OK : E_NOTIMPL;
+ }
+ 
+ static HRESULT WINAPI ASM_UnregisterDuckNotification(IAudioSessionManager2 *iface,
+@@ -326,7 +345,8 @@ static HRESULT WINAPI ASM_UnregisterDuckNotification(IAudioSessionManager2 *ifac
+ {
+     struct session_mgr *This = impl_from_IAudioSessionManager2(iface);
+     FIXME("(%p)->(%p) - stub\n", This, notification);
+-    return E_NOTIMPL;
++    /* win4wine: no communications program lowers the others: nothing to tell */
++    return system_devices() ? S_OK : E_NOTIMPL;
+ }
+ 
+ static const IAudioSessionManager2Vtbl AudioSessionManager2_Vtbl =
+@@ -371,8 +391,9 @@ static HRESULT WINAPI session_query_GetSessionEnumerator(struct session_query *i
+ static HRESULT WINAPI session_query_RegisterSessionNotification(struct session_query *iface,
+                                                                 IAudioSessionNotification *notification)
+ {
+-    /* The mixer stops without. The sessions here are the process's own: none comes from others. */
+-    FIXME("(%p)->(%p) - semi-stub\n", iface, notification);
++    /* The mixer stops without. */
++    IAudioSessionManager2_RegisterSessionNotification(&impl_from_session_query(iface)->IAudioSessionManager2_iface,
++                                                      notification);
+     return S_OK;
+ }
+ 
+@@ -380,6 +401,8 @@ static HRESULT WINAPI session_query_UnregisterSessionNotification(struct session
+                                                                   IAudioSessionNotification *notification)
+ {
+     TRACE("(%p)->(%p)\n", iface, notification);
++    IAudioSessionManager2_UnregisterSessionNotification(&impl_from_session_query(iface)->IAudioSessionManager2_iface,
++                                                        notification);
+     return S_OK;
+ }
+ 
+diff --git a/dlls/mmdevapi/client.c b/dlls/mmdevapi/client.c
+index 4538eca..5fccef9 100644
+--- a/dlls/mmdevapi/client.c
++++ b/dlls/mmdevapi/client.c
+@@ -223,13 +223,24 @@ static DWORD CALLBACK main_loop_func(void *event)
+     return 0;
+ }
+ 
++static CRITICAL_SECTION main_loop_lock;
++static CRITICAL_SECTION_DEBUG main_loop_lock_debug =
++{
++    0, 0, &main_loop_lock,
++    { &main_loop_lock_debug.ProcessLocksList, &main_loop_lock_debug.ProcessLocksList },
++    0, 0, { (DWORD_PTR)(__FILE__ ": main_loop_lock") }
++};
++static CRITICAL_SECTION main_loop_lock = { &main_loop_lock_debug, -1, 0, 0, 0, 0 };
++
+ HRESULT main_loop_start(void)
+ {
++    EnterCriticalSection(&main_loop_lock);
+     if (!main_loop_thread) {
+         HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+         if (!(main_loop_thread = CreateThread(NULL, 0, main_loop_func, event, 0, NULL))) {
+             ERR("Failed to create main loop thread\n");
+             CloseHandle(event);
++            LeaveCriticalSection(&main_loop_lock);
+             return E_FAIL;
+         }
+ 
+@@ -237,6 +248,7 @@ HRESULT main_loop_start(void)
+         WaitForSingleObject(event, INFINITE);
+         CloseHandle(event);
+     }
++    LeaveCriticalSection(&main_loop_lock);
+ 
+     return S_OK;
+ }
+diff --git a/dlls/mmdevapi/devenum.c b/dlls/mmdevapi/devenum.c
+index 5f1b2cc..8e3122a 100644
+--- a/dlls/mmdevapi/devenum.c
++++ b/dlls/mmdevapi/devenum.c
+@@ -73,6 +73,16 @@ static const void *win7_device_vtbl[19];
+ static const void *vista_device_vtbl[9];
+ #endif
+ 
++/* win4wine: the devices are looked at again while the process runs: one lock for the list */
++static CRITICAL_SECTION devices_lock;
++static CRITICAL_SECTION_DEBUG devices_lock_debug =
++{
++    0, 0, &devices_lock,
++    { &devices_lock_debug.ProcessLocksList, &devices_lock_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": devices_lock") }
++};
++static CRITICAL_SECTION devices_lock = { &devices_lock_debug, -1, 0, 0, 0, 0 };
++
+ static MMDevEnumImpl enumerator;
+ static struct list device_list = LIST_INIT(device_list);
+ 
+@@ -491,11 +501,15 @@ static MMDevice *MMDevice_Create(const WCHAR *name, GUID *id, EDataFlow flow, DW
+     }else if(cur->ref > 0)
+         WARN("Modifying an MMDevice with postitive reference count!\n");
+ 
+-    free(cur->drv_id);
+-    cur->drv_id = wcsdup(name);
++    if (!cur->drv_id || wcscmp(cur->drv_id, name))
++    {
++        free(cur->drv_id);
++        cur->drv_id = wcsdup(name);
++    }
+ 
+     cur->flow = flow;
+     cur->state = state;
++    cur->seen = TRUE;
+     cur->devguid = *id;
+ 
+     StringFromGUID2(&cur->devguid, guidstr, ARRAY_SIZE(guidstr));
+@@ -604,6 +618,29 @@ static MMDevice *MMDevice_Create(const WCHAR *name, GUID *id, EDataFlow flow, DW
+     return cur;
+ }
+ 
++/* win4wine: whether the driver can look at the devices again (winepulse, in
++ * the session); CHANGED: it found others than before, or other defaults. */
++static BOOL look_at_devices(BOOL *changed)
++{
++    struct refresh_endpoints_params params = { E_NOTIMPL };
++
++    if (!drvs.module_unixlib || __wine_unix_call(drvs.module_unixlib, refresh_endpoints, &params) ||
++        FAILED(params.result))
++        return FALSE;
++    *changed = params.result == S_OK;
++    return TRUE;
++}
++
++/* win4wine: whether the devices and the defaults are the system's */
++BOOL system_devices(void)
++{
++    static int system = -1;
++    BOOL changed;
++
++    if (system < 0) system = look_at_devices(&changed);
++    return system;
++}
++
+ HRESULT load_devices_from_reg(void)
+ {
+     DWORD i = 0;
+@@ -654,6 +691,13 @@ HRESULT load_devices_from_reg(void)
+             && SUCCEEDED(MMDevice_GetPropValue(&guid, curflow, (const PROPERTYKEY*)&DEVPKEY_Device_FriendlyName, &pv))
+             && pv.vt == VT_LPWSTR)
+         {
++            /* win4wine: in the session the driver has the server's devices only */
++            if (system_devices() && (!wcscmp(pv.pwszVal, L"PulseAudio Output") || !wcscmp(pv.pwszVal, L"PulseAudio Input")))
++            {
++                CoTaskMemFree(pv.pwszVal);
++                if (!RegDeleteTreeW(cur, guidvalue)) i--;
++                continue;
++            }
+             MMDevice_Create(pv.pwszVal, &guid, curflow,
+                     DEVICE_STATE_NOTPRESENT, FALSE);
+             CoTaskMemFree(pv.pwszVal);
+@@ -722,6 +766,11 @@ HRESULT load_driver_devices(EDataFlow flow)
+         dev = MMDevice_Create(name, &guid, flow, DEVICE_STATE_ACTIVE, params.default_idx == i);
+         set_format(dev);
+     }
++    if (!params.num)
++    {
++        if (flow == eRender) MMDevice_def_play = NULL;
++        else MMDevice_def_rec = NULL;
++    }
+ 
+ end:
+     free(params.endpoints);
+@@ -729,6 +778,36 @@ end:
+     return params.result;
+ }
+ 
++static void set_device_state(MMDevice *device, DWORD state)
++{
++    WCHAR guidstr[39];
++
++    device->state = state;
++    StringFromGUID2(&device->devguid, guidstr, ARRAY_SIZE(guidstr));
++    RegSetKeyValueW(device->flow == eRender ? key_render : key_capture, guidstr, L"DeviceState", REG_DWORD,
++                    &state, sizeof(state));
++}
++
++/* win4wine: the devices and defaults as they are now. Devices that went away stay in the list. */
++static void refresh_devices(void)
++{
++    MMDevice *device;
++    BOOL changed;
++
++    if (!system_devices()) return;
++    EnterCriticalSection(&devices_lock);
++    if (look_at_devices(&changed) && changed)
++    {
++        LIST_FOR_EACH_ENTRY(device, &device_list, MMDevice, entry) device->seen = FALSE;
++        load_driver_devices(eRender);
++        load_driver_devices(eCapture);
++        LIST_FOR_EACH_ENTRY(device, &device_list, MMDevice, entry)
++            if (!device->seen && device->state == DEVICE_STATE_ACTIVE)
++                set_device_state(device, DEVICE_STATE_NOTPRESENT);
++    }
++    LeaveCriticalSection(&devices_lock);
++}
++
+ static void MMDevice_Destroy(MMDevice *This)
+ {
+     TRACE("Freeing %s\n", debugstr_w(This->drv_id));
+@@ -1143,6 +1222,8 @@ static HRESULT MMDevCol_Create(IMMDeviceCollection **ppv, EDataFlow flow, DWORD
+     This->devices_count = 0;
+     *ppv = &This->IMMDeviceCollection_iface;
+ 
++    refresh_devices();
++    EnterCriticalSection(&devices_lock);
+     LIST_FOR_EACH_ENTRY(cur, &device_list, MMDevice, entry)
+     {
+         if ((cur->flow == flow || flow == eAll) && (cur->state & state))
+@@ -1152,8 +1233,14 @@ static HRESULT MMDevCol_Create(IMMDeviceCollection **ppv, EDataFlow flow, DWORD
+     if (This->devices_count)
+     {
+         This->devices = malloc(This->devices_count * sizeof(IMMDevice *));
+-        if (!This->devices_count)
++        if (!This->devices)
++        {
++            LeaveCriticalSection(&devices_lock);
++            This->devices_count = 0;
++            IMMDeviceCollection_Release(*ppv);
++            *ppv = NULL;
+             return E_OUTOFMEMORY;
++        }
+ 
+         LIST_FOR_EACH_ENTRY(cur, &device_list, MMDevice, entry)
+         {
+@@ -1165,6 +1252,7 @@ static HRESULT MMDevCol_Create(IMMDeviceCollection **ppv, EDataFlow flow, DWORD
+             }
+         }
+     }
++    LeaveCriticalSection(&devices_lock);
+ 
+     return S_OK;
+ }
+@@ -1352,7 +1440,9 @@ static HRESULT WINAPI MMDevEnum_GetDefaultAudioEndpoint(IMMDeviceEnumerator *ifa
+     lstrcatW(reg_key, L"\\");
+     lstrcatW(reg_key, drvs.module_name);
+ 
+-    if(RegOpenKeyW(HKEY_CURRENT_USER, reg_key, &key) == ERROR_SUCCESS){
++    /* win4wine: in the session the default is the system's, not Wine's own choice */
++    refresh_devices();
++    if(!system_devices() && RegOpenKeyW(HKEY_CURRENT_USER, reg_key, &key) == ERROR_SUCCESS){
+         const WCHAR *reg_x_name, *reg_vx_name;
+         WCHAR def_id[256];
+         DWORD size = sizeof(def_id), state;
+@@ -1413,12 +1503,14 @@ static HRESULT WINAPI MMDevEnum_GetDevice(IMMDeviceEnumerator *iface, const WCHA
+     MMDevEnumImpl *This = impl_from_IMMDeviceEnumerator(iface);
+     MMDevice *impl;
+     IMMDevice *dev = NULL;
++    BOOL looked = !system_devices();
+ 
+     TRACE("(%p)->(%s,%p)\n", This, debugstr_w(name), device);
+ 
+     if(!name || !device)
+         return E_POINTER;
+ 
++again:
+     LIST_FOR_EACH_ENTRY(impl, &device_list, MMDevice, entry)
+     {
+         HRESULT hr;
+@@ -1440,10 +1532,47 @@ static HRESULT WINAPI MMDevEnum_GetDevice(IMMDeviceEnumerator *iface, const WCHA
+         }
+         CoTaskMemFree(str);
+     }
++    if (!looked)
++    {
++        looked = TRUE;
++        refresh_devices();
++        goto again;
++    }
+     TRACE("Could not find device %s\n", debugstr_w(name));
+     return E_INVALIDARG;
+ }
+ 
++MMDevice *find_device(const WCHAR *id)
++{
++    IMMDevice *device;
++
++    if (FAILED(IMMDeviceEnumerator_GetDevice(&enumerator.IMMDeviceEnumerator_iface, id, &device))) return NULL;
++    return impl_from_IMMDevice(device);
++}
++
++/* win4wine: make a device the system's default */
++HRESULT set_default_device(const WCHAR *id)
++{
++    struct set_default_endpoint_params params = { 0 };
++    MMDevice *device = find_device(id);
++    HRESULT hr = E_INVALIDARG;
++    char *name;
++
++    if (!device) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    if (get_device_name_from_guid(&device->devguid, &name, &params.flow))
++    {
++        lstrcpynA(params.device, name, sizeof(params.device));
++        free(name);
++        params.result = E_NOTIMPL;
++        if (SUCCEEDED(hr = main_loop_start()) &&
++            !__wine_unix_call(drvs.module_unixlib, set_default_endpoint, &params))
++            hr = params.result;
++    }
++    IMMDevice_Release(&device->IMMDevice_iface);
++    refresh_devices();
++    return hr;
++}
++
+ struct NotificationClientWrapper {
+     IMMNotificationClient *client;
+     struct list entry;
+@@ -1600,6 +1729,82 @@ static DWORD WINAPI notif_thread_proc(void *user)
+     return 0;
+ }
+ 
++/* win4wine: tell the clients what changed in the system's devices since the last time */
++static void notify_system_changes(WCHAR defaults[2][64])
++{
++    struct NotificationClientWrapper *wrapper;
++    MMDevice *device;
++    WCHAR *id;
++    UINT i;
++
++    refresh_devices();
++    EnterCriticalSection(&g_notif_lock);
++    LIST_FOR_EACH_ENTRY(device, &device_list, MMDevice, entry)
++    {
++        DWORD told = device->told_state;
++
++        if (told == device->state) continue;
++        device->told_state = device->state;
++        if (FAILED(IMMDevice_GetId(&device->IMMDevice_iface, &id))) continue;
++        LIST_FOR_EACH_ENTRY(wrapper, &g_notif_clients, struct NotificationClientWrapper, entry)
++        {
++            if (!told) IMMNotificationClient_OnDeviceAdded(wrapper->client, id);
++            IMMNotificationClient_OnDeviceStateChanged(wrapper->client, id, device->state);
++        }
++        CoTaskMemFree(id);
++    }
++    for (i = 0; i < 2; i++)
++    {
++        device = i ? MMDevice_def_rec : MMDevice_def_play;
++        id = NULL;
++        if (device && FAILED(IMMDevice_GetId(&device->IMMDevice_iface, &id))) continue;
++        if (wcscmp(defaults[i], id ? id : L""))
++        {
++            lstrcpynW(defaults[i], id ? id : L"", 64);
++            notify_clients(i ? eCapture : eRender, eConsole, id);
++            notify_clients(i ? eCapture : eRender, eCommunications, id);
++        }
++        CoTaskMemFree(id);
++    }
++    LeaveCriticalSection(&g_notif_lock);
++}
++
++/* win4wine: the default device's id when the process began to ask */
++static WCHAR system_defaults[2][64];
++
++static DWORD WINAPI system_notif_thread_proc(void *user)
++{
++    struct wait_endpoint_change_params params = { 0 };
++
++    SetThreadDescription(GetCurrentThread(), L"wine_mmdevapi_system_devices");
++    if (FAILED(main_loop_start())) return 1;
++    for (;;)
++    {
++        params.result = E_NOTIMPL;
++        if (__wine_unix_call(drvs.module_unixlib, wait_endpoint_change, &params) || params.result == E_NOTIMPL) break;
++        if (FAILED(params.result)) Sleep(1000);
++        notify_system_changes(system_defaults);
++    }
++    return 0;
++}
++
++static void start_system_notifications(void)
++{
++    MMDevice *device;
++    WCHAR *id;
++    UINT i;
++
++    refresh_devices();
++    LIST_FOR_EACH_ENTRY(device, &device_list, MMDevice, entry) device->told_state = device->state;
++    for (i = 0; i < 2; i++)
++    {
++        device = i ? MMDevice_def_rec : MMDevice_def_play;
++        if (!device || FAILED(IMMDevice_GetId(&device->IMMDevice_iface, &id))) continue;
++        lstrcpynW(system_defaults[i], id, 64);
++        CoTaskMemFree(id);
++    }
++}
++
+ static HRESULT WINAPI MMDevEnum_RegisterEndpointNotificationCallback(IMMDeviceEnumerator *iface, IMMNotificationClient *client)
+ {
+     MMDevEnumImpl *This = impl_from_IMMDeviceEnumerator(iface);
+@@ -1621,7 +1826,8 @@ static HRESULT WINAPI MMDevEnum_RegisterEndpointNotificationCallback(IMMDeviceEn
+     list_add_tail(&g_notif_clients, &wrapper->entry);
+ 
+     if(!g_notif_thread){
+-        g_notif_thread = CreateThread(NULL, 0, notif_thread_proc, NULL, 0, NULL);
++        if(system_devices()) start_system_notifications();
++        g_notif_thread = CreateThread(NULL, 0, system_devices() ? system_notif_thread_proc : notif_thread_proc, NULL, 0, NULL);
+         if(!g_notif_thread)
+             ERR("CreateThread failed: %lu\n", GetLastError());
+     }
+diff --git a/dlls/mmdevapi/main.c b/dlls/mmdevapi/main.c
+index 458c5d9..3f8996f 100644
+--- a/dlls/mmdevapi/main.c
++++ b/dlls/mmdevapi/main.c
+@@ -306,8 +306,14 @@ static const IClassFactoryVtbl MMCF_Vtbl = {
+     MMCF_LockServer
+ };
+ 
++/* win4wine: Windows 7's and later, and Vista's */
++static const GUID CLSID_PolicyConfigClient = {0x870af99c,0x171d,0x4f9e,{0xaf,0x0d,0xe6,0x3d,0xf4,0x0c,0x2b,0xc9}};
++static const GUID CLSID_PolicyConfigVistaClient = {0x294935ce,0xf637,0x4e7c,{0xa4,0x1b,0xab,0x25,0x54,0x60,0xb8,0x62}};
++
+ static IClassFactoryImpl MMDEVAPI_CF[] = {
+-    { { &MMCF_Vtbl }, &CLSID_MMDeviceEnumerator, (FnCreateInstance)MMDevEnum_Create }
++    { { &MMCF_Vtbl }, &CLSID_MMDeviceEnumerator, (FnCreateInstance)MMDevEnum_Create },
++    { { &MMCF_Vtbl }, &CLSID_PolicyConfigClient, PolicyConfig_Create },
++    { { &MMCF_Vtbl }, &CLSID_PolicyConfigVistaClient, PolicyConfig_Create }
+ };
+ 
+ static INIT_ONCE init_once = INIT_ONCE_STATIC_INIT;
+diff --git a/dlls/mmdevapi/mmdevapi_classes.idl b/dlls/mmdevapi/mmdevapi_classes.idl
+index e364fce..4eaa789 100644
+--- a/dlls/mmdevapi/mmdevapi_classes.idl
++++ b/dlls/mmdevapi/mmdevapi_classes.idl
+@@ -26,3 +26,17 @@
+     uuid(bcde0395-e52f-467c-8e3d-c4579291692e)
+ ]
+ coclass MMDeviceEnumerator { interface IMMDeviceEnumerator; }
++
++[
++    helpstring("PolicyConfigClient class"),
++    threading(both),
++    uuid(870af99c-171d-4f9e-af0d-e63df40c2bc9)
++]
++coclass PolicyConfigClient { interface IUnknown; }
++
++[
++    helpstring("PolicyConfigClient class (Windows Vista)"),
++    threading(both),
++    uuid(294935ce-f637-4e7c-a41b-ab255460b862)
++]
++coclass PolicyConfigVistaClient { interface IUnknown; }
+diff --git a/dlls/mmdevapi/mmdevapi_private.h b/dlls/mmdevapi/mmdevapi_private.h
+index c4cd3b8..5e1e249 100644
+--- a/dlls/mmdevapi/mmdevapi_private.h
++++ b/dlls/mmdevapi/mmdevapi_private.h
+@@ -112,6 +112,8 @@ typedef struct MMDevice {
+     DWORD state;
+     GUID devguid;
+     WCHAR *drv_id;
++    BOOL seen;              /* win4wine: by the look that runs */
++    DWORD told_state;       /* win4wine: to the notification clients */
+ 
+     struct list entry;
+ } MMDevice;
+@@ -133,9 +135,38 @@ extern WCHAR *get_application_name(void);
+ extern HRESULT main_loop_start(void);
+ extern HRESULT load_devices_from_reg(void);
+ extern HRESULT load_driver_devices(EDataFlow flow);
++extern BOOL system_devices(void);
++extern HRESULT set_default_device(const WCHAR *id);
++extern MMDevice *find_device(const WCHAR *id);
++extern UINT get_program_sessions(IMMDevice *device, IAudioSessionControl ***out);
++extern HRESULT register_program_notification(IMMDevice *device, IAudioSessionNotification *client);
++extern HRESULT unregister_program_notification(IMMDevice *device, IAudioSessionNotification *client);
++extern HRESULT PolicyConfig_Create(REFIID riid, void **ppv);
+ 
+ extern void main_loop_stop(void);
+ 
+ extern const WCHAR drv_keyW[];
+ 
+ extern HRESULT get_audio_sessions(IMMDevice *device, GUID **ret, int *ret_count);
++/* The volume mixer of Windows 7 to 10 (SndVol) asks each session for this and
++ * leaves out one that has none: IAudioSessionControl2 with more after it. */
++extern const GUID IID_IAudioSessionControlInternal, IID_IAudioSessionControlInternal10, IID_IAudioSessionControlVista;
++extern HRESULT get_vista_session_control(IAudioSessionControl2 *control, void **out);
++
++struct session_control_vtbl
++{
++    IAudioSessionControl2Vtbl control;
++    HRESULT (WINAPI *reserved[2])(IAudioSessionControl2 *iface, void *out);
++    HRESULT (WINAPI *GetStreamFlags)(IAudioSessionControl2 *iface, DWORD *flags);
++    HRESULT (WINAPI *GetDuckingLevel)(IAudioSessionControl2 *iface, float *level);
++    HRESULT (WINAPI *GetPropertyStore)(IAudioSessionControl2 *iface, IPropertyStore **store);
++};
++
++extern HRESULT WINAPI session_control_reserved(IAudioSessionControl2 *iface, void *out);
++extern HRESULT WINAPI session_control_GetStreamFlags(IAudioSessionControl2 *iface, DWORD *flags);
++extern HRESULT WINAPI session_control_GetDuckingLevel(IAudioSessionControl2 *iface, float *level);
++extern HRESULT WINAPI session_control_GetPropertyStore(IAudioSessionControl2 *iface, IPropertyStore **store);
++
++#define SESSION_CONTROL_INTERNAL \
++    {session_control_reserved, session_control_reserved}, \
++    session_control_GetStreamFlags, session_control_GetDuckingLevel, session_control_GetPropertyStore
+diff --git a/dlls/mmdevapi/policyconfig.c b/dlls/mmdevapi/policyconfig.c
+new file mode 100644
+index 0000000..ef9ba2f
+--- /dev/null
++++ b/dlls/mmdevapi/policyconfig.c
+@@ -0,0 +1,326 @@
++/*
++ * The device settings of Windows' own Sound control panel
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* An undocumented interface: the methods' order and arguments are those that
++ * mmsys.cpl of Windows Vista, 7, 8, 8.1 and 10 call. Vista's lacks
++ * ResetDeviceFormat; the others' differ in their GUID only. */
++
++#define COBJMACROS
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "ole2.h"
++#include "mmdeviceapi.h"
++#include "audioclient.h"
++#include "endpointvolume.h"
++#include "audiopolicy.h"
++#include "spatialaudioclient.h"
++#include "initguid.h"
++
++#include "wine/debug.h"
++
++#include "mmdevapi_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(mmdevapi);
++
++DEFINE_GUID(IID_IPolicyConfigVista, 0x568b9108, 0x44bf, 0x40b4, 0x90,0x06, 0x86,0xaf,0xe5,0xb5,0xa6,0x20);
++DEFINE_GUID(IID_IPolicyConfig7, 0xf8679f50, 0x850a, 0x41cf, 0x9c,0x72, 0x43,0x0f,0x29,0x02,0x90,0xc8);
++DEFINE_GUID(IID_IPolicyConfig10, 0xca286fc3, 0x91fd, 0x42c3, 0x8e,0x9b, 0xca,0xaf,0xa6,0x62,0x42,0xe3);
++
++struct policy_config
++{
++    IUnknown policy_iface;
++    IUnknown vista_iface;
++    LONG ref;
++};
++
++static ULONG policy_addref(struct policy_config *config)
++{
++    return InterlockedIncrement(&config->ref);
++}
++
++static ULONG policy_release(struct policy_config *config)
++{
++    ULONG ref = InterlockedDecrement(&config->ref);
++
++    if (!ref) free(config);
++    return ref;
++}
++
++static HRESULT policy_query(struct policy_config *config, REFIID riid, void **ppv)
++{
++    TRACE("(%p)->(%s, %p)\n", config, debugstr_guid(riid), ppv);
++    if (!ppv) return E_POINTER;
++    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IPolicyConfig7) ||
++        IsEqualIID(riid, &IID_IPolicyConfig10))
++        *ppv = &config->policy_iface;
++    else if (IsEqualIID(riid, &IID_IPolicyConfigVista))
++        *ppv = &config->vista_iface;
++    else
++    {
++        *ppv = NULL;
++        WARN("no interface for %s\n", debugstr_guid(riid));
++        return E_NOINTERFACE;
++    }
++    policy_addref(config);
++    return S_OK;
++}
++
++static struct policy_config *impl_from_policy(IUnknown *iface)
++{
++    return CONTAINING_RECORD(iface, struct policy_config, policy_iface);
++}
++
++static struct policy_config *impl_from_vista(IUnknown *iface)
++{
++    return CONTAINING_RECORD(iface, struct policy_config, vista_iface);
++}
++
++static HRESULT WINAPI policy_QueryInterface(IUnknown *iface, REFIID riid, void **ppv)
++{
++    return policy_query(impl_from_policy(iface), riid, ppv);
++}
++
++static ULONG WINAPI policy_AddRef(IUnknown *iface)
++{
++    return policy_addref(impl_from_policy(iface));
++}
++
++static ULONG WINAPI policy_Release(IUnknown *iface)
++{
++    return policy_release(impl_from_policy(iface));
++}
++
++static HRESULT WINAPI vista_QueryInterface(IUnknown *iface, REFIID riid, void **ppv)
++{
++    return policy_query(impl_from_vista(iface), riid, ppv);
++}
++
++static ULONG WINAPI vista_AddRef(IUnknown *iface)
++{
++    return policy_addref(impl_from_vista(iface));
++}
++
++static ULONG WINAPI vista_Release(IUnknown *iface)
++{
++    return policy_release(impl_from_vista(iface));
++}
++
++static HRESULT open_store(const WCHAR *id, DWORD access, IPropertyStore **store)
++{
++    MMDevice *device;
++    HRESULT hr;
++
++    if (!id) return E_POINTER;
++    if (!(device = find_device(id))) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    hr = IMMDevice_OpenPropertyStore(&device->IMMDevice_iface, access, store);
++    IMMDevice_Release(&device->IMMDevice_iface);
++    return hr;
++}
++
++static HRESULT get_client(const WCHAR *id, IAudioClient **client)
++{
++    MMDevice *device;
++    HRESULT hr;
++
++    if (!id) return E_POINTER;
++    if (!(device = find_device(id))) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    hr = IMMDevice_Activate(&device->IMMDevice_iface, &IID_IAudioClient, CLSCTX_INPROC_SERVER, NULL, (void **)client);
++    IMMDevice_Release(&device->IMMDevice_iface);
++    return hr;
++}
++
++static HRESULT WINAPI policy_GetMixFormat(IUnknown *iface, const WCHAR *id, WAVEFORMATEX **format)
++{
++    IAudioClient *client;
++    HRESULT hr;
++
++    TRACE("(%s, %p)\n", debugstr_w(id), format);
++    if (!format) return E_POINTER;
++    if (FAILED(hr = get_client(id, &client))) return hr;
++    hr = IAudioClient_GetMixFormat(client, format);
++    IAudioClient_Release(client);
++    return hr;
++}
++
++/* The server mixes in the device's own format: the one and the other are the same. */
++static HRESULT WINAPI policy_GetDeviceFormat(IUnknown *iface, const WCHAR *id, BOOL def, WAVEFORMATEX **format)
++{
++    TRACE("(%s, %d, %p)\n", debugstr_w(id), def, format);
++    return policy_GetMixFormat(iface, id, format);
++}
++
++static HRESULT WINAPI policy_ResetDeviceFormat(IUnknown *iface, const WCHAR *id)
++{
++    TRACE("(%s)\n", debugstr_w(id));
++    return S_OK;
++}
++
++static HRESULT WINAPI policy_SetDeviceFormat(IUnknown *iface, const WCHAR *id, WAVEFORMATEX *device, WAVEFORMATEX *mix)
++{
++    WAVEFORMATEX *now;
++    HRESULT hr;
++
++    TRACE("(%s, %p, %p)\n", debugstr_w(id), device, mix);
++    if (!device) return E_POINTER;
++    if (FAILED(hr = policy_GetMixFormat(iface, id, &now))) return hr;
++    /* the sound server decides on the rate */
++    hr = now->nSamplesPerSec == device->nSamplesPerSec && now->nChannels == device->nChannels ?
++         S_OK : AUDCLNT_E_UNSUPPORTED_FORMAT;
++    CoTaskMemFree(now);
++    return hr;
++}
++
++static HRESULT WINAPI policy_GetProcessingPeriod(IUnknown *iface, const WCHAR *id, BOOL def, INT64 *period, INT64 *min)
++{
++    IAudioClient *client;
++    HRESULT hr;
++
++    TRACE("(%s, %d, %p, %p)\n", debugstr_w(id), def, period, min);
++    if (FAILED(hr = get_client(id, &client))) return hr;
++    hr = IAudioClient_GetDevicePeriod(client, period, min);
++    IAudioClient_Release(client);
++    return hr;
++}
++
++static HRESULT WINAPI policy_SetProcessingPeriod(IUnknown *iface, const WCHAR *id, INT64 *period)
++{
++    FIXME("(%s, %p)\n", debugstr_w(id), period);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI policy_GetShareMode(IUnknown *iface, const WCHAR *id, void *mode)
++{
++    FIXME("(%s, %p)\n", debugstr_w(id), mode);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI policy_SetShareMode(IUnknown *iface, const WCHAR *id, void *mode)
++{
++    FIXME("(%s, %p)\n", debugstr_w(id), mode);
++    return E_NOTIMPL;
++}
++
++/* EFFECTS: of the store with the settings of the driver's sound effects. There are none here. */
++static HRESULT WINAPI policy_GetPropertyValue(IUnknown *iface, const WCHAR *id, BOOL effects, const PROPERTYKEY *key,
++                                              PROPVARIANT *value)
++{
++    IPropertyStore *store;
++    HRESULT hr;
++
++    TRACE("(%s, %d, %s, %p)\n", debugstr_w(id), effects, key ? debugstr_guid(&key->fmtid) : NULL, value);
++    if (!key || !value) return E_POINTER;
++    if (effects)
++    {
++        PropVariantInit(value);
++        return S_OK;
++    }
++    if (FAILED(hr = open_store(id, STGM_READ, &store))) return hr;
++    hr = IPropertyStore_GetValue(store, key, value);
++    IPropertyStore_Release(store);
++    return hr;
++}
++
++static HRESULT WINAPI policy_SetPropertyValue(IUnknown *iface, const WCHAR *id, BOOL effects, const PROPERTYKEY *key,
++                                              PROPVARIANT *value)
++{
++    IPropertyStore *store;
++    HRESULT hr;
++
++    TRACE("(%s, %d, %s, %p)\n", debugstr_w(id), effects, key ? debugstr_guid(&key->fmtid) : NULL, value);
++    if (!key || !value) return E_POINTER;
++    if (effects)
++    {
++        FIXME("no sound effects\n");
++        return E_NOTIMPL;
++    }
++    if (FAILED(hr = open_store(id, STGM_READWRITE, &store))) return hr;
++    hr = IPropertyStore_SetValue(store, key, value);
++    IPropertyStore_Release(store);
++    return hr;
++}
++
++static HRESULT WINAPI policy_SetDefaultEndpoint(IUnknown *iface, const WCHAR *id, ERole role)
++{
++    TRACE("(%s, %d)\n", debugstr_w(id), role);
++    if (!id) return E_POINTER;
++    /* The sound server has one default for all roles: the console's decides. */
++    if (role == eCommunications) return S_OK;
++    return set_default_device(id);
++}
++
++static HRESULT WINAPI policy_SetEndpointVisibility(IUnknown *iface, const WCHAR *id, BOOL visible)
++{
++    FIXME("(%s, %d)\n", debugstr_w(id), visible);
++    return visible ? S_OK : E_NOTIMPL;
++}
++
++static const void *policy_vtbl[] =
++{
++    policy_QueryInterface,
++    policy_AddRef,
++    policy_Release,
++    policy_GetMixFormat,
++    policy_GetDeviceFormat,
++    policy_ResetDeviceFormat,
++    policy_SetDeviceFormat,
++    policy_GetProcessingPeriod,
++    policy_SetProcessingPeriod,
++    policy_GetShareMode,
++    policy_SetShareMode,
++    policy_GetPropertyValue,
++    policy_SetPropertyValue,
++    policy_SetDefaultEndpoint,
++    policy_SetEndpointVisibility,
++};
++
++static const void *vista_vtbl[] =
++{
++    vista_QueryInterface,
++    vista_AddRef,
++    vista_Release,
++    policy_GetMixFormat,
++    policy_GetDeviceFormat,
++    policy_SetDeviceFormat,
++    policy_GetProcessingPeriod,
++    policy_SetProcessingPeriod,
++    policy_GetShareMode,
++    policy_SetShareMode,
++    policy_GetPropertyValue,
++    policy_SetPropertyValue,
++    policy_SetDefaultEndpoint,
++    policy_SetEndpointVisibility,
++};
++
++HRESULT PolicyConfig_Create(REFIID riid, void **ppv)
++{
++    struct policy_config *config;
++    HRESULT hr;
++
++    if (!(config = calloc(1, sizeof(*config)))) return E_OUTOFMEMORY;
++    config->policy_iface.lpVtbl = (void *)policy_vtbl;
++    config->vista_iface.lpVtbl = (void *)vista_vtbl;
++    config->ref = 1;
++    hr = policy_query(config, riid, ppv);
++    policy_release(config);
++    return hr;
++}
+diff --git a/dlls/mmdevapi/session.c b/dlls/mmdevapi/session.c
+index 8e63825..c4be66a 100644
+--- a/dlls/mmdevapi/session.c
++++ b/dlls/mmdevapi/session.c
+@@ -72,9 +72,13 @@ static HRESULT WINAPI control_QueryInterface(IAudioSessionControl2 *iface, REFII
+     if (!ppv)
+         return E_POINTER;
+ 
++    if (IsEqualIID(riid, &IID_IAudioSessionControlVista))
++        return get_vista_session_control(iface, ppv);
+     if (IsEqualIID(riid, &IID_IUnknown) ||
+         IsEqualIID(riid, &IID_IAudioSessionControl) ||
+-        IsEqualIID(riid, &IID_IAudioSessionControl2))
++        IsEqualIID(riid, &IID_IAudioSessionControl2) ||
++        IsEqualIID(riid, &IID_IAudioSessionControlInternal) ||
++        IsEqualIID(riid, &IID_IAudioSessionControlInternal10))
+         *ppv = iface;
+     else {
+         *ppv = NULL;
+@@ -346,25 +350,28 @@ static HRESULT WINAPI control_SetDuckingPreference(IAudioSessionControl2 *iface,
+     return S_OK;
+ }
+ 
+-static const IAudioSessionControl2Vtbl AudioSessionControl2_Vtbl =
+-{
+-    control_QueryInterface,
+-    control_AddRef,
+-    control_Release,
+-    control_GetState,
+-    control_GetDisplayName,
+-    control_SetDisplayName,
+-    control_GetIconPath,
+-    control_SetIconPath,
+-    control_GetGroupingParam,
+-    control_SetGroupingParam,
+-    control_RegisterAudioSessionNotification,
+-    control_UnregisterAudioSessionNotification,
+-    control_GetSessionIdentifier,
+-    control_GetSessionInstanceIdentifier,
+-    control_GetProcessId,
+-    control_IsSystemSoundsSession,
+-    control_SetDuckingPreference
++static const struct session_control_vtbl AudioSessionControl2_Vtbl =
++{
++    {
++        control_QueryInterface,
++        control_AddRef,
++        control_Release,
++        control_GetState,
++        control_GetDisplayName,
++        control_SetDisplayName,
++        control_GetIconPath,
++        control_SetIconPath,
++        control_GetGroupingParam,
++        control_SetGroupingParam,
++        control_RegisterAudioSessionNotification,
++        control_UnregisterAudioSessionNotification,
++        control_GetSessionIdentifier,
++        control_GetSessionInstanceIdentifier,
++        control_GetProcessId,
++        control_IsSystemSoundsSession,
++        control_SetDuckingPreference
++    },
++    SESSION_CONTROL_INTERNAL
+ };
+ 
+ static HRESULT WINAPI channelvolume_QueryInterface(IChannelAudioVolume *iface, REFIID riid,
+@@ -703,7 +710,7 @@ struct audio_session_wrapper *session_wrapper_create(struct audio_client *client
+     if (!ret)
+         return NULL;
+ 
+-    ret->IAudioSessionControl2_iface.lpVtbl = &AudioSessionControl2_Vtbl;
++    ret->IAudioSessionControl2_iface.lpVtbl = &AudioSessionControl2_Vtbl.control;
+     ret->IChannelAudioVolume_iface.lpVtbl   = &ChannelAudioVolume_Vtbl;
+     ret->ISimpleAudioVolume_iface.lpVtbl    = &SimpleAudioVolume_Vtbl;
+ 
+diff --git a/dlls/mmdevapi/systemsession.c b/dlls/mmdevapi/systemsession.c
+new file mode 100644
+index 0000000..cfb1ba5
+--- /dev/null
++++ b/dlls/mmdevapi/systemsession.c
+@@ -0,0 +1,1223 @@
++/*
++ * The sessions of the other programs that play sound
++ *
++ * In a session of win4wine, the Volume Mixer shows what the sound server
++ * plays: Linux programs and other processes of this Wine server alike. A
++ * process's own sessions are session.c's.
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#define COBJMACROS
++
++#include <math.h>
++#include <audiopolicy.h>
++#include <mmdeviceapi.h>
++#include <endpointvolume.h>
++#include <propsys.h>
++
++#include <wine/debug.h>
++#include <wine/list.h>
++#include <wine/win4wine.h>
++
++#include "mmdevapi_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(mmdevapi);
++
++#define MAX_EVENTS 8
++
++struct program_session
++{
++    IAudioSessionControl2 IAudioSessionControl2_iface;
++    ISimpleAudioVolume ISimpleAudioVolume_iface;
++    IChannelAudioVolume IChannelAudioVolume_iface;
++    IAudioMeterInformation IAudioMeterInformation_iface;
++    LONG ref;
++
++    IMMDevice *device;
++    struct system_session info;   /* as last seen */
++    BOOL gone;
++    WCHAR *name, *icon;
++
++    struct list entry;            /* in watched, with events */
++    IAudioSessionEvents *events[MAX_EVENTS];
++    UINT event_count;
++};
++
++struct session_notifier
++{
++    struct list entry;
++    IAudioSessionNotification *client;
++    IMMDevice *device;
++    UINT known[SYSTEM_SESSIONS_MAX], known_count;
++};
++
++static struct list watched = LIST_INIT(watched);
++static struct list notifiers = LIST_INIT(notifiers);
++static HANDLE watch_thread;
++
++static CRITICAL_SECTION programs_lock;
++static CRITICAL_SECTION_DEBUG programs_lock_debug =
++{
++    0, 0, &programs_lock,
++    { &programs_lock_debug.ProcessLocksList, &programs_lock_debug.ProcessLocksList },
++    0, 0, { (DWORD_PTR)(__FILE__ ": programs_lock") }
++};
++static CRITICAL_SECTION programs_lock = { &programs_lock_debug, -1, 0, 0, 0, 0 };
++
++/* What plays on the device now, to be freed; NULL where the driver cannot say. */
++static struct get_system_sessions_params *get_programs(IMMDevice *device)
++{
++    struct get_system_sessions_params *params;
++    char *name = NULL;
++    EDataFlow flow;
++    UINT i, count;
++
++    if (!system_devices() || FAILED(main_loop_start())) return NULL;
++    if (!(params = calloc(1, sizeof(*params)))) return NULL;
++    params->result = E_NOTIMPL;
++    if (__wine_unix_call(drvs.module_unixlib, get_system_sessions, params) || FAILED(params->result))
++    {
++        free(params);
++        return NULL;
++    }
++    if (device)
++    {
++        MMDevice *impl = CONTAINING_RECORD(device, MMDevice, IMMDevice_iface);
++
++        if (!get_device_name_from_guid(&impl->devguid, &name, &flow) || flow != eRender) params->count = 0;
++        for (i = count = 0; i < params->count; i++)
++            if (!strcmp(params->sessions[i].device, name)) params->sessions[count++] = params->sessions[i];
++        params->count = count;
++        free(name);
++    }
++    return params;
++}
++
++static struct system_session *find_program(struct get_system_sessions_params *params, UINT id)
++{
++    UINT i;
++
++    for (i = 0; i < params->count; i++)
++        if (params->sessions[i].id == id) return &params->sessions[i];
++    return NULL;
++}
++
++static WCHAR *to_wide(const char *text)
++{
++    int len = MultiByteToWideChar(CP_UTF8, 0, text, -1, NULL, 0);
++    WCHAR *ret = malloc(len * sizeof(WCHAR));
++
++    if (ret) MultiByteToWideChar(CP_UTF8, 0, text, -1, ret, len);
++    return ret;
++}
++
++static WCHAR *co_strdup(const WCHAR *text)
++{
++    SIZE_T size;
++    WCHAR *ret;
++
++    if (!text) text = L"";
++    size = (wcslen(text) + 1) * sizeof(WCHAR);
++    if ((ret = CoTaskMemAlloc(size))) memcpy(ret, text, size);
++    return ret;
++}
++
++/* As the mixers of the older Windows versions show it: they ask for no process. */
++static WCHAR *process_name(DWORD pid)
++{
++    WCHAR path[MAX_PATH], sub[64], *text, *dot, *ret = NULL;
++    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
++    DWORD size = ARRAY_SIZE(path), *translation;
++    void *data = NULL;
++    UINT len;
++
++    if (!process) return NULL;
++    if (!QueryFullProcessImageNameW(process, 0, path, &size)) path[0] = 0;
++    CloseHandle(process);
++    if (!path[0]) return NULL;
++
++    if ((size = GetFileVersionInfoSizeW(path, NULL)) && (data = malloc(size)) &&
++        GetFileVersionInfoW(path, 0, size, data) &&
++        VerQueryValueW(data, L"\\VarFileInfo\\Translation", (void **)&translation, &len) && len >= sizeof(DWORD))
++    {
++        swprintf(sub, ARRAY_SIZE(sub), L"\\StringFileInfo\\%04x%04x\\FileDescription",
++                 LOWORD(*translation), HIWORD(*translation));
++        if (VerQueryValueW(data, sub, (void **)&text, &len) && len && *text) ret = wcsdup(text);
++    }
++    free(data);
++    if (ret) return ret;
++    text = wcsrchr(path, '\\');
++    text = text ? text + 1 : path;
++    if ((dot = wcsrchr(text, '.'))) *dot = 0;
++    return wcsdup(text);
++}
++
++/* A program's line in the session's table of the Linux programs, for its key
++ * in lower letters: KEY, name, command, icon, with tabs between. */
++static BOOL find_in_table(const char *table, const WCHAR *key, WCHAR **name, WCHAR **icon)
++{
++    const char *line, *end, *field[4];
++    char wanted[384], text[1024];
++    WCHAR *lower;
++    int len, i;
++
++    if (!key || !*key || !(lower = wcsdup(key))) return FALSE;
++    CharLowerW(lower);
++    len = WideCharToMultiByte(CP_UTF8, 0, lower, -1, wanted, sizeof(wanted) - 1, NULL, NULL);
++    free(lower);
++    if (len <= 1) return FALSE;
++    wanted[len - 1] = '\t';
++
++    for (line = table; line && *line; line = end ? end + 1 : NULL)
++    {
++        end = strchr(line, '\n');
++        if (strncmp(line, wanted, len)) continue;
++        len = end ? end - line : strlen(line);
++        if (len >= sizeof(text)) return FALSE;
++        memcpy(text, line, len);
++        text[len] = 0;
++        field[0] = text;
++        for (i = 1; i < ARRAY_SIZE(field); i++)
++        {
++            char *tab = strchr(field[i - 1], '\t');
++            if (!tab) return FALSE;
++            *tab = 0;
++            field[i] = tab + 1;
++        }
++        if (field[3][0] && field[3][strlen(field[3]) - 1] == '\r') ((char *)field[3])[strlen(field[3]) - 1] = 0;
++        *name = to_wide(field[1]);
++        if (field[3][0]) *icon = to_wide(field[3]);
++        return TRUE;
++    }
++    return FALSE;
++}
++
++static void name_program(struct program_session *session)
++{
++    WCHAR *keys[3] = { to_wide(session->info.app_id), to_wide(session->info.binary), to_wide(session->info.name) };
++    char *table = NULL;
++    LARGE_INTEGER size;
++    HANDLE file;
++    DWORD got;
++    UINT i;
++
++    file = CreateFileW(L"C:\\xp\\linux-apps\\relaunch.tsv", GENERIC_READ,
++                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, 0);
++    if (file != INVALID_HANDLE_VALUE)
++    {
++        if (GetFileSizeEx(file, &size) && size.QuadPart < 16 * 1024 * 1024 && (table = malloc(size.LowPart + 1)))
++        {
++            if (!ReadFile(file, table, size.LowPart, &got, NULL)) got = 0;
++            table[got] = 0;
++        }
++        CloseHandle(file);
++    }
++    for (i = 0; table && i < ARRAY_SIZE(keys); i++)
++        if (find_in_table(table, keys[i], &session->name, &session->icon)) break;
++    free(table);
++    if (!session->name) session->name = to_wide(session->info.name[0] ? session->info.name : session->info.binary);
++    for (i = 0; i < ARRAY_SIZE(keys); i++) free(keys[i]);
++}
++
++static struct program_session *impl_from_control(IAudioSessionControl2 *iface)
++{
++    return CONTAINING_RECORD(iface, struct program_session, IAudioSessionControl2_iface);
++}
++
++/* As it is now */
++static struct system_session look_at_program(struct program_session *session)
++{
++    struct get_system_sessions_params *params = get_programs(session->device);
++    struct system_session *now, info;
++
++    EnterCriticalSection(&programs_lock);
++    if (params)
++    {
++        if ((now = find_program(params, session->info.id))) session->info = *now;
++        session->gone = !now;
++    }
++    info = session->info;
++    LeaveCriticalSection(&programs_lock);
++    free(params);
++    return info;
++}
++
++const GUID IID_IAudioSessionControlInternal =
++    {0x604e2ae7, 0xc4c5, 0x4032, {0x93, 0xff, 0x88, 0xb2, 0x6c, 0xdd, 0x75, 0xb8}};
++/* Windows 10's name for it */
++const GUID IID_IAudioSessionControlInternal10 =
++    {0xc0ef2098, 0xbf0d, 0x4db3, {0x9d, 0x9f, 0xcc, 0xb4, 0x12, 0x79, 0xdb, 0x98}};
++const GUID IID_IAudioSessionControlVista =
++    {0x33969b1d, 0xd06f, 0x4281, {0xb8, 0x37, 0x7e, 0xaa, 0xfd, 0x21, 0xa9, 0xc0}};
++
++HRESULT WINAPI session_control_reserved(IAudioSessionControl2 *iface, void *out)
++{
++    FIXME("(%p)->(%p) - stub\n", iface, out);
++    return E_NOTIMPL;
++}
++
++/* Those the session was made with; none here hides it (AUDCLNT_SESSIONFLAGS_DISPLAY_HIDE). */
++HRESULT WINAPI session_control_GetStreamFlags(IAudioSessionControl2 *iface, DWORD *flags)
++{
++    TRACE("(%p)->(%p)\n", iface, flags);
++    if (!flags) return E_POINTER;
++    *flags = 0;
++    return S_OK;
++}
++
++/* 1: no communications program lowers it */
++HRESULT WINAPI session_control_GetDuckingLevel(IAudioSessionControl2 *iface, float *level)
++{
++    TRACE("(%p)->(%p)\n", iface, level);
++    if (!level) return E_POINTER;
++    *level = 1.0f;
++    return S_OK;
++}
++
++HRESULT WINAPI session_control_GetPropertyStore(IAudioSessionControl2 *iface, IPropertyStore **store)
++{
++    TRACE("(%p)->(%p)\n", iface, store);
++    if (!store) return E_POINTER;
++    return PSCreateMemoryPropertyStore(&IID_IPropertyStore, (void **)store);
++}
++
++/* What Windows Vista's volume mixer asks for in its place: the same with two more
++ * entries before IsSystemSoundsSession. An object of its own, for the other layout. */
++struct vista_control
++{
++    const struct vista_control_vtbl *lpVtbl;
++    LONG ref;
++    IAudioSessionControl2 *control;
++};
++
++struct vista_control_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)(struct vista_control *iface, REFIID riid, void **ppv);
++    ULONG (WINAPI *AddRef)(struct vista_control *iface);
++    ULONG (WINAPI *Release)(struct vista_control *iface);
++    HRESULT (WINAPI *GetState)(struct vista_control *iface, AudioSessionState *state);
++    HRESULT (WINAPI *GetDisplayName)(struct vista_control *iface, WCHAR **name);
++    HRESULT (WINAPI *SetDisplayName)(struct vista_control *iface, const WCHAR *name, const GUID *context);
++    HRESULT (WINAPI *GetIconPath)(struct vista_control *iface, WCHAR **path);
++    HRESULT (WINAPI *SetIconPath)(struct vista_control *iface, const WCHAR *path, const GUID *context);
++    HRESULT (WINAPI *GetGroupingParam)(struct vista_control *iface, GUID *group);
++    HRESULT (WINAPI *SetGroupingParam)(struct vista_control *iface, const GUID *group, const GUID *context);
++    HRESULT (WINAPI *RegisterAudioSessionNotification)(struct vista_control *iface, IAudioSessionEvents *events);
++    HRESULT (WINAPI *UnregisterAudioSessionNotification)(struct vista_control *iface, IAudioSessionEvents *events);
++    HRESULT (WINAPI *GetSessionIdentifier)(struct vista_control *iface, WCHAR **id);
++    HRESULT (WINAPI *GetSessionInstanceIdentifier)(struct vista_control *iface, WCHAR **id);
++    HRESULT (WINAPI *GetProcessId)(struct vista_control *iface, DWORD *pid);
++    HRESULT (WINAPI *reserved[2])(struct vista_control *iface, void *out);
++    HRESULT (WINAPI *IsSystemSoundsSession)(struct vista_control *iface);
++    HRESULT (WINAPI *GetStreamFlags)(struct vista_control *iface, DWORD *flags);
++};
++
++static HRESULT WINAPI vista_control_QueryInterface(struct vista_control *iface, REFIID riid, void **ppv)
++{
++    return IAudioSessionControl2_QueryInterface(iface->control, riid, ppv);
++}
++
++static ULONG WINAPI vista_control_AddRef(struct vista_control *iface)
++{
++    return InterlockedIncrement(&iface->ref);
++}
++
++static ULONG WINAPI vista_control_Release(struct vista_control *iface)
++{
++    ULONG ref = InterlockedDecrement(&iface->ref);
++
++    if (!ref)
++    {
++        IAudioSessionControl2_Release(iface->control);
++        free(iface);
++    }
++    return ref;
++}
++
++static HRESULT WINAPI vista_control_GetState(struct vista_control *iface, AudioSessionState *state)
++{
++    return IAudioSessionControl2_GetState(iface->control, state);
++}
++
++static HRESULT WINAPI vista_control_GetDisplayName(struct vista_control *iface, WCHAR **name)
++{
++    return IAudioSessionControl2_GetDisplayName(iface->control, name);
++}
++
++static HRESULT WINAPI vista_control_SetDisplayName(struct vista_control *iface, const WCHAR *name, const GUID *context)
++{
++    return IAudioSessionControl2_SetDisplayName(iface->control, name, context);
++}
++
++static HRESULT WINAPI vista_control_GetIconPath(struct vista_control *iface, WCHAR **path)
++{
++    return IAudioSessionControl2_GetIconPath(iface->control, path);
++}
++
++static HRESULT WINAPI vista_control_SetIconPath(struct vista_control *iface, const WCHAR *path, const GUID *context)
++{
++    return IAudioSessionControl2_SetIconPath(iface->control, path, context);
++}
++
++static HRESULT WINAPI vista_control_GetGroupingParam(struct vista_control *iface, GUID *group)
++{
++    return IAudioSessionControl2_GetGroupingParam(iface->control, group);
++}
++
++static HRESULT WINAPI vista_control_SetGroupingParam(struct vista_control *iface, const GUID *group, const GUID *context)
++{
++    return IAudioSessionControl2_SetGroupingParam(iface->control, group, context);
++}
++
++static HRESULT WINAPI vista_control_RegisterAudioSessionNotification(struct vista_control *iface, IAudioSessionEvents *events)
++{
++    return IAudioSessionControl2_RegisterAudioSessionNotification(iface->control, events);
++}
++
++static HRESULT WINAPI vista_control_UnregisterAudioSessionNotification(struct vista_control *iface, IAudioSessionEvents *events)
++{
++    return IAudioSessionControl2_UnregisterAudioSessionNotification(iface->control, events);
++}
++
++static HRESULT WINAPI vista_control_GetSessionIdentifier(struct vista_control *iface, WCHAR **id)
++{
++    return IAudioSessionControl2_GetSessionIdentifier(iface->control, id);
++}
++
++static HRESULT WINAPI vista_control_GetSessionInstanceIdentifier(struct vista_control *iface, WCHAR **id)
++{
++    return IAudioSessionControl2_GetSessionInstanceIdentifier(iface->control, id);
++}
++
++static HRESULT WINAPI vista_control_GetProcessId(struct vista_control *iface, DWORD *pid)
++{
++    return IAudioSessionControl2_GetProcessId(iface->control, pid);
++}
++
++static HRESULT WINAPI vista_control_reserved(struct vista_control *iface, void *out)
++{
++    return session_control_reserved(iface->control, out);
++}
++
++static HRESULT WINAPI vista_control_IsSystemSoundsSession(struct vista_control *iface)
++{
++    return IAudioSessionControl2_IsSystemSoundsSession(iface->control);
++}
++
++static HRESULT WINAPI vista_control_GetStreamFlags(struct vista_control *iface, DWORD *flags)
++{
++    return session_control_GetStreamFlags(iface->control, flags);
++}
++
++static const struct vista_control_vtbl vista_control_vtbl =
++{
++    vista_control_QueryInterface,
++    vista_control_AddRef,
++    vista_control_Release,
++    vista_control_GetState,
++    vista_control_GetDisplayName,
++    vista_control_SetDisplayName,
++    vista_control_GetIconPath,
++    vista_control_SetIconPath,
++    vista_control_GetGroupingParam,
++    vista_control_SetGroupingParam,
++    vista_control_RegisterAudioSessionNotification,
++    vista_control_UnregisterAudioSessionNotification,
++    vista_control_GetSessionIdentifier,
++    vista_control_GetSessionInstanceIdentifier,
++    vista_control_GetProcessId,
++    {vista_control_reserved, vista_control_reserved},
++    vista_control_IsSystemSoundsSession,
++    vista_control_GetStreamFlags
++};
++
++HRESULT get_vista_session_control(IAudioSessionControl2 *control, void **out)
++{
++    struct vista_control *vista;
++
++    *out = NULL;
++    if (!(vista = malloc(sizeof(*vista)))) return E_OUTOFMEMORY;
++    vista->lpVtbl = &vista_control_vtbl;
++    vista->ref = 1;
++    vista->control = control;
++    IAudioSessionControl2_AddRef(control);
++    *out = vista;
++    return S_OK;
++}
++
++static HRESULT WINAPI control_QueryInterface(IAudioSessionControl2 *iface, REFIID riid, void **ppv)
++{
++    struct program_session *session = impl_from_control(iface);
++
++    TRACE("(%p)->(%s, %p)\n", session, debugstr_guid(riid), ppv);
++    if (!ppv) return E_POINTER;
++    if (IsEqualIID(riid, &IID_IAudioSessionControlVista)) return get_vista_session_control(iface, ppv);
++    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IAudioSessionControl) ||
++        IsEqualIID(riid, &IID_IAudioSessionControl2) ||
++        IsEqualIID(riid, &IID_IAudioSessionControlInternal) ||
++        IsEqualIID(riid, &IID_IAudioSessionControlInternal10))
++        *ppv = iface;
++    else if (IsEqualIID(riid, &IID_ISimpleAudioVolume)) *ppv = &session->ISimpleAudioVolume_iface;
++    else if (IsEqualIID(riid, &IID_IChannelAudioVolume)) *ppv = &session->IChannelAudioVolume_iface;
++    else if (IsEqualIID(riid, &IID_IAudioMeterInformation)) *ppv = &session->IAudioMeterInformation_iface;
++    else
++    {
++        *ppv = NULL;
++        return E_NOINTERFACE;
++    }
++    IAudioSessionControl2_AddRef(iface);
++    return S_OK;
++}
++
++static ULONG WINAPI control_AddRef(IAudioSessionControl2 *iface)
++{
++    return InterlockedIncrement(&impl_from_control(iface)->ref);
++}
++
++static ULONG WINAPI control_Release(IAudioSessionControl2 *iface)
++{
++    struct program_session *session = impl_from_control(iface);
++    ULONG ref;
++    UINT i;
++
++    /* with the lock: the watching thread takes references from its list */
++    EnterCriticalSection(&programs_lock);
++    if (!(ref = InterlockedDecrement(&session->ref)) && session->event_count) list_remove(&session->entry);
++    LeaveCriticalSection(&programs_lock);
++    if (ref) return ref;
++
++    for (i = 0; i < session->event_count; i++) IAudioSessionEvents_Release(session->events[i]);
++    IMMDevice_Release(session->device);
++    free(session->name);
++    free(session->icon);
++    free(session);
++    return 0;
++}
++
++static AudioSessionState program_state(const struct system_session *info, BOOL gone)
++{
++    return gone ? AudioSessionStateExpired : info->active ? AudioSessionStateActive : AudioSessionStateInactive;
++}
++
++static HRESULT WINAPI control_GetState(IAudioSessionControl2 *iface, AudioSessionState *state)
++{
++    struct program_session *session = impl_from_control(iface);
++    struct system_session info;
++
++    TRACE("(%p)->(%p)\n", session, state);
++    if (!state) return E_POINTER;
++    info = look_at_program(session);
++    *state = program_state(&info, session->gone);
++    return S_OK;
++}
++
++static HRESULT WINAPI control_GetDisplayName(IAudioSessionControl2 *iface, WCHAR **name)
++{
++    struct program_session *session = impl_from_control(iface);
++
++    TRACE("(%p)->(%p)\n", session, name);
++    if (!name) return E_POINTER;
++    /* The mixers of Windows Vista and later name a Windows process by its window or file. */
++    if (session->info.pid && win4wine_shell() != WIN4WINE_SHELL_WIN7)
++    {
++        WCHAR *file = process_name(session->info.pid);
++
++        *name = co_strdup(file ? file : session->name);
++        free(file);
++    }
++    else *name = co_strdup(session->info.pid ? NULL : session->name);
++    return *name ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI control_SetDisplayName(IAudioSessionControl2 *iface, const WCHAR *name, const GUID *context)
++{
++    TRACE("(%p)->(%s)\n", iface, debugstr_w(name));
++    return E_ACCESSDENIED;
++}
++
++static HRESULT WINAPI control_GetIconPath(IAudioSessionControl2 *iface, WCHAR **path)
++{
++    struct program_session *session = impl_from_control(iface);
++
++    TRACE("(%p)->(%p)\n", session, path);
++    if (!path) return E_POINTER;
++    *path = co_strdup(session->info.pid ? NULL : session->icon);
++    return *path ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI control_SetIconPath(IAudioSessionControl2 *iface, const WCHAR *path, const GUID *context)
++{
++    TRACE("(%p)->(%s)\n", iface, debugstr_w(path));
++    return E_ACCESSDENIED;
++}
++
++static GUID program_guid(const struct program_session *session)
++{
++    GUID guid = {0x4c696e75, 0x7800, 0x4d69, {0x80, 0x78, 0x65, 0x72, 0x00, 0x00, 0x00, 0x00}};
++
++    memcpy(guid.Data4 + 4, &session->info.id, sizeof(session->info.id));
++    return guid;
++}
++
++static HRESULT WINAPI control_GetGroupingParam(IAudioSessionControl2 *iface, GUID *group)
++{
++    TRACE("(%p)->(%p)\n", iface, group);
++    if (!group) return E_POINTER;
++    *group = program_guid(impl_from_control(iface));
++    return S_OK;
++}
++
++static HRESULT WINAPI control_SetGroupingParam(IAudioSessionControl2 *iface, const GUID *group, const GUID *context)
++{
++    TRACE("(%p)->(%s)\n", iface, debugstr_guid(group));
++    return E_ACCESSDENIED;
++}
++
++static void start_watching(void);
++
++static HRESULT WINAPI control_RegisterAudioSessionNotification(IAudioSessionControl2 *iface, IAudioSessionEvents *events)
++{
++    struct program_session *session = impl_from_control(iface);
++    HRESULT hr = S_OK;
++
++    TRACE("(%p)->(%p)\n", session, events);
++    if (!events) return E_POINTER;
++    EnterCriticalSection(&programs_lock);
++    if (session->event_count == MAX_EVENTS) hr = E_OUTOFMEMORY;
++    else
++    {
++        if (!session->event_count) list_add_tail(&watched, &session->entry);
++        IAudioSessionEvents_AddRef(events);
++        session->events[session->event_count++] = events;
++        start_watching();
++    }
++    LeaveCriticalSection(&programs_lock);
++    return hr;
++}
++
++static HRESULT WINAPI control_UnregisterAudioSessionNotification(IAudioSessionControl2 *iface, IAudioSessionEvents *events)
++{
++    struct program_session *session = impl_from_control(iface);
++    BOOL found = FALSE;
++    UINT i;
++
++    TRACE("(%p)->(%p)\n", session, events);
++    if (!events) return E_POINTER;
++    EnterCriticalSection(&programs_lock);
++    for (i = 0; i < session->event_count; i++)
++    {
++        if (session->events[i] != events) continue;
++        session->events[i] = session->events[--session->event_count];
++        if (!session->event_count) list_remove(&session->entry);
++        found = TRUE;
++        break;
++    }
++    LeaveCriticalSection(&programs_lock);
++    if (found) IAudioSessionEvents_Release(events);
++    return found ? S_OK : HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++}
++
++static HRESULT WINAPI control_GetSessionIdentifier(IAudioSessionControl2 *iface, WCHAR **id)
++{
++    struct program_session *session = impl_from_control(iface);
++    WCHAR guid_str[39], *device, *binary, *text;
++    GUID guid = program_guid(session);
++    SIZE_T len;
++    HRESULT hr;
++
++    TRACE("(%p)->(%p)\n", session, id);
++    if (!id) return E_POINTER;
++    *id = NULL;
++    if (FAILED(hr = IMMDevice_GetId(session->device, &device))) return hr;
++    StringFromGUID2(&guid, guid_str, ARRAY_SIZE(guid_str));
++    binary = to_wide(session->info.binary);
++    len = wcslen(device) + (binary ? wcslen(binary) : 0) + ARRAY_SIZE(guid_str) + 4;
++    if ((text = CoTaskMemAlloc(len * sizeof(WCHAR))))
++        swprintf(text, len, L"%s|%s%%b%s", device, binary ? binary : L"", guid_str);
++    free(binary);
++    CoTaskMemFree(device);
++    *id = text;
++    return text ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI control_GetSessionInstanceIdentifier(IAudioSessionControl2 *iface, WCHAR **id)
++{
++    struct program_session *session = impl_from_control(iface);
++    WCHAR *base, *text;
++    SIZE_T len;
++    HRESULT hr;
++
++    TRACE("(%p)->(%p)\n", session, id);
++    if (!id) return E_POINTER;
++    *id = NULL;
++    if (FAILED(hr = control_GetSessionIdentifier(iface, &base))) return hr;
++    len = wcslen(base) + 24;
++    if ((text = CoTaskMemAlloc(len * sizeof(WCHAR))))
++        swprintf(text, len, L"%s|1%%b%u", base, session->info.unix_pid);
++    CoTaskMemFree(base);
++    *id = text;
++    return text ? S_OK : E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI control_GetProcessId(IAudioSessionControl2 *iface, DWORD *pid)
++{
++    struct program_session *session = impl_from_control(iface);
++
++    TRACE("(%p)->(%p)\n", session, pid);
++    if (!pid) return E_POINTER;
++    /* 0: no single process of Windows. The volume mixer opens the one it is told and
++     * leaves the session out if there is none (a Linux program's). */
++    *pid = session->info.pid;
++    return S_OK;
++}
++
++static HRESULT WINAPI control_IsSystemSoundsSession(IAudioSessionControl2 *iface)
++{
++    TRACE("(%p)\n", iface);
++    return S_FALSE;
++}
++
++static HRESULT WINAPI control_SetDuckingPreference(IAudioSessionControl2 *iface, BOOL optout)
++{
++    TRACE("(%p)->(%d)\n", iface, optout);
++    return S_OK;
++}
++
++static const struct session_control_vtbl control_vtbl =
++{
++    {
++        control_QueryInterface,
++        control_AddRef,
++        control_Release,
++        control_GetState,
++        control_GetDisplayName,
++        control_SetDisplayName,
++        control_GetIconPath,
++        control_SetIconPath,
++        control_GetGroupingParam,
++        control_SetGroupingParam,
++        control_RegisterAudioSessionNotification,
++        control_UnregisterAudioSessionNotification,
++        control_GetSessionIdentifier,
++        control_GetSessionInstanceIdentifier,
++        control_GetProcessId,
++        control_IsSystemSoundsSession,
++        control_SetDuckingPreference
++    },
++    SESSION_CONTROL_INTERNAL
++};
++
++/* Tell the program's clients of its volume, from CONTEXT (NULL: from elsewhere) */
++static void tell_volume(struct program_session *session, float level, BOOL mute, const GUID *context)
++{
++    IAudioSessionEvents *events[MAX_EVENTS];
++    UINT i, count;
++
++    EnterCriticalSection(&programs_lock);
++    session->info.level = level;
++    session->info.mute = mute;
++    for (i = 0, count = session->event_count; i < count; i++)
++        IAudioSessionEvents_AddRef(events[i] = session->events[i]);
++    LeaveCriticalSection(&programs_lock);
++    for (i = 0; i < count; i++)
++    {
++        IAudioSessionEvents_OnSimpleVolumeChanged(events[i], level, mute, context ? context : &GUID_NULL);
++        IAudioSessionEvents_Release(events[i]);
++    }
++}
++
++/* A program that is gone keeps its last values. */
++static HRESULT program_volume(struct program_session *session, UINT set, float *level, BOOL *mute, const GUID *context)
++{
++    struct system_session_volume_params params = { session->info.id, set, *level, *mute, E_NOTIMPL };
++
++    if (FAILED(main_loop_start()) ||
++        __wine_unix_call(drvs.module_unixlib, system_session_volume, &params) || FAILED(params.result))
++    {
++        *level = session->info.level;
++        *mute = session->info.mute;
++        return S_OK;
++    }
++    *level = params.level;
++    *mute = params.mute;
++    if (set) tell_volume(session, params.level, params.mute, context);
++    return S_OK;
++}
++
++static struct program_session *impl_from_simple(ISimpleAudioVolume *iface)
++{
++    return CONTAINING_RECORD(iface, struct program_session, ISimpleAudioVolume_iface);
++}
++
++static HRESULT WINAPI simple_QueryInterface(ISimpleAudioVolume *iface, REFIID riid, void **ppv)
++{
++    return control_QueryInterface(&impl_from_simple(iface)->IAudioSessionControl2_iface, riid, ppv);
++}
++
++static ULONG WINAPI simple_AddRef(ISimpleAudioVolume *iface)
++{
++    return control_AddRef(&impl_from_simple(iface)->IAudioSessionControl2_iface);
++}
++
++static ULONG WINAPI simple_Release(ISimpleAudioVolume *iface)
++{
++    return control_Release(&impl_from_simple(iface)->IAudioSessionControl2_iface);
++}
++
++static HRESULT WINAPI simple_SetMasterVolume(ISimpleAudioVolume *iface, float level, const GUID *context)
++{
++    BOOL mute = FALSE;
++
++    TRACE("(%p)->(%f, %s)\n", iface, level, debugstr_guid(context));
++    if (level < 0.f || level > 1.f) return E_INVALIDARG;
++    return program_volume(impl_from_simple(iface), ENDPOINT_VOLUME_LEVEL, &level, &mute, context);
++}
++
++static HRESULT WINAPI simple_GetMasterVolume(ISimpleAudioVolume *iface, float *level)
++{
++    BOOL mute = FALSE;
++
++    TRACE("(%p)->(%p)\n", iface, level);
++    if (!level) return E_POINTER;
++    *level = 0.f;
++    return program_volume(impl_from_simple(iface), 0, level, &mute, NULL);
++}
++
++static HRESULT WINAPI simple_SetMute(ISimpleAudioVolume *iface, BOOL mute, const GUID *context)
++{
++    float level = 0.f;
++
++    TRACE("(%p)->(%d, %s)\n", iface, mute, debugstr_guid(context));
++    return program_volume(impl_from_simple(iface), ENDPOINT_VOLUME_MUTE, &level, &mute, context);
++}
++
++static HRESULT WINAPI simple_GetMute(ISimpleAudioVolume *iface, BOOL *mute)
++{
++    float level = 0.f;
++
++    TRACE("(%p)->(%p)\n", iface, mute);
++    if (!mute) return E_POINTER;
++    *mute = FALSE;
++    return program_volume(impl_from_simple(iface), 0, &level, mute, NULL);
++}
++
++static const ISimpleAudioVolumeVtbl simple_vtbl =
++{
++    simple_QueryInterface,
++    simple_AddRef,
++    simple_Release,
++    simple_SetMasterVolume,
++    simple_GetMasterVolume,
++    simple_SetMute,
++    simple_GetMute
++};
++
++static struct program_session *impl_from_channel(IChannelAudioVolume *iface)
++{
++    return CONTAINING_RECORD(iface, struct program_session, IChannelAudioVolume_iface);
++}
++
++static HRESULT WINAPI channel_QueryInterface(IChannelAudioVolume *iface, REFIID riid, void **ppv)
++{
++    return control_QueryInterface(&impl_from_channel(iface)->IAudioSessionControl2_iface, riid, ppv);
++}
++
++static ULONG WINAPI channel_AddRef(IChannelAudioVolume *iface)
++{
++    return control_AddRef(&impl_from_channel(iface)->IAudioSessionControl2_iface);
++}
++
++static ULONG WINAPI channel_Release(IChannelAudioVolume *iface)
++{
++    return control_Release(&impl_from_channel(iface)->IAudioSessionControl2_iface);
++}
++
++static HRESULT WINAPI channel_GetChannelCount(IChannelAudioVolume *iface, UINT32 *count)
++{
++    TRACE("(%p)->(%p)\n", iface, count);
++    if (!count) return E_POINTER;
++    *count = impl_from_channel(iface)->info.channels;
++    return S_OK;
++}
++
++/* The channels keep the shares that the program gave them. */
++static HRESULT WINAPI channel_SetChannelVolume(IChannelAudioVolume *iface, UINT32 index, float level, const GUID *context)
++{
++    FIXME("(%p)->(%u, %f)\n", iface, index, level);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI channel_GetChannelVolume(IChannelAudioVolume *iface, UINT32 index, float *level)
++{
++    TRACE("(%p)->(%u, %p)\n", iface, index, level);
++    if (!level) return E_POINTER;
++    if (index >= impl_from_channel(iface)->info.channels) return E_INVALIDARG;
++    *level = 1.f;
++    return S_OK;
++}
++
++static HRESULT WINAPI channel_SetAllVolumes(IChannelAudioVolume *iface, UINT32 count, const float *levels, const GUID *context)
++{
++    FIXME("(%p)->(%u, %p)\n", iface, count, levels);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI channel_GetAllVolumes(IChannelAudioVolume *iface, UINT32 count, float *levels)
++{
++    UINT i;
++
++    TRACE("(%p)->(%u, %p)\n", iface, count, levels);
++    if (!levels) return E_POINTER;
++    if (count != impl_from_channel(iface)->info.channels) return E_INVALIDARG;
++    for (i = 0; i < count; i++) levels[i] = 1.f;
++    return S_OK;
++}
++
++static const IChannelAudioVolumeVtbl channel_vtbl =
++{
++    channel_QueryInterface,
++    channel_AddRef,
++    channel_Release,
++    channel_GetChannelCount,
++    channel_SetChannelVolume,
++    channel_GetChannelVolume,
++    channel_SetAllVolumes,
++    channel_GetAllVolumes
++};
++
++static struct program_session *impl_from_meter(IAudioMeterInformation *iface)
++{
++    return CONTAINING_RECORD(iface, struct program_session, IAudioMeterInformation_iface);
++}
++
++static HRESULT WINAPI meter_QueryInterface(IAudioMeterInformation *iface, REFIID riid, void **ppv)
++{
++    return control_QueryInterface(&impl_from_meter(iface)->IAudioSessionControl2_iface, riid, ppv);
++}
++
++static ULONG WINAPI meter_AddRef(IAudioMeterInformation *iface)
++{
++    return control_AddRef(&impl_from_meter(iface)->IAudioSessionControl2_iface);
++}
++
++static ULONG WINAPI meter_Release(IAudioMeterInformation *iface)
++{
++    return control_Release(&impl_from_meter(iface)->IAudioSessionControl2_iface);
++}
++
++static void program_peaks(struct program_session *session, float peaks[2])
++{
++    struct system_session_peak_params params = { session->info.id };
++
++    params.result = E_NOTIMPL;
++    peaks[0] = peaks[1] = 0.f;
++    if (session->gone || FAILED(main_loop_start()) ||
++        __wine_unix_call(drvs.module_unixlib, system_session_peak, &params) || FAILED(params.result))
++        return;
++    peaks[0] = params.peaks[0];
++    peaks[1] = params.channels > 1 ? params.peaks[1] : params.peaks[0];
++}
++
++static HRESULT WINAPI meter_GetPeakValue(IAudioMeterInformation *iface, float *peak)
++{
++    float peaks[2];
++
++    TRACE("(%p)->(%p)\n", iface, peak);
++    if (!peak) return E_POINTER;
++    program_peaks(impl_from_meter(iface), peaks);
++    *peak = max(peaks[0], peaks[1]);
++    return S_OK;
++}
++
++static HRESULT WINAPI meter_GetMeteringChannelCount(IAudioMeterInformation *iface, UINT *count)
++{
++    TRACE("(%p)->(%p)\n", iface, count);
++    if (!count) return E_POINTER;
++    *count = 2;
++    return S_OK;
++}
++
++static HRESULT WINAPI meter_GetChannelsPeakValues(IAudioMeterInformation *iface, UINT32 count, float *peaks)
++{
++    TRACE("(%p)->(%u, %p)\n", iface, count, peaks);
++    if (!peaks) return E_POINTER;
++    if (count != 2) return E_INVALIDARG;
++    program_peaks(impl_from_meter(iface), peaks);
++    return S_OK;
++}
++
++static HRESULT WINAPI meter_QueryHardwareSupport(IAudioMeterInformation *iface, DWORD *mask)
++{
++    TRACE("(%p)->(%p)\n", iface, mask);
++    if (!mask) return E_POINTER;
++    *mask = 0;
++    return S_OK;
++}
++
++static const IAudioMeterInformationVtbl meter_vtbl =
++{
++    meter_QueryInterface,
++    meter_AddRef,
++    meter_Release,
++    meter_GetPeakValue,
++    meter_GetMeteringChannelCount,
++    meter_GetChannelsPeakValues,
++    meter_QueryHardwareSupport
++};
++
++static HRESULT create_program_session(IMMDevice *device, const struct system_session *info, IAudioSessionControl **out)
++{
++    struct program_session *session;
++
++    if (!(session = calloc(1, sizeof(*session)))) return E_OUTOFMEMORY;
++    session->IAudioSessionControl2_iface.lpVtbl = &control_vtbl.control;
++    session->ISimpleAudioVolume_iface.lpVtbl = &simple_vtbl;
++    session->IChannelAudioVolume_iface.lpVtbl = &channel_vtbl;
++    session->IAudioMeterInformation_iface.lpVtbl = &meter_vtbl;
++    session->ref = 1;
++    session->info = *info;
++    IMMDevice_AddRef(session->device = device);
++    name_program(session);
++    *out = (IAudioSessionControl *)&session->IAudioSessionControl2_iface;
++    return S_OK;
++}
++
++/* The other programs that play on the device; the caller frees the array. */
++UINT get_program_sessions(IMMDevice *device, IAudioSessionControl ***out)
++{
++    struct get_system_sessions_params *params = get_programs(device);
++    UINT i, count = 0;
++
++    *out = NULL;
++    if (!params) return 0;
++    if (params->count && (*out = calloc(params->count, sizeof(**out))))
++        for (i = 0; i < params->count; i++)
++            if (SUCCEEDED(create_program_session(device, &params->sessions[i], &(*out)[count]))) count++;
++    free(params);
++    return count;
++}
++
++/* What changed in a program that has clients; with the lock held */
++struct program_change
++{
++    struct program_session *session;
++    BOOL volume, state;
++    float level;
++    BOOL mute;
++    AudioSessionState now;
++};
++
++static BOOL same_device(IMMDevice *device, const char *name)
++{
++    MMDevice *impl = CONTAINING_RECORD(device, MMDevice, IMMDevice_iface);
++    EDataFlow flow;
++    char *own;
++    BOOL ret;
++
++    if (!get_device_name_from_guid(&impl->devguid, &own, &flow)) return FALSE;
++    ret = flow == eRender && !strcmp(own, name);
++    free(own);
++    return ret;
++}
++
++static void tell_state(struct program_session *session, AudioSessionState state)
++{
++    IAudioSessionEvents *events[MAX_EVENTS];
++    UINT i, count;
++
++    EnterCriticalSection(&programs_lock);
++    for (i = 0, count = session->event_count; i < count; i++)
++        IAudioSessionEvents_AddRef(events[i] = session->events[i]);
++    LeaveCriticalSection(&programs_lock);
++    for (i = 0; i < count; i++)
++    {
++        IAudioSessionEvents_OnStateChanged(events[i], state);
++        IAudioSessionEvents_Release(events[i]);
++    }
++}
++
++static void tell_changes(struct get_system_sessions_params *params)
++{
++    struct program_change *changes;
++    struct program_session *session;
++    UINT i, count = 0;
++
++    EnterCriticalSection(&programs_lock);
++    if ((changes = calloc(list_count(&watched) + 1, sizeof(*changes))))
++        LIST_FOR_EACH_ENTRY(session, &watched, struct program_session, entry)
++        {
++            struct system_session *now = find_program(params, session->info.id);
++            AudioSessionState before = program_state(&session->info, session->gone);
++            struct program_change *change = &changes[count];
++
++            if (now && !same_device(session->device, now->device)) now = NULL;
++            if (now)
++            {
++                change->volume = fabsf(now->level - session->info.level) > 0.001f || now->mute != session->info.mute;
++                session->info = *now;
++            }
++            session->gone = !now;
++            change->level = session->info.level;
++            change->mute = session->info.mute;
++            change->now = program_state(&session->info, session->gone);
++            change->state = change->now != before;
++            if (!change->volume && !change->state) continue;
++            change->session = session;
++            InterlockedIncrement(&session->ref);
++            count++;
++        }
++    LeaveCriticalSection(&programs_lock);
++    /* outside the lock: a client may call the session */
++    for (i = 0; i < count; i++)
++    {
++        session = changes[i].session;
++        if (changes[i].volume) tell_volume(session, changes[i].level, changes[i].mute, NULL);
++        if (changes[i].state) tell_state(session, changes[i].now);
++        IAudioSessionControl2_Release(&session->IAudioSessionControl2_iface);
++    }
++    free(changes);
++}
++
++/* The programs on the notifier's device that are new to it; its list is then PARAMS's. */
++static UINT new_programs(struct session_notifier *notifier, struct get_system_sessions_params *params,
++                         struct system_session *found)
++{
++    UINT i, j, known[SYSTEM_SESSIONS_MAX], count = 0, total = 0;
++
++    for (i = 0; i < params->count; i++)
++    {
++        if (!same_device(notifier->device, params->sessions[i].device)) continue;
++        known[total++] = params->sessions[i].id;
++        for (j = 0; j < notifier->known_count; j++)
++            if (notifier->known[j] == params->sessions[i].id) break;
++        if (j == notifier->known_count && found) found[count++] = params->sessions[i];
++    }
++    memcpy(notifier->known, known, total * sizeof(*known));
++    notifier->known_count = total;
++    return count;
++}
++
++static void tell_new_programs(struct get_system_sessions_params *params)
++{
++    struct system_session *found = malloc(SYSTEM_SESSIONS_MAX * sizeof(*found));
++    struct session_notifier *notifier;
++    UINT i, count, skip = 0, n;
++
++    if (!found) return;
++    for (;;)
++    {
++        IAudioSessionNotification *client = NULL;
++        IMMDevice *device = NULL;
++
++        EnterCriticalSection(&programs_lock);
++        count = n = 0;
++        LIST_FOR_EACH_ENTRY(notifier, &notifiers, struct session_notifier, entry)
++        {
++            if (n++ < skip) continue;
++            skip = n;
++            if (!(count = new_programs(notifier, params, found))) continue;
++            IAudioSessionNotification_AddRef(client = notifier->client);
++            IMMDevice_AddRef(device = notifier->device);
++            break;
++        }
++        LeaveCriticalSection(&programs_lock);
++        if (!client) break;
++        for (i = 0; i < count; i++)
++        {
++            IAudioSessionControl *control;
++
++            if (FAILED(create_program_session(device, &found[i], &control))) continue;
++            IAudioSessionNotification_OnSessionCreated(client, control);
++            IAudioSessionControl_Release(control);
++        }
++        IMMDevice_Release(device);
++        IAudioSessionNotification_Release(client);
++    }
++    free(found);
++}
++
++static DWORD CALLBACK watch_proc(void *arg)
++{
++    struct wait_endpoint_change_params params = { 0 };
++
++    SetThreadDescription(GetCurrentThread(), L"wine_program_sessions");
++    CoInitializeEx(NULL, COINIT_MULTITHREADED);
++    for (;;)
++    {
++        struct get_system_sessions_params *programs;
++
++        params.result = E_NOTIMPL;
++        if (__wine_unix_call(drvs.module_unixlib, wait_system_session_change, &params) || params.result == E_NOTIMPL)
++            break;
++        if (FAILED(params.result)) Sleep(1000);
++        if (!(programs = get_programs(NULL))) continue;
++        tell_changes(programs);
++        tell_new_programs(programs);
++        free(programs);
++    }
++    CoUninitialize();
++    return 0;
++}
++
++/* With the lock held */
++static void start_watching(void)
++{
++    if (!watch_thread && SUCCEEDED(main_loop_start()))
++        watch_thread = CreateThread(NULL, 0, watch_proc, NULL, 0, NULL);
++}
++
++HRESULT register_program_notification(IMMDevice *device, IAudioSessionNotification *client)
++{
++    struct get_system_sessions_params *params;
++    struct session_notifier *notifier;
++
++    if (!client) return E_POINTER;
++    if (!system_devices()) return E_NOTIMPL;
++    if (!(notifier = calloc(1, sizeof(*notifier)))) return E_OUTOFMEMORY;
++    IAudioSessionNotification_AddRef(notifier->client = client);
++    IMMDevice_AddRef(notifier->device = device);
++    if ((params = get_programs(device))) new_programs(notifier, params, NULL);
++    free(params);
++    EnterCriticalSection(&programs_lock);
++    list_add_tail(&notifiers, &notifier->entry);
++    start_watching();
++    LeaveCriticalSection(&programs_lock);
++    return S_OK;
++}
++
++HRESULT unregister_program_notification(IMMDevice *device, IAudioSessionNotification *client)
++{
++    struct session_notifier *notifier, *found = NULL;
++
++    if (!client) return E_POINTER;
++    if (!system_devices()) return E_NOTIMPL;
++    EnterCriticalSection(&programs_lock);
++    LIST_FOR_EACH_ENTRY(notifier, &notifiers, struct session_notifier, entry)
++        if (notifier->client == client && notifier->device == device)
++        {
++            list_remove(&notifier->entry);
++            found = notifier;
++            break;
++        }
++    LeaveCriticalSection(&programs_lock);
++    if (!found) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    IAudioSessionNotification_Release(found->client);
++    IMMDevice_Release(found->device);
++    free(found);
++    return S_OK;
++}
+diff --git a/dlls/mmdevapi/unixlib.h b/dlls/mmdevapi/unixlib.h
+index 0bfdc75..96ce113 100644
+--- a/dlls/mmdevapi/unixlib.h
++++ b/dlls/mmdevapi/unixlib.h
+@@ -347,6 +347,65 @@ struct wait_endpoint_change_params
+     HRESULT result;
+ };
+ 
++/* win4wine: look at the server's devices and defaults again (get_endpoint_ids
++ * gives them): S_OK when something is new, S_FALSE when not. */
++struct refresh_endpoints_params
++{
++    HRESULT result;      /* E_NOTIMPL: the devices stay as at the start */
++};
++
++/* win4wine: make a device the server's default */
++struct set_default_endpoint_params
++{
++    char device[512];
++    EDataFlow flow;
++    HRESULT result;
++};
++
++/* win4wine: the programs that play sound now, whichever they are (the Volume
++ * Mixer's sliders). A program is one entry, whatever streams it has. No
++ * pointers, as above. */
++#define SYSTEM_SESSIONS_MAX 64
++
++struct system_session
++{
++    UINT id;             /* stays the same while the program plays */
++    UINT unix_pid;
++    UINT pid;            /* in this Wine server, or 0 */
++    UINT channels;
++    float level;         /* 0 to 1 */
++    BOOL mute;
++    BOOL active;         /* a stream runs */
++    char name[128];      /* UTF-8 */
++    char binary[64];
++    char app_id[128];
++    char device[512];
++};
++
++struct get_system_sessions_params
++{
++    UINT count;
++    HRESULT result;
++    struct system_session sessions[SYSTEM_SESSIONS_MAX];
++};
++
++struct system_session_volume_params
++{
++    UINT id;
++    UINT set;            /* ENDPOINT_VOLUME_* */
++    float level;
++    BOOL mute;
++    HRESULT result;
++};
++
++struct system_session_peak_params
++{
++    UINT id;
++    UINT channels;
++    float peaks[ENDPOINT_PEAK_CHANNELS];
++    HRESULT result;
++};
++
+ enum unix_funcs
+ {
+     process_attach,
+@@ -389,5 +448,11 @@ enum unix_funcs
+     endpoint_volume,
+     wait_endpoint_change,
+     endpoint_peak,
++    refresh_endpoints,
++    set_default_endpoint,
++    get_system_sessions,
++    system_session_volume,
++    system_session_peak,
++    wait_system_session_change,
+     funcs_count
+ };
+diff --git a/dlls/winealsa.drv/alsa.c b/dlls/winealsa.drv/alsa.c
+index d1277d2..5b55672 100644
+--- a/dlls/winealsa.drv/alsa.c
++++ b/dlls/winealsa.drv/alsa.c
+@@ -2457,6 +2457,12 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     alsa_not_implemented,
+     alsa_not_implemented,
+     alsa_not_implemented,
++    alsa_not_implemented,
++    alsa_not_implemented,
++    alsa_not_implemented,
++    alsa_not_implemented,
++    alsa_not_implemented,
++    alsa_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
+@@ -2917,6 +2923,12 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     alsa_not_implemented,
+     alsa_not_implemented,
+     alsa_not_implemented,
++    alsa_not_implemented,
++    alsa_not_implemented,
++    alsa_not_implemented,
++    alsa_not_implemented,
++    alsa_not_implemented,
++    alsa_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);
+diff --git a/dlls/winecoreaudio.drv/coreaudio.c b/dlls/winecoreaudio.drv/coreaudio.c
+index d1b243e..2139a17 100644
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -1820,6 +1820,12 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     unix_not_implemented,
+     unix_not_implemented,
+     unix_not_implemented,
++    unix_not_implemented,
++    unix_not_implemented,
++    unix_not_implemented,
++    unix_not_implemented,
++    unix_not_implemented,
++    unix_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
+@@ -2279,6 +2285,12 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     unix_not_implemented,
+     unix_not_implemented,
+     unix_not_implemented,
++    unix_not_implemented,
++    unix_not_implemented,
++    unix_not_implemented,
++    unix_not_implemented,
++    unix_not_implemented,
++    unix_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);
+diff --git a/dlls/wineoss.drv/oss.c b/dlls/wineoss.drv/oss.c
+index 0f19658..74008f8 100644
+--- a/dlls/wineoss.drv/oss.c
++++ b/dlls/wineoss.drv/oss.c
+@@ -1677,6 +1677,12 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     oss_not_implemented,
+     oss_not_implemented,
+     oss_not_implemented,
++    oss_not_implemented,
++    oss_not_implemented,
++    oss_not_implemented,
++    oss_not_implemented,
++    oss_not_implemented,
++    oss_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
+@@ -2176,6 +2182,12 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     oss_not_implemented,
+     oss_not_implemented,
+     oss_not_implemented,
++    oss_not_implemented,
++    oss_not_implemented,
++    oss_not_implemented,
++    oss_not_implemented,
++    oss_not_implemented,
++    oss_not_implemented,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);
+diff --git a/dlls/winepulse.drv/pulse.c b/dlls/winepulse.drv/pulse.c
+index f00106e..bd9d39e 100644
+--- a/dlls/winepulse.drv/pulse.c
++++ b/dlls/winepulse.drv/pulse.c
+@@ -30,6 +30,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <time.h>
++#include <unistd.h>
+ 
+ #include <pulse/pulseaudio.h>
+ 
+@@ -106,6 +107,7 @@ typedef struct _PhysDevice {
+     EndpointFormFactor form;
+     UINT channel_mask;
+     UINT index;
++    BOOL absent, seen;   /* win4wine: gone since; seen by the look that runs */
+     REFERENCE_TIME min_period, def_period;
+     WAVEFORMATEXTENSIBLE fmt;
+     char pulse_name[0];
+@@ -117,6 +119,19 @@ static pa_mainloop *pulse_ml;
+ static struct list g_phys_speakers = LIST_INIT(g_phys_speakers);
+ static struct list g_phys_sources = LIST_INIT(g_phys_sources);
+ 
++/* win4wine: in the session (WIN4WINE_SETTINGS), the devices are the server's
++ * own and nothing else, and the default is the one that is the server's now:
++ * Wine's "PulseAudio Output" stood for whichever that is. */
++static char *default_sink, *default_source;
++static BOOL devices_changed;     /* since the last look, once subscribed */
++static ULONGLONG devices_looked; /* ms */
++static char *app_name;
++
++static BOOL endpoint_volume_wanted(void)
++{
++    return getenv("WIN4WINE_SETTINGS") != NULL;
++}
++
+ static pthread_mutex_t pulse_mutex;
+ static pthread_cond_t pulse_cond = PTHREAD_COND_INITIALIZER;
+ 
+@@ -308,14 +323,23 @@ static NTSTATUS pulse_get_endpoint_ids(void *args)
+     struct get_endpoint_ids_params *params = args;
+     struct list *list = (params->flow == eRender) ? &g_phys_speakers : &g_phys_sources;
+     struct endpoint *endpoint = params->endpoints;
++    const char *default_name;
+     size_t len, name_len, needed;
+-    unsigned int offset;
++    unsigned int offset, index = 0;
+     PhysDevice *dev;
+ 
+-    params->num = list_count(list);
++    pulse_lock();
++    default_name = params->flow == eRender ? default_sink : default_source;
++    params->num = 0;
++    params->default_idx = 0;
++    LIST_FOR_EACH_ENTRY(dev, list, PhysDevice, entry)
++        if (!dev->absent) params->num++;
+     offset = needed = params->num * sizeof(*params->endpoints);
+ 
+     LIST_FOR_EACH_ENTRY(dev, list, PhysDevice, entry) {
++        if (dev->absent) continue;
++        if (default_name && !strcmp(default_name, dev->pulse_name)) params->default_idx = index;
++        index++;
+         name_len = lstrlenW(dev->name) + 1;
+         len = strlen(dev->pulse_name) + 1;
+         needed += name_len * sizeof(WCHAR) + ((len + 1) & ~1);
+@@ -330,7 +354,7 @@ static NTSTATUS pulse_get_endpoint_ids(void *args)
+             endpoint++;
+         }
+     }
+-    params->default_idx = 0;
++    pulse_unlock();
+ 
+     if (needed > params->size) {
+         params->size = needed;
+@@ -596,6 +620,8 @@ static void pulse_add_device(struct list *list, pa_proplist *proplist, int index
+     }
+     dev->form = form;
+     dev->index = index;
++    dev->absent = FALSE;
++    dev->seen = TRUE;
+     dev->channel_mask = channel_mask;
+     dev->def_period = 0;
+     dev->min_period = 0;
+@@ -619,7 +645,7 @@ static void pulse_phys_speakers_cb(pa_context *c, const pa_sink_info *i, int eol
+     /* For default PulseAudio render device, OR together all of the
+      * PKEY_AudioEndpoint_PhysicalSpeakers values of the sinks. */
+     speaker = list_head(&g_phys_speakers);
+-    if (speaker)
++    if (speaker && !endpoint_volume_wanted())
+         LIST_ENTRY(speaker, PhysDevice, entry)->channel_mask |= channel_mask;
+ 
+     pulse_add_device(&g_phys_speakers, i->proplist, i->index, Speakers, channel_mask, i->name, i->description);
+@@ -716,9 +742,31 @@ static void convert_channel_map(const pa_channel_map *pa_map, WAVEFORMATEXTENSIB
+     fmt->dwChannelMask = pa_mask;
+ }
+ 
+-static void pulse_probe_settings(int render, const char *pulse_name, WAVEFORMATEXTENSIBLE *fmt, REFERENCE_TIME *def_period, REFERENCE_TIME *min_period)
++static void fill_format(WAVEFORMATEXTENSIBLE *fmt, const pa_sample_spec *ss, const pa_channel_map *map)
+ {
+     WAVEFORMATEX *wfx = &fmt->Format;
++
++    wfx->wFormatTag = WAVE_FORMAT_EXTENSIBLE;
++    wfx->cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
++
++    convert_channel_map(map, fmt);
++
++    wfx->wBitsPerSample = 8 * pa_sample_size_of_format(ss->format);
++    wfx->nSamplesPerSec = ss->rate;
++    wfx->nBlockAlign = wfx->nChannels * wfx->wBitsPerSample / 8;
++    wfx->nAvgBytesPerSec = wfx->nSamplesPerSec * wfx->nBlockAlign;
++    if (ss->format != PA_SAMPLE_S24_32LE)
++        fmt->Samples.wValidBitsPerSample = wfx->wBitsPerSample;
++    else
++        fmt->Samples.wValidBitsPerSample = 24;
++    if (ss->format == PA_SAMPLE_FLOAT32LE)
++        fmt->SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
++    else
++        fmt->SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
++}
++
++static void pulse_probe_settings(int render, const char *pulse_name, WAVEFORMATEXTENSIBLE *fmt, REFERENCE_TIME *def_period, REFERENCE_TIME *min_period)
++{
+     pa_stream *stream;
+     pa_channel_map map;
+     pa_sample_spec ss;
+@@ -773,23 +821,126 @@ static void pulse_probe_settings(int render, const char *pulse_name, WAVEFORMATE
+     if (length)
+         *def_period = *min_period = pa_bytes_to_usec(10 * length, &ss);
+ 
+-    wfx->wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+-    wfx->cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
++    fill_format(fmt, &ss, &map);
++}
+ 
+-    convert_channel_map(&map, fmt);
++static void default_devices_cb(pa_context *c, const pa_server_info *info, void *user)
++{
++    BOOL *changed = user;
+ 
+-    wfx->wBitsPerSample = 8 * pa_sample_size_of_format(ss.format);
+-    wfx->nSamplesPerSec = ss.rate;
+-    wfx->nBlockAlign = wfx->nChannels * wfx->wBitsPerSample / 8;
+-    wfx->nAvgBytesPerSec = wfx->nSamplesPerSec * wfx->nBlockAlign;
+-    if (ss.format != PA_SAMPLE_S24_32LE)
+-        fmt->Samples.wValidBitsPerSample = wfx->wBitsPerSample;
+-    else
+-        fmt->Samples.wValidBitsPerSample = 24;
+-    if (ss.format == PA_SAMPLE_FLOAT32LE)
+-        fmt->SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+-    else
+-        fmt->SubFormat = KSDATAFORMAT_SUBTYPE_PCM;
++    if (info)
++    {
++        if (!default_sink != !info->default_sink_name ||
++            (default_sink && strcmp(default_sink, info->default_sink_name)))
++        {
++            free(default_sink);
++            default_sink = info->default_sink_name ? strdup(info->default_sink_name) : NULL;
++            *changed = TRUE;
++        }
++        if (!default_source != !info->default_source_name ||
++            (default_source && strcmp(default_source, info->default_source_name)))
++        {
++            free(default_source);
++            default_source = info->default_source_name ? strdup(info->default_source_name) : NULL;
++            *changed = TRUE;
++        }
++    }
++    pulse_broadcast();
++}
++
++static ULONGLONG endpoint_now(void)
++{
++    struct timespec now;
++    clock_gettime(CLOCK_MONOTONIC, &now);
++    return (ULONGLONG)now.tv_sec * 1000 + now.tv_nsec / 1000000;
++}
++
++/* A device of the look that runs: one that is known, or a new one, whose
++ * format is the server's word: a test stream needs the main loop. */
++static void look_device(struct list *list, pa_proplist *proplist, int index, EndpointFormFactor form,
++                        const pa_channel_map *map, const pa_sample_spec *spec, const char *name, const char *desc)
++{
++    pa_sample_spec ss = *spec;
++    PhysDevice *dev, *other;
++
++    LIST_FOR_EACH_ENTRY(dev, list, PhysDevice, entry)
++        if (!strcmp(dev->pulse_name, name))
++        {
++            dev->seen = TRUE;
++            dev->index = index;
++            return;
++        }
++    pulse_add_device(list, proplist, index, form,
++                     list == &g_phys_speakers ? pulse_channel_map_to_channel_mask(map) : 0, name, desc);
++    if (list_empty(list)) return;
++    dev = LIST_ENTRY(list_tail(list), PhysDevice, entry);
++    if (strcmp(dev->pulse_name, name)) return;
++    dev->absent = TRUE; /* until the look is done */
++    ss.format = PA_SAMPLE_FLOAT32LE;
++    fill_format(&dev->fmt, &ss, map);
++    dev->def_period = dev->min_period = 100000;
++    LIST_FOR_EACH_ENTRY(other, list, PhysDevice, entry)
++        if (other != dev && other->def_period)
++        {
++            dev->def_period = other->def_period;
++            dev->min_period = other->min_period;
++            break;
++        }
++}
++
++static void look_sink_cb(pa_context *c, const pa_sink_info *i, int eol, void *user)
++{
++    if (!eol && i && i->name && i->name[0])
++        look_device(&g_phys_speakers, i->proplist, i->index, Speakers, &i->channel_map, &i->sample_spec,
++                    i->name, i->description);
++    pulse_broadcast();
++}
++
++static void look_source_cb(pa_context *c, const pa_source_info *i, int eol, void *user)
++{
++    if (!eol && i && i->name && i->name[0])
++        look_device(&g_phys_sources, i->proplist, i->index,
++                    i->monitor_of_sink == PA_INVALID_INDEX ? Microphone : LineLevel, &i->channel_map,
++                    &i->sample_spec, i->name, i->description);
++    pulse_broadcast();
++}
++
++/* Wait for the operation: LOOP is this look's own, or NULL for the main loop thread. */
++static BOOL look_wait(pa_mainloop *loop, pa_operation *o)
++{
++    BOOL done;
++    int ret;
++
++    if (!loop) return wait_pa_operation_complete(o);
++    if (!o) return FALSE;
++    while (pa_operation_get_state(o) == PA_OPERATION_RUNNING && pa_mainloop_iterate(loop, 1, &ret) >= 0) {}
++    done = pa_operation_get_state(o) == PA_OPERATION_DONE;
++    pa_operation_unref(o);
++    return done;
++}
++
++/* With the lock held; TRUE when a device or a default is another. */
++static BOOL look_at_devices(pa_context *context, pa_mainloop *loop)
++{
++    struct list *lists[] = { &g_phys_speakers, &g_phys_sources };
++    BOOL changed = FALSE;
++    PhysDevice *dev;
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(lists); i++)
++        LIST_FOR_EACH_ENTRY(dev, lists[i], PhysDevice, entry) dev->seen = FALSE;
++    if (!look_wait(loop, pa_context_get_sink_info_list(context, look_sink_cb, NULL)) ||
++        !look_wait(loop, pa_context_get_source_info_list(context, look_source_cb, NULL)) ||
++        !look_wait(loop, pa_context_get_server_info(context, default_devices_cb, &changed)))
++        return FALSE;
++    for (i = 0; i < ARRAY_SIZE(lists); i++)
++        LIST_FOR_EACH_ENTRY(dev, lists[i], PhysDevice, entry)
++        {
++            if (dev->absent == !dev->seen) continue;
++            dev->absent = !dev->seen;
++            changed = TRUE;
++        }
++    return changed;
+ }
+ 
+ /* some poorly-behaved applications call audio functions during DllMain, so we
+@@ -811,7 +962,8 @@ static NTSTATUS pulse_test_connect(void *args)
+ 
+     pulse_ctx = pa_context_new(pa_mainloop_get_api(pulse_ml), name);
+ 
+-    free(name);
++    free(app_name);
++    app_name = name;
+ 
+     if (!pulse_ctx) {
+         ERR("Failed to create context\n");
+@@ -850,9 +1002,11 @@ static NTSTATUS pulse_test_connect(void *args)
+     list_init(&g_phys_speakers);
+     list_init(&g_phys_sources);
+ 
+-    /* Burnout Paradise Remastered expects device name to have a space. */
+-    pulse_add_device(&g_phys_speakers, NULL, 0, Speakers, 0, "", "PulseAudio Output");
+-    pulse_add_device(&g_phys_sources, NULL, 0, Microphone, 0, "", "PulseAudio Input");
++    if (!endpoint_volume_wanted()) {
++        /* Burnout Paradise Remastered expects device name to have a space. */
++        pulse_add_device(&g_phys_speakers, NULL, 0, Speakers, 0, "", "PulseAudio Output");
++        pulse_add_device(&g_phys_sources, NULL, 0, Microphone, 0, "", "PulseAudio Input");
++    }
+ 
+     o = pa_context_get_sink_info_list(pulse_ctx, &pulse_phys_speakers_cb, NULL);
+     if (o) {
+@@ -870,6 +1024,12 @@ static NTSTATUS pulse_test_connect(void *args)
+         pa_operation_unref(o);
+     }
+ 
++    if (endpoint_volume_wanted()) {
++        BOOL changed = FALSE;
++        look_wait(pulse_ml, pa_context_get_server_info(pulse_ctx, default_devices_cb, &changed));
++        devices_looked = endpoint_now();
++    }
++
+     LIST_FOR_EACH_ENTRY(dev, &g_phys_speakers, PhysDevice, entry) {
+         pulse_probe_settings(1, dev->pulse_name, &dev->fmt, &dev->def_period, &dev->min_period);
+     }
+@@ -1062,10 +1222,19 @@ static HRESULT pulse_stream_connect(struct pulse_stream *stream, const char *pul
+     char buffer[64];
+     static LONG number;
+     pa_buffer_attr attr;
++    pa_proplist *props;
+ 
+     ret = InterlockedIncrement(&number);
+     sprintf(buffer, "audio stream #%i", ret);
+-    stream->stream = pa_stream_new(pulse_ctx, buffer, &stream->ss, &stream->map);
++    if (endpoint_volume_wanted() && (props = pa_proplist_new())) {
++        /* win4wine: which process it is, for the Volume Mixer */
++        const char *prefix = getenv("WINEPREFIX");
++        pa_proplist_setf(props, "win4wine.process.id", "%u", (UINT)HandleToULong(NtCurrentTeb()->ClientId.UniqueProcess));
++        pa_proplist_sets(props, "win4wine.prefix", prefix ? prefix : "");
++        stream->stream = pa_stream_new_with_proplist(pulse_ctx, buffer, &stream->ss, &stream->map, props);
++        pa_proplist_free(props);
++    }
++    else stream->stream = pa_stream_new(pulse_ctx, buffer, &stream->ss, &stream->map);
+ 
+     if (!stream->stream) {
+         WARN("pa_stream_new returned error %i\n", pa_context_errno(pulse_ctx));
+@@ -1083,6 +1252,14 @@ static HRESULT pulse_stream_connect(struct pulse_stream *stream, const char *pul
+     attr.prebuf = pa_frame_size(&stream->ss);
+     dump_attr(&attr);
+ 
++    /* win4wine: a stream on the default device follows the server when that
++     * changes, as Windows does, and as it did on Wine's own default device. */
++    if (pulse_name[0] && endpoint_volume_wanted()) {
++        const char *default_name = stream->dataflow == eRender ? default_sink : default_source;
++        if (default_name && !strcmp(pulse_name, default_name))
++            pulse_name = "";
++    }
++
+     /* If specific device was requested, use it exactly */
+     if (pulse_name[0])
+         flags |= PA_STREAM_DONT_MOVE;
+@@ -2568,22 +2745,27 @@ static void endpoint_success_cb(pa_context *c, int success, void *user)
+     pulse_broadcast();
+ }
+ 
+-static BOOL endpoint_volume_wanted(void)
+-{
+-    return getenv("WIN4WINE_SETTINGS") != NULL;
+-}
+-
+-/* Connected to the server, with the lock held; FALSE when it is not there. */
++/* Connected to the server, with the lock held; FALSE when it is not there.
++ * Under the program's name: its streams use the same connection. */
+ static BOOL endpoint_connect(const WCHAR *app)
+ {
+     char *name;
+     HRESULT hr;
+ 
+     if (!pulse_ml) return FALSE;
+-    name = wstr_to_str(app);
+-    hr = pulse_connect(name && *name ? name : "Wine");
+-    free(name);
+-    return SUCCEEDED(hr);
++    if (app_name && *app_name) hr = pulse_connect(app_name);
++    else
++    {
++        name = wstr_to_str(app);
++        hr = pulse_connect(name && *name ? name : "Wine");
++        free(name);
++    }
++    if (FAILED(hr)) return FALSE;
++    /* another thread may still be connecting */
++    while (pulse_ml && pulse_ctx && PA_CONTEXT_IS_GOOD(pa_context_get_state(pulse_ctx)) &&
++           pa_context_get_state(pulse_ctx) != PA_CONTEXT_READY)
++        pulse_cond_wait();
++    return pulse_ml && pulse_ctx && pa_context_get_state(pulse_ctx) == PA_CONTEXT_READY;
+ }
+ 
+ static NTSTATUS pulse_endpoint_volume(void *args)
+@@ -2657,21 +2839,40 @@ static NTSTATUS pulse_endpoint_volume(void *args)
+     return STATUS_SUCCESS;
+ }
+ 
+-static UINT64 endpoint_serial;
++static UINT64 endpoint_serial, session_serial;
+ static pa_context *endpoint_subscribed;
+ 
+ static void endpoint_event_cb(pa_context *c, pa_subscription_event_type_t type, uint32_t index, void *user)
+ {
+-    endpoint_serial++;
++    UINT facility = type & PA_SUBSCRIPTION_EVENT_FACILITY_MASK, what = type & PA_SUBSCRIPTION_EVENT_TYPE_MASK;
++
++    if (facility == PA_SUBSCRIPTION_EVENT_SINK_INPUT) session_serial++;
++    else
++    {
++        endpoint_serial++;
++        if (facility == PA_SUBSCRIPTION_EVENT_SERVER || what != PA_SUBSCRIPTION_EVENT_CHANGE) devices_changed = TRUE;
++    }
+     pulse_broadcast();
+ }
+ 
+-static NTSTATUS pulse_wait_endpoint_change(void *args)
++/* With the lock held and a connection */
++static void endpoint_subscribe(void)
+ {
+-    static const WCHAR wine[] = {'W','i','n','e',0};
+-    struct wait_endpoint_change_params *params = args;
+     pa_operation *o;
+ 
++    if (endpoint_subscribed == pulse_ctx) return;
++    pa_context_set_subscribe_callback(pulse_ctx, endpoint_event_cb, NULL);
++    if ((o = pa_context_subscribe(pulse_ctx, PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE |
++                                  PA_SUBSCRIPTION_MASK_SINK_INPUT | PA_SUBSCRIPTION_MASK_SERVER, NULL, NULL)))
++        pa_operation_unref(o);
++    endpoint_subscribed = pulse_ctx;
++    devices_changed = TRUE; /* perhaps before the subscription */
++}
++
++static NTSTATUS wait_for_change(struct wait_endpoint_change_params *params, const UINT64 *serial)
++{
++    static const WCHAR wine[] = {'W','i','n','e',0};
++
+     if (!endpoint_volume_wanted())
+     {
+         params->result = E_NOTIMPL;
+@@ -2684,21 +2885,308 @@ static NTSTATUS pulse_wait_endpoint_change(void *args)
+         params->result = E_FAIL;
+         return STATUS_SUCCESS;
+     }
+-    if (endpoint_subscribed != pulse_ctx)
+-    {
+-        pa_context_set_subscribe_callback(pulse_ctx, endpoint_event_cb, NULL);
+-        if ((o = pa_context_subscribe(pulse_ctx, PA_SUBSCRIPTION_MASK_SINK | PA_SUBSCRIPTION_MASK_SOURCE |
+-                                      PA_SUBSCRIPTION_MASK_SERVER, NULL, NULL)))
+-            pa_operation_unref(o);
+-        endpoint_subscribed = pulse_ctx;
+-    }
++    endpoint_subscribe();
+     /* Until a change, the end of the main loop or another connection. */
+-    while (pulse_ml && endpoint_serial == params->serial && endpoint_subscribed == pulse_ctx &&
++    while (pulse_ml && *serial == params->serial && endpoint_subscribed == pulse_ctx &&
+            PA_CONTEXT_IS_GOOD(pa_context_get_state(pulse_ctx)))
+         pulse_cond_wait();
+-    params->result = endpoint_serial != params->serial ? S_OK : E_FAIL;
+-    params->serial = endpoint_serial;
++    params->result = *serial != params->serial ? S_OK : E_FAIL;
++    params->serial = *serial;
++    pulse_unlock();
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS pulse_wait_endpoint_change(void *args)
++{
++    return wait_for_change(args, &endpoint_serial);
++}
++
++static NTSTATUS pulse_wait_system_session_change(void *args)
++{
++    return wait_for_change(args, &session_serial);
++}
++
++static void quiet_context_cb(pa_context *c, void *user)
++{
++}
++
++/* A connection of its own, without the main loop thread, which a program's
++ * DllMain could not start */
++static BOOL look_alone(void)
++{
++    pa_mainloop *loop = pa_mainloop_new();
++    pa_context *context;
++    BOOL changed = FALSE;
++    int ret;
++
++    if (!loop) return FALSE;
++    if ((context = pa_context_new(pa_mainloop_get_api(loop), app_name && *app_name ? app_name : "Wine")))
++    {
++        pa_context_set_state_callback(context, quiet_context_cb, NULL);
++        if (pa_context_connect(context, NULL, PA_CONTEXT_NOAUTOSPAWN, NULL) >= 0)
++        {
++            while (PA_CONTEXT_IS_GOOD(pa_context_get_state(context)) &&
++                   pa_context_get_state(context) != PA_CONTEXT_READY && pa_mainloop_iterate(loop, 1, &ret) >= 0) {}
++            if (pa_context_get_state(context) == PA_CONTEXT_READY) changed = look_at_devices(context, loop);
++            pa_context_disconnect(context);
++        }
++        pa_context_unref(context);
++    }
++    pa_mainloop_free(loop);
++    return changed;
++}
++
++static NTSTATUS pulse_refresh_endpoints(void *args)
++{
++    struct refresh_endpoints_params *params = args;
++    BOOL changed = FALSE;
++
++    if (!endpoint_volume_wanted())
++    {
++        params->result = E_NOTIMPL;
++        return STATUS_SUCCESS;
++    }
++    pulse_lock();
++    if (pulse_ml && pulse_ctx && pa_context_get_state(pulse_ctx) == PA_CONTEXT_READY)
++    {
++        endpoint_subscribe();
++        if (devices_changed)
++        {
++            devices_changed = FALSE;
++            changed = look_at_devices(pulse_ctx, NULL);
++        }
++    }
++    else if (endpoint_now() - devices_looked > 1000)
++    {
++        changed = look_alone();
++        devices_looked = endpoint_now();
++    }
+     pulse_unlock();
++    params->result = changed ? S_OK : S_FALSE;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS pulse_set_default_endpoint(void *args)
++{
++    static const WCHAR wine[] = {'W','i','n','e',0};
++    struct set_default_endpoint_params *params = args;
++    int done = 0;
++
++    if (!endpoint_volume_wanted())
++    {
++        params->result = E_NOTIMPL;
++        return STATUS_SUCCESS;
++    }
++    params->device[sizeof(params->device) - 1] = 0;
++    pulse_lock();
++    if (endpoint_connect(wine))
++    {
++        endpoint_subscribe();
++        if (params->flow == eRender)
++            wait_pa_operation_complete(pa_context_set_default_sink(pulse_ctx, params->device, endpoint_success_cb, &done));
++        else
++            wait_pa_operation_complete(pa_context_set_default_source(pulse_ctx, params->device, endpoint_success_cb, &done));
++        devices_changed = TRUE;
++    }
++    pulse_unlock();
++    params->result = done ? S_OK : E_FAIL;
++    return STATUS_SUCCESS;
++}
++
++/* win4wine: the programs that play now. The server has one entry a stream;
++ * a program's are one session, as Windows has them. */
++struct program_stream
++{
++    UINT session, index, sink;
++    BOOL corked, mute, peak;
++    pa_cvolume volume;
++};
++
++struct program_list
++{
++    struct get_system_sessions_params *sessions;  /* or NULL */
++    struct program_stream streams[4 * SYSTEM_SESSIONS_MAX];
++    UINT count;
++};
++
++static void copy_property(char *dst, size_t size, const char *value)
++{
++    snprintf(dst, size, "%s", value ? value : "");
++}
++
++static UINT program_id(const char *pid, const char *name)
++{
++    UINT hash = 2166136261u;
++
++    while (*pid) hash = (hash ^ (unsigned char)*pid++) * 16777619;
++    hash = (hash ^ '\n') * 16777619;
++    while (*name) hash = (hash ^ (unsigned char)*name++) * 16777619;
++    return hash;
++}
++
++static void program_stream_cb(pa_context *c, const pa_sink_input_info *info, int eol, void *user)
++{
++    const char *pid, *name, *media, *prefix, *own = getenv("WINEPREFIX");
++    struct program_list *list = user;
++    struct program_stream *stream;
++    struct system_session *session = NULL;
++    UINT i, id, unix_pid;
++
++    if (!eol && info && list->count < ARRAY_SIZE(list->streams))
++    {
++        pid = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_PROCESS_ID);
++        name = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_NAME);
++        media = pa_proplist_gets(info->proplist, PA_PROP_MEDIA_NAME);
++        if (!name || !*name) name = pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_PROCESS_BINARY);
++        if (!name || !*name) name = info->name;
++        if (!name) name = "";
++        unix_pid = pid ? atoi(pid) : 0;
++        /* this process has its own sessions; another's look at the devices */
++        if (unix_pid == getpid() || (media && !strcmp(media, "format test stream"))) return;
++        /* the session's own player of the sound scheme (session/playsound.c) */
++        if (!strcmp(name, "playsound.exe")) return;
++        id = program_id(pid ? pid : "", name);
++
++        stream = &list->streams[list->count++];
++        stream->session = id;
++        stream->index = info->index;
++        stream->sink = info->sink;
++        stream->corked = info->corked;
++        stream->mute = info->mute;
++        stream->volume = info->volume;
++
++        if (!list->sessions) return;
++        for (i = 0; i < list->sessions->count; i++)
++            if (list->sessions->sessions[i].id == id) session = &list->sessions->sessions[i];
++        if (!session)
++        {
++            float level = info->has_volume ? (float)pa_cvolume_max(&info->volume) / PA_VOLUME_NORM : 1.0f;
++
++            if (list->sessions->count == SYSTEM_SESSIONS_MAX) return;
++            session = &list->sessions->sessions[list->sessions->count++];
++            memset(session, 0, sizeof(*session));
++            session->id = id;
++            session->unix_pid = unix_pid;
++            session->channels = info->channel_map.channels;
++            session->level = level > 1.0f ? 1.0f : level;
++            session->mute = info->mute;
++            copy_property(session->name, sizeof(session->name), name);
++            copy_property(session->binary, sizeof(session->binary),
++                          pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_PROCESS_BINARY));
++            copy_property(session->app_id, sizeof(session->app_id),
++                          pa_proplist_gets(info->proplist, PA_PROP_APPLICATION_ID));
++            sprintf(session->device, "%u", info->sink); /* its name comes after */
++            prefix = pa_proplist_gets(info->proplist, "win4wine.prefix");
++            pid = pa_proplist_gets(info->proplist, "win4wine.process.id");
++            if (prefix && pid && !strcmp(prefix, own ? own : "")) session->pid = atoi(pid);
++        }
++        if (!info->corked) session->active = TRUE;
++    }
++    if (eol) pulse_broadcast();
++}
++
++struct sink_names
++{
++    struct get_system_sessions_params *sessions;
++    BOOL named[SYSTEM_SESSIONS_MAX];
++};
++
++static void program_sink_cb(pa_context *c, const pa_sink_info *info, int eol, void *user)
++{
++    struct sink_names *names = user;
++    UINT i;
++
++    if (!eol && info)
++    {
++        for (i = 0; i < names->sessions->count; i++)
++        {
++            struct system_session *session = &names->sessions->sessions[i];
++            if (names->named[i] || strtoul(session->device, NULL, 10) != info->index) continue;
++            copy_property(session->device, sizeof(session->device), info->name);
++            names->named[i] = TRUE;
++        }
++    }
++    pulse_broadcast();
++}
++
++static BOOL list_programs(struct program_list *list)
++{
++    static const WCHAR wine[] = {'W','i','n','e',0};
++
++    if (!endpoint_connect(wine)) return FALSE;
++    return wait_pa_operation_complete(pa_context_get_sink_input_info_list(pulse_ctx, program_stream_cb, list));
++}
++
++static NTSTATUS pulse_get_system_sessions(void *args)
++{
++    struct get_system_sessions_params *params = args;
++    struct program_list *list;
++    struct sink_names names = { params };
++
++    params->count = 0;
++    params->result = E_NOTIMPL;
++    if (!endpoint_volume_wanted()) return STATUS_SUCCESS;
++    params->result = E_FAIL;
++    if (!(list = calloc(1, sizeof(*list)))) return STATUS_SUCCESS;
++    list->sessions = params;
++    pulse_lock();
++    if (list_programs(list))
++    {
++        params->result = S_OK;
++        if (params->count)
++            wait_pa_operation_complete(pa_context_get_sink_info_list(pulse_ctx, program_sink_cb, &names));
++    }
++    pulse_unlock();
++    free(list);
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS pulse_system_session_volume(void *args)
++{
++    struct system_session_volume_params *params = args;
++    struct program_list *list;
++    BOOL found = FALSE;
++    int done = 0;
++    UINT i;
++
++    params->result = E_NOTIMPL;
++    if (!endpoint_volume_wanted()) return STATUS_SUCCESS;
++    params->result = E_FAIL;
++    if (!(list = calloc(1, sizeof(*list)))) return STATUS_SUCCESS;
++    pulse_lock();
++    if (list_programs(list))
++    {
++        for (i = 0; i < list->count; i++)
++        {
++            struct program_stream *stream = &list->streams[i];
++
++            if (stream->session != params->id) continue;
++            if (params->set & ENDPOINT_VOLUME_LEVEL)
++            {
++                float level = params->level < 0.0f ? 0.0f : params->level > 1.0f ? 1.0f : params->level;
++                pa_volume_t volume = (pa_volume_t)(level * PA_VOLUME_NORM + 0.5f);
++
++                if (!pa_cvolume_max(&stream->volume)) pa_cvolume_set(&stream->volume, stream->volume.channels, volume);
++                else pa_cvolume_scale(&stream->volume, volume);
++                wait_pa_operation_complete(pa_context_set_sink_input_volume(pulse_ctx, stream->index, &stream->volume,
++                                                                            endpoint_success_cb, &done));
++            }
++            if (params->set & ENDPOINT_VOLUME_MUTE)
++            {
++                stream->mute = !!params->mute;
++                wait_pa_operation_complete(pa_context_set_sink_input_mute(pulse_ctx, stream->index, stream->mute,
++                                                                          endpoint_success_cb, &done));
++            }
++            if (found) continue;
++            found = TRUE;
++            params->level = (float)pa_cvolume_max(&stream->volume) / PA_VOLUME_NORM;
++            if (params->level > 1.0f) params->level = 1.0f;
++            params->mute = stream->mute;
++            params->result = S_OK;
++        }
++    }
++    pulse_unlock();
++    free(list);
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -2710,6 +3198,7 @@ struct endpoint_meter
+ {
+     struct list entry;
+     char *device;        /* as asked: "" for the default */
++    UINT session;        /* a program's, or 0 for the device's */
+     EDataFlow flow;
+     pa_stream *stream;
+     UINT channels;
+@@ -2719,13 +3208,6 @@ struct endpoint_meter
+ 
+ static struct list endpoint_meters = LIST_INIT(endpoint_meters);
+ 
+-static ULONGLONG endpoint_now(void)
+-{
+-    struct timespec now;
+-    clock_gettime(CLOCK_MONOTONIC, &now);
+-    return (ULONGLONG)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+-}
+-
+ static void endpoint_meter_read_cb(pa_stream *stream, size_t bytes, void *user)
+ {
+     struct endpoint_meter *meter = user;
+@@ -2844,7 +3326,7 @@ static NTSTATUS pulse_endpoint_peak(void *args)
+ 
+         if (!PA_STREAM_IS_GOOD(state) || pa_stream_get_context(meter->stream) != pulse_ctx)
+             endpoint_meter_end(meter);
+-        else if (meter->flow == params->flow && !strcmp(meter->device, params->device))
++        else if (!meter->session && meter->flow == params->flow && !strcmp(meter->device, params->device))
+             found = meter;
+         else if (now - meter->asked > 3000)
+             endpoint_meter_end(meter);
+@@ -2862,6 +3344,91 @@ static NTSTATUS pulse_endpoint_peak(void *args)
+     return STATUS_SUCCESS;
+ }
+ 
++static void session_monitor_cb(pa_context *c, const pa_sink_info *info, int eol, void *user)
++{
++    char **name = user;
++
++    if (!eol && info && info->monitor_source_name && !*name) *name = strdup(info->monitor_source_name);
++    pulse_broadcast();
++}
++
++/* A program's meter: what its first running stream sends to the device */
++static struct endpoint_meter *session_meter_start(UINT session)
++{
++    pa_sample_spec spec = { PA_SAMPLE_FLOAT32NE, 30, 2 };
++    pa_buffer_attr attr = { (uint32_t)-1, (uint32_t)-1, (uint32_t)-1, (uint32_t)-1, 0 };
++    struct program_stream *stream = NULL;
++    struct endpoint_meter *meter = NULL;
++    struct program_list *list;
++    char *source = NULL;
++    UINT i;
++
++    if (!(list = calloc(1, sizeof(*list)))) return NULL;
++    if (list_programs(list))
++        for (i = 0; i < list->count && !stream; i++)
++            if (list->streams[i].session == session && !list->streams[i].corked) stream = &list->streams[i];
++    if (stream)
++        wait_pa_operation_complete(pa_context_get_sink_info_by_index(pulse_ctx, stream->sink, session_monitor_cb, &source));
++    if (source && (meter = calloc(1, sizeof(*meter))))
++    {
++        meter->session = session;
++        meter->device = strdup("");
++        meter->flow = eRender;
++        meter->channels = spec.channels;
++        attr.fragsize = sizeof(float) * spec.channels;
++        list_add_tail(&endpoint_meters, &meter->entry);
++        if ((meter->stream = pa_stream_new(pulse_ctx, "Peak meter", &spec, NULL)))
++        {
++            pa_stream_set_read_callback(meter->stream, endpoint_meter_read_cb, meter);
++            pa_stream_set_monitor_stream(meter->stream, stream->index);
++        }
++        if (!meter->stream || pa_stream_connect_record(meter->stream, source, &attr, PA_STREAM_PEAK_DETECT |
++                                                       PA_STREAM_ADJUST_LATENCY | PA_STREAM_DONT_MOVE |
++                                                       PA_STREAM_DONT_INHIBIT_AUTO_SUSPEND) < 0)
++        {
++            endpoint_meter_end(meter);
++            meter = NULL;
++        }
++    }
++    free(source);
++    free(list);
++    return meter;
++}
++
++static NTSTATUS pulse_system_session_peak(void *args)
++{
++    static const WCHAR wine[] = {'W','i','n','e',0};
++    struct system_session_peak_params *params = args;
++    struct endpoint_meter *meter, *next, *found = NULL;
++    ULONGLONG now = endpoint_now();
++
++    params->result = E_NOTIMPL;
++    if (!endpoint_volume_wanted()) return STATUS_SUCCESS;
++    params->result = E_FAIL;
++    pulse_lock();
++    if (endpoint_connect(wine))
++    {
++        LIST_FOR_EACH_ENTRY_SAFE(meter, next, &endpoint_meters, struct endpoint_meter, entry)
++        {
++            if (!PA_STREAM_IS_GOOD(pa_stream_get_state(meter->stream)) ||
++                pa_stream_get_context(meter->stream) != pulse_ctx || now - meter->asked > 3000)
++                endpoint_meter_end(meter);
++            else if (meter->session == params->id)
++                found = meter;
++        }
++        if (!found && (found = session_meter_start(params->id))) found->asked = now;
++        if (found)
++        {
++            found->asked = now;
++            params->channels = found->channels;
++            memcpy(params->peaks, found->peaks, sizeof(found->peaks));
++            params->result = S_OK;
++        }
++    }
++    pulse_unlock();
++    return STATUS_SUCCESS;
++}
++
+ const unixlib_entry_t __wine_unix_call_funcs[] =
+ {
+     pulse_process_attach,
+@@ -2904,6 +3471,12 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     pulse_endpoint_volume,
+     pulse_wait_endpoint_change,
+     pulse_endpoint_peak,
++    pulse_refresh_endpoints,
++    pulse_set_default_endpoint,
++    pulse_get_system_sessions,
++    pulse_system_session_volume,
++    pulse_system_session_peak,
++    pulse_wait_system_session_change,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_funcs) == funcs_count);
+@@ -3404,6 +3977,12 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     pulse_endpoint_volume,
+     pulse_wait_endpoint_change,
+     pulse_endpoint_peak,
++    pulse_refresh_endpoints,
++    pulse_set_default_endpoint,
++    pulse_get_system_sessions,
++    pulse_system_session_volume,
++    pulse_system_session_peak,
++    pulse_wait_system_session_change,
+ };
+ 
+ C_ASSERT(ARRAYSIZE(__wine_unix_call_wow64_funcs) == funcs_count);

@@ -1,0 +1,739 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] osbaseln, dfscli, dsparse and others: functions that Windows' shells import
+
+Purpose: the Security tab, "Advanced security settings", "Select Users or
+Groups" and other parts of the disc's shell extensions, which could not be
+loaded.
+Windows behavior: rshx32.dll, aclui.dll, objsel.dll, appwiz.cpl and the
+libraries they use import functions for domains, central access policies,
+claims, software installation by policy and measuring.
+Wine before: three libraries and these functions were missing, and the whole
+program or page did not start.
+Change: osbaseln.dll, dfscli.dll and dsparse.dll with what is asked for, and
+in the others functions that answer like a computer without a domain, policy
+or measuring: NetDfsGetClientInfo, DsBindWithSpnEx, LsaGetAppliedCAPIDs,
+AddConditionalAce, GetManagedApplications, GetLocalManagedApplicationData, the
+claim functions of authz.dll, RtlIsPackageSid, RtlIsCapabilitySid,
+RtlAddScopedPolicyIDAce, WinSqmIsOptedInEx and WinSqmEventWrite.
+GetFileInformationByHandleEx tells quietly that a local file has no remote
+protocol.
+Evidence: the imports of all program files of the five media; the answers on
+Windows 8.1 and 10 outside of a domain (tests/small-functions.c).
+Scope: all processes.
+---
+ configure                   |  6 ++++
+ configure.ac                |  3 ++
+ dlls/advapi32/advapi32.spec |  8 ++--
+ dlls/advapi32/lsa.c         | 13 ++++++++
+ dlls/advapi32/security.c    | 40 +++++++++++++++++++++++++
+ dlls/authz/authz.c          | 78 ++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/authz/authz.spec       |  8 +++++
+ dlls/dfscli/Makefile.in     |  3 ++
+ dlls/dfscli/dfscli.spec     | 24 +++++++++++++++
+ dlls/dsparse/Makefile.in    |  3 ++
+ dlls/dsparse/dsparse.spec   |  2 +
+ dlls/kernelbase/file.c      |  5 +++
+ dlls/netapi32/netapi32.c    | 20 ++++++++++++
+ dlls/netapi32/netapi32.spec |  3 +-
+ dlls/ntdll/misc.c           | 18 +++++++++++
+ dlls/ntdll/ntdll.spec       |  5 +++
+ dlls/ntdll/sec.c            | 39 ++++++++++++++++++++++++
+ dlls/ntdsapi/ntdsapi.c      | 12 +++++++
+ dlls/ntdsapi/ntdsapi.spec   |  2 +
+ dlls/osbaseln/Makefile.in   |  6 ++++
+ dlls/osbaseln/main.c        | 68 ++++++++++++++++++++++++++++++++++++++++++
+ dlls/osbaseln/osbaseln.spec | 11 +++++++
+ 22 files changed, 372 insertions(+), 5 deletions(-)
+ create mode 100644 dlls/dfscli/Makefile.in
+ create mode 100644 dlls/dfscli/dfscli.spec
+ create mode 100644 dlls/dsparse/Makefile.in
+ create mode 100644 dlls/dsparse/dsparse.spec
+ create mode 100644 dlls/osbaseln/Makefile.in
+ create mode 100644 dlls/osbaseln/main.c
+ create mode 100644 dlls/osbaseln/osbaseln.spec
+
+diff --git a/configure b/configure
+index 983a864..a134bf2 100755
+--- a/configure
++++ b/configure
+@@ -1111,6 +1111,7 @@
+ enable_ddrawex
+ enable_desk_cpl
+ enable_devenum
++enable_dfscli
+ enable_dhcpcsvc
+ enable_dhcpcsvc6
+ enable_dhtmled_ocx
+@@ -1143,6 +1144,7 @@
+ enable_drmclien
+ enable_dsdmo
+ enable_dsound
++enable_dsparse
+ enable_dsquery
+ enable_dsrole
+ enable_dssenh
+@@ -1380,6 +1382,7 @@
+ enable_opcservices
+ enable_opencl
+ enable_opengl32
++enable_osbaseln
+ enable_packager
+ enable_pdh
+ enable_photometadatahandler
+@@ -22531,6 +22534,7 @@
+ wine_fn_config_makefile dlls/desk.cpl enable_desk_cpl
+ wine_fn_config_makefile dlls/devenum enable_devenum
+ wine_fn_config_makefile dlls/devenum/tests enable_tests
++wine_fn_config_makefile dlls/dfscli enable_dfscli
+ wine_fn_config_makefile dlls/dhcpcsvc enable_dhcpcsvc
+ wine_fn_config_makefile dlls/dhcpcsvc/tests enable_tests
+ wine_fn_config_makefile dlls/dhcpcsvc6 enable_dhcpcsvc6
+@@ -22583,6 +22587,7 @@
+ wine_fn_config_makefile dlls/dsdmo/tests enable_tests
+ wine_fn_config_makefile dlls/dsound enable_dsound
+ wine_fn_config_makefile dlls/dsound/tests enable_tests
++wine_fn_config_makefile dlls/dsparse enable_dsparse
+ wine_fn_config_makefile dlls/dsquery enable_dsquery
+ wine_fn_config_makefile dlls/dsrole enable_dsrole
+ wine_fn_config_makefile dlls/dssenh enable_dssenh
+@@ -22953,6 +22958,7 @@
+ wine_fn_config_makefile dlls/opencl enable_opencl
+ wine_fn_config_makefile dlls/opengl32 enable_opengl32
+ wine_fn_config_makefile dlls/opengl32/tests enable_tests
++wine_fn_config_makefile dlls/osbaseln enable_osbaseln
+ wine_fn_config_makefile dlls/packager enable_packager
+ wine_fn_config_makefile dlls/packager/tests enable_tests
+ wine_fn_config_makefile dlls/pdh enable_pdh
+diff --git a/configure.ac b/configure.ac
+index 6042cc3..79f6f06 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -2659,6 +2659,7 @@
+ WINE_CONFIG_MAKEFILE(dlls/desk.cpl)
+ WINE_CONFIG_MAKEFILE(dlls/devenum)
+ WINE_CONFIG_MAKEFILE(dlls/devenum/tests)
++WINE_CONFIG_MAKEFILE(dlls/dfscli)
+ WINE_CONFIG_MAKEFILE(dlls/dhcpcsvc)
+ WINE_CONFIG_MAKEFILE(dlls/dhcpcsvc/tests)
+ WINE_CONFIG_MAKEFILE(dlls/dhcpcsvc6)
+@@ -2711,6 +2712,7 @@
+ WINE_CONFIG_MAKEFILE(dlls/dsdmo/tests)
+ WINE_CONFIG_MAKEFILE(dlls/dsound)
+ WINE_CONFIG_MAKEFILE(dlls/dsound/tests)
++WINE_CONFIG_MAKEFILE(dlls/dsparse)
+ WINE_CONFIG_MAKEFILE(dlls/dsquery)
+ WINE_CONFIG_MAKEFILE(dlls/dsrole)
+ WINE_CONFIG_MAKEFILE(dlls/dssenh)
+@@ -3081,6 +3083,7 @@
+ WINE_CONFIG_MAKEFILE(dlls/opencl)
+ WINE_CONFIG_MAKEFILE(dlls/opengl32)
+ WINE_CONFIG_MAKEFILE(dlls/opengl32/tests)
++WINE_CONFIG_MAKEFILE(dlls/osbaseln)
+ WINE_CONFIG_MAKEFILE(dlls/packager)
+ WINE_CONFIG_MAKEFILE(dlls/packager/tests)
+ WINE_CONFIG_MAKEFILE(dlls/pdh)
+diff --git a/dlls/advapi32/advapi32.spec b/dlls/advapi32/advapi32.spec
+index a2d80e4..0b179ce 100644
+--- a/dlls/advapi32/advapi32.spec
++++ b/dlls/advapi32/advapi32.spec
+@@ -25,7 +25,7 @@
+ @ stdcall -import AddAuditAccessAce(ptr long long ptr long long)
+ @ stdcall -import AddAuditAccessAceEx(ptr long long long ptr long long)
+ @ stdcall -import AddAuditAccessObjectAce(ptr long long long ptr ptr ptr long long)
+-# @ stub AddConditionalAce
++@ stdcall AddConditionalAce(ptr long long long long ptr wstr ptr)
+ @ stdcall -import AddMandatoryAce(ptr long long long ptr)
+ # @ stub AddUsersToEncryptedFile
+ # @ stub AddUsersToEncryptedFileEx
+@@ -333,10 +333,10 @@
+ @ stdcall GetInheritanceSourceW(wstr long long long ptr long ptr ptr ptr ptr)
+ @ stdcall -import GetKernelObjectSecurity(long long ptr long ptr)
+ @ stdcall -import GetLengthSid(ptr)
+-# @ stub GetLocalManagedApplicationData
++@ stdcall GetLocalManagedApplicationData(wstr ptr ptr)
+ # @ stub GetLocalManagedApplications
+ # @ stub GetManagedApplicationCategories
+-# @ stub GetManagedApplications
++@ stdcall GetManagedApplications(ptr long long ptr ptr)
+ @ stub GetMangledSiteSid
+ # @ stub GetMultipleTrusteeA
+ # @ stub GetMultipleTrusteeOperationA
+@@ -461,7 +461,7 @@
+ @ stdcall LsaEnumerateTrustedDomains(ptr ptr ptr long ptr)
+ @ stdcall LsaEnumerateTrustedDomainsEx(ptr ptr ptr long ptr)
+ @ stdcall LsaFreeMemory(ptr)
+-# @ stub LsaGetAppliedCAPIDs
++@ stdcall LsaGetAppliedCAPIDs(ptr ptr ptr)
+ # @ stub LsaGetQuotasForAccount
+ # @ stub LsaGetRemoteUserName
+ @ stub LsaGetSystemAccessAccount
+diff --git a/dlls/advapi32/lsa.c b/dlls/advapi32/lsa.c
+index 10bf6c1..d521110 100644
+--- a/dlls/advapi32/lsa.c
++++ b/dlls/advapi32/lsa.c
+@@ -1192,3 +1192,16 @@
+     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+     return FALSE;
+ }
++
++/******************************************************************************
++ * LsaGetAppliedCAPIDs [ADVAPI32.@]
++ *
++ * The central access policies of a domain: there are none.
++ */
++NTSTATUS WINAPI LsaGetAppliedCAPIDs( LSA_UNICODE_STRING *system, PSID **ids, ULONG *count )
++{
++    TRACE( "(%s, %p, %p)\n", debugstr_us(system), ids, count );
++    *ids = NULL;
++    *count = 0;
++    return STATUS_SUCCESS;
++}
+diff --git a/dlls/advapi32/security.c b/dlls/advapi32/security.c
+index 01cc5cb..895192f 100644
+--- a/dlls/advapi32/security.c
++++ b/dlls/advapi32/security.c
+@@ -35,6 +35,7 @@
+ #include "sddl.h"
+ #include "winsvc.h"
+ #include "aclapi.h"
++#include "appmgmt.h"
+ #include "objbase.h"
+ #include "iads.h"
+ #include "advapi32_misc.h"
+@@ -4102,3 +4103,42 @@
+ {
+     return LookupAccountNameW( NULL, name, sid, sid_size, domain, domain_size, use );
+ }
++
++/******************************************************************************
++ * AddConditionalAce [ADVAPI32.@]
++ */
++BOOL WINAPI AddConditionalAce( ACL *acl, DWORD revision, DWORD flags, UCHAR type, DWORD mask, PSID sid,
++                               WCHAR *condition, DWORD *length )
++{
++    FIXME( "(%p, %lu, %#lx, %u, %#lx, %p, %s, %p) stub\n", acl, revision, flags, type, mask, sid,
++           debugstr_w(condition), length );
++    if (length) *length = 0;
++    SetLastError( type == ACCESS_ALLOWED_CALLBACK_ACE_TYPE ? ERROR_INVALID_ACL : ERROR_INVALID_PARAMETER );
++    return FALSE;
++}
++
++/******************************************************************************
++ * GetManagedApplications [ADVAPI32.@]
++ *
++ * The programs that a domain's policy offers: there is no domain.
++ */
++DWORD WINAPI GetManagedApplications( GUID *category, DWORD flags, DWORD level, DWORD *count,
++                                     MANAGEDAPPLICATION **applications )
++{
++    TRACE( "(%s, %#lx, %#lx, %p, %p)\n", debugstr_guid(category), flags, level, count, applications );
++    *count = 0;
++    *applications = NULL;
++    if (level != 0x10000 /* MANAGED_APPS_INFOLEVEL_DEFAULT */) return ERROR_INVALID_PARAMETER;
++    return CS_E_NO_CLASSSTORE;
++}
++
++/******************************************************************************
++ * GetLocalManagedApplicationData [ADVAPI32.@]
++ */
++DWORD WINAPI GetLocalManagedApplicationData( WCHAR *product, WCHAR **display_name, WCHAR **support_url )
++{
++    TRACE( "(%s, %p, %p)\n", debugstr_w(product), display_name, support_url );
++    *display_name = NULL;
++    *support_url = NULL;
++    return ERROR_FILE_NOT_FOUND;
++}
+diff --git a/dlls/authz/authz.c b/dlls/authz/authz.c
+index 6f54293..caaa123 100644
+--- a/dlls/authz/authz.c
++++ b/dlls/authz/authz.c
+@@ -116,3 +116,81 @@
+     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+     return FALSE;
+ }
++
++/***********************************************************************
++ *              AuthzInitializeRemoteResourceManager (AUTHZ.@)
++ */
++BOOL WINAPI AuthzInitializeRemoteResourceManager(void *info, AUTHZ_RESOURCE_MANAGER_HANDLE *handle)
++{
++    FIXME("(%p,%p): stub\n", info, handle);
++    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
++    return FALSE;
++}
++
++/***********************************************************************
++ *              AuthzComputeEffectivePermission (AUTHZ.@)
++ */
++HRESULT WINAPI AuthzComputeEffectivePermission(void *arg1, void *arg2, void *arg3, void *arg4, void *arg5,
++        void *arg6, void *arg7, void *arg8, void *arg9, void *arg10, void *arg11, void *arg12, void *arg13,
++        void *arg14, void *arg15)
++{
++    FIXME("(%p,%p,%p,%p,%p,%p,%p,%p,%p,%p,%p,%p,%p,%p,%p): stub\n", arg1, arg2, arg3, arg4, arg5, arg6,
++            arg7, arg8, arg9, arg10, arg11, arg12, arg13, arg14, arg15);
++    return E_NOTIMPL;
++}
++
++/***********************************************************************
++ *              InitializeClaimDictionary (AUTHZ.@)
++ *
++ * The claims about users and devices that a domain defines: there is no domain.
++ */
++HRESULT WINAPI InitializeClaimDictionary(const WCHAR *domain, void *arg2, void **dictionary)
++{
++    TRACE("(%s,%p,%p)\n", debugstr_w(domain), arg2, dictionary);
++    *dictionary = NULL;
++    return HRESULT_FROM_WIN32(ERROR_NO_SUCH_DOMAIN);
++}
++
++/***********************************************************************
++ *              FreeClaimDictionary (AUTHZ.@)
++ */
++void WINAPI FreeClaimDictionary(void *dictionary)
++{
++    TRACE("(%p)\n", dictionary);
++}
++
++/***********************************************************************
++ *              GetClaimDefinitions (AUTHZ.@)
++ */
++HRESULT WINAPI GetClaimDefinitions(void *dictionary, DWORD type, void **definitions, DWORD *count)
++{
++    TRACE("(%p,%lu,%p,%p)\n", dictionary, type, definitions, count);
++    return E_INVALIDARG;
++}
++
++/***********************************************************************
++ *              FreeClaimDefinitions (AUTHZ.@)
++ */
++void WINAPI FreeClaimDefinitions(void *definitions, DWORD count)
++{
++    TRACE("(%p,%lu)\n", definitions, count);
++}
++
++/***********************************************************************
++ *              GetClaimDomainInfo (AUTHZ.@)
++ */
++HRESULT WINAPI GetClaimDomainInfo(void *dictionary, void *arg2, void *arg3)
++{
++    TRACE("(%p,%p,%p)\n", dictionary, arg2, arg3);
++    return E_INVALIDARG;
++}
++
++/***********************************************************************
++ *              GetCentralAccessPoliciesByCapID (AUTHZ.@)
++ */
++HRESULT WINAPI GetCentralAccessPoliciesByCapID(void *arg1, void *arg2, void *arg3, void *arg4, void *arg5,
++        void *arg6, void *arg7)
++{
++    TRACE("(%p,%p,%p,%p,%p,%p,%p)\n", arg1, arg2, arg3, arg4, arg5, arg6, arg7);
++    return HRESULT_FROM_WIN32(ERROR_NO_SUCH_DOMAIN);
++}
+diff --git a/dlls/authz/authz.spec b/dlls/authz/authz.spec
+index 933e3d5..6d07f3c 100644
+--- a/dlls/authz/authz.spec
++++ b/dlls/authz/authz.spec
+@@ -1,6 +1,7 @@
+ @ stdcall AuthzAccessCheck(long long ptr long ptr ptr long ptr ptr)
+ @ stub AuthzAddSidsToContext
+ @ stub AuthzCachedAccessCheck
++@ stdcall AuthzComputeEffectivePermission(ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr ptr)
+ @ stub AuthzEnumerateSecurityEventSources
+ @ stub AuthzEvaluateSacl
+ @ stub AuthzFreeAuditEvent
+@@ -13,6 +14,7 @@
+ @ stdcall AuthzInitializeContextFromToken(long long long ptr int64 ptr ptr)
+ @ stub AuthzInitializeObjectAccessAuditEvent
+ @ stub AuthzInitializeObjectAccessAuditEvent2
++@ stdcall AuthzInitializeRemoteResourceManager(ptr ptr)
+ @ stdcall AuthzInitializeResourceManager(long ptr ptr ptr wstr ptr)
+ @ stdcall AuthzInstallSecurityEventSource(long ptr)
+ @ stub AuthzOpenObjectAudit
+@@ -40,3 +42,9 @@
+ @ stub AuthziModifyAuditEventType
+ @ stub AuthziModifyAuditQueue
+ @ stub AuthziSourceAudit
++@ stdcall FreeClaimDefinitions(ptr long)
++@ stdcall FreeClaimDictionary(ptr)
++@ stdcall GetCentralAccessPoliciesByCapID(ptr ptr ptr ptr ptr ptr ptr)
++@ stdcall GetClaimDefinitions(ptr long ptr ptr)
++@ stdcall GetClaimDomainInfo(ptr ptr ptr)
++@ stdcall InitializeClaimDictionary(wstr ptr ptr)
+diff --git a/dlls/dfscli/Makefile.in b/dlls/dfscli/Makefile.in
+new file mode 100644
+index 0000000..b45a8e4
+--- /dev/null
++++ b/dlls/dfscli/Makefile.in
+@@ -0,0 +1,3 @@
++MODULE    = dfscli.dll
++
++EXTRADLLFLAGS = -Wb,--prefer-native
+diff --git a/dlls/dfscli/dfscli.spec b/dlls/dfscli/dfscli.spec
+new file mode 100644
+index 0000000..469ffd1
+--- /dev/null
++++ b/dlls/dfscli/dfscli.spec
+@@ -0,0 +1,24 @@
++@ stub I_NetDfsIsThisADomainName
++@ stub NetDfsAdd
++@ stub NetDfsAddFtRoot
++@ stub NetDfsAddRootTarget
++@ stub NetDfsAddStdRoot
++@ stub NetDfsEnum
++@ stdcall NetDfsGetClientInfo(wstr wstr wstr long ptr) netapi32.NetDfsGetClientInfo
++@ stub NetDfsGetFtContainerSecurity
++@ stdcall NetDfsGetInfo(wstr wstr wstr long ptr) netapi32.NetDfsGetInfo
++@ stub NetDfsGetSecurity
++@ stub NetDfsGetStdContainerSecurity
++@ stub NetDfsGetSupportedNamespaceVersion
++@ stub NetDfsMove
++@ stub NetDfsRemove
++@ stub NetDfsRemoveFtRoot
++@ stub NetDfsRemoveFtRootForced
++@ stub NetDfsRemoveRootTarget
++@ stub NetDfsRemoveStdRoot
++@ stub NetDfsRename
++@ stub NetDfsSetClientInfo
++@ stub NetDfsSetFtContainerSecurity
++@ stub NetDfsSetInfo
++@ stub NetDfsSetSecurity
++@ stub NetDfsSetStdContainerSecurity
+diff --git a/dlls/dsparse/Makefile.in b/dlls/dsparse/Makefile.in
+new file mode 100644
+index 0000000..b014d76
+--- /dev/null
++++ b/dlls/dsparse/Makefile.in
+@@ -0,0 +1,3 @@
++MODULE    = dsparse.dll
++
++EXTRADLLFLAGS = -Wb,--prefer-native
+diff --git a/dlls/dsparse/dsparse.spec b/dlls/dsparse/dsparse.spec
+new file mode 100644
+index 0000000..ce79cbd
+--- /dev/null
++++ b/dlls/dsparse/dsparse.spec
+@@ -0,0 +1,2 @@
++@ stdcall DsMakeSpnA(str str str long str ptr ptr) ntdsapi.DsMakeSpnA
++@ stdcall DsMakeSpnW(wstr wstr wstr long wstr ptr ptr) ntdsapi.DsMakeSpnW
+diff --git a/dlls/kernelbase/file.c b/dlls/kernelbase/file.c
+index e62f0a2..57573a9 100644
+--- a/dlls/kernelbase/file.c
++++ b/dlls/kernelbase/file.c
+@@ -3306,6 +3306,11 @@
+     switch (class)
+     {
+     case FileRemoteProtocolInfo:
++        /* what a local file has not */
++        TRACE( "%p has no remote protocol\n", handle );
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++
+     case FileStorageInfo:
+     case FileDispositionInfoEx:
+     case FileRenameInfoEx:
+diff --git a/dlls/netapi32/netapi32.c b/dlls/netapi32/netapi32.c
+index 64b0eed..5c37f35 100644
+--- a/dlls/netapi32/netapi32.c
++++ b/dlls/netapi32/netapi32.c
+@@ -3500,3 +3500,23 @@
+ {
+     FIXME("%p): stub\n", join_info);
+ }
++
++/************************************************************
++ *                NetDfsGetClientInfo  (NETAPI32.@)
++ *
++ * No path is one of a distributed file system: there is no client for it.
++ */
++NET_API_STATUS WINAPI NetDfsGetClientInfo( WCHAR *path, WCHAR *server, WCHAR *share, DWORD level, BYTE **buffer )
++{
++    TRACE( "%s %s %s %lu %p\n", debugstr_w(path), debugstr_w(server), debugstr_w(share), level, buffer );
++    return NERR_DfsNoSuchVolume;
++}
++
++/************************************************************
++ *                NetDfsGetInfo  (NETAPI32.@)
++ */
++NET_API_STATUS WINAPI NetDfsGetInfo( WCHAR *path, WCHAR *server, WCHAR *share, DWORD level, BYTE **buffer )
++{
++    TRACE( "%s %s %s %lu %p\n", debugstr_w(path), debugstr_w(server), debugstr_w(share), level, buffer );
++    return RPC_S_SERVER_UNAVAILABLE;
++}
+diff --git a/dlls/netapi32/netapi32.spec b/dlls/netapi32/netapi32.spec
+index 604c628..f718b50 100644
+--- a/dlls/netapi32/netapi32.spec
++++ b/dlls/netapi32/netapi32.spec
+@@ -81,7 +81,8 @@
+ @ stdcall NetConnectionEnum(wstr wstr long ptr long ptr ptr ptr)
+ @ stub NetDfsAdd
+ @ stub NetDfsEnum
+-@ stub NetDfsGetInfo
++@ stdcall NetDfsGetClientInfo(wstr wstr wstr long ptr)
++@ stdcall NetDfsGetInfo(wstr wstr wstr long ptr)
+ @ stub NetDfsManagerGetConfigInfo
+ @ stub NetDfsMove
+ @ stub NetDfsRemove
+diff --git a/dlls/ntdll/misc.c b/dlls/ntdll/misc.c
+index b32ce22..0d94a44 100644
+--- a/dlls/ntdll/misc.c
++++ b/dlls/ntdll/misc.c
+@@ -284,6 +284,24 @@
+     return FALSE;
+ }
+ 
++/***********************************************************************
++ *                  WinSqmIsOptedInEx   (NTDLL.@)
++ */
++BOOL WINAPI WinSqmIsOptedInEx(DWORD unknown)
++{
++    TRACE("(%lu)\n", unknown);
++    return FALSE;
++}
++
++/***********************************************************************
++ *                  WinSqmEventWrite   (NTDLL.@)
++ */
++ULONG WINAPI WinSqmEventWrite(const void *descriptor, ULONG count, void *data)
++{
++    TRACE("(%p, %lu, %p)\n", descriptor, count, data);
++    return ERROR_SUCCESS;
++}
++
+ /******************************************************************************
+  *                  WinSqmStartSession   (NTDLL.@)
+  */
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index 163b06d..1294d86 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -504,6 +504,7 @@
+ # @ stub RtlAddRange
+ @ stdcall RtlAddRefActivationContext(ptr)
+ # @ stub RtlAddRefMemoryStream
++@ stdcall RtlAddScopedPolicyIDAce(ptr long long long ptr)
+ @ stdcall RtlAddVectoredContinueHandler(long ptr)
+ @ stdcall RtlAddVectoredExceptionHandler(long ptr)
+ @ stdcall RtlAddressInSectionTable(ptr long long)
+@@ -858,6 +859,7 @@
+ @ stdcall RtlIpv6StringToAddressExW(wstr ptr ptr ptr)
+ @ stdcall RtlIpv6StringToAddressW(wstr ptr ptr)
+ @ stdcall RtlIsActivationContextActive(ptr)
++@ stdcall RtlIsCapabilitySid(ptr)
+ @ stdcall RtlIsCriticalSectionLocked(ptr)
+ @ stdcall RtlIsCriticalSectionLockedByThread(ptr)
+ @ stdcall RtlIsCurrentProcess(long)
+@@ -868,6 +870,7 @@
+ # @ stub RtlIsGenericTableEmptyAvl
+ @ stdcall RtlIsNameLegalDOS8Dot3(ptr ptr ptr)
+ @ stdcall RtlIsNormalizedString(long wstr long ptr)
++@ stdcall RtlIsPackageSid(ptr)
+ @ stdcall RtlIsProcessorFeaturePresent(long)
+ # @ stub RtlIsRangeAvailable
+ @ stdcall RtlIsTextUnicode(ptr long ptr)
+@@ -1225,8 +1228,10 @@
+ @ stdcall WinSqmAddToStreamEx(ptr long long ptr long)
+ @ stdcall WinSqmEndSession(long)
+ @ stdcall WinSqmEventEnabled(long ptr)
++@ stdcall WinSqmEventWrite(ptr long ptr)
+ @ stdcall WinSqmIncrementDWORD(long long long)
+ @ stdcall WinSqmIsOptedIn()
++@ stdcall WinSqmIsOptedInEx(long)
+ @ stdcall WinSqmSetDWORD(ptr long long)
+ @ stdcall WinSqmSetIfMaxDWORD(long long long)
+ @ stdcall WinSqmSetString(ptr long ptr)
+diff --git a/dlls/ntdll/sec.c b/dlls/ntdll/sec.c
+index f254363..97bc331 100644
+--- a/dlls/ntdll/sec.c
++++ b/dlls/ntdll/sec.c
+@@ -242,6 +242,30 @@
+     return TRUE;
+ }
+ 
++/* is SID an application package's or capability's, with something after its first number? */
++static BOOLEAN is_app_sid( PSID sid, DWORD base )
++{
++    static const SID_IDENTIFIER_AUTHORITY authority = { SECURITY_APP_PACKAGE_AUTHORITY };
++
++    return RtlValidSid( sid ) && *RtlSubAuthorityCountSid( sid ) > 1 && *RtlSubAuthoritySid( sid, 0 ) == base &&
++           !memcmp( RtlIdentifierAuthoritySid( sid ), &authority, sizeof(authority) );
++}
++
++/******************************************************************************
++ *  RtlIsPackageSid	[NTDLL.@]
++ */
++BOOLEAN WINAPI RtlIsPackageSid( PSID sid )
++{
++    return is_app_sid( sid, SECURITY_APP_PACKAGE_BASE_RID );
++}
++
++/******************************************************************************
++ *  RtlIsCapabilitySid	[NTDLL.@]
++ */
++BOOLEAN WINAPI RtlIsCapabilitySid( PSID sid )
++{
++    return is_app_sid( sid, SECURITY_CAPABILITY_BASE_RID );
++}
+ 
+ /******************************************************************************
+  *  RtlFreeSid		[NTDLL.@]
+@@ -1482,6 +1506,21 @@
+ }
+ 
+ /******************************************************************************
++ *  RtlAddScopedPolicyIDAce		[NTDLL.@]
++ */
++NTSTATUS WINAPI RtlAddScopedPolicyIDAce( ACL *acl, DWORD revision, DWORD flags, DWORD mask, PSID sid )
++{
++    static const SID_IDENTIFIER_AUTHORITY authority = { {0,0,0,0,0,17} };  /* S-1-17 */
++
++    TRACE( "%p %lx %lx %lx %p\n", acl, revision, flags, mask, sid );
++
++    if (mask) return STATUS_INVALID_PARAMETER;
++    if (memcmp( RtlIdentifierAuthoritySid( sid ), &authority, sizeof(authority) )) return STATUS_INVALID_PARAMETER;
++
++    return add_access_ace( acl, revision, flags, mask, sid, SYSTEM_SCOPED_POLICY_ID_ACE_TYPE );
++}
++
++/******************************************************************************
+  *  RtlValidAcl		[NTDLL.@]
+  */
+ BOOLEAN WINAPI RtlValidAcl(PACL pAcl)
+diff --git a/dlls/ntdsapi/ntdsapi.c b/dlls/ntdsapi/ntdsapi.c
+index be8689f..ecd39c3 100644
+--- a/dlls/ntdsapi/ntdsapi.c
++++ b/dlls/ntdsapi/ntdsapi.c
+@@ -65,6 +65,18 @@
+ }
+ 
+ /***********************************************************************
++ *             DsBindWithSpnExW (NTDSAPI.@)
++ */
++DWORD WINAPI DsBindWithSpnExW( const WCHAR *controller, const WCHAR *domain, void *identity,
++                               const WCHAR *spn, DWORD flags, HANDLE *handle )
++{
++    FIXME( "(%s,%s,%p,%s,%#lx,%p): stub!\n", debugstr_w(controller), debugstr_w(domain), identity,
++           debugstr_w(spn), flags, handle );
++    *handle = NULL;
++    return controller ? RPC_S_SERVER_UNAVAILABLE : ERROR_NO_SUCH_DOMAIN;
++}
++
++/***********************************************************************
+  *             DsMakeSpnW (NTDSAPI.@)
+  */
+ DWORD WINAPI DsMakeSpnW(LPCWSTR svc_class, LPCWSTR svc_name,
+diff --git a/dlls/ntdsapi/ntdsapi.spec b/dlls/ntdsapi/ntdsapi.spec
+index bc7827d..965f7ed 100644
+--- a/dlls/ntdsapi/ntdsapi.spec
++++ b/dlls/ntdsapi/ntdsapi.spec
+@@ -5,6 +5,8 @@
+ @ stub DsBindWithCredA
+ @ stub DsBindWithCredW
+ @ stub DsBindWithSpnA
++@ stub DsBindWithSpnExA
++@ stdcall DsBindWithSpnExW(wstr wstr ptr wstr long ptr)
+ @ stub DsBindWithSpnW
+ @ stub DsClientMakeSpnForTargetServerA
+ @ stdcall DsClientMakeSpnForTargetServerW(wstr wstr ptr ptr)
+diff --git a/dlls/osbaseln/Makefile.in b/dlls/osbaseln/Makefile.in
+new file mode 100644
+index 0000000..0add56e
+--- /dev/null
++++ b/dlls/osbaseln/Makefile.in
+@@ -0,0 +1,6 @@
++MODULE    = osbaseln.dll
++
++EXTRADLLFLAGS = -Wb,--prefer-native
++
++SOURCES = \
++	main.c
+diff --git a/dlls/osbaseln/main.c b/dlls/osbaseln/main.c
+new file mode 100644
+index 0000000..8d728ff
+--- /dev/null
++++ b/dlls/osbaseln/main.c
+@@ -0,0 +1,68 @@
++/*
++ * Components of the operating system that updates replaced
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(osbaseln);
++
++/***********************************************************************
++ *           OpenOsBaseline   (osbaseln.@)
++ *
++ * Windows has the list of a service pack's components here. Ours is empty.
++ */
++DWORD WINAPI OpenOsBaseline( DWORD service_pack, HANDLE *baseline )
++{
++    TRACE( "%lu %p\n", service_pack, baseline );
++
++    if (!baseline) return ERROR_INVALID_PARAMETER;
++    if (!(*baseline = CreateEventW( NULL, TRUE, FALSE, NULL ))) return GetLastError();
++    return ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ *           CloseOsBaseline   (osbaseln.@)
++ */
++BOOL WINAPI CloseOsBaseline( HANDLE baseline )
++{
++    TRACE( "%p\n", baseline );
++    return CloseHandle( baseline );
++}
++
++/***********************************************************************
++ *           GetOsBaselineComponentInfoW   (osbaseln.@)
++ */
++DWORD WINAPI GetOsBaselineComponentInfoW( HANDLE baseline, const WCHAR *name, void *arg3, void *arg4,
++                                          void *arg5, void *arg6, void *arg7 )
++{
++    TRACE( "%p %s %p %p %p %p %p\n", baseline, debugstr_w(name), arg3, arg4, arg5, arg6, arg7 );
++    return ERROR_NOT_FOUND;
++}
++
++/***********************************************************************
++ *           GetOsInstalledComponentInfoW   (osbaseln.@)
++ */
++DWORD WINAPI GetOsInstalledComponentInfoW( const WCHAR *name, void *arg2, void *arg3, void *arg4,
++                                           void *arg5, void *arg6 )
++{
++    TRACE( "%s %p %p %p %p %p\n", debugstr_w(name), arg2, arg3, arg4, arg5, arg6 );
++    return ERROR_NOT_FOUND;
++}
+diff --git a/dlls/osbaseln/osbaseln.spec b/dlls/osbaseln/osbaseln.spec
+new file mode 100644
+index 0000000..6dc6a9d
+--- /dev/null
++++ b/dlls/osbaseln/osbaseln.spec
+@@ -0,0 +1,11 @@
++@ stdcall CloseOsBaseline(ptr)
++@ stub EnumOsBaselineComponentsA
++@ stub EnumOsBaselineComponentsW
++@ stub EnumOsOutOfDateComponentsA
++@ stub EnumOsOutOfDateComponentsW
++@ stub GetOsBaselineComponentInfoA
++@ stdcall GetOsBaselineComponentInfoW(ptr wstr ptr ptr ptr ptr ptr)
++@ stub GetOsInstalledComponentInfoA
++@ stdcall GetOsInstalledComponentInfoW(wstr ptr ptr ptr ptr ptr)
++@ stub GetOsLatestBaselineServicePack
++@ stdcall OpenOsBaseline(long ptr)

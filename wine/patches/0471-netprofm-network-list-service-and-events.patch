@@ -1,0 +1,1278 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] netprofm: the Network List Service, its events and the network properties
+
+Purpose: the network icon and its window on Windows Vista to 10, and the
+Network and Sharing Center.
+Windows behavior: the list tells its sinks about connections that come, go or
+change, gives each network and connection properties (category, icon,
+connectivity), and runs as the service netprofm; Windows 8 and later read the
+networks through the Windows Connection Manager as well.
+Wine before: a list of the moment without events, and no service.
+Change: a watcher of the host's addresses and routes that calls the sinks and
+publishes the state that Windows 8.1's and 10's icon waits for; the
+properties; ServiceMain, which only runs.
+Evidence: the calls of pnidui.dll and netcenter.dll on the five versions, and
+the icon here while an interface went down and up.
+Scope: all processes; one network per interface.
+---
+ dlls/netprofm/Makefile.in        |   4 +-
+ dlls/netprofm/list.c             | 443 ++++++++++++++++++++++++++++++++++++++++++++++--
+ dlls/netprofm/main.c             |  56 ++++++
+ dlls/netprofm/netprofm.spec      |   1 +
+ dlls/netprofm/netprofm_private.h |  19 ++-
+ dlls/netprofm/private.c          |  81 ++++++++-
+ dlls/netprofm/wcm.c              | 276 ++++++++++++++++++++++++++++++
+ 7 files changed, 849 insertions(+), 31 deletions(-)
+ create mode 100644 dlls/netprofm/wcm.c
+
+diff --git a/dlls/netprofm/Makefile.in b/dlls/netprofm/Makefile.in
+index b02a50a..e7c55c2 100644
+--- a/dlls/netprofm/Makefile.in
++++ b/dlls/netprofm/Makefile.in
+@@ -1,5 +1,6 @@
+ MODULE    = netprofm.dll
+ IMPORTS   = iphlpapi oleaut32 ole32 user32 advapi32
++DELAYIMPORTS = wlanapi
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+@@ -8,4 +9,5 @@
+ 	main.c \
+ 	netprofm.idl \
+ 	netprofm.rc \
+-	private.c
++	private.c \
++	wcm.c
+diff --git a/dlls/netprofm/list.c b/dlls/netprofm/list.c
+index 021c80f..d22c42e 100644
+--- a/dlls/netprofm/list.c
++++ b/dlls/netprofm/list.c
+@@ -35,6 +35,7 @@
+ 
+ #include "wine/debug.h"
+ #include "wine/list.h"
++#include "wine/win4wine.h"
+ #include "netprofm_private.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(netprofm);
+@@ -50,6 +51,11 @@
+     VARIANT_BOOL         connected_to_internet;
+     VARIANT_BOOL         connected;
+     BOOL                 identified;
++    /* win4wine: of a network of private.c's list; no name with Wine's own */
++    WCHAR                name[256], description[256];
++    DWORD                category;
++    FILETIME             created, last_connected;
++    BOOL                 known, gone;
+ };
+ 
+ struct connection
+@@ -62,6 +68,7 @@
+     INetwork              *network;
+     VARIANT_BOOL           connected_to_internet;
+     VARIANT_BOOL           connected;
++    BOOL                   known, gone; /* win4wine */
+ };
+ 
+ struct connection_point
+@@ -85,6 +92,12 @@
+     struct connection_point cost_mgr_cp;
+     struct connection_point conn_mgr_cp;
+     struct connection_point events_cp;
++    /* win4wine: the networks of private.c change while the program runs */
++    CRITICAL_SECTION    cs;
++    DWORD               updated;     /* the time of the last look at them */
++    NLM_CONNECTIVITY    connectivity;
++    HWND                hwnd;        /* the events' timer, in the thread that asked for them */
++    BOOL                identify;    /* the shell is to learn of its networks once */
+ };
+ 
+ struct sink_entry
+@@ -177,6 +190,10 @@
+     return S_OK;
+ }
+ 
++static struct list_manager *manager_from_connection_point( struct connection_point *cp );
++static void start_events( struct list_manager *mgr );
++static void stop_events( struct list_manager *mgr );
++
+ static HRESULT WINAPI connection_point_Advise(
+     IConnectionPoint *iface,
+     IUnknown *sink,
+@@ -187,7 +204,7 @@
+     IUnknown *unk;
+     HRESULT hr;
+ 
+-    FIXME( "%p, %p, %p - semi-stub\n", cp, sink, cookie );
++    TRACE( "%p, %p, %p\n", cp, sink, cookie );
+ 
+     if (!sink || !cookie)
+         return E_POINTER;
+@@ -209,6 +226,7 @@
+     sink_entry->unk = unk;
+     *cookie = sink_entry->cookie = ++cp->cookie;
+     list_add_tail( &cp->sinks, &sink_entry->entry );
++    start_events( manager_from_connection_point( cp ) );
+     return S_OK;
+ }
+ 
+@@ -232,6 +250,7 @@
+     {
+         if (iter->cookie != cookie) continue;
+         sink_entry_release( iter );
++        stop_events( manager_from_connection_point( cp ) );
+         return S_OK;
+     }
+ 
+@@ -389,8 +408,12 @@
+     INetwork *iface,
+     BSTR *pszNetworkName )
+ {
+-    FIXME( "%p, %p\n", iface, pszNetworkName );
+-    return E_NOTIMPL;
++    struct network *network = impl_from_INetwork( iface );
++
++    TRACE( "%p, %p\n", iface, pszNetworkName );
++
++    if (!network->name[0]) return E_NOTIMPL;
++    return (*pszNetworkName = SysAllocString( network->name )) ? S_OK : E_OUTOFMEMORY;
+ }
+ 
+ static HRESULT WINAPI network_SetName(
+@@ -405,8 +428,12 @@
+     INetwork *iface,
+     BSTR *pszDescription )
+ {
+-    FIXME( "%p, %p\n", iface, pszDescription );
+-    return E_NOTIMPL;
++    struct network *network = impl_from_INetwork( iface );
++
++    TRACE( "%p, %p\n", iface, pszDescription );
++
++    if (!network->name[0]) return E_NOTIMPL;
++    return (*pszDescription = SysAllocString( network->description )) ? S_OK : E_OUTOFMEMORY;
+ }
+ 
+ static HRESULT WINAPI network_SetDescription(
+@@ -446,7 +473,7 @@
+ }
+ 
+ static HRESULT create_connections_enum(
+-    struct list_manager *, IEnumNetworkConnections** );
++    struct list_manager *, struct network *, IEnumNetworkConnections** );
+ 
+ static HRESULT WINAPI network_GetNetworkConnections(
+     INetwork *iface,
+@@ -456,7 +483,7 @@
+     struct list_manager *mgr = impl_from_INetworkListManager( network->mgr );
+ 
+     TRACE( "%p, %p\n", iface, ppEnum );
+-    return create_connections_enum( mgr, ppEnum );
++    return create_connections_enum( mgr, network, ppEnum );
+ }
+ 
+ static HRESULT WINAPI network_GetTimeCreatedAndConnected(
+@@ -466,9 +493,17 @@
+     DWORD *pdwLowDateTimeConnected,
+     DWORD *pdwHighDateTimeConnected )
+ {
+-    FIXME( "%p, %p, %p, %p, %p\n", iface, pdwLowDateTimeCreated, pdwHighDateTimeCreated,
++    struct network *network = impl_from_INetwork( iface );
++
++    TRACE( "%p, %p, %p, %p, %p\n", iface, pdwLowDateTimeCreated, pdwHighDateTimeCreated,
+         pdwLowDateTimeConnected, pdwHighDateTimeConnected );
+-    return E_NOTIMPL;
++
++    if (!network->name[0]) return E_NOTIMPL;
++    if (pdwLowDateTimeCreated) *pdwLowDateTimeCreated = network->created.dwLowDateTime;
++    if (pdwHighDateTimeCreated) *pdwHighDateTimeCreated = network->created.dwHighDateTime;
++    if (pdwLowDateTimeConnected) *pdwLowDateTimeConnected = network->last_connected.dwLowDateTime;
++    if (pdwHighDateTimeConnected) *pdwHighDateTimeConnected = network->last_connected.dwHighDateTime;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI network_get_IsConnectedToInternet(
+@@ -517,9 +552,11 @@
+     INetwork *iface,
+     NLM_NETWORK_CATEGORY *pCategory )
+ {
+-    FIXME( "%p, %p\n", iface, pCategory );
++    struct network *network = impl_from_INetwork( iface );
++
++    TRACE( "%p, %p\n", iface, pCategory );
+ 
+-    *pCategory = NLM_NETWORK_CATEGORY_PUBLIC;
++    *pCategory = network->category; /* NLM_NETWORK_CATEGORY_PUBLIC with Wine's own */
+     return S_OK;
+ }
+ 
+@@ -578,7 +615,9 @@
+ static HRESULT WINAPI network_bag_Read( IPropertyBag *iface, LPCOLESTR name, VARIANT *var, IErrorLog *log )
+ {
+     TRACE( "%p, %s\n", iface, debugstr_w(name) );
+-    return network_property( name, impl_from_IPropertyBag( iface )->identified, var );
++    return network_property( name, impl_from_IPropertyBag( iface )->identified,
++                             impl_from_IPropertyBag( iface )->connected,
++                             impl_from_IPropertyBag( iface )->connected_to_internet, var );
+ }
+ 
+ static HRESULT WINAPI network_bag_Write( IPropertyBag *iface, LPCOLESTR name, VARIANT *var )
+@@ -846,6 +885,7 @@
+ 
+ static BOOL match_enum_network_flags( NLM_ENUM_NETWORK flags, struct network *network )
+ {
++    if (network->gone) return FALSE;
+     if (flags == NLM_ENUM_NETWORK_ALL) return TRUE;
+     if (network->connected)
+     {
+@@ -970,9 +1010,19 @@
+     IEnumNetworkConnections IEnumNetworkConnections_iface;
+     LONG                    refs;
+     struct list_manager    *mgr;
++    struct network         *network; /* win4wine: only this one's; the manager keeps it */
+     struct list            *cursor;
+ };
+ 
++/* the connection at the cursor or after it */
++static struct list *find_connection( const struct connections_enum *iter, struct list *cursor )
++{
++    while (cursor && (LIST_ENTRY( cursor, struct connection, entry )->gone || (iter->network &&
++           LIST_ENTRY( cursor, struct connection, entry )->network != &iter->network->INetwork_iface)))
++        cursor = list_next( &iter->mgr->connections, cursor );
++    return cursor;
++}
++
+ static inline struct connections_enum *impl_from_IEnumNetworkConnections(
+     IEnumNetworkConnections *iface )
+ {
+@@ -1097,7 +1147,7 @@
+         struct connection *connection = LIST_ENTRY( iter->cursor, struct connection, entry );
+         ret[i] = &connection->INetworkConnection_iface;
+         INetworkConnection_AddRef( ret[i] );
+-        iter->cursor = list_next( &iter->mgr->connections, iter->cursor );
++        iter->cursor = find_connection( iter, list_next( &iter->mgr->connections, iter->cursor ) );
+         i++;
+     }
+     if (fetched) *fetched = i;
+@@ -1117,7 +1167,7 @@
+ 
+     while (count--)
+     {
+-        iter->cursor = list_next( &iter->mgr->connections, iter->cursor );
++        iter->cursor = find_connection( iter, list_next( &iter->mgr->connections, iter->cursor ) );
+         if (!iter->cursor) break;
+     }
+ 
+@@ -1131,7 +1181,7 @@
+ 
+     TRACE( "%p\n", iter );
+ 
+-    iter->cursor = list_head( &iter->mgr->connections );
++    iter->cursor = find_connection( iter, list_head( &iter->mgr->connections ) );
+     return S_OK;
+ }
+ 
+@@ -1141,7 +1191,7 @@
+     struct connections_enum *iter = impl_from_IEnumNetworkConnections( iface );
+ 
+     TRACE( "%p, %p\n", iter, ret );
+-    return create_connections_enum( iter->mgr, ret );
++    return create_connections_enum( iter->mgr, iter->network, ret );
+ }
+ 
+ static const IEnumNetworkConnectionsVtbl connections_enum_vtbl =
+@@ -1161,7 +1211,7 @@
+ };
+ 
+ static HRESULT create_connections_enum(
+-    struct list_manager *mgr, IEnumNetworkConnections **ret )
++    struct list_manager *mgr, struct network *network, IEnumNetworkConnections **ret )
+ {
+     struct connections_enum *iter;
+ 
+@@ -1171,7 +1221,9 @@
+     iter->IEnumNetworkConnections_iface.lpVtbl = &connections_enum_vtbl;
+     iter->mgr         = mgr;
+     INetworkListManager_AddRef( &mgr->INetworkListManager_iface );
+-    iter->cursor      = list_head( &iter->mgr->connections );
++    /* Wine's own connections go one to one with its networks, but all were given for each */
++    iter->network     = network && network->name[0] ? network : NULL;
++    iter->cursor      = find_connection( iter, list_head( &iter->mgr->connections ) );
+     iter->refs        = 1;
+ 
+     *ret = &iter->IEnumNetworkConnections_iface;
+@@ -1201,6 +1253,7 @@
+         connection_point_release( &mgr->conn_mgr_cp );
+         connection_point_release( &mgr->cost_mgr_cp );
+         connection_point_release( &mgr->list_mgr_cp );
++        stop_events( mgr );
+         LIST_FOR_EACH_ENTRY_SAFE( connection, next_connection, &mgr->connections, struct connection, entry )
+         {
+             INetworkConnection_Release( &connection->INetworkConnection_iface );
+@@ -1209,6 +1262,8 @@
+         {
+             INetwork_Release( &network->INetwork_iface );
+         }
++        mgr->cs.DebugInfo->Spare[0] = 0;
++        DeleteCriticalSection( &mgr->cs );
+         free( mgr );
+     }
+     return refs;
+@@ -1292,6 +1347,8 @@
+     return E_NOTIMPL;
+ }
+ 
++static void update_networks( struct list_manager *mgr, BOOL events );
++
+ static HRESULT WINAPI list_manager_GetNetworks(
+     INetworkListManager *iface,
+     NLM_ENUM_NETWORK Flags,
+@@ -1301,6 +1358,8 @@
+ 
+     TRACE( "%p, %x, %p\n", iface, Flags, ppEnumNetwork );
+ 
++    update_networks( mgr, FALSE );
++
+     return create_networks_enum( mgr, Flags, ppEnumNetwork );
+ }
+ 
+@@ -1314,9 +1373,10 @@
+ 
+     TRACE( "%p, %s, %p\n", iface, debugstr_guid(&gdNetworkId), ppNetwork );
+ 
++    update_networks( mgr, FALSE );
+     LIST_FOR_EACH_ENTRY( network, &mgr->networks, struct network, entry )
+     {
+-        if (IsEqualGUID( &network->id, &gdNetworkId ))
++        if (!network->gone && IsEqualGUID( &network->id, &gdNetworkId ))
+         {
+             *ppNetwork = &network->INetwork_iface;
+             INetwork_AddRef( *ppNetwork );
+@@ -1354,7 +1414,8 @@
+     struct list_manager *mgr = impl_from_INetworkListManager( iface );
+ 
+     TRACE( "%p, %p\n", iface, ppEnum );
+-    return create_connections_enum( mgr, ppEnum );
++    update_networks( mgr, FALSE );
++    return create_connections_enum( mgr, NULL, ppEnum );
+ }
+ 
+ static HRESULT WINAPI list_manager_GetNetworkConnection(
+@@ -1390,6 +1451,7 @@
+ 
+     TRACE( "%p, %p\n", iface, pbIsConnected );
+ 
++    update_networks( mgr, FALSE );
+     LIST_FOR_EACH_ENTRY( network, &mgr->networks, struct network, entry )
+     {
+         if (network->connected_to_internet)
+@@ -1412,6 +1474,7 @@
+ 
+     TRACE( "%p, %p\n", iface, pbIsConnected );
+ 
++    update_networks( mgr, FALSE );
+     LIST_FOR_EACH_ENTRY( network, &mgr->networks, struct network, entry )
+     {
+         if (network->connected)
+@@ -1432,8 +1495,9 @@
+     struct list_manager *mgr = impl_from_INetworkListManager( iface );
+     struct network *network;
+ 
+-    FIXME( "%p, %p\n", iface, pConnectivity );
++    TRACE( "%p, %p\n", iface, pConnectivity );
+ 
++    update_networks( mgr, FALSE );
+     *pConnectivity = NLM_CONNECTIVITY_DISCONNECTED;
+ 
+     LIST_FOR_EACH_ENTRY( network, &mgr->networks, struct network, entry )
+@@ -1850,6 +1914,335 @@
+     return NULL;
+ }
+ 
++/* win4wine: an event for the subscribers of the public list */
++struct list_event
++{
++    struct connection_point *cp;
++    unsigned int slot;      /* in the sink's interface */
++    BOOL has_id;
++    GUID id;
++    DWORD value;
++};
++
++struct list_events
++{
++    unsigned int count;
++    struct list_event items[64];
++};
++
++static void add_event( struct list_events *events, struct connection_point *cp, unsigned int slot,
++                       const GUID *id, DWORD value )
++{
++    struct list_event *event;
++
++    if (!events || events->count == ARRAY_SIZE(events->items)) return;
++    event = &events->items[events->count++];
++    event->cp = cp;
++    event->slot = slot;
++    event->has_id = !!id;
++    if (id) event->id = *id;
++    event->value = value;
++}
++
++static NLM_CONNECTIVITY get_connectivity( BOOL connected, BOOL internet )
++{
++    if (internet) return NLM_CONNECTIVITY_IPV4_INTERNET;
++    return connected ? NLM_CONNECTIVITY_IPV4_LOCALNETWORK : NLM_CONNECTIVITY_DISCONNECTED;
++}
++
++/* whether a connection has moved to another network, as one that was identified */
++static BOOL is_connected_elsewhere( struct list_manager *mgr, const struct connection *old )
++{
++    struct connection *connection;
++
++    LIST_FOR_EACH_ENTRY( connection, &mgr->connections, struct connection, entry )
++        if (connection != old && !connection->gone && connection->connected &&
++            IsEqualGUID( &connection->id, &old->id )) return TRUE;
++    return FALSE;
++}
++
++static void update_connections( struct list_manager *mgr, struct network *network, const struct known_network *known,
++                                struct list_events *events )
++{
++    struct connection *connection;
++    unsigned int i;
++
++    LIST_FOR_EACH_ENTRY( connection, &mgr->connections, struct connection, entry )
++        if (connection->network == &network->INetwork_iface) connection->known = FALSE;
++
++    for (i = 0; known && i < known->count; i++)
++    {
++        BOOL internet = known->connections[i].internet, found = FALSE;
++        NLM_CONNECTIVITY before = 0, now = get_connectivity( known->connected, internet );
++
++        LIST_FOR_EACH_ENTRY( connection, &mgr->connections, struct connection, entry )
++        {
++            if (connection->network != &network->INetwork_iface ||
++                !IsEqualGUID( &connection->id, &known->connections[i].id )) continue;
++            if (!connection->gone)
++                before = get_connectivity( connection->connected, connection->connected_to_internet );
++            connection->connected = known->connected ? VARIANT_TRUE : VARIANT_FALSE;
++            connection->connected_to_internet = internet ? VARIANT_TRUE : VARIANT_FALSE;
++            connection->gone = FALSE;
++            found = connection->known = TRUE;
++            break;
++        }
++        if (!found)
++        {
++            if (!(connection = create_connection( &known->connections[i].id ))) return;
++            connection->connected = known->connected ? VARIANT_TRUE : VARIANT_FALSE;
++            connection->connected_to_internet = internet ? VARIANT_TRUE : VARIANT_FALSE;
++            connection->network = &network->INetwork_iface;
++            INetwork_AddRef( connection->network );
++            connection->known = TRUE;
++            list_add_tail( &mgr->connections, &connection->entry );
++        }
++        if (before != now) add_event( events, &mgr->conn_mgr_cp, 3, &known->connections[i].id, now );
++    }
++
++    LIST_FOR_EACH_ENTRY( connection, &mgr->connections, struct connection, entry )
++    {
++        if (connection->network != &network->INetwork_iface || connection->known || connection->gone) continue;
++        if (connection->connected && !is_connected_elsewhere( mgr, connection ))
++            add_event( events, &mgr->conn_mgr_cp, 3, &connection->id, 0 );
++        connection->connected = connection->connected_to_internet = VARIANT_FALSE;
++        connection->gone = TRUE;
++    }
++}
++
++/* The networks of private.c's list, into the objects that the program may
++ * hold: none is removed before the list itself, as an enumeration may be at it. */
++static void update_known_networks( struct list_manager *mgr, struct list_events *events )
++{
++    unsigned int count, i;
++    struct known_network *known;
++    struct network *network;
++    NLM_CONNECTIVITY all = 0;
++
++    count = private_known_networks( &known );
++    LIST_FOR_EACH_ENTRY( network, &mgr->networks, struct network, entry ) network->known = FALSE;
++
++    for (i = 0; i < count; i++)
++    {
++        NLM_CONNECTIVITY before = 0, now = get_connectivity( known[i].connected, known[i].internet );
++        BOOL found = FALSE, added;
++
++        LIST_FOR_EACH_ENTRY( network, &mgr->networks, struct network, entry )
++            if ((found = IsEqualGUID( &network->id, &known[i].id ))) break;
++        if (!found)
++        {
++            if (!(network = create_network( &known[i].id ))) break;
++            network->mgr = &mgr->INetworkListManager_iface;
++            /* the list's own networks do not count for its references */
++            list_add_tail( &mgr->networks, &network->entry );
++        }
++        else if (!network->gone) before = get_connectivity( network->connected, network->connected_to_internet );
++        added = !found || network->gone;
++
++        wcscpy( network->name, known[i].name );
++        wcscpy( network->description, known[i].description );
++        network->category = known[i].category;
++        network->identified = known[i].identified;
++        network->created = known[i].created;
++        network->last_connected = known[i].last_connected;
++        network->connected = known[i].connected ? VARIANT_TRUE : VARIANT_FALSE;
++        network->connected_to_internet = known[i].internet ? VARIANT_TRUE : VARIANT_FALSE;
++        network->known = TRUE;
++        network->gone = FALSE;
++        all |= now;
++
++        if (added) add_event( events, &mgr->events_cp, 3, &network->id, 0 );
++        update_connections( mgr, network, &known[i], events );
++        if (before != now || (events && mgr->identify && now))
++        {
++            add_event( events, &mgr->events_cp, 5, &network->id, now );
++            add_event( events, &mgr->events_cp, 6, &network->id, NLM_NETWORK_PROPERTY_CHANGE_CONNECTION );
++        }
++    }
++    free( known );
++    if (events) mgr->identify = FALSE;
++
++    LIST_FOR_EACH_ENTRY( network, &mgr->networks, struct network, entry )
++    {
++        if (network->known || network->gone) continue;
++        update_connections( mgr, network, NULL, events );
++        if (network->connected) add_event( events, &mgr->events_cp, 5, &network->id, 0 );
++        add_event( events, &mgr->events_cp, 4, &network->id, 0 );
++        network->connected = network->connected_to_internet = VARIANT_FALSE;
++        network->gone = TRUE;
++    }
++
++    if (mgr->connectivity != all) add_event( events, &mgr->list_mgr_cp, 3, NULL, all );
++    mgr->connectivity = all;
++    mgr->updated = GetTickCount();
++}
++
++typedef HRESULT (WINAPI *list_event_func)( IUnknown *, DWORD );
++typedef HRESULT (WINAPI *network_event_func)( IUnknown *, GUID );
++typedef HRESULT (WINAPI *network_value_event_func)( IUnknown *, GUID, DWORD );
++
++static void send_event( struct list_manager *mgr, const struct list_event *event )
++{
++    IUnknown *sinks[16];
++    struct sink_entry *entry;
++    unsigned int i, count = 0;
++
++    LIST_FOR_EACH_ENTRY( entry, &event->cp->sinks, struct sink_entry, entry )
++    {
++        if (count == ARRAY_SIZE(sinks)) break;
++        sinks[count] = entry->unk;
++        IUnknown_AddRef( sinks[count] );
++        count++;
++    }
++    for (i = 0; i < count; i++)
++    {
++        void *func = (*(void ***)sinks[i])[event->slot];
++
++        TRACE( "%s event %u, %s, %#lx to %p\n", debugstr_guid(&event->cp->iid), event->slot,
++               debugstr_guid(event->has_id ? &event->id : NULL), event->value, sinks[i] );
++        if (!event->has_id) ((list_event_func)func)( sinks[i], event->value );
++        else if (event->cp == &mgr->events_cp && event->slot < 5) ((network_event_func)func)( sinks[i], event->id );
++        else ((network_value_event_func)func)( sinks[i], event->id, event->value );
++        IUnknown_Release( sinks[i] );
++    }
++}
++
++static void update_networks( struct list_manager *mgr, BOOL timer )
++{
++    struct list_events *events;
++    unsigned int i;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
++    /* the subscribers learn of a change from the timer alone */
++    if (!timer && (mgr->hwnd || GetTickCount() - mgr->updated < 1000)) return;
++    if (!(events = calloc( 1, sizeof(*events) ))) return;
++
++    EnterCriticalSection( &mgr->cs );
++    update_known_networks( mgr, events );
++    LeaveCriticalSection( &mgr->cs );
++    if (timer) for (i = 0; i < events->count; i++) send_event( mgr, &events->items[i] );
++    free( events );
++}
++
++static LRESULT CALLBACK events_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    struct list_manager *mgr = (struct list_manager *)GetWindowLongPtrW( hwnd, GWLP_USERDATA );
++
++    switch (msg)
++    {
++    case WM_TIMER:
++        if (!mgr) return 0;
++        INetworkListManager_AddRef( &mgr->INetworkListManager_iface );
++        update_networks( mgr, TRUE );
++        INetworkListManager_Release( &mgr->INetworkListManager_iface );
++        return 0;
++    case WM_NCDESTROY:
++        if (GetWindowLongW( hwnd, 0 )) PostQuitMessage( 0 );
++        break;
++    }
++    return DefWindowProcW( hwnd, msg, wparam, lparam );
++}
++
++static HWND create_events_window( struct list_manager *mgr, BOOL thread )
++{
++    static ATOM atom;
++    HWND hwnd;
++
++    if (!atom)
++    {
++        WNDCLASSW wc = { 0 };
++
++        wc.lpfnWndProc = events_proc;
++        wc.cbWndExtra = sizeof(LONG);
++        wc.hInstance = netprofm_instance;
++        wc.lpszClassName = L"win4wine_netlist_events";
++        atom = RegisterClassW( &wc );
++    }
++    hwnd = CreateWindowW( L"win4wine_netlist_events", NULL, 0, 0, 0, 0, 0, HWND_MESSAGE, NULL, netprofm_instance, NULL );
++    if (!hwnd) return NULL;
++    SetWindowLongW( hwnd, 0, thread );
++    SetWindowLongPtrW( hwnd, GWLP_USERDATA, (LONG_PTR)mgr );
++    SetTimer( hwnd, 1, 3000, NULL );
++    return hwnd;
++}
++
++struct events_thread_params
++{
++    struct list_manager *mgr;
++    HANDLE ready;
++};
++
++static DWORD WINAPI events_thread( void *arg )
++{
++    struct events_thread_params *params = arg;
++    HMODULE module;
++    MSG msg;
++
++    SetThreadDescription( GetCurrentThread(), L"wine_netprofm_events" );
++    GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)events_thread, &module );
++    CoInitializeEx( NULL, COINIT_MULTITHREADED );
++    params->mgr->hwnd = create_events_window( params->mgr, TRUE );
++    SetEvent( params->ready );
++    while (GetMessageW( &msg, NULL, 0, 0 )) DispatchMessageW( &msg );
++    CoUninitialize();
++    FreeLibraryAndExitThread( module, 0 );
++    return 0;
++}
++
++static BOOL is_shell_process(void)
++{
++    WCHAR path[MAX_PATH], *name;
++
++    if (!GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) )) return FALSE;
++    name = wcsrchr( path, '\\' );
++    return !wcsicmp( name ? name + 1 : path, L"explorer.exe" );
++}
++
++static void start_events( struct list_manager *mgr )
++{
++    struct events_thread_params params = { mgr };
++    APTTYPEQUALIFIER qualifier;
++    APTTYPE type;
++    HANDLE thread;
++
++    if (mgr->hwnd || win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
++    /* Windows identifies the networks while the user logs on, and the shell
++     * hears of it. Its network icon needs that: the networks' names, which it
++     * asks for at the start, are lost when they come before the icon is there,
++     * as they do from this process rather than from a service. */
++    mgr->identify = is_shell_process();
++    if (!CoGetApartmentType( &type, &qualifier ) && (type == APTTYPE_STA || type == APTTYPE_MAINSTA))
++    {
++        /* the calls belong to this thread, which has a message loop */
++        mgr->hwnd = create_events_window( mgr, FALSE );
++        return;
++    }
++    params.ready = CreateEventW( NULL, TRUE, FALSE, NULL );
++    if ((thread = CreateThread( NULL, 0, events_thread, &params, 0, NULL )))
++    {
++        WaitForSingleObject( params.ready, INFINITE );
++        CloseHandle( thread );
++    }
++    CloseHandle( params.ready );
++}
++
++static void stop_events( struct list_manager *mgr )
++{
++    HWND hwnd = mgr->hwnd;
++
++    if (!hwnd || !list_empty( &mgr->list_mgr_cp.sinks ) || !list_empty( &mgr->cost_mgr_cp.sinks ) ||
++        !list_empty( &mgr->conn_mgr_cp.sinks ) || !list_empty( &mgr->events_cp.sinks )) return;
++    mgr->hwnd = NULL;
++    SetWindowLongPtrW( hwnd, GWLP_USERDATA, 0 );
++    /* the window's thread may be at an update */
++    SendMessageTimeoutW( hwnd, WM_CLOSE, 0, 0, SMTO_ABORTIFHUNG, 5000, NULL );
++}
++
++static struct list_manager *manager_from_connection_point( struct connection_point *cp )
++{
++    return impl_from_IConnectionPointContainer( cp->container );
++}
++
+ static void init_networks( struct list_manager *mgr )
+ {
+     IP_ADAPTER_ADDRESSES *buf, *aa;
+@@ -1858,6 +2251,12 @@
+     list_init( &mgr->networks );
+     list_init( &mgr->connections );
+ 
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    {
++        update_known_networks( mgr, NULL );
++        return;
++    }
++
+     if (!(buf = get_network_adapters())) return;
+ 
+     memset( &id, 0, sizeof(id) );
+@@ -1912,6 +2311,8 @@
+     mgr->INetworkListManager_iface.lpVtbl = &list_manager_vtbl;
+     mgr->INetworkCostManager_iface.lpVtbl = &cost_manager_vtbl;
+     mgr->IConnectionPointContainer_iface.lpVtbl = &cpc_vtbl;
++    InitializeCriticalSectionEx( &mgr->cs, 0, RTL_CRITICAL_SECTION_FLAG_FORCE_DEBUG_INFO );
++    mgr->cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": list_manager.cs");
+     init_networks( mgr );
+     mgr->refs = 1;
+ 
+diff --git a/dlls/netprofm/main.c b/dlls/netprofm/main.c
+index 271caf0..d62d6c4 100644
+--- a/dlls/netprofm/main.c
++++ b/dlls/netprofm/main.c
+@@ -22,6 +22,7 @@
+ #define COBJMACROS
+ #include "objbase.h"
+ #include "rpcproxy.h"
++#include "winsvc.h"
+ #include "netlistmgr.h"
+ 
+ #include "wine/debug.h"
+@@ -134,3 +135,58 @@
+     if (!cf) return CLASS_E_CLASSNOTAVAILABLE;
+     return IClassFactory_QueryInterface( cf, iid, ppv );
+ }
++
++/* win4wine: the Network List Service. The lists are made in each process
++ * (LocalServerInProcess), so that the service only publishes the connections
++ * (wcm.c). Windows 8's network icon shows no network while it does not run. */
++
++static SERVICE_STATUS_HANDLE service_handle;
++static HANDLE service_stop;
++
++static void set_service_state( DWORD state )
++{
++    SERVICE_STATUS status = { 0 };
++
++    status.dwServiceType  = SERVICE_WIN32_SHARE_PROCESS;
++    status.dwCurrentState = state;
++    if (state == SERVICE_RUNNING)
++        status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_POWEREVENT | SERVICE_ACCEPT_SESSIONCHANGE;
++    SetServiceStatus( service_handle, &status );
++}
++
++static DWORD WINAPI service_handler( DWORD ctrl, DWORD event_type, void *event_data, void *context )
++{
++    switch (ctrl)
++    {
++    case SERVICE_CONTROL_STOP:
++    case SERVICE_CONTROL_SHUTDOWN:
++        set_service_state( SERVICE_STOP_PENDING );
++        SetEvent( service_stop );
++        return NO_ERROR;
++    case SERVICE_CONTROL_INTERROGATE:
++        set_service_state( SERVICE_RUNNING );
++        return NO_ERROR;
++    case SERVICE_CONTROL_POWEREVENT:
++    case SERVICE_CONTROL_SESSIONCHANGE:
++        return NO_ERROR;
++    default:
++        return ERROR_CALL_NOT_IMPLEMENTED;
++    }
++}
++
++/***********************************************************************
++ *      ServiceMain (NETPROFM.@)
++ */
++void WINAPI ServiceMain( DWORD argc, WCHAR **argv )
++{
++    TRACE( "starting service\n" );
++
++    service_stop = CreateEventW( NULL, TRUE, FALSE, NULL );
++    if (!(service_handle = RegisterServiceCtrlHandlerExW( L"netprofm", service_handler, NULL ))) return;
++
++    set_service_state( SERVICE_RUNNING );
++    wcm_run( service_stop );
++    set_service_state( SERVICE_STOPPED );
++    CloseHandle( service_stop );
++    TRACE( "service stopped\n" );
++}
+diff --git a/dlls/netprofm/netprofm.spec b/dlls/netprofm/netprofm.spec
+index b16365d..df2015c 100644
+--- a/dlls/netprofm/netprofm.spec
++++ b/dlls/netprofm/netprofm.spec
+@@ -2,3 +2,4 @@
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+ @ stdcall -private DllRegisterServer()
+ @ stdcall -private DllUnregisterServer()
++@ stdcall ServiceMain(long ptr)
+diff --git a/dlls/netprofm/netprofm_private.h b/dlls/netprofm/netprofm_private.h
+index 5bd3e18..ac6fa9c 100644
+--- a/dlls/netprofm/netprofm_private.h
++++ b/dlls/netprofm/netprofm_private.h
+@@ -23,4 +23,21 @@
+ extern const CLSID CLSID_CNetworkListManager;
+ HRESULT private_list_manager_create(void **);
+ BOOL private_find_network(const GUID *, VARIANT_BOOL *, VARIANT_BOOL *, BOOL *);
+-HRESULT network_property(const WCHAR *, BOOL, VARIANT *);
++HRESULT network_property(const WCHAR *, BOOL, BOOL, BOOL, VARIANT *);
++
++/* the same networks for the public list, with their connections; free() them */
++struct known_network
++{
++    GUID     id;
++    WCHAR    name[256];
++    WCHAR    description[256];
++    DWORD    category;
++    BOOL     connected, internet, identified;
++    FILETIME created, last_connected;
++    unsigned int count;
++    struct { GUID id; BOOL internet; } connections[8];
++};
++unsigned int private_known_networks(struct known_network **);
++
++/* the connections for Windows 8's network icon (wcm.c) */
++void wcm_run(HANDLE);
+diff --git a/dlls/netprofm/private.c b/dlls/netprofm/private.c
+index 0cdb7ba..680d554 100644
+--- a/dlls/netprofm/private.c
++++ b/dlls/netprofm/private.c
+@@ -59,6 +59,7 @@
+ 
+ #include "windef.h"
+ #include "winbase.h"
++#include "winternl.h"
+ #include "winuser.h"
+ #include "winreg.h"
+ #include "objbase.h"
+@@ -97,6 +98,10 @@
+ 
+ #define NP_PROPERTY_CONNECTION 0x01
+ 
++/* NLM_CONNECTIVITY_IPV4_LOCALNETWORK and _INTERNET */
++#define NP_STATE_IPV4_LOCAL    0x20
++#define NP_STATE_IPV4_INTERNET 0x40
++
+ #define SIG_SIZE 52
+ #define MAX_IFACES 8
+ 
+@@ -1478,40 +1483,61 @@
+  * (VT_UI4 0), NA_AllowMerge (VT_BOOL true) and the *ReadOnly and
+  * *SetByPolicy flags (VT_BOOL false); NA_DomainAuthenticationFailed fails
+  * (E_FAIL) and any other name gives VT_EMPTY. */
+-HRESULT network_property( const WCHAR *name, BOOL identified, VARIANT *var )
++HRESULT network_property( const WCHAR *name, BOOL identified, BOOL connected, BOOL internet, VARIANT *var )
+ {
+     static const WCHAR *flags[] = { L"NA_CategoryReadOnly", L"NA_CategorySetByPolicy", L"NA_DescriptionReadOnly",
+                                     L"NA_DescriptionSetByPolicy", L"NA_IconReadOnly", L"NA_IconSetByPolicy",
+                                     L"NA_NameReadOnly", L"NA_NameSetByPolicy" };
++    static LONG since; /* when the network was first seen */
++    RTL_OSVERSIONINFOEXW version = { sizeof(version) };
+     unsigned int i;
++    BOOL win8;
+ 
+     if (!name || !var) return E_POINTER;
++    RtlGetVersion( &version );
++    win8 = version.dwMajorVersion > 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion >= 2);
++    if (!since) InterlockedCompareExchange( &since, GetTickCount() | 1, 0 );
+     VariantInit( var );
+-    if (!wcscmp( name, L"NA_NetworkClass" ))
++    if (!wcsicmp( name, L"NA_NetworkClass" ))
+     {
+         V_VT( var ) = VT_UINT;
+         V_UINT( var ) = identified ? 2 : 3;
+     }
+-    else if (!wcscmp( name, L"NA_InternetConnectivityV4" ) || !wcscmp( name, L"NA_InternetConnectivityV6" ))
++    else if (!wcsicmp( name, L"NA_InternetConnectivityV4" ))
++    {
++        /* Windows 7 has 0. From Windows 8 on it is NLM_CONNECTIVITY's value,
++         * and the network icon has a red cross without it. */
++        V_VT( var ) = VT_UI4;
++        if (!win8 || !connected) V_UI4( var ) = 0;
++        else if (!internet) V_UI4( var ) = NP_STATE_IPV4_LOCAL;
++        else V_UI4( var ) = NP_STATE_IPV4_INTERNET | (version.dwMajorVersion >= 10 ? 0x200 : 0);
++    }
++    else if (!wcsicmp( name, L"NA_InternetConnectivityV6" ))
+     {
+         V_VT( var ) = VT_UI4;
+         V_UI4( var ) = 0;
+     }
+-    else if (!wcscmp( name, L"NA_AllowMerge" ))
++    else if (win8 && !wcsicmp( name, L"NA_ConnectivityTimestamp" ))
++    {
++        V_VT( var ) = VT_UI4;
++        V_UI4( var ) = since;
++    }
++    else if (!wcsicmp( name, L"NA_AllowMerge" ))
+     {
+         V_VT( var ) = VT_BOOL;
+         V_BOOL( var ) = VARIANT_TRUE;
+     }
+-    else if (!wcscmp( name, L"NA_DomainAuthenticationFailed" )) return E_FAIL;
++    else if (!wcsicmp( name, L"NA_DomainAuthenticationFailed" )) return E_FAIL;
+     else
+     {
+         for (i = 0; i < ARRAY_SIZE(flags); i++)
+         {
+-            if (wcscmp( name, flags[i] )) continue;
++            if (wcsicmp( name, flags[i] )) continue;
+             V_VT( var ) = VT_BOOL;
+             V_BOOL( var ) = VARIANT_FALSE;
+-            break;
++            return S_OK;
+         }
++        if (win8) return E_INVALIDARG;
+     }
+     return S_OK;
+ }
+@@ -1521,7 +1547,9 @@
+     np_net_obj *net = impl_from_IPropertyBag( iface );
+ 
+     TRACE( "%p %s\n", iface, debugstr_w(name) );
+-    return network_property( name, net->snap->nets[net->net].identified, var );
++    return network_property( name, net->snap->nets[net->net].identified,
++                             net->snap->nets[net->net].state & NP_STATE_CONNECTED,
++                             net->snap->nets[net->net].state & NP_STATE_INTERNET, var );
+ }
+ 
+ static HRESULT WINAPI bag_Write( IPropertyBag *iface, LPCOLESTR name, VARIANT *var )
+@@ -2318,3 +2346,40 @@
+     *obj = &mgr->IUnknown_iface;
+     return S_OK;
+ }
++
++/* The networks for the public INetworkListManager, which Windows 8's network
++ * icon asks for their names and connections. */
++unsigned int private_known_networks( struct known_network **ret )
++{
++    struct np_snapshot *snap = take_snapshot();
++    struct known_network *known = NULL;
++    unsigned int i, j, count = 0;
++
++    if (snap && snap->count && (known = calloc( snap->count, sizeof(*known) )))
++    {
++        count = snap->count;
++        for (i = 0; i < count; i++)
++        {
++            const struct np_network *net = &snap->nets[i];
++
++            known[i].id = net->id;
++            wcscpy( known[i].name, net->name );
++            wcscpy( known[i].description, net->description );
++            known[i].category = net->category;
++            known[i].connected = !!(net->state & NP_STATE_CONNECTED);
++            known[i].internet = !!(net->state & NP_STATE_INTERNET);
++            known[i].identified = net->identified;
++            known[i].created = net->created;
++            known[i].last_connected = net->connected;
++            known[i].count = min( net->iface_count, ARRAY_SIZE(known[i].connections) );
++            for (j = 0; j < known[i].count; j++)
++            {
++                known[i].connections[j].id = net->ifaces[j];
++                known[i].connections[j].internet = !!(net->iface_states[j] & NP_STATE_INTERNET);
++            }
++        }
++    }
++    snapshot_release( snap );
++    *ret = known;
++    return count;
++}
+diff --git a/dlls/netprofm/wcm.c b/dlls/netprofm/wcm.c
+new file mode 100644
+index 0000000..906ca59
+--- /dev/null
++++ b/dlls/netprofm/wcm.c
+@@ -0,0 +1,276 @@
++/*
++ * The connections, as Windows 8's Connection Manager publishes them
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* Windows 8's network icon (NetworkStatus.dll) learns of the connections from
++ * two kinds of Windows Notification Facility states: one that tells which
++ * interfaces are connected, and one for each of these. The Windows Connection
++ * Manager service publishes them on Windows; here the Network List Service
++ * does, which the icon asks for as well. */
++
++#define COBJMACROS
++
++#include <stdarg.h>
++#include <stdlib.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "winsock2.h"
++#include "ws2ipdef.h"
++#include "iphlpapi.h"
++#include "netioapi.h"
++#include "objbase.h"
++#include "oaidl.h"
++#include "wlanapi.h"
++#include "wine/debug.h"
++
++#include "netprofm_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(netprofm);
++
++NTSTATUS WINAPI RtlPublishWnfStateData( ULONG64, const void *, const void *, ULONG, const void * );
++
++#define WNF_WCM_CONNECTIONS   0x418b0d3aa3bc0875ull
++#define WNF_NAME_KEY          0x41c64e6da3bc0074ull
++/* a name of its own that lives as long as its publisher */
++#define WNF_TEMPORARY_NAME(n) (WNF_NAME_KEY ^ (((ULONG64)(n) << 11) | 0x31))
++
++#define MAX_CONNECTIONS 16
++
++enum wcm_media { WCM_WIRED = 1, WCM_WIRELESS = 2, WCM_MOBILE = 3 };
++enum wcm_flag { WCM_UNKNOWN = 0, WCM_YES = 1, WCM_NO = 2 };
++
++#include "pshpack4.h"
++
++struct wcm_connections
++{
++    GUID  primary;
++    DWORD unknown[4];           /* 1, 1, 0, 0 while connected */
++    DWORD count;
++    struct
++    {
++        GUID    id;
++        ULONG64 state;          /* the name of its struct wcm_connection */
++    } items[MAX_CONNECTIONS + 1];
++    /* after the last item, since Windows 8.1: the number of further states (40
++     * bytes each), of which there are none here */
++};
++
++struct wcm_connection
++{
++    GUID    id;
++    DWORD   media;
++    struct
++    {
++        DWORD internet;
++        DWORD unknown;
++        DWORD local;
++        DWORD connected;
++    } now, before;
++    DWORD   unknown[6];
++    WCHAR   name[260];
++    ULONG64 signal;             /* the name of a DWORD, in per cent */
++};
++
++/* the same on Windows 8.0 */
++struct wcm_connection_80
++{
++    GUID    id;
++    DWORD   media;
++    DWORD   now[4], before[4];
++    DWORD   unknown[2];
++    WCHAR   name[260];
++    ULONG64 signal;
++};
++
++#include "poppack.h"
++
++C_ASSERT( sizeof(struct wcm_connection) == 604 );
++C_ASSERT( sizeof(struct wcm_connection_80) == 588 );
++C_ASSERT( FIELD_OFFSET( struct wcm_connections, items ) == 0x24 );
++
++/* the last published */
++static struct wcm_connections connections;
++static struct wcm_connection  items[MAX_CONNECTIONS];
++static DWORD signals[MAX_CONNECTIONS];
++static BOOL published;
++static BOOL windows_80;
++
++static DWORD get_signal( const GUID *id )
++{
++    WLAN_CONNECTION_ATTRIBUTES *attrs;
++    DWORD version, size, ret = 0;
++    HANDLE wlan;
++
++    if (WlanOpenHandle( 2, NULL, &version, &wlan )) return 0;
++    if (!WlanQueryInterface( wlan, id, wlan_intf_opcode_current_connection, NULL, &size, (void **)&attrs, NULL ))
++    {
++        ret = attrs->wlanAssociationAttributes.wlanSignalQuality;
++        WlanFreeMemory( attrs );
++    }
++    WlanCloseHandle( wlan, NULL );
++    return ret;
++}
++
++static BOOL get_connection( const GUID *id, BOOL internet, struct wcm_connection *item, DWORD *signal, ULONG64 *state )
++{
++    MIB_IF_ROW2 row = { 0 };
++
++    if (ConvertInterfaceGuidToLuid( id, &row.InterfaceLuid ) || GetIfEntry2( &row )) return FALSE;
++
++    memset( item, 0, sizeof(*item) );
++    item->id = *id;
++    switch (row.Type)
++    {
++    case IF_TYPE_IEEE80211: item->media = WCM_WIRELESS; break;
++    case 243: /* IF_TYPE_WWANPP */
++    case 244: /* IF_TYPE_WWANPP2 */ item->media = WCM_MOBILE; break;
++    default: item->media = WCM_WIRED; break;
++    }
++    item->now.internet = internet ? WCM_YES : WCM_NO;
++    item->now.unknown = WCM_NO;
++    item->now.connected = WCM_YES;
++    item->before = item->now;
++    item->unknown[2] = WCM_NO;
++    item->unknown[4] = WCM_YES;
++    lstrcpynW( item->name, row.Alias, ARRAY_SIZE(item->name) );
++    *state = WNF_TEMPORARY_NAME( row.InterfaceIndex * 2 );
++    item->signal = WNF_TEMPORARY_NAME( row.InterfaceIndex * 2 + 1 );
++    *signal = item->media == WCM_WIRELESS ? get_signal( id ) : 0;
++    return TRUE;
++}
++
++static void publish( ULONG64 name, const void *data, ULONG size )
++{
++    NTSTATUS status = RtlPublishWnfStateData( name, NULL, data, size, NULL );
++    if (status) WARN( "%s: %#lx\n", wine_dbgstr_longlong(name), status );
++}
++
++static void publish_connection( ULONG64 name, const struct wcm_connection *item )
++{
++    struct wcm_connection_80 old = { item->id, item->media };
++
++    if (!windows_80)
++    {
++        publish( name, item, sizeof(*item) );
++        return;
++    }
++    memcpy( old.now, &item->now, sizeof(old.now) );
++    memcpy( old.before, &item->before, sizeof(old.before) );
++    old.unknown[1] = 1;
++    memcpy( old.name, item->name, sizeof(old.name) );
++    old.signal = item->signal;
++    publish( name, &old, sizeof(old) );
++}
++
++/* publishes what has changed since the last time; the number of connections */
++static unsigned int wcm_publish_connections(void)
++{
++    struct wcm_connections now = { 0 };
++    struct known_network *known;
++    unsigned int i, j, k, size, count = private_known_networks( &known );
++    BOOL changed = !published, internet = FALSE;
++
++    for (i = 0; i < count; i++)
++    {
++        for (j = 0; known[i].connected && j < known[i].count && now.count < MAX_CONNECTIONS; j++)
++        {
++            struct wcm_connection item;
++            DWORD signal;
++
++            k = now.count;
++            if (!get_connection( &known[i].connections[j].id, known[i].connections[j].internet,
++                                 &item, &signal, &now.items[k].state )) continue;
++            now.items[k].id = item.id;
++            if (!k || (item.now.internet == WCM_YES && !internet)) now.primary = item.id;
++            if (item.now.internet == WCM_YES) internet = TRUE;
++            now.count++;
++
++            if (!published || signals[k] != signal || items[k].signal != item.signal)
++            {
++                publish( item.signal, &signal, sizeof(signal) );
++                signals[k] = signal;
++                changed = TRUE;
++            }
++            if (!published || memcmp( &items[k], &item, sizeof(item) ))
++            {
++                publish_connection( now.items[k].state, &item );
++                items[k] = item;
++                changed = TRUE;
++            }
++        }
++    }
++    free( known );
++    if (now.count) now.unknown[0] = now.unknown[1] = 1;
++    if (!changed && !memcmp( &connections, &now, sizeof(now) )) return now.count;
++
++    TRACE( "%lu connections, %s, internet %d\n", now.count, debugstr_guid( &now.primary ), internet );
++    connections = now;
++    published = TRUE;
++    /* 104 bytes on Windows for one connection, 60 on 8.0 */
++    size = FIELD_OFFSET( struct wcm_connections, items[now.count] );
++    publish( WNF_WCM_CONNECTIONS, &now, windows_80 ? max( size, 60 ) : max( size + sizeof(DWORD), 104 ));
++    return now.count;
++}
++
++/* the service's work until STOP is signaled */
++void wcm_run( HANDLE stop )
++{
++    OVERLAPPED overlapped = { 0 };
++    HANDLE handles[2] = { stop }, handle;
++    OSVERSIONINFOEXW version = { sizeof(version) };
++    unsigned int early = 40;
++
++    RtlGetVersion( &version );
++    if (version.dwMajorVersion < 10 && (version.dwMajorVersion < 6 || version.dwMinorVersion < 2))
++    {
++        WaitForSingleObject( stop, INFINITE );  /* no Connection Manager */
++        return;
++    }
++
++    windows_80 = version.dwMajorVersion == 6 && version.dwMinorVersion == 2;
++
++    handles[1] = overlapped.hEvent = CreateEventW( NULL, FALSE, FALSE, NULL );
++    for (;;)
++    {
++        BOOL notified = NotifyAddrChange( &handle, &overlapped ) == ERROR_IO_PENDING;
++        DWORD timeout;
++
++        do
++        {
++            /* what the addresses do not tell: the strength of a wireless
++             * signal, and the way to the internet. The network driver may
++             * start after this service. */
++            timeout = 10000;
++            if (wcm_publish_connections()) early = 0;
++            else if (early && early--) timeout = 250;
++            if (!notified) notified = NotifyAddrChange( &handle, &overlapped ) == ERROR_IO_PENDING;
++        } while (WaitForMultipleObjects( notified ? 2 : 1, handles, FALSE, timeout ) == WAIT_TIMEOUT);
++        if (!WaitForSingleObject( stop, 0 ))
++        {
++            if (notified) CancelIPChangeNotify( &overlapped );
++            break;
++        }
++        Sleep( 500 );  /* an address and its routes come one by one */
++    }
++    CloseHandle( overlapped.hEvent );
++}

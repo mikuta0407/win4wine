@@ -1,0 +1,371 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] netman, wine.inf: the Network Connections service and the sinks of the tray icon
+
+Purpose: the network icon's window on Windows Vista.
+Windows behavior: the icon asks for the connection manager, waits until the
+service netman runs, and registers a sink for its notifications.
+Wine before: no service, so that the icon kept waiting and its window did not
+open; and reading the connections some thirty times for one window took
+seconds.
+Change: the service (it only runs; asking for the manager starts it), the
+sink's connection point, and a list of the connections that is good for a
+second. wine.inf registers netman and netprofm as services in one svchost.exe
+group.
+Evidence: the icon's window on Windows Vista SP2 and here.
+Scope: all prefixes get the services; netman starts on demand.
+---
+ dlls/netman/main.c      | 186 ++++++++++++++++++++++++++++++++++++++++++++++--
+ dlls/netman/netman.spec |   1 +
+ loader/wine.inf.in      |  39 ++++++++++
+ 3 files changed, 219 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/netman/main.c b/dlls/netman/main.c
+index 48bc701..124985a 100644
+--- a/dlls/netman/main.c
++++ b/dlls/netman/main.c
+@@ -34,10 +34,11 @@
+  * and a connection's Disconnect and Connect disable and enable its device
+  * (the Linux interface, through the session's settings helper).
+  *
+- * Wine has no such service. This module serves these classes in the
+- * process instead (the prefix registers them in-process, with
+- * "LocalServerInProcess", which combase honours for a request for a local
+- * server). The connections are the network adapters' devices (setupapi
++ * This module serves these classes in the process that asks (the prefix
++ * registers them in-process, with "LocalServerInProcess", which combase
++ * honours for a request for a local server). The service itself does
++ * nothing, but it runs once the manager was asked for, as on Windows:
++ * Vista's network icon opens its window only while it does. The connections are the network adapters' devices (setupapi
+  * writes them for the Linux system's interfaces in the session) with their
+  * connections' names; their state is the interface's.
+  *
+@@ -65,6 +66,7 @@
+ #include "windef.h"
+ #include "winbase.h"
+ #include "winreg.h"
++#include "winsvc.h"
+ #include "winuser.h"
+ #include "winternl.h"
+ #include "regstr.h"
+@@ -197,7 +199,7 @@
+ /* The network adapters' connections, as Windows' LAN class manager lists
+  * them: the adapters' devices (their driver keys' NetCfgInstanceId and
+  * DriverDesc) with their connections' names. */
+-static unsigned int read_connections( struct connection **out )
++static unsigned int enum_connections( struct connection **out )
+ {
+     SP_DEVINFO_DATA data = { sizeof(data) };
+     struct connection *list = NULL, *grown;
+@@ -250,6 +252,50 @@
+     return count;
+ }
+ 
++/* Reading the devices asks the session's settings helper (setupapi), and
++ * Windows Vista's network icon asks for each connection's properties some
++ * thirty times before it shows its window. The list is good for a second,
++ * and until something changes (post_event). */
++static CRITICAL_SECTION cache_section;
++static CRITICAL_SECTION_DEBUG cache_section_debug =
++{
++    0, 0, &cache_section,
++    { &cache_section_debug.ProcessLocksList, &cache_section_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": cache_section") }
++};
++static CRITICAL_SECTION cache_section = { &cache_section_debug, -1, 0, 0, 0, 0 };
++static struct connection *cached;
++static unsigned int cached_count;
++static ULONGLONG cached_until;
++
++static void forget_connections(void)
++{
++    EnterCriticalSection( &cache_section );
++    cached_until = 0;
++    LeaveCriticalSection( &cache_section );
++}
++
++static unsigned int read_connections( struct connection **out )
++{
++    unsigned int count = 0;
++
++    *out = NULL;
++    EnterCriticalSection( &cache_section );
++    if (GetTickCount64() >= cached_until)
++    {
++        free( cached );
++        cached_count = enum_connections( &cached );
++        cached_until = GetTickCount64() + 1000;
++    }
++    if (cached_count && (*out = malloc( cached_count * sizeof(**out) )))
++    {
++        memcpy( *out, cached, cached_count * sizeof(**out) );
++        count = cached_count;
++    }
++    LeaveCriticalSection( &cache_section );
++    return count;
++}
++
+ static BOOL find_connection( const GUID *guid, struct connection *found )
+ {
+     struct connection *list;
+@@ -532,6 +578,7 @@
+ {
+     unsigned int i;
+ 
++    forget_connections();
+     EnterCriticalSection( &sinks_section );
+     for (i = 0; i < MAX_SINKS; i++)
+     {
+@@ -1388,6 +1435,15 @@
+ 
+ static IConnectionPointContainer events_container;
+ static IConnectionPoint events_point;
++static IConnectionPoint tray_point;
++
++/* INetTrayIconNotifySink: the notification area's network icon (pnidui.dll,
++ * Windows Vista and later) is told here to show a balloon with a text of the
++ * service's. The icon's thread waits for the connection: refused, Vista's
++ * tries again every three seconds, eleven times, and answers no click until
++ * then. */
++static const IID IID_INetTrayIconNotifySink =
++    {0x54ed778a,0xcb97,0x4c34,{0xb2,0x75,0x76,0xbd,0x10,0x22,0x0f,0xb5}};
+ 
+ static HRESULT WINAPI container_QueryInterface( IConnectionPointContainer *iface, REFIID riid, void **ppv )
+ {
+@@ -1422,8 +1478,9 @@
+ {
+     TRACE( "(%s %p)\n", debugstr_guid(riid), out );
+     if (!out) return E_POINTER;
+-    if (!IsEqualIID( riid, &IID_INetConnectionNotifySink )) return CONNECT_E_NOCONNECTION;
+-    *out = &events_point;
++    if (IsEqualIID( riid, &IID_INetConnectionNotifySink )) *out = &events_point;
++    else if (IsEqualIID( riid, &IID_INetTrayIconNotifySink )) *out = &tray_point;
++    else return CONNECT_E_NOCONNECTION;
+     return S_OK;
+ }
+ 
+@@ -1496,6 +1553,56 @@
+ 
+ static IConnectionPoint events_point = { &point_vtbl };
+ 
++/* The network icon's sinks are kept, as the service keeps them; the service's
++ * balloons (a dial-up connection's, an address in use twice) have no source
++ * here. */
++static IUnknown *tray_sinks[MAX_SINKS];
++
++static HRESULT WINAPI tray_point_GetConnectionInterface( IConnectionPoint *iface, IID *iid )
++{
++    *iid = IID_INetTrayIconNotifySink;
++    return S_OK;
++}
++
++static HRESULT WINAPI tray_point_Advise( IConnectionPoint *iface, IUnknown *unknown, DWORD *cookie )
++{
++    IUnknown *sink;
++    unsigned int i;
++
++    TRACE( "(%p %p)\n", unknown, cookie );
++    if (!unknown || !cookie) return E_POINTER;
++    if (FAILED(IUnknown_QueryInterface( unknown, &IID_INetTrayIconNotifySink, (void **)&sink )))
++        return CONNECT_E_CANNOTCONNECT;
++    for (i = 0; i < MAX_SINKS; i++)
++    {
++        if (InterlockedCompareExchangePointer( (void **)&tray_sinks[i], sink, NULL )) continue;
++        *cookie = i + 1;
++        return S_OK;
++    }
++    IUnknown_Release( sink );
++    return CONNECT_E_ADVISELIMIT;
++}
++
++static HRESULT WINAPI tray_point_Unadvise( IConnectionPoint *iface, DWORD cookie )
++{
++    IUnknown *sink;
++
++    TRACE( "(%lu)\n", cookie );
++    if (!cookie || cookie > MAX_SINKS) return CONNECT_E_NOCONNECTION;
++    if (!(sink = InterlockedExchangePointer( (void **)&tray_sinks[cookie - 1], NULL )))
++        return CONNECT_E_NOCONNECTION;
++    IUnknown_Release( sink );
++    return S_OK;
++}
++
++static const IConnectionPointVtbl tray_point_vtbl =
++{
++    point_QueryInterface, point_AddRef, point_Release, tray_point_GetConnectionInterface,
++    point_GetConnectionPointContainer, tray_point_Advise, tray_point_Unadvise, point_EnumConnections,
++};
++
++static IConnectionPoint tray_point = { &tray_point_vtbl };
++
+ static HRESULT manager_query( struct manager *This, REFIID riid, void **ppv )
+ {
+     TRACE( "(%p)->(%s %p)\n", This, debugstr_guid(riid), ppv );
+@@ -1794,13 +1901,31 @@
+     return 1;
+ }
+ 
++/* COM starts the service on Windows for the first who asks for its manager */
++static BOOL CALLBACK start_service( INIT_ONCE *once, void *param, void **context )
++{
++    SC_HANDLE manager, service;
++
++    if (!(manager = OpenSCManagerW( NULL, NULL, SC_MANAGER_CONNECT ))) return TRUE;
++    if ((service = OpenServiceW( manager, L"netman", SERVICE_START )))
++    {
++        if (!StartServiceW( service, 0, NULL ) && GetLastError() != ERROR_SERVICE_ALREADY_RUNNING)
++            WARN( "the service does not start: %lu\n", GetLastError() );
++        CloseServiceHandle( service );
++    }
++    CloseServiceHandle( manager );
++    return TRUE;
++}
++
+ static HRESULT WINAPI factory_CreateInstance( IClassFactory *iface, IUnknown *outer, REFIID riid, void **ppv )
+ {
++    static INIT_ONCE started = INIT_ONCE_STATIC_INIT;
+     struct factory *This = CONTAINING_RECORD( iface, struct factory, IClassFactory_iface );
+ 
+     TRACE( "(%p %s %p)\n", outer, debugstr_guid(riid), ppv );
+     *ppv = NULL;
+     if (outer) return CLASS_E_NOAGGREGATION;
++    InitOnceExecuteOnce( &started, start_service, NULL, NULL );
+     return This->create( riid, ppv );
+ }
+ 
+@@ -1906,3 +2031,50 @@
+ {
+     return S_FALSE;
+ }
++
++/***********************************************************************
++ *      ServiceMain (NETMAN.@)
++ *
++ * The Network Connections service: only its state matters (see above).
++ */
++
++static SERVICE_STATUS_HANDLE service_handle;
++static HANDLE service_stop;
++
++static void set_service_state( DWORD state )
++{
++    SERVICE_STATUS status = { SERVICE_WIN32_SHARE_PROCESS, state };
++
++    if (state == SERVICE_RUNNING) status.dwControlsAccepted = SERVICE_ACCEPT_STOP | SERVICE_ACCEPT_SHUTDOWN;
++    SetServiceStatus( service_handle, &status );
++}
++
++static DWORD WINAPI service_handler( DWORD ctrl, DWORD event_type, void *event_data, void *context )
++{
++    switch (ctrl)
++    {
++    case SERVICE_CONTROL_STOP:
++    case SERVICE_CONTROL_SHUTDOWN:
++        set_service_state( SERVICE_STOP_PENDING );
++        SetEvent( service_stop );
++        return NO_ERROR;
++    case SERVICE_CONTROL_INTERROGATE:
++        return NO_ERROR;
++    default:
++        return ERROR_CALL_NOT_IMPLEMENTED;
++    }
++}
++
++void WINAPI ServiceMain( DWORD argc, WCHAR **argv )
++{
++    TRACE( "starting service\n" );
++
++    if (!(service_stop = CreateEventW( NULL, TRUE, FALSE, NULL ))) return;
++    if ((service_handle = RegisterServiceCtrlHandlerExW( L"netman", service_handler, NULL )))
++    {
++        set_service_state( SERVICE_RUNNING );
++        WaitForSingleObject( service_stop, INFINITE );
++        set_service_state( SERVICE_STOPPED );
++    }
++    CloseHandle( service_stop );
++}
+diff --git a/dlls/netman/netman.spec b/dlls/netman/netman.spec
+index 38da820..21c8fd9 100644
+--- a/dlls/netman/netman.spec
++++ b/dlls/netman/netman.spec
+@@ -1,2 +1,3 @@
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+ @ stdcall -private DllCanUnloadNow()
++@ stdcall ServiceMain(long ptr)
+diff --git a/loader/wine.inf.in b/loader/wine.inf.in
+index c22714e..c4eda19 100644
+--- a/loader/wine.inf.in
++++ b/loader/wine.inf.in
+@@ -150,6 +150,8 @@
+ AddService=AudioSrv,0,AudioSrvService
+ AddService=W32Time,0,W32TimeService
+ AddService=Dnscache,0,DnscacheService
++AddService=netprofm,0,NetprofmService
++AddService=netman,0,NetmanService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -175,6 +177,8 @@
+ AddService=AudioSrv,0,AudioSrvService
+ AddService=W32Time,0,W32TimeService
+ AddService=Dnscache,0,DnscacheService
++AddService=netprofm,0,NetprofmService
++AddService=netman,0,NetmanService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -200,6 +204,8 @@
+ AddService=AudioSrv,0,AudioSrvService
+ AddService=W32Time,0,W32TimeService
+ AddService=Dnscache,0,DnscacheService
++AddService=netprofm,0,NetprofmService
++AddService=netman,0,NetmanService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -225,6 +231,8 @@
+ AddService=AudioSrv,0,AudioSrvService
+ AddService=W32Time,0,W32TimeService
+ AddService=Dnscache,0,DnscacheService
++AddService=netprofm,0,NetprofmService
++AddService=netman,0,NetmanService
+ AddService=FontCache,0,FontCacheService
+ AddService=Schedule,0,TaskSchedulerService
+ AddService=Winmgmt,0,WinmgmtService
+@@ -1144,6 +1152,37 @@
+ HKR,Parameters,"ServiceDll",,"%11%\dnsrslvr.dll"
+ HKLM,%CurrentVersionNT%\SvcHost,"LocalServiceNetworkRestricted",0x00010008,"Dnscache"
+ 
++; win4wine: the Network List Service, which Windows 8's network icon needs
++; to be running (dlls/netprofm). In the same group.
++[NetprofmService]
++AddReg=NetprofmServiceKeys
++Description="Keeps the list of the networks that this computer is connected to and tells programs when it changes."
++DisplayName="Network List Service"
++ServiceBinary="%11%\svchost.exe -k LocalServiceNetworkRestricted"
++ServiceType=32
++StartType=2
++ErrorControl=1
++
++[NetprofmServiceKeys]
++HKR,Parameters,"ServiceDll",,"%11%\netprofm.dll"
++HKLM,%CurrentVersionNT%\SvcHost,"LocalServiceNetworkRestricted",0x00010008,"netprofm"
++
++; win4wine: the Network Connections service, which Windows Vista's network
++; icon needs to be running (dlls/netman starts it on demand). In the same
++; group.
++[NetmanService]
++AddReg=NetmanServiceKeys
++Description="Keeps the state of the network connections for the Network Connections folder and the notification area."
++DisplayName="Network Connections"
++ServiceBinary="%11%\svchost.exe -k LocalServiceNetworkRestricted"
++ServiceType=32
++StartType=3
++ErrorControl=1
++
++[NetmanServiceKeys]
++HKR,Parameters,"ServiceDll",,"%11%\netman.dll"
++HKLM,%CurrentVersionNT%\SvcHost,"LocalServiceNetworkRestricted",0x00010008,"netman"
++
+ [W32TimeService]
+ AddReg=W32TimeServiceKeys
+ Description="Maintains date and time synchronization with the system's network time servers."

@@ -1,0 +1,217 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wtsapi32: more of the session's information
+
+Purpose: Windows 8.1's and 10's Explorer, which asks for the state of the
+session and its lock.
+Windows behavior: WTSQuerySessionInformation answers WTSSessionInfo and
+WTSSessionInfoEx; Windows 7 has the lock state the wrong way round, Windows 8
+the right way.
+Wine before: an error.
+Change: the answers for the current session.
+Evidence: the structures on Windows 7, 8.1 and 10.
+Scope: all processes.
+---
+ dlls/wtsapi32/wtsapi32.c | 92 +++++++++++++++++++++++++++++++++++++++++++++++-
+ include/wtsapi32.h       | 65 ++++++++++++++++++++++++++++++++++
+ 2 files changed, 156 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/wtsapi32/wtsapi32.c b/dlls/wtsapi32/wtsapi32.c
+index 5a1a87f..49bf93a 100644
+--- a/dlls/wtsapi32/wtsapi32.c
++++ b/dlls/wtsapi32/wtsapi32.c
+@@ -30,6 +30,36 @@
+ WINE_DEFAULT_DEBUG_CHANNEL(wtsapi);
+ 
+ 
++/* win4wine: this session, as Windows describes it. Windows 7 has the lock
++ * state the wrong way round, and Windows 8 has it right. */
++static BOOL get_session_info_ex(WTSINFOEXW *info)
++{
++    WTSINFOEX_LEVEL1_W *data = &info->Data.WTSInfoExLevel1;
++    RTL_OSVERSIONINFOEXW version = { sizeof(version) };
++    SYSTEM_TIMEOFDAY_INFORMATION times;
++    DWORD size;
++
++    memset(info, 0, sizeof(*info));
++    info->Level = 1;
++    if (!ProcessIdToSessionId(GetCurrentProcessId(), &data->SessionId)) return FALSE;
++    data->SessionState = WTSActive;
++    RtlGetVersion(&version);
++    data->SessionFlags = version.dwMajorVersion > 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion >= 2) ?
++                         WTS_SESSIONSTATE_UNLOCK : WTS_SESSIONSTATE_LOCK;
++    wcscpy(data->WinStationName, L"Console");
++    size = ARRAY_SIZE(data->DomainName);
++    GetComputerNameW(data->DomainName, &size);
++    size = ARRAY_SIZE(data->UserName);
++    if (!GetUserNameW(data->UserName, &size)) data->UserName[0] = 0;
++    if (!NtQuerySystemInformation(SystemTimeOfDayInformation, &times, sizeof(times), NULL))
++    {
++        /* the session begins with its wineserver */
++        data->ConnectTime = data->LogonTime = times.BootTime;
++        data->CurrentTime = times.SystemTime;
++    }
++    return TRUE;
++}
++
+ /************************************************************
+  *                WTSCloseServer  (WTSAPI32.@)
+  */
+@@ -467,7 +497,7 @@
+         return FALSE;
+     }
+ 
+-    if (class == WTSClientProtocolType || class == WTSConnectState)
++    if (class == WTSClientProtocolType || class == WTSConnectState || class == WTSIsRemoteSession)
+         return WTSQuerySessionInformationW(server, session_id, class, (WCHAR **)buffer, count);
+ 
+     if (class == WTSSessionInfo)
+@@ -515,6 +545,41 @@
+         return TRUE;
+     }
+ 
++    if (class == WTSSessionInfoEx)
++    {
++        const WTSINFOEX_LEVEL1_W *dataW;
++        WTSINFOEX_LEVEL1_A *data;
++        WTSINFOEXA *info;
++        DWORD size;
++
++        if (!WTSQuerySessionInformationW(server, session_id, class, &bufferW, &size))
++            return FALSE;
++        if (!(info = calloc(1, sizeof(*info))))
++        {
++            WTSFreeMemory(bufferW);
++            return FALSE;
++        }
++        dataW = &((WTSINFOEXW *)bufferW)->Data.WTSInfoExLevel1;
++        data = &info->Data.WTSInfoExLevel1;
++        info->Level = ((WTSINFOEXW *)bufferW)->Level;
++        data->SessionId = dataW->SessionId;
++        data->SessionState = dataW->SessionState;
++        data->SessionFlags = dataW->SessionFlags;
++        WideCharToMultiByte(CP_ACP, 0, dataW->WinStationName, -1, data->WinStationName,
++                            sizeof(data->WinStationName) - 1, NULL, NULL);
++        WideCharToMultiByte(CP_ACP, 0, dataW->UserName, -1, data->UserName,
++                            sizeof(data->UserName) - 1, NULL, NULL);
++        WideCharToMultiByte(CP_ACP, 0, dataW->DomainName, -1, data->DomainName,
++                            sizeof(data->DomainName) - 1, NULL, NULL);
++        data->LogonTime = dataW->LogonTime;
++        data->ConnectTime = dataW->ConnectTime;
++        data->CurrentTime = dataW->CurrentTime;
++        WTSFreeMemory(bufferW);
++        *buffer = (char *)info;
++        *count = sizeof(*info);
++        return TRUE;
++    }
++
+     if (!WTSQuerySessionInformationW(server, session_id, class, &bufferW, count))
+         return FALSE;
+ 
+@@ -633,6 +698,31 @@
+         return TRUE;
+     }
+ 
++    if (class == WTSSessionInfoEx)
++    {
++        WTSINFOEXW *info;
++
++        if (!(info = malloc(sizeof(*info)))) return FALSE;
++        if (!get_session_info_ex(info))
++        {
++            free(info);
++            return FALSE;
++        }
++        *buffer = (WCHAR *)info;
++        *count = sizeof(*info);
++        return TRUE;
++    }
++
++    if (class == WTSIsRemoteSession)
++    {
++        BOOLEAN *remote;
++
++        if (!(remote = calloc(1, sizeof(*remote)))) return FALSE;
++        *buffer = (WCHAR *)remote;
++        *count = sizeof(*remote);
++        return TRUE;
++    }
++
+     FIXME("Unimplemented class %d\n", class);
+ 
+     *buffer = NULL;
+diff --git a/include/wtsapi32.h b/include/wtsapi32.h
+index 55ed6f9..90bd6ce 100644
+--- a/include/wtsapi32.h
++++ b/include/wtsapi32.h
+@@ -227,6 +227,71 @@
+ DECL_WINELIB_TYPE_AW(WTSINFO)
+ DECL_WINELIB_TYPE_AW(PWTSINFO)
+ 
++#define WTS_SESSIONSTATE_UNKNOWN 0xffffffff
++#define WTS_SESSIONSTATE_LOCK    0x00000000
++#define WTS_SESSIONSTATE_UNLOCK  0x00000001
++
++typedef struct _WTSINFOEX_LEVEL1_A {
++  ULONG                  SessionId;
++  WTS_CONNECTSTATE_CLASS SessionState;
++  LONG                   SessionFlags;
++  CHAR                   WinStationName[WINSTATIONNAME_LENGTH + 1];
++  CHAR                   UserName[USERNAME_LENGTH + 1];
++  CHAR                   DomainName[DOMAIN_LENGTH + 1];
++  LARGE_INTEGER          LogonTime;
++  LARGE_INTEGER          ConnectTime;
++  LARGE_INTEGER          DisconnectTime;
++  LARGE_INTEGER          LastInputTime;
++  LARGE_INTEGER          CurrentTime;
++  DWORD                  IncomingBytes;
++  DWORD                  OutgoingBytes;
++  DWORD                  IncomingFrames;
++  DWORD                  OutgoingFrames;
++  DWORD                  IncomingCompressedBytes;
++  DWORD                  OutgoingCompressedBytes;
++} WTSINFOEX_LEVEL1_A, *PWTSINFOEX_LEVEL1_A;
++
++typedef union _WTSINFOEX_LEVEL_A {
++  WTSINFOEX_LEVEL1_A     WTSInfoExLevel1;
++} WTSINFOEX_LEVEL_A, *PWTSINFOEX_LEVEL_A;
++
++typedef struct _WTSINFOEXA {
++  DWORD                  Level;
++  WTSINFOEX_LEVEL_A      Data;
++} WTSINFOEXA, *PWTSINFOEXA;
++
++typedef struct _WTSINFOEX_LEVEL1_W {
++  ULONG                  SessionId;
++  WTS_CONNECTSTATE_CLASS SessionState;
++  LONG                   SessionFlags;
++  WCHAR                  WinStationName[WINSTATIONNAME_LENGTH + 1];
++  WCHAR                  UserName[USERNAME_LENGTH + 1];
++  WCHAR                  DomainName[DOMAIN_LENGTH + 1];
++  LARGE_INTEGER          LogonTime;
++  LARGE_INTEGER          ConnectTime;
++  LARGE_INTEGER          DisconnectTime;
++  LARGE_INTEGER          LastInputTime;
++  LARGE_INTEGER          CurrentTime;
++  DWORD                  IncomingBytes;
++  DWORD                  OutgoingBytes;
++  DWORD                  IncomingFrames;
++  DWORD                  OutgoingFrames;
++  DWORD                  IncomingCompressedBytes;
++  DWORD                  OutgoingCompressedBytes;
++} WTSINFOEX_LEVEL1_W, *PWTSINFOEX_LEVEL1_W;
++
++typedef union _WTSINFOEX_LEVEL_W {
++  WTSINFOEX_LEVEL1_W     WTSInfoExLevel1;
++} WTSINFOEX_LEVEL_W, *PWTSINFOEX_LEVEL_W;
++
++typedef struct _WTSINFOEXW {
++  DWORD                  Level;
++  WTSINFOEX_LEVEL_W      Data;
++} WTSINFOEXW, *PWTSINFOEXW;
++
++DECL_WINELIB_TYPE_AW(WTSINFOEX)
++DECL_WINELIB_TYPE_AW(PWTSINFOEX)
++
+ #define WTS_CURRENT_SERVER_HANDLE ((HANDLE)NULL)
+ #define WTS_CURRENT_SESSION (~0u)
+ #define WTS_ANY_SESSION ((DWORD)-2)

@@ -1,0 +1,301 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] sechost: subscriptions to the changes of a service
+
+Purpose: Windows 8.1's and 10's tray icons, which wait for services to start.
+Windows behavior: SubscribeServiceChangeNotifications calls the program with
+the service's present state and then with each change;
+NotifyServiceStatusChange leaves the names alone when there are none.
+Wine before: a stub, and pszServiceNames was cleared.
+Change: a thread for each subscription, which waits for the changes and ends
+with the subscription or the handle.
+Evidence: tests on Windows 8.1 and here with a service that was started and
+stopped.
+Scope: all processes.
+---
+ dlls/sechost/service.c | 225 +++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 220 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/sechost/service.c b/dlls/sechost/service.c
+index 4e0d38c..6f43c40 100644
+--- a/dlls/sechost/service.c
++++ b/dlls/sechost/service.c
+@@ -61,6 +61,60 @@
+ };
+ static CRITICAL_SECTION service_cs = { &service_cs_debug, -1, 0, 0, 0, 0 };
+ 
++/* win4wine: the services' names of this process' handles: a subscription to a
++ * service's changes has a handle of its own and outlives the one given */
++struct service_name
++{
++    struct list entry;
++    SC_HANDLE handle;
++    WCHAR name[1];
++};
++
++static struct list service_names = LIST_INIT(service_names);
++
++static void add_service_name( SC_HANDLE handle, const WCHAR *name )
++{
++    struct service_name *data;
++
++    if (!name || !(data = malloc( offsetof( struct service_name, name[wcslen( name ) + 1] )))) return;
++    data->handle = handle;
++    wcscpy( data->name, name );
++    EnterCriticalSection( &service_cs );
++    list_add_head( &service_names, &data->entry );
++    LeaveCriticalSection( &service_cs );
++}
++
++static void remove_service_name( SC_HANDLE handle )
++{
++    struct service_name *data;
++
++    EnterCriticalSection( &service_cs );
++    LIST_FOR_EACH_ENTRY( data, &service_names, struct service_name, entry )
++    {
++        if (data->handle != handle) continue;
++        list_remove( &data->entry );
++        free( data );
++        break;
++    }
++    LeaveCriticalSection( &service_cs );
++}
++
++static WCHAR *get_service_name( SC_HANDLE handle )
++{
++    struct service_name *data;
++    WCHAR *name = NULL;
++
++    EnterCriticalSection( &service_cs );
++    LIST_FOR_EACH_ENTRY( data, &service_names, struct service_name, entry )
++        if (data->handle == handle)
++        {
++            name = wcsdup( data->name );
++            break;
++        }
++    LeaveCriticalSection( &service_cs );
++    return name;
++}
++
+ struct service_data
+ {
+     LPHANDLER_FUNCTION_EX handler;
+@@ -330,7 +384,11 @@
+     }
+     __ENDTRY
+ 
+-    if (!err) return handle;
++    if (!err)
++    {
++        add_service_name( handle, name );
++        return handle;
++    }
+     SetLastError( err );
+     return 0;
+ }
+@@ -415,7 +473,11 @@
+     }
+     __ENDTRY
+ 
+-    if (!err) return handle;
++    if (!err)
++    {
++        add_service_name( handle, name );
++        return handle;
++    }
+     SetLastError( err );
+     return NULL;
+ }
+@@ -451,6 +513,8 @@
+ 
+     TRACE( "%p\n", handle );
+ 
++    remove_service_name( handle );
++
+     __TRY
+     {
+         err = svcctl_CloseServiceHandle( (SC_RPC_HANDLE *)&handle );
+@@ -1316,7 +1380,6 @@
+         memcpy(&data->notify_buffer->ServiceStatus, &cparams->ServiceStatus,
+                 sizeof(SERVICE_STATUS_PROCESS));
+         data->notify_buffer->dwNotificationTriggered = cparams->dwNotificationTriggered;
+-        data->notify_buffer->pszServiceNames = NULL;
+ 
+         QueueUserAPC((PAPCFUNC)data->notify_buffer->pfnNotifyCallback,
+                 data->calling_thread, (ULONG_PTR)data->notify_buffer);
+@@ -2206,16 +2269,146 @@
+     return ERROR_CALL_NOT_IMPLEMENTED;
+ }
+ 
++/* win4wine: a subscription's thread waits for the changes one by one. Windows
++ * tells the present state first. */
++#define SERVICE_CHANGE_STATUS 2
++
++struct service_subscription
++{
++    SC_HANDLE service;
++    WCHAR *name;
++    void (CALLBACK *callback)( DWORD notify, void *context );
++    void *context;
++    HANDLE thread;
++    DWORD tid;
++    LONG stop;
++};
++
++static void free_subscription( struct service_subscription *sub )
++{
++    if (sub->service) CloseServiceHandle( sub->service );
++    if (sub->thread) CloseHandle( sub->thread );
++    free( sub->name );
++    free( sub );
++}
++
++static DWORD wait_service_change( struct service_subscription *sub, DWORD mask, DWORD *triggered )
++{
++    static GUID dummy;
++    SERVICE_NOTIFY_STATUS_CHANGE_PARAMS_2 cparams = { 0 };
++    SC_RPC_NOTIFY_PARAMS params = { 2 };
++    SC_RPC_NOTIFY_PARAMS_LIST *list = NULL;
++    SC_NOTIFY_RPC_HANDLE handle = NULL;
++    GUID scm_guid;
++    BOOL value;
++    DWORD err;
++
++    cparams.dwNotifyMask = mask;
++    params.params = &cparams;
++    /* the handle is closed to stop the thread, which ends the wait below */
++    EnterCriticalSection( &service_cs );
++    if (!sub->service) err = ERROR_REQUEST_ABORTED;
++    else
++    {
++        __TRY
++        {
++            err = svcctl_NotifyServiceStatusChange( sub->service, params, &dummy, &scm_guid, &value, &handle );
++        }
++        __EXCEPT(rpc_filter)
++        {
++            err = map_exception_code( GetExceptionCode() );
++        }
++        __ENDTRY
++    }
++    LeaveCriticalSection( &service_cs );
++    if (err) return err;
++
++    __TRY
++    {
++        err = svcctl_GetNotifyResults( handle, &list );
++        svcctl_CloseNotifyHandle( &handle, &value );
++    }
++    __EXCEPT(rpc_filter)
++    {
++        err = map_exception_code( GetExceptionCode() );
++    }
++    __ENDTRY
++    if (err) return err;
++    *triggered = list->NotifyParamsArray[0].params->dwNotificationTriggered;
++    HeapFree( GetProcessHeap(), 0, list );
++    return ERROR_SUCCESS;
++}
++
++static DWORD WINAPI subscription_thread( void *arg )
++{
++    const DWORD mask = SERVICE_NOTIFY_STOPPED | SERVICE_NOTIFY_START_PENDING | SERVICE_NOTIFY_STOP_PENDING |
++                       SERVICE_NOTIFY_RUNNING | SERVICE_NOTIFY_CONTINUE_PENDING | SERVICE_NOTIFY_PAUSE_PENDING |
++                       SERVICE_NOTIFY_PAUSED;
++    struct service_subscription *sub = arg;
++    DWORD err, triggered;
++
++    SetThreadDescription( GetCurrentThread(), L"wine_sechost_service_subscription" );
++    while (!sub->stop)
++    {
++        if ((err = wait_service_change( sub, mask, &triggered )))
++        {
++            if (!sub->stop) WARN( "%s: %lu\n", debugstr_w(sub->name), err );
++            break;
++        }
++        if (!sub->stop) sub->callback( triggered, sub->context );
++    }
++    if (sub->stop == 2) free_subscription( sub );
++    return 0;
++}
++
+ /******************************************************************************
+  *     SubscribeServiceChangeNotifications   (sechost.@)
+  */
+ DWORD WINAPI SubscribeServiceChangeNotifications( SC_HANDLE service, DWORD type, void *callback, void *context,
+                                                   void **subscription )
+ {
+-    FIXME( "%p, %lu, %p, %p, %p: no notifications\n", service, type, callback, context, subscription );
++    struct service_subscription *sub;
++    SC_HANDLE manager;
++    DWORD err;
+ 
++    TRACE( "%p, %lu, %p, %p, %p\n", service, type, callback, context, subscription );
++
++    if (!subscription || !callback || type > 2) return ERROR_INVALID_PARAMETER;
+     *subscription = NULL;
+-    return ERROR_CALL_NOT_IMPLEMENTED;
++    if (!(sub = calloc( 1, sizeof(*sub) ))) return ERROR_NOT_ENOUGH_MEMORY;
++    if (!(sub->name = get_service_name( service )))
++    {
++        free( sub );
++        if (!service || type) return ERROR_INVALID_HANDLE;
++        FIXME( "services' creation and deletion is not reported\n" );
++        return ERROR_CALL_NOT_IMPLEMENTED;
++    }
++    if (!type)
++    {
++        /* the service control manager's, not a service's */
++        free_subscription( sub );
++        return ERROR_INVALID_HANDLE;
++    }
++    sub->callback = callback;
++    sub->context = context;
++    if (type == SERVICE_CHANGE_STATUS)
++    {
++        if (!(manager = OpenSCManagerW( NULL, NULL, SC_MANAGER_CONNECT ))) err = GetLastError();
++        else
++        {
++            err = (sub->service = OpenServiceW( manager, sub->name, SERVICE_QUERY_STATUS )) ? 0 : GetLastError();
++            CloseServiceHandle( manager );
++        }
++        if (!err && !(sub->thread = CreateThread( NULL, 0, subscription_thread, sub, 0, &sub->tid ))) err = GetLastError();
++        if (err)
++        {
++            free_subscription( sub );
++            return err;
++        }
++    }
++    else FIXME( "%s: changed settings are not reported\n", debugstr_w(sub->name) );
++    *subscription = sub;
++    return ERROR_SUCCESS;
+ }
+ 
+ /******************************************************************************
+@@ -2223,4 +2416,26 @@
+  */
+ void WINAPI UnsubscribeServiceChangeNotifications( void *subscription )
+ {
++    struct service_subscription *sub = subscription;
++
++    TRACE( "%p\n", sub );
++
++    if (!sub) return;
++    InterlockedExchange( &sub->stop, 1 );
++    /* the service manager ends the wait with the handle */
++    EnterCriticalSection( &service_cs );
++    if (sub->service) CloseServiceHandle( sub->service );
++    sub->service = NULL;
++    LeaveCriticalSection( &service_cs );
++    if (sub->thread)
++    {
++        if (sub->tid == GetCurrentThreadId())
++        {
++            /* from the callback: the thread frees it */
++            InterlockedExchange( &sub->stop, 2 );
++            return;
++        }
++        WaitForSingleObject( sub->thread, INFINITE );
++    }
++    free_subscription( sub );
+ }

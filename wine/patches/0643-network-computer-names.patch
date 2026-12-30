@@ -1,0 +1,198 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] netutils: check and tidy the names of computers
+
+Purpose: The Services console of Windows 7 and later, which crashed when asked for the
+services of another computer (services.msc /computer=NAME).
+
+Change: NetpwNameValidate moves from netapi32 to netutils, where Windows 7 has it, and
+NetpwNameCanonicalize is added; netapi32 forwards both, and I_NetNameCanonicalize calls
+them.
+
+Origin: win4wine.
+---
+ dlls/netapi32/netapi32.c    | 50 ++++++++++++++--------------------------
+ dlls/netapi32/netapi32.spec |  6 ++---
+ dlls/netutils/main.c        | 56 +++++++++++++++++++++++++++++++++++++++++++++
+ dlls/netutils/netutils.spec |  4 ++--
+ 4 files changed, 78 insertions(+), 38 deletions(-)
+
+diff --git a/dlls/netapi32/netapi32.c b/dlls/netapi32/netapi32.c
+index 27366a9..42b6b5c 100644
+--- a/dlls/netapi32/netapi32.c
++++ b/dlls/netapi32/netapi32.c
+@@ -56,6 +56,8 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(netapi32);
+ 
++NET_API_STATUS WINAPI NetpwNameCanonicalize( const WCHAR *name, WCHAR *buffer, DWORD size, DWORD type, DWORD flags );
++
+ DEFINE_GUID(GUID_NULL,0,0,0,0,0,0,0,0,0,0,0);
+ 
+ #define SAMBA_CALL(func, args) WINE_UNIX_CALL( unix_ ## func, args )
+@@ -1227,6 +1229,21 @@ NET_API_STATUS WINAPI I_NetNameValidate(LPVOID p1, LPWSTR wkgrp, LPVOID p3,
+     return ERROR_INVALID_PARAMETER;
+ }
+ 
++/************************************************************
++ *                I_NetNameCanonicalize (NETAPI32.@)
++ *
++ * The name as it is written everywhere, for a computer's in the Services console
++ */
++NET_API_STATUS WINAPI I_NetNameCanonicalize( WCHAR *server, WCHAR *name, WCHAR *buffer, DWORD size,
++                                             DWORD type, DWORD flags )
++{
++    TRACE( "%s %s %p %lu %lu %#lx\n", debugstr_w(server), debugstr_w(name), buffer, size, type, flags );
++
++    if (!buffer || !size) return ERROR_INVALID_PARAMETER;
++    if (!NETAPI_IsLocalComputer( server )) FIXME( "%s is not asked\n", debugstr_w(server) );
++    return NetpwNameCanonicalize( name, buffer, size, type, flags );
++}
++
+ NET_API_STATUS WINAPI NetWkstaGetInfo( LMSTR servername, DWORD level,
+                                        LPBYTE* bufptr)
+ {
+@@ -1382,39 +1399,6 @@ static BOOL numeric_name( const WCHAR *name )
+     return name[wcsspn( name, L"0123456789." )] == 0 && wcspbrk( name, L"0123456789" );
+ }
+ 
+-/************************************************************
+- *                NetpwNameValidate (NETAPI32.@)
+- *
+- * win4wine: as Windows 7 answers (measured for every name type with every
+- * ASCII character, lengths, empty names and flags). Windows 7's netid.dll
+- * (the Computer Name tab) checks a new computer name with it.
+- */
+-NET_API_STATUS WINAPI NetpwNameValidate(LPCWSTR name, DWORD type, DWORD flags)
+-{
+-    /* the longest name of each type, NAMETYPE_USER (1) to NAMETYPE_WORKGROUP (13) */
+-    static const unsigned int longest[] = { 256, 256, 256, 260, 16, 15, 80, 260, 80, 15, 259, 8, 15 };
+-    static const WCHAR invalid[] = L"\"*+,/:;<=>?[\\]|";
+-    unsigned int len, i;
+-
+-    TRACE("%s %lu %#lx\n", debugstr_w(name), type, flags);
+-
+-    if (type < 1 || type > 13 || (flags & ~0x80000000)) return ERROR_INVALID_PARAMETER;
+-    if (!name) return ERROR_INVALID_NAME;
+-    len = wcslen(name);
+-    if (len > longest[type - 1]) return ERROR_INVALID_NAME;
+-    if (type == 2 || type == 12) return NERR_Success;  /* passwords */
+-    if (!len || wcsspn(name, L". ") == len) return ERROR_INVALID_NAME;
+-    if (type == 8) return NERR_Success;  /* NAMETYPE_NET */
+-    for (i = 0; i < len; i++)
+-    {
+-        if (name[i] < 0x20) return ERROR_INVALID_NAME;
+-        if (name[i] == '*' && type == 11 && i == len - 1) continue;  /* NAMETYPE_MESSAGEDEST */
+-        if (wcschr(invalid, name[i])) return ERROR_INVALID_NAME;
+-        if (name[i] == ' ' && (type == 6 || (type == 4 && (!i || i == len - 1)))) return ERROR_INVALID_NAME;
+-    }
+-    return NERR_Success;
+-}
+-
+ /************************************************************
+  *                NetValidateName (NETAPI32.@)
+  *
+diff --git a/dlls/netapi32/netapi32.spec b/dlls/netapi32/netapi32.spec
+index f718b50..a9df586 100644
+--- a/dlls/netapi32/netapi32.spec
++++ b/dlls/netapi32/netapi32.spec
+@@ -53,7 +53,7 @@
+ @ stub I_NetLogonSamLogon
+ @ stub I_NetLogonUasLogoff
+ @ stub I_NetLogonUasLogon
+-@ stub I_NetNameCanonicalize
++@ stdcall I_NetNameCanonicalize(wstr wstr ptr long long long)
+ @ stdcall I_NetNameCompare(ptr wstr wstr ptr ptr)
+ @ stdcall I_NetNameValidate(ptr wstr ptr ptr)
+ @ stub I_NetPathCanonicalize
+@@ -285,9 +285,9 @@
+ @ stub NetpSmbCheck
+ @ stub NetpStringToNetBiosName
+ @ stub NetpTStrArrayEntryCount
+-@ stub NetpwNameCanonicalize
++@ stdcall -import NetpwNameCanonicalize(wstr ptr long long long)
+ @ stub NetpwNameCompare
+-@ stdcall NetpwNameValidate(wstr long long)
++@ stdcall -import NetpwNameValidate(wstr long long)
+ @ stub NetpwPathCanonicalize
+ @ stub NetpwPathCompare
+ @ stub NetpwPathType
+diff --git a/dlls/netutils/main.c b/dlls/netutils/main.c
+index 3fb055f..5a1eda7 100644
+--- a/dlls/netutils/main.c
++++ b/dlls/netutils/main.c
+@@ -128,3 +128,59 @@ NET_API_STATUS WINAPI NetpIsRemote( const WCHAR *server, DWORD *remote, WCHAR *c
+     }
+     return NERR_Success;
+ }
++
++/* the longest name of each type, NAMETYPE_USER (1) to NAMETYPE_WORKGROUP (13) */
++static const unsigned int longest_name[] = { 256, 256, 256, 260, 16, 15, 80, 260, 80, 15, 259, 8, 15 };
++
++/************************************************************
++ *                NetpwNameValidate (NETUTILS.@)
++ *
++ * win4wine: as Windows 7 answers (measured for every name type with every
++ * ASCII character, lengths, empty names and flags). Windows 7's netid.dll
++ * (the Computer Name tab) checks a new computer name with it.
++ */
++NET_API_STATUS WINAPI NetpwNameValidate(LPCWSTR name, DWORD type, DWORD flags)
++{
++    static const WCHAR invalid[] = L"\"*+,/:;<=>?[\\]|";
++    unsigned int len, i;
++
++    TRACE("%s %lu %#lx\n", debugstr_w(name), type, flags);
++
++    if (type < 1 || type > 13 || (flags & ~0x80000000)) return ERROR_INVALID_PARAMETER;
++    if (!name) return ERROR_INVALID_NAME;
++    len = wcslen(name);
++    if (len > longest_name[type - 1]) return ERROR_INVALID_NAME;
++    if (type == 2 || type == 12) return NERR_Success;  /* passwords */
++    if (!len || wcsspn(name, L". ") == len) return ERROR_INVALID_NAME;
++    if (type == 8) return NERR_Success;  /* NAMETYPE_NET */
++    for (i = 0; i < len; i++)
++    {
++        if (name[i] < 0x20) return ERROR_INVALID_NAME;
++        if (name[i] == '*' && type == 11 && i == len - 1) continue;  /* NAMETYPE_MESSAGEDEST */
++        if (wcschr(invalid, name[i])) return ERROR_INVALID_NAME;
++        if (name[i] == ' ' && (type == 6 || (type == 4 && (!i || i == len - 1)))) return ERROR_INVALID_NAME;
++    }
++    return NERR_Success;
++}
++
++/************************************************************
++ *                NetpwNameCanonicalize (NETUTILS.@)
++ *
++ * FLAGS: 1, the buffer has to hold the longest name of this type; 0x80000000,
++ * the name is for a LAN Manager 2.x computer, in upper case
++ */
++NET_API_STATUS WINAPI NetpwNameCanonicalize( const WCHAR *name, WCHAR *buffer, DWORD size, DWORD type, DWORD flags )
++{
++    NET_API_STATUS err;
++    DWORD len;
++
++    TRACE( "%s %p %lu %lu %#lx\n", debugstr_w(name), buffer, size, type, flags );
++
++    if (flags & ~0x80000001) return ERROR_INVALID_PARAMETER;
++    if ((err = NetpwNameValidate( name, type, flags & 0x80000000 ))) return err;
++    len = wcslen( name );
++    if (size < ((flags & 1 ? longest_name[type - 1] : len) + 1) * sizeof(WCHAR)) return NERR_BufTooSmall;
++    memmove( buffer, name, (len + 1) * sizeof(WCHAR) );
++    if (flags & 0x80000000) wcsupr( buffer );
++    return NERR_Success;
++}
+diff --git a/dlls/netutils/netutils.spec b/dlls/netutils/netutils.spec
+index 10ceda9..7f37349 100644
+--- a/dlls/netutils/netutils.spec
++++ b/dlls/netutils/netutils.spec
+@@ -14,9 +14,9 @@
+ @ stub NetpIsUserNameValid
+ @ stub NetpwListCanonicalize
+ @ stub NetpwListTraverse
+-@ stub NetpwNameCanonicalize
++@ stdcall NetpwNameCanonicalize(wstr ptr long long long)
+ @ stub NetpwNameCompare
+-@ stub NetpwNameValidate
++@ stdcall NetpwNameValidate(wstr long long)
+ @ stub NetpwPathCanonicalize
+ @ stub NetpwPathCompare
+ @ stub NetpwPathType

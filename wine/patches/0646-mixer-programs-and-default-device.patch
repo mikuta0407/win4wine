@@ -1,0 +1,1109 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winmm: the programs in the mixer, and setting the default device
+
+Purpose: The Volume Control (sndvol32) and the Multimedia or Sounds control panels of
+Windows 95 to XP, NT 4 and ReactOS.
+
+Change: Where the mixer's master is the system's volume (0288), its source lines are the
+programs that play on the device, Linux ones included. The preferred device can be read
+and set (DRVM_MAPPER_PREFERRED_GET and _SET, and the Sound Mapper key of Windows NT 4 and
+98 with DRVM_MAPPER_RECONFIGURE), which changes the sound server's default. ReactOS's
+Volume Control, which shows only the lines listed in its settings, finds them there.
+
+Origin: win4wine.
+---
+ dlls/winmm/waveform.c | 743 ++++++++++++++++++++++++++++++++++++++++++++++----
+ include/mmddk.h       |   1 +
+ 2 files changed, 692 insertions(+), 52 deletions(-)
+
+diff --git a/dlls/winmm/waveform.c b/dlls/winmm/waveform.c
+index 4b4e192..88236e6 100644
+--- a/dlls/winmm/waveform.c
++++ b/dlls/winmm/waveform.c
+@@ -66,6 +66,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(winmm);
+ /* buffer size = 10 * 100000 (100 ns) = 0.1 seconds */
+ #define AC_BUFLEN (10 * 100000)
+ #define MAX_DEVICES 256
++#define SPARE_DEVICES 32 /* win4wine: room for those that come while the process runs */
+ #define MAPPER_INDEX 0x3F
+ 
+ typedef struct _WINMM_CBInfo {
+@@ -126,6 +127,11 @@ struct _WINMM_MMDevice {
+     IAudioEndpointVolume *endpoint;
+     IAudioEndpointVolumeCallback endpoint_notify;
+ 
++    /* win4wine: the programs that play on it, the mixer's source lines there.
++     * Read when the destination line is asked for. */
++    struct mixer_program **programs;
++    UINT program_count;
++
+     GUID session;
+ 
+     UINT index;
+@@ -149,6 +155,10 @@ static WINMM_MMDevice **g_in_map;
+ static UINT g_inmmdevices_count;
+ static WINMM_Device *g_in_mapper_devices[MAX_DEVICES];
+ 
++/* win4wine: the default device's place in the map: 0, but another where this process
++ * (a control panel) made it the default, whose list keeps its order. Output, input. */
++static UINT g_default_device[2];
++
+ static IMMDeviceEnumerator *g_devenum;
+ 
+ static CRITICAL_SECTION g_devthread_lock;
+@@ -562,6 +572,8 @@ static HRESULT WINMM_InitMMDevice(EDataFlow flow, IMMDevice *device,
+     return S_OK;
+ }
+ 
++static UINT g_spare_devices[2], g_used_devices[2]; /* output, input */
++
+ static HRESULT WINMM_EnumDevices(WINMM_MMDevice **devices,
+         WINMM_MMDevice ***map, UINT *devcount, EDataFlow flow,
+         IMMDeviceEnumerator *devenum)
+@@ -584,13 +596,13 @@ static HRESULT WINMM_EnumDevices(WINMM_MMDevice **devices,
+         UINT n, count = 1;
+         IMMDevice *def_dev = NULL;
+ 
+-        *devices = calloc(*devcount, sizeof(WINMM_MMDevice));
++        *devices = calloc(*devcount + SPARE_DEVICES, sizeof(WINMM_MMDevice));
+         if(!*devices){
+             IMMDeviceCollection_Release(devcoll);
+             return E_OUTOFMEMORY;
+         }
+ 
+-        *map = calloc(*devcount, sizeof(WINMM_MMDevice *));
++        *map = calloc(*devcount + SPARE_DEVICES, sizeof(WINMM_MMDevice *));
+         if(!*map){
+             IMMDeviceCollection_Release(devcoll);
+             free(*devices);
+@@ -598,8 +610,9 @@ static HRESULT WINMM_EnumDevices(WINMM_MMDevice **devices,
+         }
+ 
+         /* make sure that device 0 is the default device */
+-        IMMDeviceEnumerator_GetDefaultAudioEndpoint(devenum,
+-                flow, eConsole, &def_dev);
++        if(FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(devenum,
++                flow, eConsole, &def_dev)))
++            def_dev = NULL;
+ 
+         for(n = 0; n < *devcount; ++n){
+             IMMDevice *device;
+@@ -608,7 +621,7 @@ static HRESULT WINMM_EnumDevices(WINMM_MMDevice **devices,
+             if(SUCCEEDED(hr)){
+                 WINMM_InitMMDevice(flow, device, &(*devices)[n], n);
+ 
+-                if(device == def_dev)
++                if(device == def_dev || (!def_dev && !(*map)[0]))
+                     (*map)[0] = &(*devices)[n];
+                 else{
+                     (*map)[count] = &(*devices)[n];
+@@ -619,8 +632,18 @@ static HRESULT WINMM_EnumDevices(WINMM_MMDevice **devices,
+             }
+         }
+ 
+-        IMMDevice_Release(def_dev);
++        if(def_dev)
++            IMMDevice_Release(def_dev);
++
++        /* the default is not one of the devices */
++        if(!(*map)[0]){
++            --count;
++            memmove(*map, *map + 1, count * sizeof(**map));
++            (*map)[count] = NULL;
++        }
+ 
++        g_spare_devices[flow == eCapture] = SPARE_DEVICES;
++        g_used_devices[flow == eCapture] = *devcount;
+         *devcount = count;
+     }
+ 
+@@ -646,10 +669,55 @@ static ULONG WINAPI notif_Release(IMMNotificationClient *iface)
+     return 1;
+ }
+ 
++/* win4wine: a device that came after the process listed them: the last one.
++ * One that goes away keeps its number. */
++static void WINMM_AddDevice(EDataFlow flow, const WCHAR *device_id)
++{
++    WINMM_MMDevice *devices = flow == eRender ? g_out_mmdevices : g_in_mmdevices;
++    WINMM_MMDevice **map = flow == eRender ? g_out_map : g_in_map;
++    UINT *count = flow == eRender ? &g_outmmdevices_count : &g_inmmdevices_count;
++    UINT i, input = flow == eCapture;
++    IMMDeviceEnumerator *devenum;
++    IMMDevice *device;
++    HRESULT init_hr;
++
++    EnterCriticalSection(&g_devthread_lock);
++    for(i = 0; i < *count; ++i)
++        if(!wcscmp(map[i]->dev_id, device_id))
++            break;
++    if(i == *count && devices && g_spare_devices[input]){
++        init_hr = CoInitialize(NULL);
++        if(SUCCEEDED(CoCreateInstance(&CLSID_MMDeviceEnumerator, NULL,
++                CLSCTX_INPROC_SERVER, &IID_IMMDeviceEnumerator, (void**)&devenum))){
++            if(SUCCEEDED(IMMDeviceEnumerator_GetDevice(devenum, device_id, &device))){
++                WINMM_MMDevice *mmdevice = &devices[g_used_devices[input]];
++
++                if(SUCCEEDED(WINMM_InitMMDevice(flow, device, mmdevice, g_used_devices[input]))){
++                    --g_spare_devices[input];
++                    ++g_used_devices[input];
++                    map[*count] = mmdevice;
++                    ++*count;
++                }else
++                    memset(mmdevice, 0, sizeof(*mmdevice));
++                IMMDevice_Release(device);
++            }
++            IMMDeviceEnumerator_Release(devenum);
++        }
++        if(SUCCEEDED(init_hr))
++            CoUninitialize();
++    }
++    LeaveCriticalSection(&g_devthread_lock);
++}
++
+ static HRESULT WINAPI notif_OnDeviceStateChanged(IMMNotificationClient *iface,
+         const WCHAR *device_id, DWORD new_state)
+ {
+-    TRACE("Ignoring OnDeviceStateChanged callback\n");
++    TRACE("%s %lx\n", wine_dbgstr_w(device_id), new_state);
++
++    /* the id begins with the flow: "{0.0.0." output, "{0.0.1." input */
++    if(new_state == DEVICE_STATE_ACTIVE && win4wine_shell() != WIN4WINE_SHELL_NONE &&
++            wcslen(device_id) > 7)
++        WINMM_AddDevice(device_id[5] == '1' ? eCapture : eRender, device_id);
+     return S_OK;
+ }
+ 
+@@ -762,11 +830,11 @@ static HRESULT reroute_mapper_device(WINMM_Device *device, BOOL is_out)
+ 
+     if(is_out){
+         WOD_Close((HWAVEOUT)device->handle);
+-        device->parent = read_map(g_out_map, 0);
++        device->parent = read_map(g_out_map, g_default_device[0]);
+         mr = WOD_Open(&info);
+     }else{
+         WID_Close((HWAVEIN)device->handle);
+-        device->parent = read_map(g_in_map, 0);
++        device->parent = read_map(g_in_map, g_default_device[1]);
+         mr = WID_Open(&info);
+     }
+ 
+@@ -789,6 +857,42 @@ static HRESULT reroute_mapper_device(WINMM_Device *device, BOOL is_out)
+     return S_OK;
+ }
+ 
++/* win4wine: the default devices' names, where the Multimedia control panels
++ * of Windows NT 4 and 98 read and write them. */
++static const WCHAR sound_mapper_key[] = L"Software\\Microsoft\\Multimedia\\Sound Mapper";
++
++static void WINMM_WriteSoundMapper(void)
++{
++    WCHAR name[MAXPNAMELEN], old[MAXPNAMELEN];
++    DWORD size;
++    UINT i;
++
++    if(win4wine_shell() != WIN4WINE_SHELL_WIN2K)
++        return;
++    for(i = 0; i < 2; ++i){
++        const WCHAR *value = i ? L"Record" : L"Playback";
++
++        name[0] = 0;
++        EnterCriticalSection(&g_devthread_lock);
++        if(!i && g_outmmdevices_count)
++            lstrcpynW(name, g_out_map[g_default_device[0]]->out_caps.szPname, ARRAY_SIZE(name));
++        else if(i && g_inmmdevices_count)
++            lstrcpynW(name, g_in_map[g_default_device[1]]->in_caps.szPname, ARRAY_SIZE(name));
++        LeaveCriticalSection(&g_devthread_lock);
++        size = sizeof(old);
++        if(!name[0] || (!RegGetValueW(HKEY_CURRENT_USER, sound_mapper_key, value,
++                RRF_RT_REG_SZ, NULL, old, &size) && !wcscmp(old, name)))
++            continue;
++        RegSetKeyValueW(HKEY_CURRENT_USER, sound_mapper_key, value, REG_SZ, name,
++                (wcslen(name) + 1) * sizeof(WCHAR));
++    }
++}
++
++static void mixer_default_changed(void);
++
++/* stands for this process as the one that changed it */
++static IMMNotificationClient g_own_notif;
++
+ static HRESULT WINAPI notif_OnDefaultDeviceChanged(IMMNotificationClient *iface,
+         EDataFlow flow, ERole role, const WCHAR *device_id)
+ {
+@@ -796,15 +900,35 @@ static HRESULT WINAPI notif_OnDefaultDeviceChanged(IMMNotificationClient *iface,
+ 
+     TRACE("%u %u %s\n", flow, role, wine_dbgstr_w(device_id));
+ 
+-    if(role != eConsole)
++    if(role != eConsole || !device_id)
+         return S_OK;
+ 
++    if(win4wine_shell() != WIN4WINE_SHELL_NONE)
++        WINMM_AddDevice(flow, device_id);
++
+     EnterCriticalSection(&g_devthread_lock);
+ 
+-    if(flow == eRender)
+-        update_mapping(&g_out_map, g_outmmdevices_count, device_id);
+-    else
+-        update_mapping(&g_in_map, g_inmmdevices_count, device_id);
++    if(flow == eRender ? !g_outmmdevices_count || !wcscmp(g_out_map[g_default_device[0]]->dev_id, device_id) :
++            !g_inmmdevices_count || !wcscmp(g_in_map[g_default_device[1]]->dev_id, device_id)){
++        /* none, or known already: this process made it the default */
++        LeaveCriticalSection(&g_devthread_lock);
++        return S_OK;
++    }
++
++    if(iface == &g_own_notif){
++        WINMM_MMDevice **map = flow == eRender ? g_out_map : g_in_map;
++        UINT count = flow == eRender ? g_outmmdevices_count : g_inmmdevices_count;
++
++        for(i = 0; i < count; ++i)
++            if(!wcscmp(map[i]->dev_id, device_id))
++                g_default_device[flow == eCapture] = i;
++    }else{
++        g_default_device[flow == eCapture] = 0;
++        if(flow == eRender)
++            update_mapping(&g_out_map, g_outmmdevices_count, device_id);
++        else
++            update_mapping(&g_in_map, g_inmmdevices_count, device_id);
++    }
+ 
+     for(i = 0; i < MAX_DEVICES && g_out_mapper_devices[i]; ++i)
+         reroute_mapper_device(g_out_mapper_devices[i], TRUE);
+@@ -814,6 +938,9 @@ static HRESULT WINAPI notif_OnDefaultDeviceChanged(IMMNotificationClient *iface,
+ 
+     LeaveCriticalSection(&g_devthread_lock);
+ 
++    WINMM_WriteSoundMapper();
++    mixer_default_changed();
++
+     return S_OK;
+ }
+ 
+@@ -871,6 +998,8 @@ static HRESULT WINMM_InitMMDevices(void)
+         goto exit;
+     }
+ 
++    WINMM_WriteSoundMapper();
++
+ exit:
+     if(devenum)
+         IMMDeviceEnumerator_Release(devenum);
+@@ -880,6 +1009,91 @@ exit:
+     return hr;
+ }
+ 
++/* win4wine: mmsys.cpl's interface to the device settings (mmdevapi) */
++static const GUID CLSID_PolicyConfigClient = {0x870af99c,0x171d,0x4f9e,{0xaf,0x0d,0xe6,0x3d,0xf4,0x0c,0x2b,0xc9}};
++static const GUID IID_IPolicyConfig = {0xf8679f50,0x850a,0x41cf,{0x9c,0x72,0x43,0x0f,0x29,0x02,0x90,0xc8}};
++
++struct policy_config
++{
++    const struct
++    {
++        HRESULT (WINAPI *QueryInterface)(struct policy_config *iface, REFIID riid, void **ppv);
++        ULONG (WINAPI *AddRef)(struct policy_config *iface);
++        ULONG (WINAPI *Release)(struct policy_config *iface);
++        void *other[10];
++        HRESULT (WINAPI *SetDefaultEndpoint)(struct policy_config *iface, const WCHAR *id, ERole role);
++    } *lpVtbl;
++};
++
++/* The sound control panels of Windows XP, 2000 and earlier: the default device */
++static MMRESULT WINMM_SetDefaultDevice(UINT index, BOOL is_out)
++{
++    struct policy_config *policy;
++    HRESULT hr, init_hr;
++    WCHAR *id = NULL;
++
++    if(win4wine_shell() == WIN4WINE_SHELL_NONE)
++        return MMSYSERR_NOTSUPPORTED;
++    WINMM_InitMMDevices();
++    if(index == WAVE_MAPPER)
++        return MMSYSERR_NOERROR; /* no preference: the default stays */
++
++    EnterCriticalSection(&g_devthread_lock);
++    if(index < (is_out ? g_outmmdevices_count : g_inmmdevices_count))
++        id = wcsdup((is_out ? g_out_map : g_in_map)[index]->dev_id);
++    LeaveCriticalSection(&g_devthread_lock);
++    if(!id)
++        return MMSYSERR_BADDEVICEID;
++    if(index == g_default_device[!is_out]){
++        free(id);
++        return MMSYSERR_NOERROR;
++    }
++
++    init_hr = CoInitialize(NULL);
++    hr = CoCreateInstance(&CLSID_PolicyConfigClient, NULL, CLSCTX_INPROC_SERVER,
++            &IID_IPolicyConfig, (void**)&policy);
++    if(SUCCEEDED(hr)){
++        hr = policy->lpVtbl->SetDefaultEndpoint(policy, id, eConsole);
++        policy->lpVtbl->Release(policy);
++    }
++    if(SUCCEEDED(init_hr))
++        CoUninitialize();
++    /* at once: the panel asks for the default device next */
++    if(SUCCEEDED(hr))
++        notif_OnDefaultDeviceChanged(&g_own_notif, is_out ? eRender : eCapture, eConsole, id);
++    else
++        WARN("Could not set the default device: %08lx\n", hr);
++    free(id);
++    return SUCCEEDED(hr) ? MMSYSERR_NOERROR : MMSYSERR_ERROR;
++}
++
++/* Windows NT 4's and 98's write the device's name, then tell the mapper.
++ * 98's leaves it to the mapper to go from the name asked for ("UserPlayback")
++ * to that of the device in use. */
++static MMRESULT WINMM_ReadSoundMapper(BOOL is_out)
++{
++    WCHAR name[MAXPNAMELEN];
++    DWORD size = sizeof(name);
++    UINT i, count;
++
++    if(win4wine_shell() == WIN4WINE_SHELL_NONE)
++        return MMSYSERR_NOTSUPPORTED;
++    if(RegGetValueW(HKEY_CURRENT_USER, sound_mapper_key, is_out ? L"UserPlayback" : L"UserRecord",
++            RRF_RT_REG_SZ, NULL, name, &size)){
++        size = sizeof(name);
++        if(RegGetValueW(HKEY_CURRENT_USER, sound_mapper_key, is_out ? L"Playback" : L"Record",
++                RRF_RT_REG_SZ, NULL, name, &size))
++            return MMSYSERR_NOERROR;
++    }
++    EnterCriticalSection(&g_devthread_lock);
++    count = is_out ? g_outmmdevices_count : g_inmmdevices_count;
++    for(i = 0; i < count; ++i)
++        if(!wcscmp(is_out ? g_out_map[i]->out_caps.szPname : g_in_map[i]->in_caps.szPname, name))
++            break;
++    LeaveCriticalSection(&g_devthread_lock);
++    return i < count ? WINMM_SetDefaultDevice(i, is_out) : MMSYSERR_NOERROR;
++}
++
+ static inline BOOL WINMM_IsMapper(UINT device)
+ {
+     return (device == WAVE_MAPPER || device == (UINT16)WAVE_MAPPER);
+@@ -1245,7 +1459,7 @@ static LRESULT WOD_Open(WINMM_OpenInfo *info)
+             if (g_outmmdevices_count == 0)
+                 return MMSYSERR_BADDEVICEID;
+             devices = g_out_mapper_devices;
+-            mmdevice = read_map(g_out_map, 0);
++            mmdevice = read_map(g_out_map, g_default_device[0]);
+             lock = &g_devthread_lock;
+             internal_index = MAPPER_INDEX;
+         }else{
+@@ -1336,7 +1550,7 @@ static LRESULT WID_Open(WINMM_OpenInfo *info)
+         if (g_inmmdevices_count == 0)
+             return MMSYSERR_BADDEVICEID;
+         devices = g_in_mapper_devices;
+-        mmdevice = read_map(g_in_map, 0);
++        mmdevice = read_map(g_in_map, g_default_device[1]);
+         lock = &g_devthread_lock;
+         internal_index = MAPPER_INDEX;
+     }else{
+@@ -2110,11 +2324,22 @@ static WINMM_MMDevice *WINMM_GetMixerMMDevice(HMIXEROBJ hmix, DWORD flags,
+     return NULL;
+ }
+ 
++/* win4wine: for the devices' lists of programs */
++static CRITICAL_SECTION g_programs_lock;
++static CRITICAL_SECTION_DEBUG g_programs_lock_debug =
++{
++    0, 0, &g_programs_lock,
++    { &g_programs_lock_debug.ProcessLocksList, &g_programs_lock_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": g_programs_lock") }
++};
++static CRITICAL_SECTION g_programs_lock = { &g_programs_lock_debug, -1, 0, 0, 0, 0 };
++
+ /* win4wine: the open mixers that asked for callbacks, for MM_MIXM_CONTROL_CHANGE */
+ struct mixer_client
+ {
+     HMIXER hmix;
+-    WINMM_MMDevice *mmdevice;
++    BOOL is_out;
++    UINT index;     /* in the map: number 0 is the default device, whichever that is */
+     DWORD_PTR callback, instance;
+     DWORD flags;
+ };
+@@ -2157,32 +2382,51 @@ static ULONG WINAPI endpoint_notify_Release(IAudioEndpointVolumeCallback *iface)
+     return 1;
+ }
+ 
+-/* The volume or the mute changed (here or elsewhere): the mixers' line
+- * controls 0 (volume) and 1 (mute) of this device. */
+-static HRESULT WINAPI endpoint_notify_OnNotify(IAudioEndpointVolumeCallback *iface, AUDIO_VOLUME_NOTIFICATION_DATA *data)
++/* Tell the open mixers of the device (NULL: of the default devices) */
++static void tell_mixers(WINMM_MMDevice *mmdevice, UINT message, const DWORD *params, UINT param_count)
+ {
+-    WINMM_MMDevice *mmdevice = impl_from_IAudioEndpointVolumeCallback(iface);
+     struct mixer_client *clients;
+-    UINT i, count = 0;
++    UINT i, j, count = 0;
+ 
++    EnterCriticalSection(&g_devthread_lock);
+     EnterCriticalSection(&mixer_clients_lock);
+     if ((clients = malloc(max(mixer_client_count, 1) * sizeof(*clients))))
+         for (i = 0; i < mixer_client_count; i++)
+-            if (mixer_clients[i].mmdevice == mmdevice)
+-                clients[count++] = mixer_clients[i];
++        {
++            struct mixer_client *client = &mixer_clients[i];
++            if (mmdevice ? (client->is_out ? g_out_map : g_in_map)[client->index] == mmdevice : client->index == g_default_device[!client->is_out])
++                clients[count++] = *client;
++        }
+     LeaveCriticalSection(&mixer_clients_lock);
++    LeaveCriticalSection(&g_devthread_lock);
+     /* Outside the lock: the callback may call the mixer. */
+     for (i = 0; i < count; i++)
+-    {
+-        DriverCallback(clients[i].callback, clients[i].flags, (HDRVR)clients[i].hmix, MM_MIXM_CONTROL_CHANGE,
+-                       clients[i].instance, 0, 0);
+-        DriverCallback(clients[i].callback, clients[i].flags, (HDRVR)clients[i].hmix, MM_MIXM_CONTROL_CHANGE,
+-                       clients[i].instance, 1, 0);
+-    }
++        for (j = 0; j < param_count; j++)
++            DriverCallback(clients[i].callback, clients[i].flags, (HDRVR)clients[i].hmix, message,
++                           clients[i].instance, params[j], 0);
+     free(clients);
++}
++
++/* The volume or the mute changed (here or elsewhere): the mixers' line
++ * controls 0 (volume) and 1 (mute) of this device. */
++static HRESULT WINAPI endpoint_notify_OnNotify(IAudioEndpointVolumeCallback *iface, AUDIO_VOLUME_NOTIFICATION_DATA *data)
++{
++    static const DWORD controls[] = {0, 1};
++
++    tell_mixers(impl_from_IAudioEndpointVolumeCallback(iface), MM_MIXM_CONTROL_CHANGE, controls, ARRAY_SIZE(controls));
+     return S_OK;
+ }
+ 
++/* Another default device: mixer 0 is that one's now. */
++static void mixer_default_changed(void)
++{
++    static const DWORD line[] = {0xffff0000}, controls[] = {0, 1};
++
++    if (win4wine_shell() == WIN4WINE_SHELL_NONE) return;
++    tell_mixers(NULL, MM_MIXM_LINE_CHANGE, line, ARRAY_SIZE(line));
++    tell_mixers(NULL, MM_MIXM_CONTROL_CHANGE, controls, ARRAY_SIZE(controls));
++}
++
+ static const IAudioEndpointVolumeCallbackVtbl endpoint_notify_vtbl =
+ {
+     endpoint_notify_QueryInterface,
+@@ -2214,6 +2458,263 @@ static void WINMM_SetupMMDeviceEndpoint(WINMM_MMDevice *mmdevice, IMMDevice *dev
+     mmdevice->endpoint = endpoint;
+ }
+ 
++/* win4wine: a program that plays, a source line of the device's mixer */
++struct mixer_program
++{
++    IAudioSessionEvents IAudioSessionEvents_iface;
++    LONG ref;
++    WINMM_MMDevice *mmdevice;
++    IAudioSessionControl2 *control;
++    ISimpleAudioVolume *volume;
++    WCHAR *id;
++    WCHAR name[MIXER_LONG_NAME_CHARS];
++    BOOL seen;
++};
++
++static struct mixer_program *impl_from_IAudioSessionEvents(IAudioSessionEvents *iface)
++{
++    return CONTAINING_RECORD(iface, struct mixer_program, IAudioSessionEvents_iface);
++}
++
++static HRESULT WINAPI program_events_QueryInterface(IAudioSessionEvents *iface, REFIID riid, void **ppv)
++{
++    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IAudioSessionEvents))
++    {
++        IAudioSessionEvents_AddRef(*ppv = iface);
++        return S_OK;
++    }
++    *ppv = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI program_events_AddRef(IAudioSessionEvents *iface)
++{
++    return InterlockedIncrement(&impl_from_IAudioSessionEvents(iface)->ref);
++}
++
++static ULONG WINAPI program_events_Release(IAudioSessionEvents *iface)
++{
++    struct mixer_program *program = impl_from_IAudioSessionEvents(iface);
++    ULONG ref = InterlockedDecrement(&program->ref);
++
++    if (!ref)
++    {
++        if (program->volume) ISimpleAudioVolume_Release(program->volume);
++        if (program->control) IAudioSessionControl2_Release(program->control);
++        CoTaskMemFree(program->id);
++        free(program);
++    }
++    return ref;
++}
++
++static HRESULT WINAPI program_events_OnDisplayNameChanged(IAudioSessionEvents *iface, const WCHAR *name, const GUID *context)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI program_events_OnIconPathChanged(IAudioSessionEvents *iface, const WCHAR *path, const GUID *context)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI program_events_OnSimpleVolumeChanged(IAudioSessionEvents *iface, float volume, BOOL mute,
++                                                           const GUID *context)
++{
++    struct mixer_program *program = impl_from_IAudioSessionEvents(iface);
++    DWORD controls[2];
++    UINT i, count;
++
++    /* The device's lock may be held by a call that changes this volume in
++     * another thread, which waits for this answer: no lock, the list is
++     * replaced as a whole. */
++    EnterCriticalSection(&g_programs_lock);
++    count = program->mmdevice->program_count;
++    for (i = 0; i < count && program->mmdevice->programs[i] != program; i++) {}
++    LeaveCriticalSection(&g_programs_lock);
++    if (i == count) return S_OK;
++    controls[0] = 2 + 2 * i;
++    controls[1] = 3 + 2 * i;
++    tell_mixers(program->mmdevice, MM_MIXM_CONTROL_CHANGE, controls, ARRAY_SIZE(controls));
++    return S_OK;
++}
++
++static HRESULT WINAPI program_events_OnChannelVolumeChanged(IAudioSessionEvents *iface, DWORD count, float *volumes,
++                                                            DWORD channel, const GUID *context)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI program_events_OnGroupingParamChanged(IAudioSessionEvents *iface, const GUID *group,
++                                                            const GUID *context)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI program_events_OnStateChanged(IAudioSessionEvents *iface, AudioSessionState state)
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI program_events_OnSessionDisconnected(IAudioSessionEvents *iface, AudioSessionDisconnectReason reason)
++{
++    return S_OK;
++}
++
++static const IAudioSessionEventsVtbl program_events_vtbl =
++{
++    program_events_QueryInterface,
++    program_events_AddRef,
++    program_events_Release,
++    program_events_OnDisplayNameChanged,
++    program_events_OnIconPathChanged,
++    program_events_OnSimpleVolumeChanged,
++    program_events_OnChannelVolumeChanged,
++    program_events_OnGroupingParamChanged,
++    program_events_OnStateChanged,
++    program_events_OnSessionDisconnected,
++};
++
++static struct mixer_program *create_mixer_program(WINMM_MMDevice *mmdevice, IAudioSessionControl2 *control, WCHAR *id)
++{
++    struct mixer_program *program;
++    WCHAR *name;
++
++    if (!(program = calloc(1, sizeof(*program)))) return NULL;
++    program->IAudioSessionEvents_iface.lpVtbl = &program_events_vtbl;
++    program->ref = 1;
++    program->mmdevice = mmdevice;
++    program->id = id;
++    if (SUCCEEDED(IAudioSessionControl2_GetDisplayName(control, &name)))
++    {
++        lstrcpynW(program->name, name, ARRAY_SIZE(program->name));
++        CoTaskMemFree(name);
++    }
++    if (FAILED(IAudioSessionControl2_QueryInterface(control, &IID_ISimpleAudioVolume, (void **)&program->volume)))
++    {
++        program->id = NULL;
++        IAudioSessionEvents_Release(&program->IAudioSessionEvents_iface);
++        return NULL;
++    }
++    IAudioSessionControl2_AddRef(program->control = control);
++    IAudioSessionControl2_RegisterAudioSessionNotification(control, &program->IAudioSessionEvents_iface);
++    return program;
++}
++
++/* The programs that play on the device now, those known before first. With
++ * the device's lock held, in the devices thread. */
++static void read_mixer_programs(WINMM_MMDevice *mmdevice)
++{
++    struct mixer_program **programs, **old, *program;
++    IAudioSessionEnumerator *sessions = NULL;
++    IAudioSessionManager2 *manager = NULL;
++    UINT i, count = 0, old_count = mmdevice->program_count;
++    IMMDevice *device;
++    int total = 0;
++
++    if (mmdevice->dataflow != eRender) return;
++    if (FAILED(IMMDeviceEnumerator_GetDevice(g_devenum, mmdevice->dev_id, &device))) return;
++    if (SUCCEEDED(IMMDevice_Activate(device, &IID_IAudioSessionManager2, CLSCTX_INPROC_SERVER, NULL, (void **)&manager)))
++    {
++        if (SUCCEEDED(IAudioSessionManager2_GetSessionEnumerator(manager, &sessions)))
++            IAudioSessionEnumerator_GetCount(sessions, &total);
++        IAudioSessionManager2_Release(manager);
++    }
++    IMMDevice_Release(device);
++    if (!sessions) return;
++
++    old = mmdevice->programs;
++    if (!(programs = calloc(old_count + total + 1, sizeof(*programs))))
++    {
++        IAudioSessionEnumerator_Release(sessions);
++        return;
++    }
++    for (i = 0; i < old_count; i++) old[i]->seen = FALSE;
++    /* first those known: their numbers stay where they can */
++    for (i = 0; i < total; i++)
++    {
++        IAudioSessionControl2 *control2;
++        IAudioSessionControl *control;
++        DWORD pid = 0;
++        WCHAR *id;
++        UINT j;
++
++        if (FAILED(IAudioSessionEnumerator_GetSession(sessions, i, &control))) continue;
++        if (SUCCEEDED(IAudioSessionControl_QueryInterface(control, &IID_IAudioSessionControl2, (void **)&control2)))
++        {
++            /* not this process's own: the mixer's */
++            if (SUCCEEDED(IAudioSessionControl2_GetProcessId(control2, &pid)) && pid != GetCurrentProcessId() &&
++                SUCCEEDED(IAudioSessionControl2_GetSessionInstanceIdentifier(control2, &id)))
++            {
++                for (j = 0; j < old_count; j++)
++                    if (!wcscmp(old[j]->id, id)) break;
++                if (j < old_count) old[j]->seen = TRUE;
++                else if ((program = create_mixer_program(mmdevice, control2, id)))
++                {
++                    programs[old_count + count++] = program;
++                    id = NULL;
++                }
++                CoTaskMemFree(id);
++            }
++            IAudioSessionControl2_Release(control2);
++        }
++        IAudioSessionControl_Release(control);
++    }
++    IAudioSessionEnumerator_Release(sessions);
++
++    total = count;
++    count = 0;
++    for (i = 0; i < old_count; i++) if (old[i]->seen) programs[count++] = old[i];
++    memmove(programs + count, programs + old_count, total * sizeof(*programs));
++    count += total;
++
++    EnterCriticalSection(&g_programs_lock);
++    mmdevice->programs = programs;
++    mmdevice->program_count = count;
++    LeaveCriticalSection(&g_programs_lock);
++
++    for (i = 0; i < old_count; i++)
++    {
++        if (old[i]->seen) continue;
++        IAudioSessionControl2_UnregisterAudioSessionNotification(old[i]->control, &old[i]->IAudioSessionEvents_iface);
++        IAudioSessionEvents_Release(&old[i]->IAudioSessionEvents_iface);
++    }
++    free(old);
++}
++
++/* A program's volume (control 2 + 2 * its number) or mute (3 + 2 * its
++ * number), with the device's lock held */
++static MMRESULT mixer_program_control(WINMM_MMDevice *mmdevice, MIXERCONTROLDETAILS *control, BOOL set)
++{
++    UINT i, index = (control->dwControlID - 2) / 2;
++    MIXERCONTROLDETAILS_UNSIGNED *values = control->paDetails;  /* a BOOLEAN's size too */
++    ISimpleAudioVolume *volume;
++    BOOL mute = FALSE;
++    float level = 0;
++    HRESULT hr;
++
++    if (index >= mmdevice->program_count) return MIXERR_INVALCONTROL;
++    if (!values || control->cbDetails < sizeof(*values)) return MMSYSERR_INVALPARAM;
++    volume = mmdevice->programs[index]->volume;
++    if (control->dwControlID & 1)
++    {
++        if (set) hr = ISimpleAudioVolume_SetMute(volume, !!values[0].dwValue, NULL);
++        else if (SUCCEEDED(hr = ISimpleAudioVolume_GetMute(volume, &mute)))
++            for (i = 0; i < max(control->cChannels, 1); i++) values[i].dwValue = mute;
++    }
++    else if (set)
++    {
++        for (i = 0; i < max(control->cChannels, 1); i++)
++        {
++            if (values[i].dwValue > 65535) return MMSYSERR_INVALPARAM;
++            level = max(level, values[i].dwValue / 65535.f);
++        }
++        hr = ISimpleAudioVolume_SetMasterVolume(volume, level, NULL);
++    }
++    else if (SUCCEEDED(hr = ISimpleAudioVolume_GetMasterVolume(volume, &level)))
++        for (i = 0; i < max(control->cChannels, 1); i++) values[i].dwValue = level * 65535.f + 0.5f;
++    return SUCCEEDED(hr) ? MMSYSERR_NOERROR : MMSYSERR_ERROR;
++}
++
+ static MMRESULT WINMM_SetupMMDeviceVolume(WINMM_MMDevice *mmdevice)
+ {
+     IAudioSessionManager *sesman;
+@@ -2251,9 +2752,10 @@ static MMRESULT WINMM_SetupMMDeviceVolume(WINMM_MMDevice *mmdevice)
+ }
+ 
+ /* win4wine: whether the mixer's master line is the system's volume (the XP,
+- * ReactOS and Windows 2000 shells, with winepulse). It then has no source line: Wine's
+- * would be the process's own volume, beside the master in XP's Volume Control. */
++ * ReactOS and Windows 2000 shells, with winepulse). Its source lines are then
++ * the programs that play: Wine's would be the process's own volume. */
+ #define WINMM_MXDM_SYSTEMVOLUME (MXDM_USER + 0x100)
++#define WINMM_MXDM_PROGRAMS     (MXDM_USER + 0x101)
+ 
+ static BOOL WINMM_StartDevicesThread(void);
+ 
+@@ -2266,9 +2768,90 @@ static BOOL WINMM_MixerSystemVolume(WINMM_MMDevice *mmdevice)
+     /* The device thread has the device enumerator. */
+     if(!WINMM_StartDevicesThread())
+         return FALSE;
++    /* The thread stays from here on: its apartment has the volume objects. */
+     return SendMessageW(g_devices_hwnd, WINMM_MXDM_SYSTEMVOLUME, (WPARAM)mmdevice, 0);
+ }
+ 
++/* win4wine: ReactOS's Volume Control shows only the lines that its settings
++ * list, those that the user chose in its Properties: list the others here. */
++static void WINMM_ListMixerLines(WINMM_MMDevice *mmdevice)
++{
++    struct line_state
++    {
++        DWORD flags; /* 0: shown */
++        WCHAR name[MIXER_LONG_NAME_CHARS];
++    } *states;
++    WCHAR key[MAX_PATH], name[MIXER_LONG_NAME_CHARS];
++    UINT i, j, count, old_count = 0;
++    DWORD size = 0;
++
++    if(win4wine_shell() != WIN4WINE_SHELL_REACTOS || mmdevice->dataflow != eRender)
++        return;
++    LoadStringW(hWinMM32Instance, IDS_MASTER_VOLUME, name, ARRAY_SIZE(name));
++    swprintf(key, ARRAY_SIZE(key), L"Software\\Microsoft\\Windows\\CurrentVersion\\Applets\\Volume Control\\%s\\%s",
++            mmdevice->out_caps.szPname, name);
++    if(!RegGetValueW(HKEY_CURRENT_USER, key, L"LineStates", RRF_RT_REG_BINARY, NULL, NULL, &size))
++        old_count = size / sizeof(*states);
++
++    EnterCriticalSection(&g_programs_lock);
++    if(!(states = calloc(old_count + mmdevice->program_count + 1, sizeof(*states)))){
++        LeaveCriticalSection(&g_programs_lock);
++        return;
++    }
++    size = old_count * sizeof(*states);
++    if(old_count && RegGetValueW(HKEY_CURRENT_USER, key, L"LineStates", RRF_RT_REG_BINARY, NULL, states, &size))
++        old_count = 0;
++    count = old_count;
++    for(i = 0; i <= mmdevice->program_count; ++i){
++        const WCHAR *line = i ? mmdevice->programs[i - 1]->name : name;
++
++        for(j = 0; j < count; ++j)
++            if(!wcsnicmp(states[j].name, line, ARRAY_SIZE(states[j].name)))
++                break;
++        if(j == count){
++            states[count].flags = 0;
++            lstrcpynW(states[count++].name, line, ARRAY_SIZE(states[0].name));
++        }
++    }
++    LeaveCriticalSection(&g_programs_lock);
++
++    if(count > old_count)
++        RegSetKeyValueW(HKEY_CURRENT_USER, key, L"LineStates", REG_BINARY, states, count * sizeof(*states));
++    free(states);
++}
++
++/* win4wine: look at the programs again; how many there are */
++static UINT WINMM_MixerReadPrograms(WINMM_MMDevice *mmdevice)
++{
++    UINT count;
++
++    if(!WINMM_StartDevicesThread())
++        return 0;
++    count = SendMessageW(g_devices_hwnd, WINMM_MXDM_PROGRAMS, (WPARAM)mmdevice, 0);
++    InterlockedDecrement(&g_devthread_token);
++    WINMM_ListMixerLines(mmdevice);
++    return count;
++}
++
++static UINT MXD_ReadPrograms(WINMM_MMDevice *mmdevice)
++{
++    UINT count;
++
++    EnterCriticalSection(&mmdevice->lock);
++    read_mixer_programs(mmdevice);
++    count = mmdevice->program_count;
++    LeaveCriticalSection(&mmdevice->lock);
++    return count;
++}
++
++/* win4wine: whether a mixer line id is a source line: Wine's own, or a program's */
++static BOOL WINMM_IsSourceLine(WINMM_MMDevice *mmdevice, DWORD line)
++{
++    if(!WINMM_MixerSystemVolume(mmdevice))
++        return line == 0;
++    return !LOWORD(line) && HIWORD(line) < mmdevice->program_count;
++}
++
+ static BOOL MXD_SystemVolume(WINMM_MMDevice *mmdevice)
+ {
+     BOOL ret;
+@@ -2372,6 +2955,10 @@ static LRESULT MXD_GetControlDetails(WINMM_ControlDetails *details)
+         }
+     }else if((id == 2 || id == 3) && !mmdevice->endpoint){
+         FIXME("What should the sw-side mixer controls map to?\n");
++    }else if(id >= 2 && mmdevice->endpoint){
++        MMRESULT mr = mixer_program_control(mmdevice, control, FALSE);
++        LeaveCriticalSection(&mmdevice->lock);
++        return mr;
+     }else{
+         LeaveCriticalSection(&mmdevice->lock);
+         return MIXERR_INVALCONTROL;
+@@ -2466,6 +3053,10 @@ static LRESULT MXD_SetControlDetails(WINMM_ControlDetails *details)
+         }
+     }else if((id == 2 || id == 3) && !mmdevice->endpoint){
+         FIXME("What should the sw-side mixer controls map to?\n");
++    }else if(id >= 2 && mmdevice->endpoint){
++        MMRESULT mr = mixer_program_control(mmdevice, control, TRUE);
++        LeaveCriticalSection(&mmdevice->lock);
++        return mr;
+     }else{
+         LeaveCriticalSection(&mmdevice->lock);
+         return MIXERR_INVALCONTROL;
+@@ -2580,6 +3171,8 @@ static LRESULT CALLBACK WINMM_DevicesMsgProc(HWND hwnd, UINT msg, WPARAM wparam,
+         return MXD_SetControlDetails((WINMM_ControlDetails*)wparam);
+     case WINMM_MXDM_SYSTEMVOLUME:
+         return MXD_SystemVolume((WINMM_MMDevice*)wparam);
++    case WINMM_MXDM_PROGRAMS:
++        return MXD_ReadPrograms((WINMM_MMDevice*)wparam);
+     case DRV_QUERYDEVICEINTERFACESIZE:
+     case DRV_QUERYDEVICEINTERFACE:
+         return DRV_QueryDeviceInterface((WINMM_QueryInterfaceInfo*)wparam);
+@@ -3451,6 +4044,10 @@ UINT WINAPI waveOutMessage(HWAVEOUT hWaveOut, UINT uMessage,
+         }
+     case DRV_QUERYMAPPABLE:
+         return MMSYSERR_NOERROR;
++    case DRVM_MAPPER_PREFERRED_SET:
++        return WINMM_SetDefaultDevice(dwParam1, TRUE);
++    case DRVM_MAPPER_RECONFIGURE:
++        return WINMM_ReadSoundMapper(TRUE);
+     case DRVM_MAPPER_PREFERRED_GET:
+         if(!dwParam1 || !dwParam2)
+             return MMSYSERR_INVALPARAM;
+@@ -3458,8 +4055,8 @@ UINT WINAPI waveOutMessage(HWAVEOUT hWaveOut, UINT uMessage,
+         /* the first call in a process may come before the devices are listed */
+         WINMM_InitMMDevices();
+         if(g_outmmdevices_count > 0)
+-            /* Device 0 is always the default device */
+-            *(DWORD *)dwParam1 = 0;
++            /* Device 0 is the default device, unless this process chose it */
++            *(DWORD *)dwParam1 = g_default_device[0];
+         else
+             *(DWORD *)dwParam1 = -1;
+ 
+@@ -3859,6 +4456,10 @@ UINT WINAPI waveInMessage(HWAVEIN hWaveIn, UINT uMessage,
+         }
+     case DRV_QUERYMAPPABLE:
+         return MMSYSERR_NOERROR;
++    case DRVM_MAPPER_PREFERRED_SET:
++        return WINMM_SetDefaultDevice(dwParam1, FALSE);
++    case DRVM_MAPPER_RECONFIGURE:
++        return WINMM_ReadSoundMapper(FALSE);
+     case DRVM_MAPPER_PREFERRED_GET:
+         if(!dwParam1 || !dwParam2)
+             return MMSYSERR_INVALPARAM;
+@@ -3866,8 +4467,8 @@ UINT WINAPI waveInMessage(HWAVEIN hWaveIn, UINT uMessage,
+         /* the first call in a process may come before the devices are listed */
+         WINMM_InitMMDevices();
+         if(g_inmmdevices_count > 0)
+-            /* Device 0 is always the default device */
+-            *(DWORD *)dwParam1 = 0;
++            /* Device 0 is the default device, unless this process chose it */
++            *(DWORD *)dwParam1 = g_default_device[1];
+         else
+             *(DWORD *)dwParam1 = -1;
+ 
+@@ -4024,7 +4625,8 @@ UINT WINAPI mixerOpen(LPHMIXER lphMix, UINT uDeviceID, DWORD_PTR dwCallback,
+         if(mixer_client_count < mixer_client_size){
+             struct mixer_client *client = &mixer_clients[mixer_client_count++];
+             client->hmix = *lphMix;
+-            client->mmdevice = mmdevice;
++            client->is_out = uDeviceID < g_outmmdevices_count;
++            client->index = client->is_out ? uDeviceID : uDeviceID - g_outmmdevices_count;
+             client->callback = dwCallback;
+             client->instance = dwInstance;
+             client->flags = HIWORD(fdwOpen & CALLBACK_TYPEMASK);
+@@ -4237,7 +4839,7 @@ UINT WINAPI mixerGetLineControlsA(HMIXEROBJ hmix, LPMIXERLINECONTROLSA lpmlcA,
+ static UINT WINMM_GetVolumeLineControl(WINMM_MMDevice *mmdevice, DWORD line,
+         MIXERCONTROLW *ctl, DWORD flags)
+ {
+-    ctl->dwControlID = mixer_control_id((line == 0xFFFF0000) ? 0 : 2);
++    ctl->dwControlID = mixer_control_id((line == 0xFFFF0000) ? 0 : 2 + 2 * HIWORD(line));
+     ctl->dwControlType = MIXERCONTROL_CONTROLTYPE_VOLUME;
+     ctl->fdwControl = MIXERCONTROL_CONTROLF_UNIFORM;
+     ctl->cMultipleItems = 0;
+@@ -4253,7 +4855,7 @@ static UINT WINMM_GetVolumeLineControl(WINMM_MMDevice *mmdevice, DWORD line,
+ static UINT WINMM_GetMuteLineControl(WINMM_MMDevice *mmdevice, DWORD line,
+         MIXERCONTROLW *ctl, DWORD flags)
+ {
+-    ctl->dwControlID = mixer_control_id((line == 0xFFFF0000) ? 1 : 3);
++    ctl->dwControlID = mixer_control_id((line == 0xFFFF0000) ? 1 : 3 + 2 * HIWORD(line));
+     ctl->dwControlType = MIXERCONTROL_CONTROLTYPE_MUTE;
+     ctl->fdwControl = MIXERCONTROL_CONTROLF_UNIFORM;
+     ctl->cMultipleItems = 0;
+@@ -4307,8 +4909,7 @@ UINT WINAPI mixerGetLineControlsW(HMIXEROBJ hmix, LPMIXERLINECONTROLSW lpmlcW,
+             return MMSYSERR_INVALPARAM;
+         if(lpmlcW->cbmxctrl < sizeof(MIXERCONTROLW))
+             return MMSYSERR_INVALPARAM;
+-        if((lpmlcW->dwLineID != 0 && lpmlcW->dwLineID != 0xFFFF0000) ||
+-                (lpmlcW->dwLineID == 0 && WINMM_MixerSystemVolume(mmdevice)))
++        if(lpmlcW->dwLineID != 0xFFFF0000 && !WINMM_IsSourceLine(mmdevice, lpmlcW->dwLineID))
+             return MIXERR_INVALLINE;
+         WINMM_GetVolumeLineControl(mmdevice, lpmlcW->dwLineID,
+                 &lpmlcW->pamxctrl[0], fdwControls);
+@@ -4322,10 +4923,16 @@ UINT WINAPI mixerGetLineControlsW(HMIXEROBJ hmix, LPMIXERLINECONTROLSW lpmlcW,
+             return MMSYSERR_INVALPARAM;
+         /* win4wine: the control says the line, which comes back in dwLineID
+          * (XP's Volume Control leaves it unset). */
+-        if(win4wine_shell() != WIN4WINE_SHELL_NONE && lpmlcW->dwControlID <= 3){
+-            lpmlcW->dwLineID = lpmlcW->dwControlID < 2 ? 0xFFFF0000 : 0;
+-            if(lpmlcW->dwLineID == 0 && WINMM_MixerSystemVolume(mmdevice))
++        if(win4wine_shell() != WIN4WINE_SHELL_NONE){
++            DWORD id = lpmlcW->dwControlID;
++
++            lpmlcW->dwLineID = id < 2 ? 0xFFFF0000 : MAKELONG(0, (id - 2) / 2);
++            if(id >= 2 && !WINMM_IsSourceLine(mmdevice, lpmlcW->dwLineID))
+                 return MIXERR_INVALCONTROL;
++            if(id >= 2 && WINMM_MixerSystemVolume(mmdevice))
++                return id & 1 ?
++                        WINMM_GetMuteLineControl(mmdevice, lpmlcW->dwLineID, lpmlcW->pamxctrl, fdwControls) :
++                        WINMM_GetVolumeLineControl(mmdevice, lpmlcW->dwLineID, lpmlcW->pamxctrl, fdwControls);
+         }
+         if(lpmlcW->dwLineID != 0 && lpmlcW->dwLineID != 0xFFFF0000)
+             return MIXERR_INVALLINE;
+@@ -4341,8 +4948,7 @@ UINT WINAPI mixerGetLineControlsW(HMIXEROBJ hmix, LPMIXERLINECONTROLSW lpmlcW,
+             return MMSYSERR_INVALPARAM;
+         if(lpmlcW->cbmxctrl < sizeof(MIXERCONTROLW))
+             return MMSYSERR_INVALPARAM;
+-        if((lpmlcW->dwLineID != 0 && lpmlcW->dwLineID != 0xFFFF0000) ||
+-                (lpmlcW->dwLineID == 0 && WINMM_MixerSystemVolume(mmdevice)))
++        if(lpmlcW->dwLineID != 0xFFFF0000 && !WINMM_IsSourceLine(mmdevice, lpmlcW->dwLineID))
+             return MIXERR_INVALLINE;
+         if(lpmlcW->dwControlType == MIXERCONTROL_CONTROLTYPE_VOLUME)
+             return WINMM_GetVolumeLineControl(mmdevice, lpmlcW->dwLineID,
+@@ -4356,6 +4962,33 @@ UINT WINAPI mixerGetLineControlsW(HMIXEROBJ hmix, LPMIXERLINECONTROLSW lpmlcW,
+     return MMSYSERR_NOTSUPPORTED;
+ }
+ 
++/* win4wine: a program's line. Of the kinds that the Volume Controls of Windows
++ * NT 4 to XP show without being told (line, synthesizer, CD, wave) the one that
++ * programs do not look for to set their own volume. */
++static UINT WINMM_GetProgramLineInfo(WINMM_MMDevice *mmdevice, UINT mmdev_index, MIXERLINEW *info)
++{
++    UINT ret = MIXERR_INVALLINE;
++
++    EnterCriticalSection(&mmdevice->lock);
++    if(info->dwSource < mmdevice->program_count){
++        info->dwDestination = 0;
++        info->dwLineID = MAKELONG(0, info->dwSource);
++        info->fdwLine = MIXERLINE_LINEF_ACTIVE | MIXERLINE_LINEF_SOURCE;
++        info->dwComponentType = MIXERLINE_COMPONENTTYPE_SRC_LINE;
++        info->cConnections = 0;
++        info->cControls = 2;
++        info->cChannels = 1;
++        lstrcpynW(info->szName, mmdevice->programs[info->dwSource]->name, ARRAY_SIZE(info->szName));
++        lstrcpynW(info->szShortName, info->szName, ARRAY_SIZE(info->szShortName));
++        memset(&info->Target, 0, sizeof(info->Target));
++        info->Target.dwType = MIXERLINE_TARGETTYPE_UNDEFINED;
++        info->Target.dwDeviceID = mmdev_index;
++        ret = MMSYSERR_NOERROR;
++    }
++    LeaveCriticalSection(&mmdevice->lock);
++    return ret;
++}
++
+ static UINT WINMM_GetSourceLineInfo(WINMM_MMDevice *mmdevice, UINT mmdev_index,
+         MIXERLINEW *info, DWORD flags)
+ {
+@@ -4363,7 +4996,10 @@ static UINT WINMM_GetSourceLineInfo(WINMM_MMDevice *mmdevice, UINT mmdev_index,
+     if(mmdevice->in_caps.szPname[0] != '\0')
+         is_out = FALSE;
+ 
+-    if(info->dwSource != 0 || WINMM_MixerSystemVolume(mmdevice))
++    if(WINMM_MixerSystemVolume(mmdevice))
++        return WINMM_GetProgramLineInfo(mmdevice, mmdev_index, info);
++
++    if(info->dwSource != 0)
+         return MIXERR_INVALLINE;
+ 
+     info->dwDestination = 0;
+@@ -4398,7 +5034,7 @@ static UINT WINMM_GetSourceLineInfo(WINMM_MMDevice *mmdevice, UINT mmdev_index,
+ static UINT WINMM_GetDestinationLineInfo(WINMM_MMDevice *mmdevice,
+         UINT mmdev_index, MIXERLINEW *info, DWORD flags)
+ {
+-    BOOL is_out = TRUE;
++    BOOL is_out = TRUE, system;
+     if(mmdevice->in_caps.szPname[0] != '\0')
+         is_out = FALSE;
+ 
+@@ -4408,7 +5044,8 @@ static UINT WINMM_GetDestinationLineInfo(WINMM_MMDevice *mmdevice,
+     info->dwSource = 0xFFFFFFFF;
+     info->dwLineID = 0xFFFF0000;
+     info->fdwLine = MIXERLINE_LINEF_ACTIVE;
+-    info->cConnections = WINMM_MixerSystemVolume(mmdevice) ? 0 : 1;
++    system = WINMM_MixerSystemVolume(mmdevice);
++    info->cConnections = system ? WINMM_MixerReadPrograms(mmdevice) : 1;
+     info->cControls = 2;
+ 
+     LoadStringW(hWinMM32Instance, IDS_VOLUME, info->szShortName, MIXER_SHORT_NAME_CHARS);
+@@ -4434,7 +5071,7 @@ static UINT WINMM_GetDestinationLineInfo(WINMM_MMDevice *mmdevice,
+ 
+     /* win4wine: one level for all channels, the system's balance stays as it
+      * is (XP's Volume Control shows a balance for two). */
+-    if(!info->cConnections)
++    if(system)
+         info->cChannels = 1;
+ 
+     return MMSYSERR_NOERROR;
+@@ -4471,6 +5108,8 @@ static UINT WINMM_GetComponentTypeLineInfo(WINMM_MMDevice *mmdevice,
+     if(info->dwComponentType == MIXERLINE_COMPONENTTYPE_SRC_WAVEOUT){
+         if(!is_out)
+             return MIXERR_INVALLINE;
++        if(WINMM_MixerSystemVolume(mmdevice))
++            return MIXERR_INVALLINE;
+         info->dwSource = 0;
+         return WINMM_GetSourceLineInfo(mmdevice, mmdev_index, info, flags);
+     }
+@@ -4489,8 +5128,8 @@ static UINT WINMM_GetLineIDLineInfo(WINMM_MMDevice *mmdevice,
+         return WINMM_GetDestinationLineInfo(mmdevice, mmdev_index, info, flags);
+     }
+ 
+-    if(info->dwLineID == 0){
+-        info->dwSource = 0;
++    if(WINMM_IsSourceLine(mmdevice, info->dwLineID)){
++        info->dwSource = HIWORD(info->dwLineID);
+         return WINMM_GetSourceLineInfo(mmdevice, mmdev_index, info, flags);
+     }
+ 
+diff --git a/include/mmddk.h b/include/mmddk.h
+index 8baf42b..7f2cd8c 100644
+--- a/include/mmddk.h
++++ b/include/mmddk.h
+@@ -67,6 +67,7 @@ typedef struct {
+ #define DRVM_MAPPER_STATUS		(DRVM_MAPPER+0)
+ #define DRVM_MAPPER_RECONFIGURE 	(DRVM_MAPPER+1)
+ #define DRVM_MAPPER_PREFERRED_GET	(DRVM_MAPPER+21)
++#define DRVM_MAPPER_PREFERRED_SET	(DRVM_MAPPER+22)
+ #define DRVM_MAPPER_CONSOLEVOICECOM_GET	(DRVM_MAPPER+23)
+ 
+ #define DRV_QUERYDRVENTRY		(DRV_RESERVED + 1)

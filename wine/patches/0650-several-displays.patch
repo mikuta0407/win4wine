@@ -1,0 +1,1503 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, winex11, user32: arrange several displays from Windows' own panels
+
+Purpose: the displays in the control panels of Windows 98 to 10, 8.1's and 10's settings,
+and DisplaySwitch.exe (Windows logo key + P): drag them around, choose the main one,
+extend, duplicate, turn one off.
+
+Change:
+- winex11 keeps a display's number for its output, whichever is the primary one, sets the
+  X server's primary output, and lights, moves and mirrors several outputs in one go. (It
+  also goes around an error of X server 26.1, which refuses a screen that shrinks.)
+- SetDisplayConfig takes a whole configuration or a topology, not only one display's mode;
+  QueryDisplayConfig also tells of the displays that are off, and of the topology.
+- Another primary display moves all others, so that it is at 0,0.
+- As measured on Windows 7: windows keep their place on their own monitor, in proportion
+  to its size and inside its work area, and go to the nearest one if theirs is gone; the
+  same configuration set again sends no WM_DISPLAYCHANGE; a maximized window may be larger
+  than the largest size to drag to.
+- The display settings of Windows 95 to Me ask a display for CAPS1's C1_DIBENGINE.
+
+Origin: win4wine.
+---
+ dlls/user32/sysparams.c      | 242 ++++++++++++++++++++++++++
+ dlls/win32u/defwnd.c         |   9 +
+ dlls/win32u/driver.c         |   5 +-
+ dlls/win32u/sysparams.c      | 395 +++++++++++++++++++++++++++++++++++++------
+ dlls/win32u/win32u_private.h |   5 +
+ dlls/win32u/window.c         |   4 +-
+ dlls/winex11.drv/display.c   |  92 +++++++++-
+ dlls/winex11.drv/x11drv.h    |   3 +
+ dlls/winex11.drv/xrandr.c    | 172 +++++++++++++++++--
+ include/wine/gdi_driver.h    |   1 +
+ include/wine/win4wine.h      |  14 ++
+ 11 files changed, 863 insertions(+), 79 deletions(-)
+
+diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
+index 93c9db1..0aaa0ca 100644
+--- a/dlls/user32/sysparams.c
++++ b/dlls/user32/sysparams.c
+@@ -1386,6 +1386,245 @@ static BOOL display_config_devmode( const DISPLAYCONFIG_PATH_INFO *path, UINT32
+     return TRUE;
+ }
+ 
++/* win4wine: what SetDisplayConfig makes of one monitor. Monitors and sources
++ * have the same numbers in win4wine's sessions (winex11, xrandr.c). */
++struct display_output
++{
++    WCHAR    name[CCHDEVICENAME];
++    BOOL     active;
++    int      mirrors;    /* the monitor that it shows the same as, or -1 */
++    BOOL     has_mode;   /* the mode is the caller's */
++    DEVMODEW mode;
++};
++
++#define MAX_DISPLAY_OUTPUTS 32
++
++static BOOL display_has_size( const WCHAR *name, DWORD width, DWORD height )
++{
++    DEVMODEW mode = {.dmSize = sizeof(mode)};
++    DWORD i;
++
++    for (i = 0; EnumDisplaySettingsExW( name, i, &mode, 0 ); i++)
++        if (mode.dmPelsWidth == width && mode.dmPelsHeight == height) return TRUE;
++    return FALSE;
++}
++
++/* The mode for a monitor whose mode the caller leaves to the system: the one
++ * it has now, its preferred one, or the largest, that its duplicates have too. */
++static BOOL choose_display_mode( struct display_output *outputs, UINT count, UINT index )
++{
++    DISPLAYCONFIG_TARGET_PREFERRED_MODE preferred = {{0}};
++    DISPLAYCONFIG_PATH_INFO paths[MAX_DISPLAY_OUTPUTS];
++    DISPLAYCONFIG_MODE_INFO modes[2 * MAX_DISPLAY_OUTPUTS];
++    UINT32 path_count = ARRAY_SIZE(paths), mode_count = ARRAY_SIZE(modes);
++    DEVMODEW mode = {.dmSize = sizeof(mode)};
++    DWORD width = 0, height = 0, i, k;
++    POINTL position = outputs[index].mode.dmPosition;
++    BOOL chosen;
++
++    if (EnumDisplaySettingsExW( outputs[index].name, ENUM_CURRENT_SETTINGS, &mode, 0 ) && mode.dmPelsWidth)
++    {
++        for (k = 0; k < count; k++)
++            if (outputs[k].active && outputs[k].mirrors == index &&
++                !display_has_size( outputs[k].name, mode.dmPelsWidth, mode.dmPelsHeight )) break;
++        if (k == count)
++        {
++            width = mode.dmPelsWidth;
++            height = mode.dmPelsHeight;
++        }
++    }
++    if (!width && !NtUserQueryDisplayConfig( QDC_ONLY_ACTIVE_PATHS, &path_count, paths, &mode_count, modes, NULL ) && path_count)
++    {
++        preferred.header.type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_PREFERRED_MODE;
++        preferred.header.size = sizeof(preferred);
++        preferred.header.adapterId = paths[0].targetInfo.adapterId;
++        preferred.header.id = index;
++        if (!DisplayConfigGetDeviceInfo( &preferred.header ))
++        {
++            for (k = 0; k < count; k++)
++                if (outputs[k].active && (k == index || outputs[k].mirrors == index) &&
++                    !display_has_size( outputs[k].name, preferred.width, preferred.height )) break;
++            if (k == count)
++            {
++                width = preferred.width;
++                height = preferred.height;
++            }
++        }
++    }
++    chosen = width != 0;
++    for (i = 0; !chosen; i++)
++    {
++        memset( &mode, 0, sizeof(mode) );
++        mode.dmSize = sizeof(mode);
++        if (!EnumDisplaySettingsExW( outputs[index].name, i, &mode, 0 )) break;
++        if (mode.dmPelsWidth * mode.dmPelsHeight <= width * height) continue;
++        for (k = 0; k < count; k++)
++            if (outputs[k].active && outputs[k].mirrors == index &&
++                !display_has_size( outputs[k].name, mode.dmPelsWidth, mode.dmPelsHeight )) break;
++        if (k < count) continue;
++        width = mode.dmPelsWidth;
++        height = mode.dmPelsHeight;
++    }
++    if (!width) return FALSE;
++
++    memset( &outputs[index].mode, 0, sizeof(mode) );
++    outputs[index].mode.dmSize = sizeof(mode);
++    outputs[index].mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_POSITION;
++    outputs[index].mode.dmPelsWidth = width;
++    outputs[index].mode.dmPelsHeight = height;
++    outputs[index].mode.dmPosition = position;
++    return TRUE;
++}
++
++/* The monitors as the caller's paths have them */
++static LONG supplied_display_outputs( struct display_output *outputs, UINT count, UINT32 path_info_count,
++                                      const DISPLAYCONFIG_PATH_INFO *path_info, UINT32 mode_info_count,
++                                      const DISPLAYCONFIG_MODE_INFO *mode_info, UINT32 flags )
++{
++    int shown_by[MAX_DISPLAY_OUTPUTS];  /* the path that lights a monitor */
++    UINT32 i;
++    UINT k;
++
++    for (k = 0; k < count; k++) shown_by[k] = -1;
++    for (i = 0; i < path_info_count; i++)
++    {
++        if (!(path_info[i].flags & DISPLAYCONFIG_PATH_ACTIVE)) continue;
++        if (path_info[i].targetInfo.id >= count || shown_by[path_info[i].targetInfo.id] >= 0)
++            return ERROR_INVALID_PARAMETER;
++        shown_by[path_info[i].targetInfo.id] = i;
++    }
++    for (k = 0; k < count; k++)
++    {
++        DISPLAYCONFIG_PATH_INFO path;
++        BOOL virtual_mode;
++        UINT j;
++
++        if (shown_by[k] < 0) continue;
++        path = path_info[shown_by[k]];
++        virtual_mode = (flags & SDC_VIRTUAL_MODE_AWARE) && (path.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE);
++        outputs[k].active = TRUE;
++        for (j = 0; j < k && outputs[k].mirrors < 0; j++)
++        {
++            const DISPLAYCONFIG_PATH_INFO *other;
++
++            if (shown_by[j] < 0 || outputs[j].mirrors >= 0) continue;
++            other = &path_info[shown_by[j]];
++            if (other->sourceInfo.id == path.sourceInfo.id ||
++                (virtual_mode && path.sourceInfo.cloneGroupId != DISPLAYCONFIG_PATH_CLONE_GROUP_INVALID &&
++                 (other->flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) &&
++                 other->sourceInfo.cloneGroupId == path.sourceInfo.cloneGroupId))
++                outputs[k].mirrors = j;
++        }
++        if (outputs[k].mirrors >= 0) continue;
++        if (virtual_mode)
++            path.sourceInfo.modeInfoIdx = path.sourceInfo.sourceModeInfoIdx == 0xffff ? DISPLAYCONFIG_PATH_MODE_IDX_INVALID
++                                                                                      : path.sourceInfo.sourceModeInfoIdx;
++        outputs[k].has_mode = display_config_devmode( &path, mode_info ? mode_info_count : 0, mode_info,
++                                                      outputs[k].name, &outputs[k].mode );
++    }
++    return ERROR_SUCCESS;
++}
++
++/* win4wine: SetDisplayConfig with all that Windows' display settings and its
++ * "Project" list (Windows logo key + P) ask of it: monitors turned on and
++ * off, side by side or duplicated, and another main one. */
++static LONG set_display_outputs( UINT32 path_info_count, const DISPLAYCONFIG_PATH_INFO *path_info,
++                                 UINT32 mode_info_count, const DISPLAYCONFIG_MODE_INFO *mode_info, UINT32 flags )
++{
++    struct display_output outputs[MAX_DISPLAY_OUTPUTS];
++    DISPLAY_DEVICEW device = {.cb = sizeof(device)};
++    UINT count = 0, active = 0, i, k;
++    LONG ret, right = 0;
++
++    memset( outputs, 0, sizeof(outputs) );
++    while (count < MAX_DISPLAY_OUTPUTS && EnumDisplayDevicesW( NULL, count, &device, 0 ))
++    {
++        lstrcpynW( outputs[count].name, device.DeviceName, CCHDEVICENAME );
++        outputs[count++].mirrors = -1;
++    }
++    if (!count) return ERROR_GEN_FAILURE;
++
++    if (flags & SDC_USE_SUPPLIED_DISPLAY_CONFIG || (flags & SDC_TOPOLOGY_SUPPLIED && path_info_count))
++    {
++        if (!path_info_count || !path_info) return ERROR_INVALID_PARAMETER;
++        if ((ret = supplied_display_outputs( outputs, count, path_info_count, path_info, mode_info_count, mode_info, flags )))
++            return ret;
++    }
++    else switch (flags & SDC_USE_DATABASE_CURRENT)
++    {
++    case 0:
++        return ERROR_INVALID_PARAMETER;
++    case SDC_TOPOLOGY_INTERNAL:
++        outputs[0].active = TRUE;
++        break;
++    case SDC_TOPOLOGY_EXTERNAL:
++        outputs[count > 1].active = TRUE;
++        break;
++    case SDC_TOPOLOGY_CLONE:
++    case SDC_TOPOLOGY_EXTEND:
++        for (i = 0; i < count; i++)
++        {
++            outputs[i].active = TRUE;
++            if (i && (flags & SDC_TOPOLOGY_CLONE)) outputs[i].mirrors = 0;
++        }
++        break;
++    default:
++        if (!(flags & SDC_APPLY)) return ERROR_SUCCESS;
++        ret = ChangeDisplaySettingsExW( NULL, NULL, NULL, 0, NULL );
++        return ret == DISP_CHANGE_SUCCESSFUL ? ERROR_SUCCESS : ERROR_GEN_FAILURE;
++    }
++
++    for (i = 0; i < count; i++)
++    {
++        BOOL common = TRUE;
++
++        if (!outputs[i].active) continue;
++        active++;
++        if (outputs[i].mirrors >= 0 || !outputs[i].has_mode) continue;
++        for (k = 0; k < count; k++)
++            if (outputs[k].active && outputs[k].mirrors == i &&
++                !display_has_size( outputs[k].name, outputs[i].mode.dmPelsWidth, outputs[i].mode.dmPelsHeight ))
++                common = FALSE;
++        if (!common || ChangeDisplaySettingsExW( outputs[i].name, &outputs[i].mode, NULL, CDS_TEST, NULL ) != DISP_CHANGE_SUCCESSFUL)
++        {
++            if (!(flags & SDC_ALLOW_CHANGES)) return ERROR_BAD_CONFIGURATION;
++            if (!choose_display_mode( outputs, count, i )) return ERROR_BAD_CONFIGURATION;
++        }
++        right = max( right, outputs[i].mode.dmPosition.x + (LONG)outputs[i].mode.dmPelsWidth );
++    }
++    if (!active) return ERROR_INVALID_PARAMETER;
++    /* the monitors without a mode of the caller's go to the right of the others */
++    for (i = 0; i < count; i++)
++    {
++        if (!outputs[i].active || outputs[i].mirrors >= 0 || outputs[i].has_mode) continue;
++        if (!choose_display_mode( outputs, count, i )) return ERROR_BAD_CONFIGURATION;
++        outputs[i].mode.dmPosition.x = right;
++        outputs[i].mode.dmPosition.y = 0;
++        right += outputs[i].mode.dmPelsWidth;
++    }
++    if (!(flags & SDC_APPLY)) return ERROR_SUCCESS;
++
++    for (i = 0; i < count; i++)
++    {
++        DEVMODEW *mode = &outputs[i].mode;
++
++        if (!outputs[i].active || outputs[i].mirrors >= 0)
++        {
++            memset( mode, 0, sizeof(*mode) );
++            mode->dmSize = sizeof(*mode);
++            mode->dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_POSITION | DM_DISPLAYFLAGS;
++            if (outputs[i].active) mode->dmDisplayFlags = WIN4WINE_MIRROR_FLAGS | outputs[i].mirrors;
++        }
++        if ((ret = ChangeDisplaySettingsExW( outputs[i].name, mode, NULL, CDS_NORESET | CDS_UPDATEREGISTRY, NULL )))
++        {
++            WARN( "%s: %ld\n", debugstr_w(outputs[i].name), ret );
++            return ERROR_GEN_FAILURE;
++        }
++    }
++    ret = ChangeDisplaySettingsExW( NULL, NULL, NULL, 0, NULL );
++    return ret == DISP_CHANGE_SUCCESSFUL ? ERROR_SUCCESS : ERROR_GEN_FAILURE;
++}
++
+ /***********************************************************************
+  *              SetDisplayConfig (USER32.@)
+  *
+@@ -1405,6 +1644,9 @@ LONG WINAPI SetDisplayConfig(UINT32 path_info_count, DISPLAYCONFIG_PATH_INFO *pa
+     TRACE("path_info_count %u, path_info %p, mode_info_count %u, mode_info %p, flags %#x.\n",
+             path_info_count, path_info, mode_info_count, mode_info, flags);
+ 
++    if (win4wine_external_shell())
++        return set_display_outputs( path_info_count, path_info, mode_info_count, mode_info, flags );
++
+     if (!(flags & SDC_USE_SUPPLIED_DISPLAY_CONFIG) || !path_info || !mode_info)
+     {
+         FIXME("flags %#x not supported, nothing set.\n", flags);
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 511ba4b..2bf6592 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -590,6 +590,15 @@ static LONG handle_window_pos_changing( HWND hwnd, WINDOWPOS *winpos )
+     if ((style & WS_THICKFRAME) || ((style & (WS_POPUP | WS_CHILD)) == 0))
+     {
+         MINMAXINFO info = get_min_max_info( hwnd );
++        /* win4wine: as on Windows, a maximized window's borders may reach farther than the
++         * largest size a window can be dragged to (by 4 pixels on Windows 7's single monitor) */
++        if (style & WS_MAXIMIZE)
++        {
++            if (info.ptMaxTrackSize.x == get_system_metrics( SM_CXMAXTRACK ))
++                info.ptMaxTrackSize.x = max( info.ptMaxTrackSize.x, info.ptMaxSize.x );
++            if (info.ptMaxTrackSize.y == get_system_metrics( SM_CYMAXTRACK ))
++                info.ptMaxTrackSize.y = max( info.ptMaxTrackSize.y, info.ptMaxSize.y );
++        }
+         winpos->cx = min( winpos->cx, info.ptMaxTrackSize.x );
+         winpos->cy = min( winpos->cy, info.ptMaxTrackSize.y );
+         if (!(style & WS_MINIMIZE))
+diff --git a/dlls/win32u/driver.c b/dlls/win32u/driver.c
+index afcc59d..08b921c 100644
+--- a/dlls/win32u/driver.c
++++ b/dlls/win32u/driver.c
+@@ -33,6 +33,7 @@
+ #include "wine/winbase16.h"
+ #include "wine/list.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(driver);
+ WINE_DECLARE_DEBUG_CHANNEL(winediag);
+@@ -222,7 +223,9 @@ static INT nulldrv_GetDeviceCaps( PHYSDEV dev, INT cap )
+     case ASPECTY:         return 36;
+     case ASPECTXY:        return (int)(hypot( NtGdiGetDeviceCaps( dev->hdc, ASPECTX ),
+                                               NtGdiGetDeviceCaps( dev->hdc, ASPECTY )) + 0.5);
+-    case CAPS1:           return 0;
++    case CAPS1:           /* win4wine: C1_DIBENGINE, which Windows 98's display settings ask of the
++                           * primary monitor before they show a second one */
++                          return win4wine_shell_is_9x() ? 0x0010 : 0;
+     case SIZEPALETTE:     return 0;
+     case NUMRESERVED:     return 20;
+     case PHYSICALWIDTH:   return 0;
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index e30dccb..e6a68aa 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -1822,6 +1822,18 @@ static BOOL write_source_to_registry( struct source *source )
+ 
+     /* Following information is Wine specific, it doesn't really exist on Windows. */
+     source->key = reg_create_ascii_key( NULL, source->path, REG_OPTION_VOLATILE, NULL );
++    if (win4wine_external_shell()) /* the monitors that this source had, duplicated ones too */
++    {
++        UNICODE_STRING nameW = {.Buffer = bufferW};
++        unsigned int i = 0;
++
++        do
++        {
++            snprintf( buffer, sizeof(buffer), "MonitorID%u", i++ );
++            nameW.Length = asciiz_to_unicode( bufferW, buffer ) - sizeof(WCHAR);
++            nameW.MaximumLength = nameW.Length + sizeof(WCHAR);
++        } while (!NtDeleteValueKey( source->key, &nameW ));
++    }
+     set_reg_ascii_value( source->key, "GPUID", gpu->path );
+     set_reg_value( source->key, state_flagsW, REG_DWORD, &source->state_flags,
+                    sizeof(source->state_flags) );
+@@ -1864,6 +1876,8 @@ static void add_source( const char *name, UINT state_flags, UINT dpi, void *para
+         source->id = 0;
+         ctx->has_primary = TRUE;
+     }
++    /* win4wine: as on Windows, a display keeps its number when another one becomes the primary */
++    if (win4wine_external_shell() && !is_virtual_desktop()) source->id = ctx->source_count;
+     source->dpi = dpi;
+ 
+     /* Wine specific config key where source settings will be held, symlinked with the logically indexed config key */
+@@ -1979,7 +1993,8 @@ static void add_monitor( const struct gdi_monitor *gdi_monitor, void *param )
+     monitor->refcount = 1;
+     monitor->source = source_acquire( source );
+     monitor->id = source->monitor_count;
+-    monitor->output_id = ctx->monitor_count;
++    /* win4wine: a monitor keeps its number also when it duplicates another one */
++    monitor->output_id = gdi_monitor->output ? gdi_monitor->output - 1 : ctx->monitor_count;
+     monitor->rc_work = gdi_monitor->rc_work;
+     monitor->hdr_enabled = gdi_monitor->hdr_enabled;
+ 
+@@ -2179,6 +2194,7 @@ static void add_modes( const DEVMODEW *current, UINT host_modes_count, const DEV
+ 
+     detached.dmPelsWidth = 0;
+     detached.dmPelsHeight = 0;
++    if (WIN4WINE_IS_MIRROR( current )) detached.dmDisplayFlags = current->dmDisplayFlags;
+     if (!(source->state_flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP)) current = &detached;
+ 
+     if (modes_count > 1 || current == &detached)
+@@ -3447,7 +3463,7 @@ LONG WINAPI NtUserGetDisplayConfigBufferSizes( UINT32 flags, UINT32 *num_path_in
+                                                UINT32 *num_mode_info )
+ {
+     struct monitor *monitor;
+-    UINT32 count = 0;
++    UINT32 count = 0, all = 0;
+ 
+     TRACE( "(0x%x %p %p)\n", flags, num_path_info, num_mode_info );
+ 
+@@ -3473,20 +3489,24 @@ LONG WINAPI NtUserGetDisplayConfigBufferSizes( UINT32 flags, UINT32 *num_path_in
+     }
+ 
+     /* FIXME: semi-stub */
+-    if ((flags & qdc_retrieve_flags_mask) != QDC_ONLY_ACTIVE_PATHS)
++    if ((flags & qdc_retrieve_flags_mask) != QDC_ONLY_ACTIVE_PATHS && !win4wine_external_shell())
+         FIXME( "only returning active paths\n" );
+ 
+     if (lock_display_devices( FALSE ))
+     {
+         LIST_FOR_EACH_ENTRY( monitor, &monitors, struct monitor, entry )
+         {
++            if (monitor->source) all++;
+             if (!is_monitor_active( monitor )) continue;
+             count++;
+         }
++        all *= list_count( &sources );
+         unlock_display_devices();
+     }
+ 
+     *num_path_info = count;
++    /* win4wine: every source with every monitor */
++    if ((flags & qdc_retrieve_flags_mask) == QDC_ALL_PATHS && win4wine_external_shell()) *num_path_info = max( all, count );
+     *num_mode_info = count * 2;
+     if (flags & QDC_VIRTUAL_MODE_AWARE)
+         *num_mode_info += count;
+@@ -3663,6 +3683,68 @@ static BOOL source_mode_exists( const DISPLAYCONFIG_MODE_INFO *modes, UINT32 mod
+     return FALSE;
+ }
+ 
++/* win4wine: after the active paths, the ones that could be, as Windows lists
++ * them with QDC_ALL_PATHS: each source to each monitor. Its display settings
++ * offer the monitors that are off, and duplicated ones, only with these.
++ * Also which topology the active ones are. */
++static BOOL add_inactive_paths( UINT32 flags, DISPLAYCONFIG_PATH_INFO *paths, UINT32 *count, UINT32 size,
++                                DISPLAYCONFIG_TOPOLOGY_ID *topology_id )
++{
++    UINT32 active = *count, lit_sources = 0, i;
++    struct monitor *monitor;
++    struct source *source;
++
++    for (i = 0; i < active; i++)
++    {
++        if (!i || paths[i].sourceInfo.id != paths[i - 1].sourceInfo.id) lit_sources++;
++    }
++    if (topology_id)
++    {
++        if (lit_sources > 1) *topology_id = DISPLAYCONFIG_TOPOLOGY_EXTEND;
++        else if (active > 1) *topology_id = DISPLAYCONFIG_TOPOLOGY_CLONE;
++        else if (active && paths[0].targetInfo.id) *topology_id = DISPLAYCONFIG_TOPOLOGY_EXTERNAL;
++        else *topology_id = DISPLAYCONFIG_TOPOLOGY_INTERNAL;
++    }
++    if ((flags & qdc_retrieve_flags_mask) != QDC_ALL_PATHS) return TRUE;
++
++    LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
++    {
++        LIST_FOR_EACH_ENTRY( monitor, &monitors, struct monitor, entry )
++        {
++            DISPLAYCONFIG_PATH_INFO *path;
++            BOOL source_used = FALSE, target_used = FALSE, listed = FALSE;
++
++            if (!monitor->source || monitor->source->gpu != source->gpu) continue;
++            for (i = 0; i < active; i++)
++            {
++                BOOL same_source = paths[i].sourceInfo.id == source->id;
++                BOOL same_target = paths[i].targetInfo.id == monitor->output_id;
++                source_used |= same_source;
++                target_used |= same_target;
++                listed |= same_source && same_target;
++            }
++            if (listed) continue;
++            if (*count == size) return FALSE;
++
++            path = &paths[(*count)++];
++            memset( path, 0, sizeof(*path) );
++            path->sourceInfo.adapterId = source->gpu->luid;
++            path->sourceInfo.id = source->id;
++            path->sourceInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
++            if (source_used) path->sourceInfo.statusFlags = DISPLAYCONFIG_SOURCE_IN_USE;
++            path->targetInfo.adapterId = source->gpu->luid;
++            path->targetInfo.id = monitor->output_id;
++            path->targetInfo.modeInfoIdx = DISPLAYCONFIG_PATH_MODE_IDX_INVALID;
++            path->targetInfo.outputTechnology = DISPLAYCONFIG_OUTPUT_TECHNOLOGY_DISPLAYPORT_EXTERNAL;
++            path->targetInfo.rotation = DISPLAYCONFIG_ROTATION_IDENTITY;
++            path->targetInfo.scaling = DISPLAYCONFIG_SCALING_PREFERRED;
++            path->targetInfo.targetAvailable = TRUE;
++            if (target_used) path->targetInfo.statusFlags = DISPLAYCONFIG_TARGET_IN_USE;
++        }
++    }
++    return TRUE;
++}
++
+ /***********************************************************************
+  *              NtUserQueryDisplayConfig (win32u.@)
+  */
+@@ -3702,10 +3784,10 @@ LONG WINAPI NtUserQueryDisplayConfig( UINT32 flags, UINT32 *paths_count, DISPLAY
+         return ERROR_INVALID_PARAMETER;
+     }
+ 
+-    if (retrieve_flags != QDC_ONLY_ACTIVE_PATHS)
++    if (retrieve_flags != QDC_ONLY_ACTIVE_PATHS && !win4wine_external_shell())
+         FIXME( "only returning active paths\n" );
+ 
+-    if (topology_id)
++    if (topology_id && !win4wine_external_shell())
+     {
+         FIXME( "setting toplogyid to DISPLAYCONFIG_TOPOLOGY_INTERNAL\n" );
+         *topology_id = DISPLAYCONFIG_TOPOLOGY_INTERNAL;
+@@ -3773,6 +3855,12 @@ LONG WINAPI NtUserQueryDisplayConfig( UINT32 flags, UINT32 *paths_count, DISPLAY
+         path_index++;
+     }
+ 
++    if (win4wine_external_shell() && !add_inactive_paths( flags, paths, &path_index, *paths_count, topology_id ))
++    {
++        ret = ERROR_INSUFFICIENT_BUFFER;
++        goto done;
++    }
++
+     *paths_count = path_index;
+     *modes_count = mode_index;
+     ret = ERROR_SUCCESS;
+@@ -4360,6 +4448,8 @@ static void place_all_displays( DEVMODEW *displays, const WCHAR *primary_name )
+         mode->dmPosition.x += offset.x;
+         mode->dmPosition.y += offset.y;
+         mode->dmFields &= ~DM_POSITION;
++        /* win4wine: the primary has its place, and need not be the first in the list */
++        if (win4wine_external_shell() && !wcsicmp( mode->dmDeviceName, primary_name )) mode->dmFields |= DM_POSITION;
+     }
+ 
+     /* Place all displays with no extra space between them and no overlapping */
+@@ -4388,6 +4478,39 @@ static void place_all_displays( DEVMODEW *displays, const WCHAR *primary_name )
+     }
+ }
+ 
++/* win4wine: as on Windows, the primary display is the one at 0,0: the one that
++ * is now, when several are, or that a program asks for with CDS_SET_PRIMARY.
++ * Without any there it stays, and when it is detached it is the first other one. */
++static void find_new_primary( const DEVMODEW *displays, const struct source *target, DWORD flags, WCHAR *primary_name )
++{
++    const DEVMODEW *mode, *first = NULL, *origin = NULL, *current = NULL;
++    WCHAR target_name[CCHDEVICENAME] = {0};
++
++    if (target && (flags & CDS_SET_PRIMARY))
++    {
++        char buffer[CCHDEVICENAME];
++        snprintf( buffer, sizeof(buffer), "\\\\.\\DISPLAY%d", target->id + 1 );
++        asciiz_to_unicode( target_name, buffer );
++    }
++
++    for (mode = displays; mode->dmSize; mode = NEXT_DEVMODEW(mode))
++    {
++        if (is_detached_mode( mode )) continue;
++        if (!wcsicmp( mode->dmDeviceName, target_name ))
++        {
++            origin = mode;
++            current = NULL;
++            break;
++        }
++        if (!first) first = mode;
++        if (!wcsicmp( mode->dmDeviceName, primary_name )) current = mode;
++        if (!origin && !mode->dmPosition.x && !mode->dmPosition.y) origin = mode;
++    }
++    if (current && (!origin || (!current->dmPosition.x && !current->dmPosition.y))) return;
++    if (!origin) origin = first;
++    if (origin) wcscpy( primary_name, origin->dmDeviceName );
++}
++
+ static BOOL all_detached_settings( const DEVMODEW *displays )
+ {
+     const DEVMODEW *mode;
+@@ -4500,31 +4623,59 @@ static void display_mode_changed( BOOL broadcast )
+ struct monitor_places
+ {
+     UINT count;
+-    RECT rects[16];
++    struct monitor_place
++    {
++        UINT id;     /* of its source, which stays the same when the monitor moves */
++        RECT rect;
++        RECT insets; /* of its work area */
++    } places[16];
++};
++
++/* a toplevel window as it was before the monitors changed */
++struct placed_window
++{
++    HWND hwnd;
++    RECT rect;
+ };
+ 
+ static void get_monitor_places( struct monitor_places *places )
+ {
++    MONITORINFO info = {.cbSize = sizeof(info)};
+     struct monitor *monitor;
+ 
+     places->count = 0;
+     if (!lock_display_devices( FALSE )) return;
+     LIST_FOR_EACH_ENTRY( monitor, &monitors, struct monitor, entry )
+     {
+-        RECT rect;
++        struct monitor_place *place = &places->places[places->count];
+ 
+-        if (places->count == ARRAY_SIZE(places->rects)) break;
+-        if (monitor->is_clone) continue;
+-        rect = monitor_get_rect( monitor, get_thread_dpi(), MDT_DEFAULT );
+-        if (!IsRectEmpty( &rect )) places->rects[places->count++] = rect;
++        if (places->count == ARRAY_SIZE(places->places)) break;
++        if (monitor->is_clone || !monitor->source) continue;
++        place->id = monitor->source->id;
++        monitor_get_info( monitor, &info, get_thread_dpi() );
++        place->rect = info.rcMonitor;
++        SetRect( &place->insets, info.rcWork.left - info.rcMonitor.left, info.rcWork.top - info.rcMonitor.top,
++                 info.rcMonitor.right - info.rcWork.right, info.rcMonitor.bottom - info.rcWork.bottom );
++        if (!IsRectEmpty( &place->rect )) places->count++;
+     }
+     unlock_display_devices();
+ }
+ 
++static BOOL same_monitor_places( const struct monitor_places *first, const struct monitor_places *second )
++{
++    UINT i;
++
++    if (first->count != second->count) return FALSE;
++    for (i = 0; i < first->count; i++)
++        if (first->places[i].id != second->places[i].id ||
++            !EqualRect( &first->places[i].rect, &second->places[i].rect )) return FALSE;
++    return TRUE;
++}
++
+ /* the monitor that shows most of the rectangle, or NULL */
+-static const RECT *find_monitor_place( const struct monitor_places *places, const RECT *rect )
++static const struct monitor_place *find_monitor_place( const struct monitor_places *places, const RECT *rect )
+ {
+-    const RECT *found = NULL;
++    const struct monitor_place *found = NULL;
+     INT64 most = 0;
+     UINT i;
+ 
+@@ -4533,78 +4684,197 @@ static const RECT *find_monitor_place( const struct monitor_places *places, cons
+         INT64 size;
+         RECT part;
+ 
+-        if (!intersect_rect( &part, &places->rects[i], rect )) continue;
++        if (!intersect_rect( &part, &places->places[i].rect, rect )) continue;
+         size = (INT64)(part.right - part.left) * (part.bottom - part.top);
+         if (size > most)
+         {
+             most = size;
+-            found = &places->rects[i];
++            found = &places->places[i];
+         }
+     }
+     return found;
+ }
+ 
+-/* As on Windows, the windows on a monitor that is gone move to the nearest one
+- * that is there. The driver hides a window that no monitor shows, so that the
+- * window manager could not bring it back. Windows that were on no monitor
+- * before stay where they are; minimized ones have their restored position
+- * corrected when they are restored (window_min_maximize). */
+-static void move_windows_to_monitors( const struct monitor_places *before )
++/* One side of a window, from its monitor to the one it goes to: at the same
++ * place on it, scaled with the monitor's size (as measured on Windows 7, which
++ * adds a pixel on a smaller one). */
++static int scale_place( int pos, int from, int from_size, int to, int to_size )
++{
++    if (from_size == to_size) return to + pos - from;
++    return to + muldiv( pos - from, to_size, from_size ) + (to_size < from_size);
++}
++
++/* The place that a window gets when the monitors change; FIT: with all of it in
++ * the work area. FALSE if it was on no monitor. */
++static BOOL get_new_place( const struct monitor_places *before, const struct monitor_places *now,
++                           RECT *rect, BOOL fit )
++{
++    const struct monitor_place *old = find_monitor_place( before, rect ), *new = NULL;
++    int width = rect->right - rect->left, height = rect->bottom - rect->top;
++    RECT to, work;
++    UINT i;
++
++    if (!old) return FALSE;
++    for (i = 0; i < now->count && !new; i++) if (now->places[i].id == old->id) new = &now->places[i];
++    if (!new)
++    {
++        to = monitor_info_from_rect( *rect, get_thread_dpi() ).rcMonitor;
++        if (!(new = find_monitor_place( now, &to ))) return FALSE;
++    }
++    to = new->rect;
++
++    rect->left = scale_place( rect->left, old->rect.left, old->rect.right - old->rect.left,
++                              to.left, to.right - to.left );
++    rect->top = scale_place( rect->top, old->rect.top, old->rect.bottom - old->rect.top,
++                             to.top, to.bottom - to.top );
++    if (fit)
++    {
++        /* the taskbar takes the room that it took before: the window manager
++         * tells the new work areas only later, and these are Windows' results */
++        work = to;
++        for (i = 0; i < before->count; i++)
++        {
++            const RECT *insets = &before->places[i].insets;
++
++            if (before->places[i].id != new->id) continue;
++            work.left += insets->left;
++            work.top += insets->top;
++            work.right -= insets->right;
++            work.bottom -= insets->bottom;
++        }
++        if (width > work.right - work.left)
++        {
++            rect->left = work.left + 1;
++            width = work.right - work.left - 2;
++        }
++        if (height > work.bottom - work.top)
++        {
++            rect->top = work.top + 1;
++            height = work.bottom - work.top - 2;
++        }
++        rect->left = max( work.left, min( rect->left, work.right - width ));
++        rect->top = max( work.top, min( rect->top, work.bottom - height ));
++    }
++    rect->right = rect->left + width;
++    rect->bottom = rect->top + height;
++    return TRUE;
++}
++
++/* the corner of the virtual screen */
++static POINT get_places_origin( const struct monitor_places *places )
++{
++    POINT pt = {0};
++    UINT i;
++
++    for (i = 0; i < places->count; i++)
++    {
++        pt.x = min( pt.x, places->places[i].rect.left );
++        pt.y = min( pt.y, places->places[i].rect.top );
++    }
++    return pt;
++}
++
++/* The visible toplevel windows and where they are, ended by one without a handle. */
++static struct placed_window *get_placed_windows(void)
++{
++    struct placed_window *windows;
++    HWND *list = list_window_children( 0 );
++    UINT i, count = 0;
++
++    if (!list) return NULL;
++    for (i = 0; list[i]; i++) {}
++    if ((windows = calloc( i + 1, sizeof(*windows) )))
++        for (i = 0; list[i]; i++)
++        {
++            if (!(get_window_long( list[i], GWL_STYLE ) & WS_VISIBLE)) continue;
++            if (!get_window_rect( list[i], &windows[count].rect, get_thread_dpi() )) continue;
++            windows[count++].hwnd = list[i];
++        }
++    free( list );
++    return windows;
++}
++
++/* As on Windows, a window stays on its monitor when that one moves or gets
++ * another size, wholly in its work area, and goes to the nearest one when its
++ * own is gone (the driver hides a window that no monitor shows, so that the
++ * window manager could not bring it back). The restored places of maximized and
++ * minimized windows go with them. Windows that were on no monitor before stay
++ * where they are, and so do those that placed themselves on WM_DISPLAYCHANGE,
++ * as the shell's do. */
++static void move_windows_to_monitors( const struct monitor_places *before, const struct placed_window *windows )
+ {
+     static const WCHAR proxyW[] = {'W','i','n','4','W','i','n','e','P','r','o','x','y',0};
++    static const WCHAR trayW[] = {'S','h','e','l','l','_','T','r','a','y','W','n','d',0};
++    static const WCHAR second_trayW[] = {'S','h','e','l','l','_','S','e','c','o','n','d','a','r','y',
++                                         'T','r','a','y','W','n','d',0};
+     struct monitor_places now;
+-    HWND *list;
+-    int i;
++    POINT from, to_origin;
+ 
+     get_monitor_places( &now );
+-    if (!now.count || (now.count == before->count &&
+-                       !memcmp( now.rects, before->rects, now.count * sizeof(*now.rects) ))) return;
+-    if (!(list = list_window_children( 0 ))) return;
++    from = get_places_origin( before );
++    to_origin = get_places_origin( &now );
++    if (!windows || !now.count || same_monitor_places( before, &now )) return;
+ 
+-    for (i = 0; list[i]; i++)
++    for (; windows->hwnd; windows++)
+     {
+-        DWORD style = get_window_long( list[i], GWL_STYLE );
++        HWND hwnd = windows->hwnd;
++        DWORD style = get_window_long( hwnd, GWL_STYLE );
+         WCHAR class[32];
+         UNICODE_STRING name = {.Buffer = class, .MaximumLength = sizeof(class)};
+-        const RECT *old;
+-        MONITORINFO info;
++        const struct monitor_place *old;
++        WINDOWPLACEMENT placement = {.length = sizeof(placement)};
+         RECT rect;
+-        int width, height, len;
++        int len;
+ 
+-        if (!(style & WS_VISIBLE) || (style & WS_MINIMIZE)) continue;
++        if (!(style & WS_VISIBLE) || hwnd == get_shell_window()) continue;
+         /* its borders are cut off at its monitor's edges (clip_to_monitor) */
+-        if (style & WS_MAXIMIZE) send_notify_message( list[i], WM_WINE_SURFACEREGION, 1, 0, FALSE );
+-        if (!get_window_rect( list[i], &rect, get_thread_dpi() )) continue;
+-        if (!(old = find_monitor_place( before, &rect )) || find_monitor_place( &now, &rect )) continue;
++        if (style & WS_MAXIMIZE) send_notify_message( hwnd, WM_WINE_SURFACEREGION, 1, 0, FALSE );
+         /* the frames of Linux windows follow them, which the window manager moves */
+-        len = NtUserGetClassName( list[i], FALSE, &name );
++        len = NtUserGetClassName( hwnd, FALSE, &name );
+         if (len == ARRAY_SIZE(proxyW) - 1 && !wcsnicmp( class, proxyW, len )) continue;
++        if (len == ARRAY_SIZE(trayW) - 1 && !wcsnicmp( class, trayW, len )) continue;
++        if (len == ARRAY_SIZE(second_trayW) - 1 && !wcsnicmp( class, second_trayW, len )) continue;
+ 
+-        info = monitor_info_from_rect( rect, get_thread_dpi() );
++        if ((style & (WS_MINIMIZE | WS_MAXIMIZE)) && NtUserGetWindowPlacement( hwnd, &placement ))
++        {
++            rect = placement.rcNormalPosition;
++            if (get_new_place( before, &now, &rect, TRUE ) && !EqualRect( &rect, &placement.rcNormalPosition ))
++            {
++                placement.rcNormalPosition = rect;
++                send_message_timeout( hwnd, WM_WINE_SETWINDOWPLACEMENT, PLACE_RECT | PLACE_NORMAL_ONLY,
++                                      (LPARAM)&placement, SMTO_ABORTIFHUNG, 500, FALSE );
++            }
++        }
++        if (style & WS_MINIMIZE) continue;
++
++        if (!get_window_rect( hwnd, &rect, get_thread_dpi() )) continue;
++        /* (a maximized one may have been refitted already, on the monitor that took its old place) */
++        if (!(style & WS_MAXIMIZE) && !EqualRect( &rect, &windows->rect ))
++        {
++            /* or the driver saw it at its old place on the X screen, whose corner has other coordinates now */
++            OffsetRect( &rect, from.x - to_origin.x, from.y - to_origin.y );
++            if (!EqualRect( &rect, &windows->rect )) continue;
++        }
++        rect = windows->rect;
++        if (!(old = find_monitor_place( before, &rect ))) continue;
+         if (style & WS_MAXIMIZE)
+         {
+             /* its borders are as far out of the new work area as they were out of the monitor */
+-            int border = max( 0, old->left - rect.left );
++            int border = max( 0, old->rect.left - rect.left );
++            RECT to = rect;
+ 
+-            rect = info.rcWork;
++            if (!get_new_place( before, &now, &to, FALSE )) continue;
++            rect = monitor_info_from_rect( to, get_thread_dpi() ).rcWork;
+             InflateRect( &rect, border, border );
+         }
+-        else
+-        {
+-            width = rect.right - rect.left;
+-            height = rect.bottom - rect.top;
+-            rect.left = info.rcMonitor.left + rect.left - old->left;
+-            rect.top = info.rcMonitor.top + rect.top - old->top;
+-            rect.left = max( info.rcWork.left, min( rect.left, info.rcWork.right - width ));
+-            rect.top = max( info.rcWork.top, min( rect.top, info.rcWork.bottom - height ));
+-            rect.right = rect.left + width;
+-            rect.bottom = rect.top + height;
+-        }
+-        TRACE( "%p to %s\n", list[i], wine_dbgstr_rect( &rect ));
+-        NtUserSetWindowPos( list[i], 0, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
++        /* (menus, tooltips and the like only move with their monitor) */
++        else get_new_place( before, &now, &rect, (style & WS_CAPTION) == WS_CAPTION ||
++                            !find_monitor_place( &now, &rect ));
++
++        TRACE( "%p from %s to %s\n", hwnd, wine_dbgstr_rect( &windows->rect ), wine_dbgstr_rect( &rect ));
++        NtUserSetWindowPos( hwnd, 0, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
+                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS );
+     }
+-    free( list );
+ }
+ 
+ static LONG apply_display_settings( struct source *target, const DEVMODEW *devmode,
+@@ -4642,6 +4912,7 @@ static LONG apply_display_settings( struct source *target, const DEVMODEW *devmo
+         asciiz_to_unicode( primary_name, device_name );
+     }
+ 
++    if (win4wine_external_shell() && !is_virtual_desktop()) find_new_primary( displays, target, flags, primary_name );
+     place_all_displays( displays, primary_name );
+ 
+     /* use the default implementation in virtual desktop mode */
+@@ -8235,17 +8506,29 @@ ULONG_PTR WINAPI NtUserCallNoParam( ULONG code )
+         {
+             /* (this is the desktop's thread only) */
+             static struct monitor_places places;
+-            struct monitor_places before;
++            struct monitor_places before, now;
++            struct placed_window *windows;
++            BOOL first = !places.count;
+ 
+-            if (!places.count)
++            if (first)
+             {
+                 get_monitor_places( &places );
+                 keep_host_modes( FALSE );
+             }
+             before = places;
+             if (update_display_cache( TRUE )) keep_host_modes( !is_program_change() );
++            /* RandR tells of one change several times (for each output); the windows
++             * are told once, as on Windows */
++            get_monitor_places( &now );
++            if (!first && same_monitor_places( &before, &now ))
++            {
++                places = now;
++                return TRUE;
++            }
++            windows = get_placed_windows();
+             display_mode_changed( TRUE );
+-            move_windows_to_monitors( &before );
++            move_windows_to_monitors( &before, windows );
++            free( windows );
+             get_monitor_places( &places );
+         }
+         else display_mode_changed( FALSE );
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 7bcfe00..67df4e1 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -351,8 +351,13 @@ extern UINT set_window_style_bits( HWND hwnd, UINT set_bits, UINT clear_bits );
+ extern void update_window_state( HWND hwnd );
+ extern void refit_maximized_window( HWND hwnd );
+ extern BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT flags );
++#define PLACE_MIN 0x0001
++#define PLACE_MAX 0x0002
++#define PLACE_RECT 0x0004
+ /* win4wine: WM_WINE_SETWINDOWPLACEMENT from the foreground process */
+ #define PLACE_FOREGROUND 0x0100
++/* win4wine: only the place that a minimized or maximized window is restored to */
++#define PLACE_NORMAL_ONLY 0x0200
+ extern HWND window_from_point( HWND hwnd, POINT pt, INT *hittest, BOOL send_nchittest );
+ extern HWND get_shell_window(void);
+ extern HWND get_progman_window(void);
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 1d5cbcf..71cefc4 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -52,9 +52,6 @@ static void *client_objects[MAX_USER_HANDLES];
+ #define SWP_AGG_NOCLIENTCHANGE \
+         (SWP_NOCLIENTSIZE | SWP_NOCLIENTMOVE)
+ 
+-#define PLACE_MIN		0x0001
+-#define PLACE_MAX		0x0002
+-#define PLACE_RECT		0x0004
+ 
+ static volatile unsigned int startup_info_flags;
+ static unsigned int startup_show_window;
+@@ -3770,6 +3767,7 @@ BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT flags )
+ 
+     release_win_ptr( win );
+     if ((flags & PLACE_RECT) && (style & (WS_MINIMIZE | WS_MAXIMIZE))) share_window_placement( hwnd );
++    if (flags & PLACE_NORMAL_ONLY) return TRUE;
+ 
+     if (style & WS_MINIMIZE)
+     {
+diff --git a/dlls/winex11.drv/display.c b/dlls/winex11.drv/display.c
+index 4333b13..77ddc4d 100644
+--- a/dlls/winex11.drv/display.c
++++ b/dlls/winex11.drv/display.c
+@@ -28,6 +28,7 @@
+ #define WIN32_NO_STATUS
+ #include "x11drv.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(x11drv);
+ 
+@@ -206,6 +207,31 @@ static DWORD x11drv_mode_from_devmode( x11drv_settings_id id, DEVMODEW *mode, st
+     return i < count ? DISP_CHANGE_SUCCESSFUL : DISP_CHANGE_BADMODE;
+ }
+ 
++/* win4wine: show what a display with MODE does on the display of ID too */
++static void mirror_display( x11drv_settings_id id, const DEVMODEW *mode )
++{
++    struct x11drv_mode *modes, *best = NULL;
++    UINT count, i;
++
++    if (!settings_handler.get_modes( id, EDS_ROTATEDMODE, &modes, &count )) return;
++    for (i = 0; i < count; i++)
++    {
++        if (modes[i].mode.dmPelsWidth != mode->dmPelsWidth || modes[i].mode.dmPelsHeight != mode->dmPelsHeight ||
++            modes[i].mode.dmDisplayOrientation != mode->dmDisplayOrientation ||
++            modes[i].mode.dmBitsPerPel != mode->dmBitsPerPel)
++            continue;
++        if (!best || modes[i].mode.dmDisplayFrequency == mode->dmDisplayFrequency) best = modes + i;
++    }
++    if (best)
++    {
++        best->mode.dmFields |= DM_POSITION;
++        best->mode.dmPosition = mode->dmPosition;
++        settings_handler.set_current_mode( id, best );
++    }
++    else WARN( "no mode %s\n", debugstr_devmodew( mode ) );
++    free( modes );
++}
++
+ /***********************************************************************
+  *      ChangeDisplaySettings  (X11DRV.@)
+  *
+@@ -223,6 +249,7 @@ LONG X11DRV_ChangeDisplaySettings( LPDEVMODEW displays, LPCWSTR primary_name, HW
+      */
+     for (count = 0, mode = displays; mode->dmSize; mode = NEXT_DEVMODEW(mode), count++)
+     {
++        if (is_detached_mode( mode )) continue;
+         left_most = min( left_most, mode->dmPosition.x );
+         top_most = min( top_most, mode->dmPosition.y );
+     }
+@@ -255,6 +282,21 @@ LONG X11DRV_ChangeDisplaySettings( LPDEVMODEW displays, LPCWSTR primary_name, HW
+         TRACE( "  setting %s mode %s\n", debugstr_w(modes[i].mode.dmDeviceName), debugstr_devmodew(&modes[i].mode) );
+         ret = settings_handler.set_current_mode( ids[i], modes + i );
+     }
++    /* win4wine: then the displays that duplicate another one */
++    for (UINT i = 0; !ret && i < count; i++)
++    {
++        UINT index = modes[i].mode.dmDisplayFlags & 0xff;
++
++        if (!win4wine_external_shell() || !is_detached_mode( &modes[i].mode ) || !WIN4WINE_IS_MIRROR( &modes[i].mode ) ||
++            index >= count || is_detached_mode( &modes[index].mode ))
++            continue;
++        mirror_display( ids[i], &modes[index].mode );
++    }
++    /* win4wine: the primary may be another one now, for the X server's other clients too */
++    if (!ret && settings_handler.set_primary && win4wine_external_shell())
++        for (UINT i = 0; i < count; i++)
++            if (!is_detached_mode( &modes[i].mode ) && !wcsicmp( modes[i].mode.dmDeviceName, primary_name ))
++                settings_handler.set_primary( ids[i] );
+ 
+     XUngrabServer( gdi_display );
+     XFlush( gdi_display );
+@@ -294,6 +336,30 @@ RECT get_host_primary_monitor_rect(void)
+     struct gdi_monitor *monitors = NULL;
+     RECT rect = {0};
+ 
++    /* win4wine: in its sessions the adapters are in the order of the outputs */
++    if (win4wine_external_shell() && host_handler.get_gpus( &gpus, &gpu_count, FALSE ))
++    {
++        BOOL found = FALSE;
++
++        for (INT i = 0; i < gpu_count && !found; i++)
++        {
++            if (!host_handler.get_adapters( gpus[i].id, &adapters, &adapter_count )) continue;
++            for (INT j = 0; j < adapter_count && !found; j++)
++            {
++                if (!(adapters[j].state_flags & DISPLAY_DEVICE_PRIMARY_DEVICE)) continue;
++                if (!host_handler.get_monitors( adapters[j].id, &monitors, &monitor_count )) continue;
++                if ((found = monitor_count > 0)) rect = monitors[0].rc_monitor;
++                host_handler.free_monitors( monitors, monitor_count );
++            }
++            host_handler.free_adapters( adapters );
++        }
++        host_handler.free_gpus( gpus, gpu_count );
++        if (found) return rect;
++        gpus = NULL;
++        adapters = NULL;
++        monitors = NULL;
++    }
++
+     /* The first monitor is always primary */
+     if (host_handler.get_gpus(&gpus, &gpu_count, FALSE) && gpu_count &&
+         host_handler.get_adapters(gpus[0].id, &adapters, &adapter_count) && adapter_count &&
+@@ -321,6 +387,8 @@ RECT get_work_area(const RECT *monitor_rect)
+     {
+         if (type == XA_CARDINAL && format == 32)
+         {
++            RECT best = {0};
++
+             for (i = 0; i < count / 4; ++i)
+             {
+                 work_rect.left = work_area[i * 4];
+@@ -328,12 +396,24 @@ RECT get_work_area(const RECT *monitor_rect)
+                 work_rect.right = work_rect.left + work_area[i * 4 + 2];
+                 work_rect.bottom = work_rect.top + work_area[i * 4 + 3];
+ 
+-                if (intersect_rect( &work_rect, &work_rect, monitor_rect ))
+-                {
+-                    TRACE("work_rect:%s.\n", wine_dbgstr_rect(&work_rect));
+-                    XFree(work_area);
+-                    return work_rect;
+-                }
++                /* win4wine: the area that covers most of the monitor: just after the monitors
++                 * moved, the areas are still those of their old places, and others reach in */
++                if (intersect_rect( &work_rect, &work_rect, monitor_rect ) &&
++                    (INT64)(work_rect.right - work_rect.left) * (work_rect.bottom - work_rect.top) >
++                    (INT64)(best.right - best.left) * (best.bottom - best.top))
++                    best = work_rect;
++            }
++            if (best.right - best.left >= (monitor_rect->right - monitor_rect->left) / 2 &&
++                best.bottom - best.top >= (monitor_rect->bottom - monitor_rect->top) / 2)
++            {
++                TRACE("work_rect:%s.\n", wine_dbgstr_rect(&best));
++                XFree(work_area);
++                return best;
++            }
++            if (!IsRectEmpty( &best ))
++            {
++                XFree(work_area);
++                return *monitor_rect;
+             }
+         }
+         XFree(work_area);
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 827c1df..972b834 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -939,6 +939,9 @@ struct x11drv_settings_handler
+      *
+      * Return DISP_CHANGE_*, same as ChangeDisplaySettingsExW() return values */
+     LONG (*set_current_mode)(x11drv_settings_id id, const struct x11drv_mode *mode);
++
++    /* win4wine: set_primary() makes the display device of id the primary one; it may be NULL */
++    void (*set_primary)(x11drv_settings_id id);
+ };
+ 
+ #define NEXT_DEVMODEW(mode) ((DEVMODEW *)((char *)((mode) + 1) + (mode)->dmDriverExtra))
+diff --git a/dlls/winex11.drv/xrandr.c b/dlls/winex11.drv/xrandr.c
+index a240d85..f582ecb 100644
+--- a/dlls/winex11.drv/xrandr.c
++++ b/dlls/winex11.drv/xrandr.c
+@@ -34,6 +34,7 @@
+ #include <dlfcn.h>
+ #include "x11drv.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(xrandr);
+ #ifdef HAVE_XRRGETPROVIDERRESOURCES
+@@ -80,6 +81,7 @@ MAKE_FUNCPTR(XRRSetCrtcConfig)
+ MAKE_FUNCPTR(XRRSetScreenSize)
+ MAKE_FUNCPTR(XRRSelectInput)
+ MAKE_FUNCPTR(XRRGetOutputPrimary)
++MAKE_FUNCPTR(XRRSetOutputPrimary)
+ MAKE_FUNCPTR(XRRGetProviderResources)
+ MAKE_FUNCPTR(XRRFreeProviderResources)
+ MAKE_FUNCPTR(XRRGetProviderInfo)
+@@ -125,6 +127,7 @@ static int load_xrandr(void)
+         LOAD_FUNCPTR(XRRSetScreenSize);
+         LOAD_FUNCPTR(XRRSelectInput);
+         LOAD_FUNCPTR(XRRGetOutputPrimary);
++        LOAD_FUNCPTR(XRRSetOutputPrimary);
+         LOAD_FUNCPTR(XRRGetProviderResources);
+         LOAD_FUNCPTR(XRRFreeProviderResources);
+         LOAD_FUNCPTR(XRRGetProviderInfo);
+@@ -557,7 +560,47 @@ static void set_screen_size( int width, int height )
+ 
+     mm_width = width * DisplayWidthMM( gdi_display, screen ) / DisplayWidth( gdi_display, screen );
+     mm_height = height * DisplayHeightMM( gdi_display, screen ) / DisplayHeight( gdi_display, screen );
+-    pXRRSetScreenSize( gdi_display, root_window, width, height, mm_width, mm_height );
++    /* win4wine: with every CRTC off for a moment the size is the server's smallest, and 0 mm is an error */
++    pXRRSetScreenSize( gdi_display, root_window, width, height, max( mm_width, 1 ), max( mm_height, 1 ) );
++}
++
++/* win4wine: X.Org's server 26.1 counts a CRTC's place twice when it checks
++ * whether the CRTC fits into the new screen, and answers BadMatch: with a
++ * second monitor beside the first one, no size but a much larger one could be
++ * set. The CRTCs that it would refuse are off while the size changes. */
++static void set_screen_size_around_crtcs( XRRScreenResources *resources, int width, int height )
++{
++    XRRCrtcInfo **infos;
++    int i;
++
++    if (!(infos = calloc( resources->ncrtc + 1, sizeof(*infos) ))) return;
++    for (i = 0; i < resources->ncrtc; i++)
++    {
++        XRRCrtcInfo *info = pXRRGetCrtcInfo( gdi_display, resources, resources->crtcs[i] );
++        int place;
++
++        if (!info) continue;
++        place = max( info->x, info->y );
++        if (info->mode != None && place && (info->x + place + (int)info->width > width ||
++                                            info->y + place + (int)info->height > height) &&
++            pXRRSetCrtcConfig( gdi_display, resources, resources->crtcs[i], CurrentTime, 0, 0, None,
++                               RR_Rotate_0, NULL, 0 ) == RRSetConfigSuccess)
++            infos[i] = info;
++        else
++            pXRRFreeCrtcInfo( info );
++    }
++
++    set_screen_size( width, height );
++
++    for (i = 0; i < resources->ncrtc; i++)
++    {
++        if (!infos[i]) continue;
++        if (pXRRSetCrtcConfig( gdi_display, resources, resources->crtcs[i], CurrentTime, infos[i]->x, infos[i]->y,
++                               infos[i]->mode, infos[i]->rotation, infos[i]->outputs, infos[i]->noutput ) != RRSetConfigSuccess)
++            ERR( "Failed to light CRTC %#lx again\n", resources->crtcs[i] );
++        pXRRFreeCrtcInfo( infos[i] );
++    }
++    free( infos );
+ }
+ 
+ static unsigned int get_frequency( const XRRModeInfo *mode )
+@@ -891,8 +934,9 @@ static BOOL xrandr14_get_gpus( struct x11drv_gpu **new_gpus, int *count, BOOL ge
+         pXRRFreeProviderInfo( provider_info );
+     }
+ 
+-    /* Make primary GPU the first */
+-    if (primary_provider > 0)
++    /* Make primary GPU the first. win4wine: not in its sessions, where, as on Windows, a
++     * display keeps its number when another one becomes the primary. */
++    if (primary_provider > 0 && !win4wine_external_shell())
+     {
+         struct x11drv_gpu tmp = gpus[0];
+         gpus[0] = gpus[primary_provider];
+@@ -959,8 +1003,8 @@ static BOOL xrandr14_get_adapters( ULONG_PTR gpu_id, struct x11drv_adapter **new
+         outputs = screen_resources->outputs;
+     }
+ 
+-    /* Actual adapter count could be less */
+-    adapters = calloc( crtc_count, sizeof(*adapters) );
++    /* Actual adapter count could be less. Outputs without a CRTC count too. */
++    adapters = calloc( max( crtc_count, output_count ), sizeof(*adapters) );
+     if (!adapters)
+         goto done;
+ 
+@@ -1029,7 +1073,10 @@ static BOOL xrandr14_get_adapters( ULONG_PTR gpu_id, struct x11drv_adapter **new
+             }
+         }
+ 
+-        if (!mirrored || detached)
++        /* win4wine: a replica stays as a detached adapter, so that the others keep their numbers */
++        if (mirrored && win4wine_external_shell())
++            adapters[adapter_count++].id = outputs[i];
++        else if (!mirrored || detached)
+         {
+             /* Use RROutput as adapter id. The reason of not using RRCrtc is that we need to detect inactive but
+              * attached monitors */
+@@ -1054,8 +1101,8 @@ static BOOL xrandr14_get_adapters( ULONG_PTR gpu_id, struct x11drv_adapter **new
+         }
+     }
+ 
+-    /* Make primary adapter the first */
+-    if (primary_adapter)
++    /* Make primary adapter the first (see xrandr14_get_gpus) */
++    if (primary_adapter && !win4wine_external_shell())
+     {
+         struct x11drv_adapter tmp = adapters[0];
+         adapters[0] = adapters[primary_adapter];
+@@ -1087,6 +1134,26 @@ static void xrandr14_free_adapters( struct x11drv_adapter *adapters )
+     free( adapters );
+ }
+ 
++/* win4wine: the number, from 1, of the adapter that an output has when it is no replica */
++static UINT xrandr14_get_output_number( RROutput output )
++{
++    struct x11drv_adapter *adapters;
++    INT gpu_count, count, i, j;
++    struct x11drv_gpu *gpus;
++    UINT number = 0, before = 0;
++
++    if (!win4wine_external_shell() || !xrandr14_get_gpus( &gpus, &gpu_count, FALSE )) return 0;
++    for (i = 0; i < gpu_count && !number; i++)
++    {
++        if (!xrandr14_get_adapters( gpus[i].id, &adapters, &count )) break;
++        for (j = 0; j < count && !number; j++) if (adapters[j].id == output) number = before + j + 1;
++        before += count;
++        xrandr14_free_adapters( adapters );
++    }
++    xrandr14_free_gpus( gpus, gpu_count );
++    return number;
++}
++
+ static BOOL xrandr14_get_monitors( ULONG_PTR adapter_id, struct gdi_monitor **new_monitors, int *count )
+ {
+     struct gdi_monitor *realloc_monitors, *monitors = NULL;
+@@ -1094,6 +1161,7 @@ static BOOL xrandr14_get_monitors( ULONG_PTR adapter_id, struct gdi_monitor **ne
+     XRROutputInfo *output_info = NULL, *enum_output_info = NULL;
+     XRRCrtcInfo *crtc_info = NULL, *enum_crtc_info;
+     INT primary_index = 0, monitor_count = 0, capacity;
++    BOOL replica = FALSE;
+     RECT primary_rect;
+     BOOL ret = FALSE;
+     INT i;
+@@ -1123,6 +1191,7 @@ static BOOL xrandr14_get_monitors( ULONG_PTR adapter_id, struct gdi_monitor **ne
+     if (!output_info->crtc || !crtc_info->mode)
+     {
+         monitors[monitor_count].edid_len = get_edid( adapter_id, &monitors[monitor_count].edid );
++        monitors[monitor_count].output = xrandr14_get_output_number( adapter_id );
+         monitor_count = 1;
+     }
+     /* Active monitors, need to find other monitors with the same coordinates as mirrored */
+@@ -1169,11 +1238,15 @@ static BOOL xrandr14_get_monitors( ULONG_PTR adapter_id, struct gdi_monitor **ne
+                              crtc_info->x + crtc_info->width, crtc_info->y + crtc_info->height );
+                     monitors[monitor_count].rc_work = get_work_area( &monitors[monitor_count].rc_monitor );
+ 
+-                    if (is_crtc_primary( primary_rect, crtc_info ))
++                    /* win4wine: they all are, and stay in their order */
++                    if (is_crtc_primary( primary_rect, crtc_info ) && !win4wine_external_shell())
+                         primary_index = monitor_count;
+ 
+                     monitors[monitor_count].edid_len = get_edid( screen_resources->outputs[i],
+                                                                  &monitors[monitor_count].edid );
++                    monitors[monitor_count].hdr_enabled = FALSE;
++                    monitors[monitor_count].output = xrandr14_get_output_number( screen_resources->outputs[i] );
++                    if (screen_resources->outputs[i] < adapter_id) replica = TRUE;
+                     monitor_count++;
+                 }
+ 
+@@ -1184,6 +1257,14 @@ static BOOL xrandr14_get_monitors( ULONG_PTR adapter_id, struct gdi_monitor **ne
+             enum_output_info = NULL;
+         }
+ 
++        /* win4wine: a replica's monitor is with the adapter it duplicates */
++        if (replica && win4wine_external_shell())
++        {
++            while (monitor_count) free( monitors[--monitor_count].edid );
++            ret = TRUE;
++            goto done;
++        }
++
+         /* Make sure the first monitor is the primary */
+         if (primary_index)
+         {
+@@ -1466,6 +1547,28 @@ done:
+     return ret;
+ }
+ 
++/* win4wine: the output that OUTPUT, lit by CRTC_INFO, is a replica of, as xrandr14_get_adapters
++ * chooses it, or 0 */
++static RROutput xrandr14_get_mirrored( XRRScreenResources *resources, RROutput output, const XRRCrtcInfo *crtc_info )
++{
++    RROutput mirrored = 0;
++    int i, j;
++
++    for (i = 0; i < resources->ncrtc; i++)
++    {
++        XRRCrtcInfo *info = pXRRGetCrtcInfo( gdi_display, resources, resources->crtcs[i] );
++        if (!info) continue;
++        if (info->mode && info->x == crtc_info->x && info->y == crtc_info->y &&
++            info->width == crtc_info->width && info->height == crtc_info->height && is_crtc_connected( resources, info ))
++        {
++            for (j = 0; j < info->noutput; j++)
++                if (info->outputs[j] < output && (!mirrored || info->outputs[j] < mirrored)) mirrored = info->outputs[j];
++        }
++        pXRRFreeCrtcInfo( info );
++    }
++    return mirrored;
++}
++
+ static BOOL xrandr14_get_current_mode( x11drv_settings_id id, DEVMODEW *mode )
+ {
+     struct current_mode *mode_ptr = NULL;
+@@ -1474,6 +1577,7 @@ static BOOL xrandr14_get_current_mode( x11drv_settings_id id, DEVMODEW *mode )
+     RROutput output = (RROutput)id.id;
+     XRRModeInfo *mode_info = NULL;
+     XRRCrtcInfo *crtc_info = NULL;
++    RROutput mirrored = 0;
+     BOOL ret = FALSE;
+     RECT primary;
+     INT mode_idx;
+@@ -1510,8 +1614,10 @@ static BOOL xrandr14_get_current_mode( x11drv_settings_id id, DEVMODEW *mode )
+             goto done;
+     }
+ 
+-    /* Detached */
+-    if (output_info->connection != RR_Connected || !output_info->crtc || !crtc_info->mode)
++    /* Detached. win4wine: a replica is too, with the number of the one it duplicates */
++    if (win4wine_external_shell() && output_info->connection == RR_Connected && output_info->crtc && crtc_info->mode)
++        mirrored = xrandr14_get_mirrored( screen_resources, output, crtc_info );
++    if (mirrored || output_info->connection != RR_Connected || !output_info->crtc || !crtc_info->mode)
+     {
+         mode->dmFields = DM_DISPLAYORIENTATION | DM_BITSPERPEL | DM_PELSWIDTH | DM_PELSHEIGHT |
+                          DM_DISPLAYFLAGS | DM_DISPLAYFREQUENCY | DM_POSITION;
+@@ -1520,6 +1626,11 @@ static BOOL xrandr14_get_current_mode( x11drv_settings_id id, DEVMODEW *mode )
+         mode->dmPelsWidth = 0;
+         mode->dmPelsHeight = 0;
+         mode->dmDisplayFlags = 0;
++        if (mirrored)
++        {
++            for (mode_idx = 0; mode_idx < current_mode_count; mode_idx++)
++                if (current_modes[mode_idx].id == mirrored) mode->dmDisplayFlags = WIN4WINE_MIRROR_FLAGS | mode_idx;
++        }
+         mode->dmDisplayFrequency = 0;
+         mode->dmPosition.x = 0;
+         mode->dmPosition.y = 0;
+@@ -1572,6 +1683,25 @@ done:
+     return ret;
+ }
+ 
++/* win4wine: two outputs that show the same can have one CRTC; take OUTPUT off
++ * it, so that a change of its mode is not one of the other's */
++static BOOL leave_shared_crtc( XRRScreenResources *resources, RROutput output, RRCrtc crtc )
++{
++    XRRCrtcInfo *info = pXRRGetCrtcInfo( gdi_display, resources, crtc );
++    BOOL ret = FALSE;
++    int i, count = 0;
++
++    if (!info) return FALSE;
++    if (info->mode && info->noutput > 1)
++    {
++        for (i = 0; i < info->noutput; i++) if (info->outputs[i] != output) info->outputs[count++] = info->outputs[i];
++        ret = pXRRSetCrtcConfig( gdi_display, resources, crtc, CurrentTime, info->x, info->y, info->mode,
++                                 info->rotation, info->outputs, count ) == RRSetConfigSuccess;
++    }
++    pXRRFreeCrtcInfo( info );
++    return ret;
++}
++
+ static LONG xrandr14_set_current_mode( x11drv_settings_id id, const struct x11drv_mode *full_mode )
+ {
+     const DEVMODEW *mode = &full_mode->mode;
+@@ -1600,6 +1730,13 @@ static LONG xrandr14_set_current_mode( x11drv_settings_id id, const struct x11dr
+     if (!output_info || output_info->connection != RR_Connected)
+         goto done;
+ 
++    if (output_info->crtc && win4wine_external_shell() && leave_shared_crtc( screen_resources, output, output_info->crtc ))
++    {
++        pXRRFreeOutputInfo( output_info );
++        output_info = pXRRGetOutputInfo( gdi_display, screen_resources, output );
++        if (!output_info) goto done;
++    }
++
+     if (is_detached_mode(mode))
+     {
+         /* Already detached */
+@@ -1615,7 +1752,7 @@ static LONG xrandr14_set_current_mode( x11drv_settings_id id, const struct x11dr
+         if (status == RRSetConfigSuccess)
+         {
+             get_screen_size( screen_resources, &screen_width, &screen_height );
+-            set_screen_size( screen_width, screen_height );
++            set_screen_size_around_crtcs( screen_resources, screen_width, screen_height );
+             ret = DISP_CHANGE_SUCCESSFUL;
+         }
+         goto done;
+@@ -1661,7 +1798,7 @@ static LONG xrandr14_set_current_mode( x11drv_settings_id id, const struct x11dr
+     get_screen_size( screen_resources, &screen_width, &screen_height );
+     screen_width = max( screen_width, mode->dmPosition.x + mode->dmPelsWidth );
+     screen_height = max( screen_height, mode->dmPosition.y + mode->dmPelsHeight );
+-    set_screen_size( screen_width, screen_height );
++    set_screen_size_around_crtcs( screen_resources, screen_width, screen_height );
+ 
+     status = pXRRSetCrtcConfig( gdi_display, screen_resources, crtc, CurrentTime,
+                                 mode->dmPosition.x, mode->dmPosition.y, full_mode->rr_mode,
+@@ -1679,6 +1816,13 @@ done:
+     return ret;
+ }
+ 
++static void xrandr14_set_primary( x11drv_settings_id id )
++{
++    if (pXRRGetOutputPrimary( gdi_display, root_window ) == (RROutput)id.id) return;
++    pXRRSetOutputPrimary( gdi_display, root_window, (RROutput)id.id );
++    xrandr14_invalidate_current_mode_cache(); /* the places are relative to it */
++}
++
+ #endif
+ 
+ void X11DRV_XRandR_Init(void)
+@@ -1707,6 +1851,7 @@ void X11DRV_XRandR_Init(void)
+     settings_handler.get_modes = xrandr10_get_modes;
+     settings_handler.get_current_mode = xrandr10_get_current_mode;
+     settings_handler.set_current_mode = xrandr10_set_current_mode;
++    settings_handler.set_primary = NULL;
+     X11DRV_Settings_SetHandler( &settings_handler );
+ 
+ #ifdef HAVE_XRRGETPROVIDERRESOURCES
+@@ -1764,6 +1909,7 @@ void X11DRV_XRandR_Init(void)
+         settings_handler.get_modes = xrandr14_get_modes;
+         settings_handler.get_current_mode = xrandr14_get_current_mode;
+         settings_handler.set_current_mode = xrandr14_set_current_mode;
++        settings_handler.set_primary = xrandr14_set_primary;
+         X11DRV_Settings_SetHandler( &settings_handler );
+     }
+ #endif
+diff --git a/include/wine/gdi_driver.h b/include/wine/gdi_driver.h
+index afa0228..6004ae3 100644
+--- a/include/wine/gdi_driver.h
++++ b/include/wine/gdi_driver.h
+@@ -363,6 +363,7 @@ struct gdi_monitor
+     unsigned char *edid;  /* Extended Device Identification Data */
+     UINT edid_len;
+     BOOL hdr_enabled;
++    UINT output;          /* win4wine: the number of the output's own source, from 1; 0 when not known */
+ };
+ 
+ struct gdi_device_manager
+diff --git a/include/wine/win4wine.h b/include/wine/win4wine.h
+index acd393e..4e82a30 100644
+--- a/include/wine/win4wine.h
++++ b/include/wine/win4wine.h
+@@ -77,6 +77,13 @@ static inline int win4wine_win2(void)
+     return version;
+ }
+ 
++/* Whether the shell is Windows 95's, 98's or Me's, which runs as a Windows 2000 one */
++static inline BOOL win4wine_shell_is_9x(void)
++{
++    const char *name = getenv( "WIN4WINE_SHELL_VERSION" );
++    return name && (!strcmp( name, "me" ) || !strcmp( name, "98" ) || !strcmp( name, "95" ));
++}
++
+ #else
+ 
+ static inline BOOL win4wine_shell_name_is( const WCHAR *name, unsigned int len, const char *expected )
+@@ -194,4 +201,11 @@ static inline int win4wine_win2(void)
+  * (bridge-wm/proxy.c): the helper opens the Start screen itself for the Windows key alone. */
+ #define WIN4WINE_SHELL_KEY 0x5734574b
+ 
++/* win4wine: dmDisplayFlags of a detached source whose monitor shows what
++ * another source does (Windows' "Duplicate these displays"), with that
++ * source's index in the low byte */
++#define WIN4WINE_MIRROR_FLAGS 0x57344d00
++#define WIN4WINE_IS_MIRROR(mode) (((mode)->dmFields & DM_DISPLAYFLAGS) && \
++                                  ((mode)->dmDisplayFlags & ~0xffu) == WIN4WINE_MIRROR_FLAGS)
++
+ #endif  /* __WINE_WINE_WIN4WINE_H */

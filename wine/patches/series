@@ -467,6 +467,12 @@
 0467-user32-icons-of-the-shells-own-file.patch
 0468-dcomp-search-box-opens-the-start-menu.patch
 0469-ntdll-wnf-states-across-processes.patch
+0470-wlanapi-the-wireless-connection-of-the-host.patch
+0471-netprofm-network-list-service-and-events.patch
+0472-netman-service-and-notification-sinks.patch
+0473-wtsapi32-session-information.patch
+0474-sechost-service-change-subscriptions.patch
+0475-mmdevapi-vista-icons-and-session-query.patch
 0476-xmllite-streams-that-give-pieces.patch
 0477-comctl32-aero-wizards.patch
 0478-comctl32-v6-link-colour.patch
@@ -478,6 +484,7 @@
 0484-comctl32-v6-list-box-border-of-windows-7.patch
 0485-comctl32-v6-default-button-look-and-pulse.patch
 0486-wine-inf-keeps-the-shells-new-folder.patch
+0487-domain-policy-and-software-functions.patch
 0488-kernelbase-path-of-the-renamed-shell.patch
 0489-comctl32-v6-uxtheme-button-background.patch
 0490-user32-activation-context-of-windows.patch
@@ -633,9 +640,14 @@
 0640-deviceaccess-manifest.patch
 0641-glass-partial-repaint.patch
 0642-apiset-extensions-with-a-host.patch
+0643-network-computer-names.patch
+0644-systemd-services.patch
+0645-real-sound-devices.patch
+0646-mixer-programs-and-default-device.patch
 0647-glyph-named-as-background.patch
 0648-no-moveresize-by-the-session-wm.patch
 0649-items-of-a-folder.patch
+0650-several-displays.patch
 0651-second-taskbar-and-layered-glass.patch
 0652-hidden-tabs.patch
 0653-uri-proxies.patch

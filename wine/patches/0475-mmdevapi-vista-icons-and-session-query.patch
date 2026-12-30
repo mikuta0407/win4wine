@@ -1,0 +1,169 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mmdevapi: Windows Vista's device icons and session query
+
+Purpose: Windows Vista's volume icon, which had a cross, and its Volume Mixer,
+which did not open.
+Windows behavior: Vista names the devices' icons in mmsys.cpl, later versions
+in mmres.dll; and its mixer asks the session manager for an interface
+{94be9d30-53ac-4802-829c-f13e5ad37477}, whose functions Windows 7 documented
+as IAudioSessionManager2.
+Wine before: mmres.dll, which Vista does not have, and E_NOINTERFACE.
+Change: the names for Vista's shell, and that interface in front of the same
+functions.
+Evidence: the device properties and the calls of SndVolSSO.dll and SndVol.exe
+on Windows Vista SP2 and here.
+Scope: the icons: Vista's shell; the interface: all processes. The mixer lists
+the devices; the sessions of other programs are not known.
+---
+ dlls/mmdevapi/audiosessionmanager.c | 70 ++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/mmdevapi/devenum.c             | 12 +++++++-
+ 2 files changed, 80 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/mmdevapi/audiosessionmanager.c b/dlls/mmdevapi/audiosessionmanager.c
+index c3ade98..e36ca10 100644
+--- a/dlls/mmdevapi/audiosessionmanager.c
++++ b/dlls/mmdevapi/audiosessionmanager.c
+@@ -175,9 +175,26 @@
+     return S_OK;
+ }
+ 
++/* Vista's own way to the sessions, for its Volume Mixer; Windows 7 documented it as IAudioSessionManager2 */
++static const GUID IID_IAudioSessionQuery = {0x94be9d30,0x53ac,0x4802,{0x82,0x9c,0xf1,0x3e,0x5a,0xd3,0x47,0x75}};
++
++struct session_query
++{
++    const struct session_query_vtbl
++    {
++        HRESULT (WINAPI *QueryInterface)(struct session_query *iface, REFIID riid, void **ppv);
++        ULONG (WINAPI *AddRef)(struct session_query *iface);
++        ULONG (WINAPI *Release)(struct session_query *iface);
++        HRESULT (WINAPI *GetSessionEnumerator)(struct session_query *iface, IAudioSessionEnumerator **out);
++        HRESULT (WINAPI *RegisterSessionNotification)(struct session_query *iface, IAudioSessionNotification *notification);
++        HRESULT (WINAPI *UnregisterSessionNotification)(struct session_query *iface, IAudioSessionNotification *notification);
++    } *lpVtbl;
++};
++
+ struct session_mgr
+ {
+     IAudioSessionManager2 IAudioSessionManager2_iface;
++    struct session_query session_query;
+     IMMDevice *device;
+     LONG ref;
+ };
+@@ -199,6 +216,8 @@
+         IsEqualIID(riid, &IID_IAudioSessionManager) ||
+         IsEqualIID(riid, &IID_IAudioSessionManager2))
+         *ppv = &This->IAudioSessionManager2_iface;
++    else if (IsEqualIID(riid, &IID_IAudioSessionQuery))
++        *ppv = &This->session_query;
+     else {
+         *ppv = NULL;
+         return E_NOINTERFACE;
+@@ -324,6 +343,56 @@
+     ASM_UnregisterDuckNotification
+ };
+ 
++static inline struct session_mgr *impl_from_session_query(struct session_query *iface)
++{
++    return CONTAINING_RECORD(iface, struct session_mgr, session_query);
++}
++
++static HRESULT WINAPI session_query_QueryInterface(struct session_query *iface, REFIID riid, void **ppv)
++{
++    return IAudioSessionManager2_QueryInterface(&impl_from_session_query(iface)->IAudioSessionManager2_iface, riid, ppv);
++}
++
++static ULONG WINAPI session_query_AddRef(struct session_query *iface)
++{
++    return IAudioSessionManager2_AddRef(&impl_from_session_query(iface)->IAudioSessionManager2_iface);
++}
++
++static ULONG WINAPI session_query_Release(struct session_query *iface)
++{
++    return IAudioSessionManager2_Release(&impl_from_session_query(iface)->IAudioSessionManager2_iface);
++}
++
++static HRESULT WINAPI session_query_GetSessionEnumerator(struct session_query *iface, IAudioSessionEnumerator **out)
++{
++    return IAudioSessionManager2_GetSessionEnumerator(&impl_from_session_query(iface)->IAudioSessionManager2_iface, out);
++}
++
++static HRESULT WINAPI session_query_RegisterSessionNotification(struct session_query *iface,
++                                                                IAudioSessionNotification *notification)
++{
++    /* The mixer stops without. The sessions here are the process's own: none comes from others. */
++    FIXME("(%p)->(%p) - semi-stub\n", iface, notification);
++    return S_OK;
++}
++
++static HRESULT WINAPI session_query_UnregisterSessionNotification(struct session_query *iface,
++                                                                  IAudioSessionNotification *notification)
++{
++    TRACE("(%p)->(%p)\n", iface, notification);
++    return S_OK;
++}
++
++static const struct session_query_vtbl session_query_vtbl =
++{
++    session_query_QueryInterface,
++    session_query_AddRef,
++    session_query_Release,
++    session_query_GetSessionEnumerator,
++    session_query_RegisterSessionNotification,
++    session_query_UnregisterSessionNotification
++};
++
+ HRESULT AudioSessionManager_Create(IMMDevice *device, IAudioSessionManager2 **ppv)
+ {
+     struct session_mgr *This;
+@@ -333,6 +402,7 @@
+         return E_OUTOFMEMORY;
+ 
+     This->IAudioSessionManager2_iface.lpVtbl = &AudioSessionManager2_Vtbl;
++    This->session_query.lpVtbl = &session_query_vtbl;
+     This->device = device;
+     This->ref = 1;
+ 
+diff --git a/dlls/mmdevapi/devenum.c b/dlls/mmdevapi/devenum.c
+index be52350..cd99512 100644
+--- a/dlls/mmdevapi/devenum.c
++++ b/dlls/mmdevapi/devenum.c
+@@ -441,6 +441,12 @@
+     return NULL;
+ }
+ 
++/* The devices are every program's, whatever version of Windows it is told of */
++static BOOL is_vista_shell(void)
++{
++    return win4wine_shell_version_is("vista");
++}
++
+ /* Creates or updates the state of a device
+  * If GUID is null, a random guid will be assigned
+  * and the device will be created
+@@ -540,7 +546,8 @@
+             /* win4wine: the endpoint's icon, as Windows 7 gives it (the
+              * Volume Mixer leaves out endpoints without one): mmres.dll's
+              * icon for the form factor (speakers and line level measured,
+-             * the others by the icons' pictures). */
++             * the others by the icons' pictures). Vista has them in
++             * mmsys.cpl; its volume icon has a cross without one. */
+             {
+                 static const PROPERTYKEY icon_key = {
+                     {0x259abffc, 0x50a7, 0x47ce, {0xaf, 0x08, 0x68, 0xc9, 0xa7, 0xd7, 0x33, 0x66}}, 12
+@@ -549,13 +556,14 @@
+                 WCHAR icon[64];
+                 PROPVARIANT pv2;
+                 UINT form = flow == eCapture ? Microphone : Speakers;
++                const WCHAR *module = is_vista_shell() ? L"mmsys.cpl" : L"mmres.dll";
+ 
+                 PropVariantInit(&pv2);
+                 if (SUCCEEDED(MMDevice_GetPropValue(id, flow, &PKEY_AudioEndpoint_FormFactor, &pv2)) &&
+                     pv2.vt == VT_UI4 && pv2.ulVal < ARRAY_SIZE(icons))
+                     form = pv2.ulVal;
+                 PropVariantClear(&pv2);
+-                swprintf(icon, ARRAY_SIZE(icon), L"%%windir%%\\system32\\mmres.dll,-%u", icons[form]);
++                swprintf(icon, ARRAY_SIZE(icon), L"%%windir%%\\system32\\%s,-%u", module, icons[form]);
+                 pv.vt = VT_LPWSTR;
+                 pv.pwszVal = icon;
+                 MMDevice_SetPropValue(id, flow, &icon_key, &pv);

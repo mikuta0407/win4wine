@@ -1,0 +1,1841 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] sechost: the services of the computer "Linux" are systemd's
+
+Purpose: Services (services.msc), which shows Wine's services as those of the local
+computer, and beside them those of the Linux system under it, to be started, stopped and
+configured the same way.
+
+Change: In a session of win4wine, OpenSCManager for the machine "Linux" gives a manager
+whose services are systemd's. They are read with systemctl and changed over D-Bus, where
+polkit asks for the password. The start types are enabled (automatic), disabled but
+startable (manual) and masked (disabled); a unit that a socket, timer or path starts has
+a trigger. What systemd has no counterpart for (the account, the recovery, pausing, new
+services) is refused. CM_Connect_Machine takes this computer's own names, and that one.
+
+Origin: win4wine.
+---
+ dlls/sechost/Makefile.in |    6 +-
+ dlls/sechost/service.c   |   49 +++
+ dlls/sechost/systemd.c   | 1034 ++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/sechost/systemd.h   |   37 ++
+ dlls/sechost/unixlib.c   |  358 ++++++++++++++++
+ dlls/sechost/unixlib.h   |   47 +++
+ dlls/setupapi/stubs.c    |   40 +-
+ include/winsvc.h         |   32 ++
+ 8 files changed, 1591 insertions(+), 12 deletions(-)
+
+diff --git a/dlls/sechost/Makefile.in b/dlls/sechost/Makefile.in
+index 0d1b6a6..ebfbb65 100644
+--- a/dlls/sechost/Makefile.in
++++ b/dlls/sechost/Makefile.in
+@@ -1,11 +1,15 @@
+ MODULE    = sechost.dll
++UNIXLIB   = sechost.so
+ IMPORTLIB = sechost
+ IMPORTS   = kernelbase
+ DELAYIMPORTS = rpcrt4 advapi32
++UNIX_CFLAGS  = $(DBUS_CFLAGS)
+ 
+ SOURCES = \
+ 	plugplay.idl \
+ 	security.c \
+ 	service.c \
+ 	svcctl.idl \
+-	trace.c
++	systemd.c \
++	trace.c \
++	unixlib.c
+diff --git a/dlls/sechost/service.c b/dlls/sechost/service.c
+index a9c5b1d..62c0a69 100644
+--- a/dlls/sechost/service.c
++++ b/dlls/sechost/service.c
+@@ -36,6 +36,8 @@
+ #include "svcctl.h"
+ #include "plugplay.h"
+ 
++#include "systemd.h"
++
+ WINE_DEFAULT_DEBUG_CHANNEL(service);
+ 
+ struct notify_data
+@@ -328,6 +330,8 @@ SC_HANDLE WINAPI DECLSPEC_HOTPATCH OpenSCManagerW( const WCHAR *machine, const W
+ 
+     TRACE( "%s %s %#lx\n", debugstr_w(machine), debugstr_w(database), access );
+ 
++    if (systemd_is_machine( machine )) return systemd_open_manager();
++
+     __TRY
+     {
+         err = svcctl_OpenSCManagerW( machine, database, access, &handle );
+@@ -373,6 +377,7 @@ SC_HANDLE WINAPI DECLSPEC_HOTPATCH OpenServiceW( SC_HANDLE manager, const WCHAR
+         SetLastError( ERROR_INVALID_HANDLE );
+         return NULL;
+     }
++    if (systemd_is_manager( manager )) return systemd_open_service( name );
+ 
+     __TRY
+     {
+@@ -452,6 +457,12 @@ SC_HANDLE WINAPI DECLSPEC_HOTPATCH CreateServiceW( SC_HANDLE manager, const WCHA
+ 
+     if (password) password_size = (wcslen(password) + 1) * sizeof(WCHAR);
+ 
++    if (systemd_is_manager( manager ))
++    {
++        SetLastError( ERROR_ACCESS_DENIED );
++        return NULL;
++    }
++
+     __TRY
+     {
+         BOOL is_wow64;
+@@ -491,6 +502,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH DeleteService( SC_HANDLE service )
+ 
+     TRACE( "%p\n", service );
+ 
++    if (systemd_is_service( service )) return set_error( ERROR_ACCESS_DENIED );
++
+     __TRY
+     {
+         err = svcctl_DeleteService( service );
+@@ -513,6 +526,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH CloseServiceHandle( SC_HANDLE handle )
+ 
+     TRACE( "%p\n", handle );
+ 
++    if (systemd_is_manager( handle ) || systemd_is_service( handle )) return set_error( systemd_close( handle ));
+     remove_service_name( handle );
+ 
+     __TRY
+@@ -582,6 +596,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH ChangeServiceConfig2W( SC_HANDLE service, DWORD le
+     SERVICE_RPC_REQUIRED_PRIVILEGES_INFO rpc_privinfo;
+     DWORD err;
+ 
++    if (systemd_is_service( service )) return set_error( systemd_change_config2( service, level, info ));
++
+     __TRY
+     {
+         SC_RPC_CONFIG_INFOW rpc_info;
+@@ -660,6 +676,10 @@ BOOL WINAPI DECLSPEC_HOTPATCH ChangeServiceConfigW( SC_HANDLE service, DWORD ser
+ 
+     password_size = password ? (wcslen(password) + 1) * sizeof(WCHAR) : 0;
+ 
++    if (systemd_is_service( service ))
++        return set_error( systemd_change_config( service, service_type, start_type, error_control, path, group,
++                                                 dependencies, username, password, display_name ));
++
+     __TRY
+     {
+         err = svcctl_ChangeServiceConfigW( service, service_type, start_type, error_control, path, group, tag,
+@@ -776,6 +796,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfigW( SC_HANDLE service, QUERY_SERV
+ 
+     memset(&config, 0, sizeof(config));
+ 
++    if (systemd_is_service( service )) return set_error( systemd_query_config( service, ret_config, size, ret_size ));
++
+     __TRY
+     {
+         err = svcctl_QueryServiceConfigW( service, &config, size, ret_size );
+@@ -889,6 +911,9 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
+ 
+     TRACE( "%p %lu %p %lu %p\n", service, level, buffer, size, ret_size );
+ 
++    if (systemd_is_service( service ))
++        return set_error( systemd_query_config2( service, level, buffer, size, ret_size ));
++
+     if (!buffer && size)
+     {
+         SetLastError(ERROR_INVALID_ADDRESS);
+@@ -1011,6 +1036,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetServiceDisplayNameW( SC_HANDLE manager, const W
+         return FALSE;
+     }
+ 
++    if (systemd_is_manager( manager )) return set_error( systemd_display_name( service, display_name, len ) );
++
+     /* provide a buffer if the caller didn't */
+     if (!display_name || *len < sizeof(WCHAR))
+     {
+@@ -1058,6 +1085,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetServiceKeyNameW( SC_HANDLE manager, const WCHAR
+         return FALSE;
+     }
+ 
++    if (systemd_is_manager( manager )) return set_error( systemd_key_name( display_name, key_name, len ) );
++
+     /* provide a buffer if the caller didn't */
+     if (!key_name || *len < 2)
+     {
+@@ -1121,6 +1150,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH StartServiceW( SC_HANDLE service, DWORD argc, cons
+ 
+     TRACE( "%p %lu %p\n", service, argc, argv );
+ 
++    if (systemd_is_service( service )) return set_error( systemd_start( service ));
++
+     __TRY
+     {
+         err = svcctl_StartServiceW( service, argc, argv );
+@@ -1143,6 +1174,8 @@ BOOL WINAPI DECLSPEC_HOTPATCH ControlService( SC_HANDLE service, DWORD control,
+ 
+     TRACE( "%p %ld %p\n", service, control, status );
+ 
++    if (systemd_is_service( service )) return set_error( systemd_control( service, control, status ));
++
+     __TRY
+     {
+         err = svcctl_ControlService( service, control, status );
+@@ -1194,6 +1227,12 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceStatusEx( SC_HANDLE service, SC_STATUS
+         return set_error( ERROR_INSUFFICIENT_BUFFER );
+     }
+ 
++    if (systemd_is_service( service ))
++    {
++        *ret_size = sizeof(SERVICE_STATUS_PROCESS);
++        return set_error( systemd_query_status( service, (SERVICE_STATUS_PROCESS *)buffer ));
++    }
++
+     __TRY
+     {
+         err = svcctl_QueryServiceStatusEx( service, level, buffer, size, ret_size );
+@@ -1227,6 +1266,9 @@ BOOL WINAPI DECLSPEC_HOTPATCH EnumServicesStatusExW( SC_HANDLE manager, SC_ENUM_
+     if (!manager) return set_error( ERROR_INVALID_HANDLE );
+     if (!needed || !returned) return set_error( ERROR_INVALID_ADDRESS );
+ 
++    if (systemd_is_manager( manager ))
++        return set_error( systemd_enum( type, state, buffer, size, needed, returned, resume_handle, group ));
++
+     /* make sure we pass a valid pointer */
+     buflen = max( size, sizeof(*services) );
+     if (!(buf = malloc( buflen ))) return set_error( ERROR_NOT_ENOUGH_MEMORY );
+@@ -1314,6 +1356,10 @@ BOOL WINAPI EnumDependentServicesW( SC_HANDLE hService, DWORD dwServiceState,
+                                     LPENUM_SERVICE_STATUSW lpServices, DWORD cbBufSize,
+                                     LPDWORD pcbBytesNeeded, LPDWORD lpServicesReturned )
+ {
++    if (systemd_is_service( hService ))
++        return set_error( systemd_enum_dependents( hService, dwServiceState, lpServices, cbBufSize, pcbBytesNeeded,
++                                                   lpServicesReturned ));
++
+     FIXME("%p 0x%08lx %p 0x%08lx %p %p - stub\n", hService, dwServiceState,
+           lpServices, cbBufSize, pcbBytesNeeded, lpServicesReturned);
+ 
+@@ -1435,6 +1481,9 @@ DWORD WINAPI DECLSPEC_HOTPATCH NotifyServiceStatusChangeW( SC_HANDLE service, DW
+ 
+     TRACE( "%p 0x%lx %p\n", service, mask, notify_buffer );
+ 
++    /* the caller asks for the state itself then */
++    if (systemd_is_service( service )) return ERROR_CALL_NOT_IMPLEMENTED;
++
+     if (!(data = calloc( 1, sizeof(*data) )))
+         return ERROR_NOT_ENOUGH_MEMORY;
+ 
+diff --git a/dlls/sechost/systemd.c b/dlls/sechost/systemd.c
+new file mode 100644
+index 0000000..d027e77
+--- /dev/null
++++ b/dlls/sechost/systemd.c
+@@ -0,0 +1,1034 @@
++/*
++ * The services of systemd, for Windows' own console
++ *
++ * In a session of win4wine, a computer named "Linux" has the services of the
++ * machine, which are systemd's. The local computer has Wine's, as everywhere.
++ * Whatever can manage another computer's services can manage these: the Services
++ * console, sc.exe, ...
++ *
++ * What they show        is
++ * the name              the unit's without ".service"
++ * the display name      its Description
++ * Automatic             enabled
++ * Manual                everything that can be started: disabled, static, ...
++ * Disabled              masked
++ * Trigger start         started by a socket, a timer or a path
++ * the recovery actions  Restart=
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "winnls.h"
++#include "winsvc.h"
++#include "wine/debug.h"
++#include "wine/list.h"
++#include "wine/win4wine.h"
++
++#include "systemd.h"
++#include "unixlib.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(service);
++
++#define LIST_AGE    3000   /* ms that the list of all is good for */
++#define CONFIG_AGE 10000   /* what does not change by itself */
++#define STATUS_AGE   250
++
++static CRITICAL_SECTION systemd_cs;
++static CRITICAL_SECTION_DEBUG systemd_cs_debug =
++{
++    0, 0, &systemd_cs,
++    { &systemd_cs_debug.ProcessLocksList, &systemd_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": systemd_cs") }
++};
++static CRITICAL_SECTION systemd_cs = { &systemd_cs_debug, -1, 0, 0, 0, 0 };
++
++struct unit
++{
++    char *id;             /* with .service */
++    WCHAR *name;
++    WCHAR *display_name;
++    WCHAR *description;
++    WCHAR *path;
++    WCHAR *user;
++    char *requires;       /* units, with spaces between them */
++    char *required_by;
++    DWORD state;
++    DWORD start;
++    DWORD pid;
++    DWORD exit_code;      /* the service's own */
++    DWORD triggers;
++    DWORD restart_delay;  /* ms */
++    BOOL masked;
++    BOOL enabled;
++    BOOL restarts;
++    BOOL can_stop;
++    BOOL job;             /* systemd has something to do for it */
++    DWORD asked;          /* the state that this process asked for last */
++    ULONGLONG time;
++};
++
++struct handle
++{
++    struct list entry;
++    char *id;             /* NULL: the service manager */
++};
++
++static struct unit *units;    /* by display name */
++static unsigned int unit_count;
++static ULONGLONG units_time;
++static struct list handles = LIST_INIT(handles);
++
++static BOOL WINAPI init_once( INIT_ONCE *once, void *param, void **context )
++{
++    *context = win4wine_external_shell() && !__wine_init_unix_call() &&
++               !WINE_UNIX_CALL( unix_systemd_init, NULL ) ? &units : NULL;
++    return TRUE;
++}
++
++BOOL systemd_is_machine( const WCHAR *machine )
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    void *present;
++
++    if (!machine) return FALSE;
++    if (machine[0] == '\\' && machine[1] == '\\') machine += 2;
++    return !wcsicmp( machine, L"Linux" ) && InitOnceExecuteOnce( &once, init_once, NULL, &present ) && present;
++}
++
++static WCHAR *to_wide( const char *str )
++{
++    int len = MultiByteToWideChar( CP_UTF8, 0, str, -1, NULL, 0 );
++    WCHAR *ret = malloc( len * sizeof(WCHAR) );
++
++    if (ret) MultiByteToWideChar( CP_UTF8, 0, str, -1, ret, len );
++    return ret;
++}
++
++/* The output of systemctl with ARGS (strings, the last one empty), or NULL */
++static char *read_systemctl( const char *args )
++{
++    struct systemd_read_params read = { args };
++    struct systemd_copy_params copy;
++    NTSTATUS status;
++    char *ret;
++
++    if ((status = WINE_UNIX_CALL( unix_systemd_read, &read )))
++    {
++        WARN( "systemctl failed: %#lx\n", status );
++        return NULL;
++    }
++    ret = malloc( read.size + 1 );
++    copy.output = read.output;
++    copy.buffer = ret;
++    copy.size = read.size;
++    WINE_UNIX_CALL( unix_systemd_copy, &copy );
++    if (ret) ret[read.size] = 0;
++    return ret;
++}
++
++static void free_unit( struct unit *unit )
++{
++    free( unit->id );
++    free( unit->name );
++    free( unit->display_name );
++    free( unit->description );
++    free( unit->path );
++    free( unit->user );
++    free( unit->requires );
++    free( unit->required_by );
++}
++
++static BOOL is_service_name( const char *name, size_t len )
++{
++    return len > 8 && !memcmp( name + len - 8, ".service", 8 );
++}
++
++/* The name of a unit without .service */
++static WCHAR *service_name( const char *id, size_t len )
++{
++    char *str;
++    WCHAR *ret;
++
++    if (!(str = malloc( len + 1 ))) return NULL;
++    memcpy( str, id, len );
++    str[len] = 0;
++    if (is_service_name( str, len )) str[len - 8] = 0;
++    ret = to_wide( str );
++    free( str );
++    return ret;
++}
++
++/* "100ms", "1min 30s", ... */
++static DWORD parse_time( const char *str )
++{
++    static const struct { const char *unit; double ms; } names[] =
++    {
++        { "us", 0.001 }, { "ms", 1 }, { "s", 1000 }, { "min", 60000 }, { "h", 3600000 }, { "d", 86400000 },
++    };
++    double total = 0;
++    char *end;
++
++    while (*str)
++    {
++        double value = strtod( str, &end );
++        size_t len;
++        unsigned int i;
++
++        if (end == str) return 0;  /* infinity */
++        len = strcspn( end, " " );
++        for (i = 0; i < ARRAY_SIZE(names); i++)
++            if (strlen( names[i].unit ) == len && !memcmp( names[i].unit, end, len )) break;
++        if (i == ARRAY_SIZE(names)) return 0;
++        total += value * names[i].ms;
++        str = end + len;
++        while (*str == ' ') str++;
++    }
++    return total < 0x7fffffff ? total : 0x7fffffff;
++}
++
++static unsigned int count_words( const char *str )
++{
++    unsigned int count = 0;
++
++    while (*(str += strspn( str, " " )))
++    {
++        count++;
++        str += strcspn( str, " " );
++    }
++    return count;
++}
++
++/* The next line of *POS, cut off; NULL at the end */
++static char *next_line( char **pos )
++{
++    char *line = *pos, *end;
++
++    if (!*line) return NULL;
++    if ((end = strchr( line, '\n' )))
++    {
++        *end = 0;
++        *pos = end + 1;
++    }
++    else *pos = line + strlen( line );
++    return line;
++}
++
++static void append( char **str, const char *more )
++{
++    size_t len = *str ? strlen( *str ) : 0;
++    char *grown;
++
++    if (!*more || !(grown = realloc( *str, len + strlen( more ) + 2 ))) return;
++    if (len) grown[len++] = ' ';
++    strcpy( grown + len, more );
++    *str = grown;
++}
++
++/* One unit of what "systemctl show" wrote. FALSE at the end; a unit that is no
++ * service here has no ID. */
++static BOOL parse_unit( char **pos, struct unit *unit )
++{
++    const char *description = "", *documentation = "", *active = "", *load = "", *file = "";
++    char *line, *value, *text;
++    WCHAR *wide;
++    size_t len;
++
++    memset( unit, 0, sizeof(*unit) );
++    while (**pos == '\n') ++*pos;
++    if (!**pos) return FALSE;
++    while ((line = next_line( pos )) && *line)
++    {
++        if (!(value = strchr( line, '=' ))) continue;
++        *value++ = 0;
++        if (!strcmp( line, "Id" )) { free( unit->id ); unit->id = strdup( value ); }
++        else if (!strcmp( line, "Description" )) description = value;
++        else if (!strcmp( line, "Documentation" )) documentation = value;
++        else if (!strcmp( line, "ActiveState" )) active = value;
++        else if (!strcmp( line, "LoadState" )) load = value;
++        else if (!strcmp( line, "UnitFileState" )) file = value;
++        else if (!strcmp( line, "MainPID" )) unit->pid = strtoul( value, NULL, 10 );
++        else if (!strcmp( line, "ExecMainStatus" )) unit->exit_code = strtoul( value, NULL, 10 );
++        else if (!strcmp( line, "Job" )) unit->job = strtoul( value, NULL, 10 ) != 0;
++        else if (!strcmp( line, "CanStop" )) unit->can_stop = !strcmp( value, "yes" );
++        else if (!strcmp( line, "RefuseManualStop" )) { if (!strcmp( value, "yes" )) unit->can_stop = FALSE; }
++        else if (!strcmp( line, "Restart" )) unit->restarts = *value && strcmp( value, "no" );
++        else if (!strcmp( line, "RestartUSec" )) unit->restart_delay = parse_time( value );
++        else if (!strcmp( line, "TriggeredBy" )) unit->triggers = count_words( value );
++        else if (!strcmp( line, "Requires" ) || !strcmp( line, "BindsTo" ) || !strcmp( line, "Requisite" ))
++            append( &unit->requires, value );
++        else if (!strcmp( line, "RequiredBy" ) || !strcmp( line, "BoundBy" ) || !strcmp( line, "ConsistsOf" ))
++            append( &unit->required_by, value );
++        else if (!strcmp( line, "User" ) && *value && strcmp( value, "root" ) && (text = malloc( strlen( value ) + 3 )))
++        {
++            strcpy( text, ".\\" );
++            strcat( text, value );
++            free( unit->user );
++            unit->user = to_wide( text );
++            free( text );
++        }
++        else if (!strcmp( line, "ExecStart" ) && !unit->path && (value = strstr( value, "argv[]=" )))
++        {
++            value += 7;
++            if ((text = strstr( value, " ; ignore_errors=" ))) *text = 0;
++            unit->path = to_wide( value );
++        }
++    }
++
++    len = unit->id ? strlen( unit->id ) : 0;
++    if (!is_service_name( unit->id, len ) || !strcmp( load, "not-found" ) ||
++        (len > 9 && unit->id[len - 9] == '@') /* a template */)
++    {
++        free_unit( unit );
++        memset( unit, 0, sizeof(*unit) );
++        return TRUE;
++    }
++
++    unit->name = service_name( unit->id, len );
++    unit->display_name = *description && strcmp( description, unit->id ) ? to_wide( description )
++                                                                         : service_name( unit->id, len );
++    /* what the name column does not say; the documentation is "man:a(8)" "https://..." */
++    if ((text = malloc( len + strlen( documentation ) + 8 )))
++    {
++        const char *from;
++        char *to;
++
++        strcpy( text, unit->id );
++        strcat( text, "." );
++        to = text + strlen( text );
++        if (*documentation) *to++ = ' ';
++        for (from = documentation; *from; from++) if (*from != '"') *to++ = *from;
++        *to = 0;
++        unit->description = to_wide( text );
++        free( text );
++    }
++    if (!unit->user) unit->user = wcsdup( L"LocalSystem" );
++    if (!unit->path) unit->path = wcsdup( L"" );
++    if (!unit->requires) unit->requires = strdup( "" );
++    if (!unit->required_by) unit->required_by = strdup( "" );
++    if (!unit->id || !unit->name || !unit->display_name || !unit->description || !unit->user || !unit->path ||
++        !unit->requires || !unit->required_by)
++    {
++        free_unit( unit );
++        memset( unit, 0, sizeof(*unit) );
++        return TRUE;
++    }
++    for (wide = unit->display_name; *wide; wide++) if (*wide < ' ') *wide = ' ';
++
++    if (!strcmp( active, "activating" )) unit->state = SERVICE_START_PENDING;
++    else if (!strcmp( active, "deactivating" )) unit->state = SERVICE_STOP_PENDING;
++    else if (!strcmp( active, "inactive" ) || !strcmp( active, "failed" )) unit->state = SERVICE_STOPPED;
++    else unit->state = SERVICE_RUNNING;
++    if (strcmp( active, "failed" )) unit->exit_code = 0;
++    else if (!unit->exit_code) unit->exit_code = 1;
++
++    unit->masked = !strcmp( load, "masked" ) || !strncmp( file, "masked", 6 );
++    unit->enabled = !strncmp( file, "enabled", 7 );
++    unit->start = unit->masked ? SERVICE_DISABLED : unit->enabled ? SERVICE_AUTO_START : SERVICE_DEMAND_START;
++    unit->time = GetTickCount64();
++    return TRUE;
++}
++
++/* A job that was asked for here and has not begun */
++static void apply_job( struct unit *unit, DWORD asked )
++{
++    if (!unit->job) return;
++    unit->asked = asked;
++    if (asked == SERVICE_RUNNING && unit->state == SERVICE_STOPPED) unit->state = SERVICE_START_PENDING;
++    if (asked == SERVICE_STOPPED && unit->state == SERVICE_RUNNING) unit->state = SERVICE_STOP_PENDING;
++}
++
++static const char show_args[] = "show\0--no-pager\0--property=Id,Description,Documentation,LoadState,ActiveState,"
++    "UnitFileState,MainPID,ExecMainStatus,Job,CanStop,RefuseManualStop,Restart,RestartUSec,TriggeredBy,Requires,"
++    "BindsTo,Requisite,RequiredBy,BoundBy,ConsistsOf,User,ExecStart\0--";
++
++static int __cdecl compare_ids( const void *a, const void *b )
++{
++    return strcmp( *(const char *const *)a, *(const char *const *)b );
++}
++
++static int __cdecl compare_units( const void *a, const void *b )
++{
++    const struct unit *left = a, *right = b;
++    int ret = wcsicmp( left->display_name, right->display_name );
++    return ret ? ret : strcmp( left->id, right->id );
++}
++
++static struct unit *find_id( const char *id )
++{
++    unsigned int i;
++
++    for (i = 0; i < unit_count; i++) if (!strcmp( units[i].id, id )) return &units[i];
++    return NULL;
++}
++
++/* The words at the beginning of LIST's lines that are units; other than ALIASES */
++static void collect_ids( char *list, BOOL files, const char ***ids, unsigned int *count, unsigned int *capacity )
++{
++    char *line, *end;
++    size_t len;
++
++    while (list && (line = next_line( &list )))
++    {
++        line += strspn( line, " " );
++        len = strcspn( line, " " );
++        if (!is_service_name( line, len )) continue;
++        if (len > 9 && line[len - 9] == '@') continue;
++        end = line + len;
++        if (files && !strncmp( end + strspn( end, " " ), "alias", 5 )) continue;
++        *end = 0;
++        if (*count == *capacity)
++        {
++            unsigned int wanted = *capacity ? *capacity * 2 : 512;
++            const char **grown = realloc( *ids, wanted * sizeof(*grown) );
++            if (!grown) return;
++            *ids = grown;
++            *capacity = wanted;
++        }
++        (*ids)[(*count)++] = line;
++    }
++}
++
++/* All of systemd's services: those that have a file, and those that systemd knows */
++static BOOL load_units( ULONGLONG age )
++{
++    static const char files_args[] = "list-unit-files\0--no-pager\0--no-legend\0--plain\0--type=service\0";
++    static const char units_args[] = "list-units\0--no-pager\0--no-legend\0--plain\0--full\0--all\0--type=service\0";
++    unsigned int i, count = 0, capacity = 0, new_count = 0;
++    char *files, *loaded, *args = NULL, *output = NULL, *pos;
++    struct unit *new_units = NULL, *old;
++    const char **ids = NULL;
++    size_t size;
++
++    if (units && GetTickCount64() - units_time < age) return TRUE;
++
++    files = read_systemctl( files_args );
++    loaded = read_systemctl( units_args );
++    collect_ids( files, TRUE, &ids, &count, &capacity );
++    collect_ids( loaded, FALSE, &ids, &count, &capacity );
++    if (count)
++    {
++        qsort( ids, count, sizeof(*ids), compare_ids );
++        for (i = 0, size = sizeof(show_args) + 1; i < count; i++) size += strlen( ids[i] ) + 1;
++        if ((args = malloc( size )))
++        {
++            memcpy( args, show_args, sizeof(show_args) );
++            pos = args + sizeof(show_args);
++            for (i = 0; i < count; i++)
++            {
++                if (i && !strcmp( ids[i], ids[i - 1] )) continue;
++                strcpy( pos, ids[i] );
++                pos += strlen( pos ) + 1;
++            }
++            *pos = 0;
++            output = read_systemctl( args );
++        }
++    }
++    if (output && (new_units = calloc( count, sizeof(*new_units) )))
++    {
++        pos = output;
++        while (new_count < count && parse_unit( &pos, &new_units[new_count] ))
++        {
++            struct unit *unit = &new_units[new_count];
++
++            if (!unit->id) continue;
++            /* two names of one */
++            for (i = 0; i < new_count; i++) if (!strcmp( new_units[i].id, unit->id )) break;
++            if (i < new_count)
++            {
++                free_unit( unit );
++                memset( unit, 0, sizeof(*unit) );
++                continue;
++            }
++            if ((old = find_id( unit->id ))) apply_job( unit, old->asked );
++            new_count++;
++        }
++    }
++    free( output );
++    free( args );
++    free( ids );
++    free( loaded );
++    free( files );
++    if (!new_count)
++    {
++        free( new_units );
++        return units != NULL;
++    }
++    qsort( new_units, new_count, sizeof(*new_units), compare_units );
++    for (i = 0; i < unit_count; i++) free_unit( &units[i] );
++    free( units );
++    units = new_units;
++    unit_count = new_count;
++    units_time = GetTickCount64();
++    TRACE( "%u services\n", unit_count );
++    return TRUE;
++}
++
++/* Looks at UNIT again if what is known is older than AGE */
++static void refresh_unit( struct unit *unit, ULONGLONG age )
++{
++    struct unit fresh;
++    char *args, *output, *pos;
++    size_t len;
++
++    if (GetTickCount64() - unit->time < age) return;
++    len = strlen( unit->id ) + 1;
++    if (!(args = malloc( sizeof(show_args) + len + 1 ))) return;
++    memcpy( args, show_args, sizeof(show_args) );
++    memcpy( args + sizeof(show_args), unit->id, len );
++    args[sizeof(show_args) + len] = 0;
++    output = read_systemctl( args );
++    free( args );
++    if (!output) return;
++    pos = output;
++    if (parse_unit( &pos, &fresh ) && fresh.id)
++    {
++        apply_job( &fresh, unit->asked );
++        free_unit( unit );
++        *unit = fresh;
++    }
++    else unit->time = GetTickCount64();
++    free( output );
++}
++
++/* The unit of HANDLE, with systemd_cs held */
++static struct unit *get_unit( SC_HANDLE handle, ULONGLONG age )
++{
++    struct handle *entry;
++    struct unit *unit;
++
++    LIST_FOR_EACH_ENTRY( entry, &handles, struct handle, entry )
++    {
++        if ((SC_HANDLE)entry != handle) continue;
++        if (entry->id && (unit = find_id( entry->id ))) refresh_unit( unit, age );
++        else unit = NULL;
++        return unit;
++    }
++    return NULL;
++}
++
++static BOOL is_handle( SC_HANDLE handle, BOOL manager )
++{
++    struct handle *entry;
++    BOOL ret = FALSE;
++
++    if (!handle) return FALSE;
++    EnterCriticalSection( &systemd_cs );
++    LIST_FOR_EACH_ENTRY( entry, &handles, struct handle, entry )
++        if ((ret = (SC_HANDLE)entry == handle && (entry->id == NULL) == manager)) break;
++    LeaveCriticalSection( &systemd_cs );
++    return ret;
++}
++
++BOOL systemd_is_manager( SC_HANDLE handle )
++{
++    return is_handle( handle, TRUE );
++}
++
++BOOL systemd_is_service( SC_HANDLE handle )
++{
++    return is_handle( handle, FALSE );
++}
++
++SC_HANDLE systemd_open_manager(void)
++{
++    struct handle *entry;
++
++    if (!(entry = calloc( 1, sizeof(*entry) )))
++    {
++        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
++        return NULL;
++    }
++    EnterCriticalSection( &systemd_cs );
++    list_add_head( &handles, &entry->entry );
++    LeaveCriticalSection( &systemd_cs );
++    return (SC_HANDLE)entry;
++}
++
++/* systemd's names tell upper from lower case, Windows' do not */
++static struct unit *find_name( const WCHAR *name )
++{
++    unsigned int i;
++
++    if (!units) load_units( INFINITE );
++    for (i = 0; i < unit_count; i++) if (!wcscmp( units[i].name, name )) return &units[i];
++    for (i = 0; i < unit_count; i++) if (!wcsicmp( units[i].name, name )) return &units[i];
++    return NULL;
++}
++
++SC_HANDLE systemd_open_service( const WCHAR *name )
++{
++    struct handle *entry = NULL;
++    DWORD err = ERROR_SERVICE_DOES_NOT_EXIST;
++    struct unit *unit;
++
++    if (!name)
++    {
++        SetLastError( ERROR_INVALID_ADDRESS );
++        return NULL;
++    }
++    EnterCriticalSection( &systemd_cs );
++    if ((unit = find_name( name )))
++    {
++        err = ERROR_NOT_ENOUGH_MEMORY;
++        if (!(entry = malloc( sizeof(*entry) ))) /* nothing */;
++        else if ((entry->id = strdup( unit->id ))) list_add_head( &handles, &entry->entry );
++        else
++        {
++            free( entry );
++            entry = NULL;
++        }
++    }
++    LeaveCriticalSection( &systemd_cs );
++    if (!entry) SetLastError( err );
++    return (SC_HANDLE)entry;
++}
++
++DWORD systemd_close( SC_HANDLE handle )
++{
++    struct handle *entry = (struct handle *)handle;
++
++    EnterCriticalSection( &systemd_cs );
++    list_remove( &entry->entry );
++    LeaveCriticalSection( &systemd_cs );
++    free( entry->id );
++    free( entry );
++    return ERROR_SUCCESS;
++}
++
++static void fill_status( const struct unit *unit, SERVICE_STATUS_PROCESS *status )
++{
++    memset( status, 0, sizeof(*status) );
++    status->dwServiceType = SERVICE_WIN32_OWN_PROCESS;
++    status->dwCurrentState = unit->state;
++    if (unit->state == SERVICE_RUNNING && unit->can_stop) status->dwControlsAccepted = SERVICE_ACCEPT_STOP;
++    if (unit->state == SERVICE_STOPPED && unit->exit_code)
++    {
++        status->dwWin32ExitCode = ERROR_SERVICE_SPECIFIC_ERROR;
++        status->dwServiceSpecificExitCode = unit->exit_code;
++    }
++    if (unit->state == SERVICE_START_PENDING || unit->state == SERVICE_STOP_PENDING)
++    {
++        /* those who wait see that something goes on */
++        status->dwCheckPoint = GetTickCount() / 500;
++        status->dwWaitHint = 2000;
++    }
++    /* as the Task Manager numbers the host's processes */
++    if (unit->pid) status->dwProcessId = WIN4WINE_HOST_PID_BASE + unit->pid;
++}
++
++static BOOL state_matches( const struct unit *unit, DWORD state )
++{
++    return state & (unit->state == SERVICE_STOPPED ? SERVICE_INACTIVE : SERVICE_ACTIVE);
++}
++
++static size_t string_size( const WCHAR *str )
++{
++    return (wcslen( str ) + 1) * sizeof(WCHAR);
++}
++
++static WCHAR *put_string( BYTE **pos, const WCHAR *str )
++{
++    size_t size = string_size( str );
++    WCHAR *ret = memcpy( *pos, str, size );
++
++    *pos += size;
++    return ret;
++}
++
++DWORD systemd_enum( DWORD type, DWORD state, BYTE *buffer, DWORD size, DWORD *needed, DWORD *returned,
++                    DWORD *resume, const WCHAR *group )
++{
++    ENUM_SERVICE_STATUS_PROCESSW *services = (ENUM_SERVICE_STATUS_PROCESSW *)buffer;
++    DWORD err = ERROR_SUCCESS, total = 0, count = 0;
++    unsigned int i;
++    BYTE *pos;
++
++    *needed = *returned = 0;
++    if (!type || !state) return ERROR_INVALID_PARAMETER;
++    if (resume) *resume = 0;
++    /* they are in no group */
++    if (!(type & SERVICE_WIN32_OWN_PROCESS) || (group && *group)) return ERROR_SUCCESS;
++
++    EnterCriticalSection( &systemd_cs );
++    if (!load_units( LIST_AGE )) err = ERROR_SERVICE_REQUEST_TIMEOUT;
++    for (i = 0; i < unit_count; i++)
++    {
++        if (!state_matches( &units[i], state )) continue;
++        total += sizeof(*services) + string_size( units[i].name ) + string_size( units[i].display_name );
++        count++;
++    }
++    if (total > size)
++    {
++        *needed = total;
++        err = ERROR_MORE_DATA;
++    }
++    else if (total)
++    {
++        pos = (BYTE *)(services + count);
++        for (i = 0; i < unit_count; i++)
++        {
++            if (!state_matches( &units[i], state )) continue;
++            services->lpServiceName = put_string( &pos, units[i].name );
++            services->lpDisplayName = put_string( &pos, units[i].display_name );
++            fill_status( &units[i], &services->ServiceStatusProcess );
++            services++;
++        }
++        *returned = count;
++    }
++    LeaveCriticalSection( &systemd_cs );
++    return err;
++}
++
++/* The units of LIST that are services here, one after another */
++static struct unit *next_unit( const char **list )
++{
++    while (*(*list += strspn( *list, " " )))
++    {
++        size_t len = strcspn( *list, " " );
++        unsigned int i;
++
++        for (i = 0; i < unit_count; i++)
++            if (strlen( units[i].id ) == len && !memcmp( units[i].id, *list, len )) break;
++        *list += len;
++        if (i < unit_count) return &units[i];
++    }
++    return NULL;
++}
++
++DWORD systemd_enum_dependents( SC_HANDLE handle, DWORD state, ENUM_SERVICE_STATUSW *services, DWORD size,
++                               DWORD *needed, DWORD *returned )
++{
++    DWORD err = ERROR_SUCCESS, total = 0, count = 0;
++    struct unit *unit, *dependent;
++    SERVICE_STATUS_PROCESS status;
++    const char *list;
++    BYTE *pos;
++
++    *needed = *returned = 0;
++    EnterCriticalSection( &systemd_cs );
++    if ((unit = get_unit( handle, CONFIG_AGE )))
++    {
++        for (list = unit->required_by; (dependent = next_unit( &list )); )
++        {
++            refresh_unit( dependent, LIST_AGE );
++            if (!state_matches( dependent, state )) continue;
++            total += sizeof(*services) + string_size( dependent->name ) + string_size( dependent->display_name );
++            count++;
++        }
++        *needed = total;
++        if (total > size) err = ERROR_MORE_DATA;
++        else if (total)
++        {
++            pos = (BYTE *)(services + count);
++            for (list = unit->required_by; (dependent = next_unit( &list )); )
++            {
++                if (!state_matches( dependent, state )) continue;
++                services->lpServiceName = put_string( &pos, dependent->name );
++                services->lpDisplayName = put_string( &pos, dependent->display_name );
++                fill_status( dependent, &status );
++                memcpy( &services->ServiceStatus, &status, sizeof(services->ServiceStatus) );
++                services++;
++            }
++            *returned = count;
++        }
++    }
++    else err = ERROR_SERVICE_MARKED_FOR_DELETE;
++    LeaveCriticalSection( &systemd_cs );
++    return err;
++}
++
++DWORD systemd_query_status( SC_HANDLE handle, SERVICE_STATUS_PROCESS *status )
++{
++    struct unit *unit;
++
++    EnterCriticalSection( &systemd_cs );
++    if ((unit = get_unit( handle, STATUS_AGE ))) fill_status( unit, status );
++    LeaveCriticalSection( &systemd_cs );
++    return unit ? ERROR_SUCCESS : ERROR_SERVICE_MARKED_FOR_DELETE;
++}
++
++DWORD systemd_query_config( SC_HANDLE handle, QUERY_SERVICE_CONFIGW *config, DWORD size, DWORD *needed )
++{
++    struct unit *unit, *other;
++    DWORD err = ERROR_SUCCESS, total;
++    const char *list;
++    BYTE *pos;
++
++    EnterCriticalSection( &systemd_cs );
++    if ((unit = get_unit( handle, CONFIG_AGE )))
++    {
++        total = sizeof(*config) + string_size( unit->path ) + string_size( unit->user ) +
++                string_size( unit->display_name ) + 3 * sizeof(WCHAR);
++        for (list = unit->requires; (other = next_unit( &list )); ) total += string_size( other->name );
++        *needed = total;
++        if (total > size) err = ERROR_INSUFFICIENT_BUFFER;
++        else
++        {
++            pos = (BYTE *)(config + 1);
++            config->dwServiceType = SERVICE_WIN32_OWN_PROCESS;
++            config->dwStartType = unit->start;
++            config->dwErrorControl = SERVICE_ERROR_NORMAL;
++            config->dwTagId = 0;
++            config->lpBinaryPathName = put_string( &pos, unit->path );
++            config->lpLoadOrderGroup = put_string( &pos, L"" );
++            config->lpServiceStartName = put_string( &pos, unit->user );
++            config->lpDisplayName = put_string( &pos, unit->display_name );
++            config->lpDependencies = (WCHAR *)pos;
++            for (list = unit->requires; (other = next_unit( &list )); ) put_string( &pos, other->name );
++            put_string( &pos, L"" );
++            if (config->lpDependencies == (WCHAR *)pos - 1) put_string( &pos, L"" );
++        }
++    }
++    else err = ERROR_SERVICE_MARKED_FOR_DELETE;
++    LeaveCriticalSection( &systemd_cs );
++    return err;
++}
++
++DWORD systemd_query_config2( SC_HANDLE handle, DWORD level, BYTE *buffer, DWORD size, DWORD *needed )
++{
++    DWORD err = ERROR_SUCCESS, i;
++    struct unit *unit;
++
++    if (!needed || (!buffer && size)) return ERROR_INVALID_ADDRESS;
++
++    EnterCriticalSection( &systemd_cs );
++    if (!(unit = get_unit( handle, CONFIG_AGE )))
++    {
++        LeaveCriticalSection( &systemd_cs );
++        return ERROR_SERVICE_MARKED_FOR_DELETE;
++    }
++
++    switch (level)
++    {
++    case SERVICE_CONFIG_DESCRIPTION:
++    {
++        SERVICE_DESCRIPTIONW *info = (SERVICE_DESCRIPTIONW *)buffer;
++        BYTE *pos = (BYTE *)(info + 1);
++
++        *needed = sizeof(*info) + string_size( unit->description );
++        if (size < *needed) err = ERROR_INSUFFICIENT_BUFFER;
++        else info->lpDescription = put_string( &pos, unit->description );
++        break;
++    }
++    case SERVICE_CONFIG_FAILURE_ACTIONS:
++    {
++        SERVICE_FAILURE_ACTIONSW *info = (SERVICE_FAILURE_ACTIONSW *)buffer;
++        SC_ACTION *actions = (SC_ACTION *)(info + 1);
++
++        *needed = sizeof(*info) + (unit->restarts ? 3 * sizeof(*actions) : 0);
++        if (size < *needed) err = ERROR_INSUFFICIENT_BUFFER;
++        else
++        {
++            memset( info, 0, sizeof(*info) );
++            if (!unit->restarts) break;
++            info->cActions = 3;
++            info->lpsaActions = actions;
++            for (i = 0; i < 3; i++)
++            {
++                actions[i].Type = SC_ACTION_RESTART;
++                actions[i].Delay = unit->restart_delay;
++            }
++        }
++        break;
++    }
++    case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
++    case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
++        /* both a BOOL; systemd restarts a service that ended with an error */
++        *needed = sizeof(BOOL);
++        if (size < *needed) err = ERROR_INSUFFICIENT_BUFFER;
++        else *(BOOL *)buffer = level == SERVICE_CONFIG_FAILURE_ACTIONS_FLAG && unit->restarts;
++        break;
++    case SERVICE_CONFIG_TRIGGER_INFO:
++    {
++        SERVICE_TRIGGER_INFO *info = (SERVICE_TRIGGER_INFO *)buffer;
++        SERVICE_TRIGGER *triggers = (SERVICE_TRIGGER *)(info + 1);
++        GUID *subtype = (GUID *)(triggers + unit->triggers);
++
++        *needed = sizeof(*info) + (unit->triggers ? unit->triggers * sizeof(*triggers) + sizeof(*subtype) : 0);
++        if (size < *needed) err = ERROR_INSUFFICIENT_BUFFER;
++        else
++        {
++            memset( buffer, 0, *needed );
++            if (!(info->cTriggers = unit->triggers)) break;
++            info->pTriggers = triggers;
++            for (i = 0; i < unit->triggers; i++)
++            {
++                triggers[i].dwTriggerType = SERVICE_TRIGGER_TYPE_CUSTOM;
++                triggers[i].dwAction = SERVICE_TRIGGER_ACTION_SERVICE_START;
++                triggers[i].pTriggerSubtype = subtype;
++            }
++        }
++        break;
++    }
++    default:
++        WARN( "level %lu\n", level );
++        err = ERROR_INVALID_LEVEL;
++        break;
++    }
++    LeaveCriticalSection( &systemd_cs );
++    return err;
++}
++
++/* Without systemd_cs: the user may be asked for a password */
++static DWORD control( SC_HANDLE handle, enum systemd_action action )
++{
++    struct systemd_control_params params = { action };
++    struct unit *unit;
++    char *id = NULL;
++
++    EnterCriticalSection( &systemd_cs );
++    if ((unit = get_unit( handle, INFINITE ))) id = strdup( unit->id );
++    LeaveCriticalSection( &systemd_cs );
++    if (!id) return ERROR_SERVICE_MARKED_FOR_DELETE;
++
++    TRACE( "%u %s\n", action, debugstr_a(id) );
++    params.unit = id;
++    if (WINE_UNIX_CALL( unix_systemd_control, &params )) params.error = ERROR_SERVICE_NOT_ACTIVE;
++
++    EnterCriticalSection( &systemd_cs );
++    if ((unit = find_id( id )))
++    {
++        if (!params.error && action == SYSTEMD_START) unit->asked = SERVICE_RUNNING;
++        if (!params.error && action == SYSTEMD_STOP) unit->asked = SERVICE_STOPPED;
++        unit->time = 0;
++    }
++    /* others start and stop with it */
++    units_time = 0;
++    LeaveCriticalSection( &systemd_cs );
++    free( id );
++    return params.error;
++}
++
++DWORD systemd_start( SC_HANDLE handle )
++{
++    SERVICE_STATUS_PROCESS status;
++    DWORD err;
++
++    if ((err = systemd_query_status( handle, &status ))) return err;
++    if (status.dwCurrentState == SERVICE_RUNNING) return ERROR_SERVICE_ALREADY_RUNNING;
++    return control( handle, SYSTEMD_START );
++}
++
++DWORD systemd_control( SC_HANDLE handle, DWORD code, SERVICE_STATUS *ret )
++{
++    SERVICE_STATUS_PROCESS status;
++    DWORD err;
++
++    if ((err = systemd_query_status( handle, &status ))) return err;
++    if (code == SERVICE_CONTROL_STOP)
++    {
++        if (status.dwCurrentState == SERVICE_STOPPED) err = ERROR_SERVICE_NOT_ACTIVE;
++        else if (!(err = control( handle, SYSTEMD_STOP ))) err = systemd_query_status( handle, &status );
++    }
++    else if (code != SERVICE_CONTROL_INTERROGATE) err = ERROR_INVALID_SERVICE_CONTROL;
++    if (ret) memcpy( ret, &status, sizeof(*ret) );
++    return err;
++}
++
++DWORD systemd_change_config( SC_HANDLE handle, DWORD type, DWORD start, DWORD error, const WCHAR *path,
++                             const WCHAR *group, const WCHAR *dependencies, const WCHAR *user,
++                             const WCHAR *password, const WCHAR *display_name )
++{
++    BOOL masked, enabled, other;
++    struct unit *unit;
++    DWORD err = ERROR_SUCCESS;
++
++    EnterCriticalSection( &systemd_cs );
++    if ((unit = get_unit( handle, STATUS_AGE )))
++    {
++        masked = unit->masked;
++        enabled = unit->enabled;
++        /* the rest is in the unit's file, which is not written here */
++        other = (path && wcscmp( path, unit->path )) || (group && *group) ||
++                (user && wcsicmp( user, unit->user )) || (display_name && wcscmp( display_name, unit->display_name ));
++    }
++    LeaveCriticalSection( &systemd_cs );
++    if (!unit) return ERROR_SERVICE_MARKED_FOR_DELETE;
++    if (other) return ERROR_NOT_SUPPORTED;
++
++    switch (start)
++    {
++    case SERVICE_NO_CHANGE:
++        break;
++    case SERVICE_AUTO_START:
++        if (masked) err = control( handle, SYSTEMD_UNMASK );
++        if (!err && (masked || !enabled)) err = control( handle, SYSTEMD_ENABLE );
++        break;
++    case SERVICE_DEMAND_START:
++        if (masked)
++        {
++            if ((err = control( handle, SYSTEMD_UNMASK ))) break;
++            /* it may have been enabled when it was masked */
++            EnterCriticalSection( &systemd_cs );
++            enabled = (unit = get_unit( handle, 0 )) && unit->enabled;
++            LeaveCriticalSection( &systemd_cs );
++        }
++        if (enabled) err = control( handle, SYSTEMD_DISABLE );
++        break;
++    case SERVICE_DISABLED:
++        if (!masked) err = control( handle, SYSTEMD_MASK );
++        break;
++    default:
++        err = ERROR_INVALID_PARAMETER;
++        break;
++    }
++    return err;
++}
++
++DWORD systemd_change_config2( SC_HANDLE handle, DWORD level, const void *info )
++{
++    /* an automatic start without a delay is what there is */
++    if (level == SERVICE_CONFIG_DELAYED_AUTO_START_INFO && info &&
++        !((const SERVICE_DELAYED_AUTO_START_INFO *)info)->fDelayedAutostart) return ERROR_SUCCESS;
++    return ERROR_NOT_SUPPORTED;
++}
++
++static DWORD return_name( const WCHAR *name, WCHAR *buffer, DWORD *len )
++{
++    DWORD size = wcslen( name ), had = *len;
++
++    *len = size;
++    if (!buffer || had <= size) return ERROR_INSUFFICIENT_BUFFER;
++    wcscpy( buffer, name );
++    return ERROR_SUCCESS;
++}
++
++DWORD systemd_display_name( const WCHAR *name, WCHAR *buffer, DWORD *len )
++{
++    DWORD err = ERROR_SERVICE_DOES_NOT_EXIST;
++    struct unit *unit;
++
++    if (!name || !len) return ERROR_INVALID_ADDRESS;
++    EnterCriticalSection( &systemd_cs );
++    if ((unit = find_name( name ))) err = return_name( unit->display_name, buffer, len );
++    LeaveCriticalSection( &systemd_cs );
++    return err;
++}
++
++DWORD systemd_key_name( const WCHAR *display_name, WCHAR *buffer, DWORD *len )
++{
++    DWORD err = ERROR_SERVICE_DOES_NOT_EXIST;
++    unsigned int i;
++
++    if (!display_name || !len) return ERROR_INVALID_ADDRESS;
++    EnterCriticalSection( &systemd_cs );
++    if (!units) load_units( INFINITE );
++    for (i = 0; i < unit_count && wcsicmp( units[i].display_name, display_name ); i++) /* nothing */;
++    if (i < unit_count) err = return_name( units[i].name, buffer, len );
++    LeaveCriticalSection( &systemd_cs );
++    return err;
++}
+diff --git a/dlls/sechost/systemd.h b/dlls/sechost/systemd.h
+new file mode 100644
+index 0000000..085e308
+--- /dev/null
++++ b/dlls/sechost/systemd.h
+@@ -0,0 +1,37 @@
++/*
++ * The services of systemd, for Windows' own console
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++/* Whether MACHINE is the one that has systemd's services */
++BOOL systemd_is_machine( const WCHAR *machine );
++
++SC_HANDLE systemd_open_manager(void);
++SC_HANDLE systemd_open_service( const WCHAR *name );
++/* Whether HANDLE is one of these */
++BOOL systemd_is_manager( SC_HANDLE handle );
++BOOL systemd_is_service( SC_HANDLE handle );
++
++/* These return a Win32 error */
++DWORD systemd_close( SC_HANDLE handle );
++DWORD systemd_enum( DWORD type, DWORD state, BYTE *buffer, DWORD size, DWORD *needed, DWORD *returned,
++                    DWORD *resume, const WCHAR *group );
++DWORD systemd_enum_dependents( SC_HANDLE handle, DWORD state, ENUM_SERVICE_STATUSW *services, DWORD size,
++                               DWORD *needed, DWORD *returned );
++DWORD systemd_query_status( SC_HANDLE handle, SERVICE_STATUS_PROCESS *status );
++DWORD systemd_query_config( SC_HANDLE handle, QUERY_SERVICE_CONFIGW *config, DWORD size, DWORD *needed );
++DWORD systemd_query_config2( SC_HANDLE handle, DWORD level, BYTE *buffer, DWORD size, DWORD *needed );
++DWORD systemd_change_config( SC_HANDLE handle, DWORD type, DWORD start, DWORD error, const WCHAR *path,
++                             const WCHAR *group, const WCHAR *dependencies, const WCHAR *user,
++                             const WCHAR *password, const WCHAR *display_name );
++DWORD systemd_change_config2( SC_HANDLE handle, DWORD level, const void *info );
++DWORD systemd_start( SC_HANDLE handle );
++DWORD systemd_control( SC_HANDLE handle, DWORD control, SERVICE_STATUS *status );
++DWORD systemd_display_name( const WCHAR *name, WCHAR *buffer, DWORD *len );
++DWORD systemd_key_name( const WCHAR *display_name, WCHAR *buffer, DWORD *len );
+diff --git a/dlls/sechost/unixlib.c b/dlls/sechost/unixlib.c
+new file mode 100644
+index 0000000..cd5a74b
+--- /dev/null
++++ b/dlls/sechost/unixlib.c
+@@ -0,0 +1,358 @@
++/*
++ * The systemd services' Unix side
++ *
++ * What the services are comes from systemctl, whose output is made for programs
++ * to read. What changes them goes to systemd itself: polkit then knows the
++ * console as the one who asks, and need not ask for the password at every step.
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <limits.h>
++#include <pthread.h>
++#include <signal.h>
++#include <spawn.h>
++#include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/stat.h>
++#include <sys/wait.h>
++#include <unistd.h>
++#ifdef SONAME_LIBDBUS_1
++# include <dbus/dbus.h>
++#endif
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "wine/debug.h"
++#include "unixlib.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(service);
++
++#ifdef SONAME_LIBDBUS_1
++
++extern char **environ;
++
++#define DBUS_FUNCS \
++    DO_FUNC(dbus_bus_get_private); \
++    DO_FUNC(dbus_connection_close); \
++    DO_FUNC(dbus_connection_get_is_connected); \
++    DO_FUNC(dbus_connection_send_with_reply_and_block); \
++    DO_FUNC(dbus_connection_set_exit_on_disconnect); \
++    DO_FUNC(dbus_connection_unref); \
++    DO_FUNC(dbus_error_free); \
++    DO_FUNC(dbus_error_init); \
++    DO_FUNC(dbus_message_append_args); \
++    DO_FUNC(dbus_message_get_args); \
++    DO_FUNC(dbus_message_new_method_call); \
++    DO_FUNC(dbus_message_set_allow_interactive_authorization); \
++    DO_FUNC(dbus_message_unref); \
++    DO_FUNC(dbus_threads_init_default)
++
++#define DO_FUNC(f) static typeof(f) *p_##f
++DBUS_FUNCS;
++#undef DO_FUNC
++
++static pthread_mutex_t bus_mutex = PTHREAD_MUTEX_INITIALIZER;
++static DBusConnection *bus;
++
++static NTSTATUS systemd_init( void *args )
++{
++    struct stat st;
++    void *handle;
++
++    /* as sd_booted() */
++    if (lstat( "/run/systemd/system", &st ) || !S_ISDIR( st.st_mode )) return STATUS_NOT_SUPPORTED;
++    if (!(handle = dlopen( SONAME_LIBDBUS_1, RTLD_NOW ))) return STATUS_NOT_SUPPORTED;
++#define DO_FUNC(f) if (!(p_##f = dlsym( handle, #f ))) return STATUS_NOT_SUPPORTED
++    DBUS_FUNCS;
++#undef DO_FUNC
++    p_dbus_threads_init_default();
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS systemd_read( void *args )
++{
++    struct systemd_read_params *params = args;
++    posix_spawn_file_actions_t actions;
++    posix_spawnattr_t attr;
++    unsigned int count = 0, i = 0, size = 0, capacity = 65536;
++    const char **argv, *arg;
++    char *buffer = NULL, *grown;
++    sigset_t none, defaults;
++    int fds[2], err, status;
++    ssize_t len = -1;
++    pid_t pid;
++
++    for (arg = params->args; *arg; arg += strlen( arg ) + 1) count++;
++    if (!(argv = malloc( (count + 2) * sizeof(*argv) ))) return STATUS_NO_MEMORY;
++    argv[i++] = "systemctl";
++    for (arg = params->args; *arg; arg += strlen( arg ) + 1) argv[i++] = arg;
++    argv[i] = NULL;
++    if (pipe2( fds, O_CLOEXEC ))
++    {
++        free( argv );
++        return STATUS_TOO_MANY_OPENED_FILES;
++    }
++    posix_spawn_file_actions_init( &actions );
++    posix_spawn_file_actions_addopen( &actions, 0, "/dev/null", O_RDONLY, 0 );
++    posix_spawn_file_actions_adddup2( &actions, fds[1], 1 );
++    posix_spawn_file_actions_addopen( &actions, 2, "/dev/null", O_WRONLY, 0 );
++    /* Wine's threads block signals and ignore some */
++    posix_spawnattr_init( &attr );
++    sigemptyset( &none );
++    sigemptyset( &defaults );
++    sigaddset( &defaults, SIGPIPE );
++    posix_spawnattr_setsigmask( &attr, &none );
++    posix_spawnattr_setsigdefault( &attr, &defaults );
++    posix_spawnattr_setflags( &attr, POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF );
++    err = posix_spawnp( &pid, "systemctl", &actions, &attr, (char **)argv, environ );
++    posix_spawnattr_destroy( &attr );
++    posix_spawn_file_actions_destroy( &actions );
++    close( fds[1] );
++    free( argv );
++    if (err)
++    {
++        WARN( "systemctl: %s\n", strerror( err ));
++        close( fds[0] );
++        return STATUS_NOT_SUPPORTED;
++    }
++
++    if ((buffer = malloc( capacity )))
++    {
++        for (;;)
++        {
++            if (size == capacity)
++            {
++                if (!(grown = realloc( buffer, capacity * 2 ))) break;
++                buffer = grown;
++                capacity *= 2;
++            }
++            if ((len = read( fds[0], buffer + size, capacity - size )) > 0) size += len;
++            else if (!len || errno != EINTR) break;
++        }
++    }
++    close( fds[0] );
++    while (waitpid( pid, &status, 0 ) == -1 && errno == EINTR) /* nothing */;
++    if (!buffer || len)
++    {
++        free( buffer );
++        return STATUS_NO_MEMORY;
++    }
++    params->output = (UINT_PTR)buffer;
++    params->size = size;
++    return STATUS_SUCCESS;
++}
++
++static NTSTATUS systemd_copy( void *args )
++{
++    struct systemd_copy_params *params = args;
++    char *output = (char *)(UINT_PTR)params->output;
++
++    if (params->buffer) memcpy( params->buffer, output, params->size );
++    free( output );
++    return STATUS_SUCCESS;
++}
++
++static UINT map_error( const DBusError *error )
++{
++    static const struct { const char *name; UINT error; } errors[] =
++    {
++        { DBUS_ERROR_ACCESS_DENIED, ERROR_ACCESS_DENIED },
++        { DBUS_ERROR_AUTH_FAILED, ERROR_ACCESS_DENIED },
++        { DBUS_ERROR_INTERACTIVE_AUTHORIZATION_REQUIRED, ERROR_ACCESS_DENIED },
++        { DBUS_ERROR_FILE_EXISTS, ERROR_FILE_EXISTS },
++        { DBUS_ERROR_FILE_NOT_FOUND, ERROR_FILE_NOT_FOUND },
++        { DBUS_ERROR_NO_REPLY, ERROR_SERVICE_REQUEST_TIMEOUT },
++        { DBUS_ERROR_TIMEOUT, ERROR_SERVICE_REQUEST_TIMEOUT },
++        { "org.freedesktop.systemd1.NoSuchUnit", ERROR_SERVICE_DOES_NOT_EXIST },
++        { "org.freedesktop.systemd1.UnitMasked", ERROR_SERVICE_DISABLED },
++        { "org.freedesktop.systemd1.OnlyByDependency", ERROR_INVALID_SERVICE_CONTROL },
++        { "org.freedesktop.systemd1.BadUnitSetting", ERROR_BAD_CONFIGURATION },
++        { "org.freedesktop.systemd1.LoadFailed", ERROR_BAD_CONFIGURATION },
++        { "org.freedesktop.systemd1.ShuttingDown", ERROR_SHUTDOWN_IN_PROGRESS },
++    };
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(errors); i++) if (!strcmp( errors[i].name, error->name )) return errors[i].error;
++    return ERROR_GEN_FAILURE;
++}
++
++static DBusMessage *new_call( const char *method )
++{
++    DBusMessage *msg = p_dbus_message_new_method_call( "org.freedesktop.systemd1", "/org/freedesktop/systemd1",
++                                                       "org.freedesktop.systemd1.Manager", method );
++    /* polkit may show its question */
++    if (msg) p_dbus_message_set_allow_interactive_authorization( msg, TRUE );
++    return msg;
++}
++
++/* Takes the message. INSTALLABLE: whether the unit says what enabling it means */
++static UINT call( DBusMessage *msg, dbus_bool_t *installable )
++{
++    DBusMessage *reply;
++    DBusError error;
++    UINT ret = ERROR_SUCCESS;
++
++    p_dbus_error_init( &error );
++    /* the time that the user takes for the password counts */
++    if (!(reply = p_dbus_connection_send_with_reply_and_block( bus, msg, DBUS_TIMEOUT_INFINITE, &error )))
++    {
++        WARN( "%s: %s\n", debugstr_a(error.name), debugstr_a(error.message) );
++        ret = map_error( &error );
++        p_dbus_error_free( &error );
++    }
++    else
++    {
++        if (installable) p_dbus_message_get_args( reply, NULL, DBUS_TYPE_BOOLEAN, installable, DBUS_TYPE_INVALID );
++        p_dbus_message_unref( reply );
++    }
++    p_dbus_message_unref( msg );
++    return ret;
++}
++
++static NTSTATUS systemd_control( void *args )
++{
++    struct systemd_control_params *params = args;
++    dbus_bool_t no = FALSE, installable = TRUE;
++    const char *mode = "replace", **units = &params->unit;
++    DBusMessage *msg = NULL;
++    DBusError error;
++
++    params->error = ERROR_SUCCESS;
++    pthread_mutex_lock( &bus_mutex );
++    if (bus && !p_dbus_connection_get_is_connected( bus ))
++    {
++        p_dbus_connection_close( bus );
++        p_dbus_connection_unref( bus );
++        bus = NULL;
++    }
++    if (!bus)
++    {
++        p_dbus_error_init( &error );
++        if (!(bus = p_dbus_bus_get_private( DBUS_BUS_SYSTEM, &error )))
++        {
++            WARN( "no system bus: %s\n", debugstr_a(error.message) );
++            p_dbus_error_free( &error );
++            params->error = ERROR_SERVICE_NOT_ACTIVE;
++            goto done;
++        }
++        p_dbus_connection_set_exit_on_disconnect( bus, FALSE );
++    }
++
++    switch (params->action)
++    {
++    case SYSTEMD_START:
++    case SYSTEMD_STOP:
++        if ((msg = new_call( params->action == SYSTEMD_START ? "StartUnit" : "StopUnit" )))
++            p_dbus_message_append_args( msg, DBUS_TYPE_STRING, &params->unit, DBUS_TYPE_STRING, &mode,
++                                        DBUS_TYPE_INVALID );
++        break;
++    case SYSTEMD_ENABLE:
++    case SYSTEMD_MASK:
++        if ((msg = new_call( params->action == SYSTEMD_ENABLE ? "EnableUnitFiles" : "MaskUnitFiles" )))
++            p_dbus_message_append_args( msg, DBUS_TYPE_ARRAY, DBUS_TYPE_STRING, &units, 1,
++                                        DBUS_TYPE_BOOLEAN, &no, DBUS_TYPE_BOOLEAN, &no, DBUS_TYPE_INVALID );
++        break;
++    case SYSTEMD_DISABLE:
++    case SYSTEMD_UNMASK:
++        if ((msg = new_call( params->action == SYSTEMD_DISABLE ? "DisableUnitFiles" : "UnmaskUnitFiles" )))
++            p_dbus_message_append_args( msg, DBUS_TYPE_ARRAY, DBUS_TYPE_STRING, &units, 1,
++                                        DBUS_TYPE_BOOLEAN, &no, DBUS_TYPE_INVALID );
++        break;
++    }
++    if (!msg)
++    {
++        params->error = ERROR_NOT_ENOUGH_MEMORY;
++        goto done;
++    }
++    params->error = call( msg, params->action == SYSTEMD_ENABLE ? &installable : NULL );
++    if (!params->error && !installable) params->error = ERROR_NOT_SUPPORTED;
++    /* the files are changed now; systemd looks at them again when it is told to */
++    if (!params->error && params->action != SYSTEMD_START && params->action != SYSTEMD_STOP &&
++        (msg = new_call( "Reload" ))) call( msg, NULL );
++done:
++    pthread_mutex_unlock( &bus_mutex );
++    return STATUS_SUCCESS;
++}
++
++#else  /* SONAME_LIBDBUS_1 */
++
++static NTSTATUS systemd_init( void *args ) { return STATUS_NOT_SUPPORTED; }
++static NTSTATUS systemd_read( void *args ) { return STATUS_NOT_SUPPORTED; }
++static NTSTATUS systemd_copy( void *args ) { return STATUS_NOT_SUPPORTED; }
++static NTSTATUS systemd_control( void *args ) { return STATUS_NOT_SUPPORTED; }
++
++#endif  /* SONAME_LIBDBUS_1 */
++
++const unixlib_entry_t __wine_unix_call_funcs[] =
++{
++    systemd_init,
++    systemd_read,
++    systemd_copy,
++    systemd_control,
++};
++
++C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
++
++#ifdef _WIN64
++
++typedef ULONG PTR32;
++
++static NTSTATUS wow64_systemd_read( void *args )
++{
++    struct { PTR32 args; UINT64 output; UINT size; } *params32 = args;
++    struct systemd_read_params params = { ULongToPtr( params32->args ) };
++    NTSTATUS status = systemd_read( &params );
++
++    params32->output = params.output;
++    params32->size = params.size;
++    return status;
++}
++
++static NTSTATUS wow64_systemd_copy( void *args )
++{
++    struct { UINT64 output; PTR32 buffer; UINT size; } *params32 = args;
++    struct systemd_copy_params params = { params32->output, ULongToPtr( params32->buffer ), params32->size };
++
++    return systemd_copy( &params );
++}
++
++static NTSTATUS wow64_systemd_control( void *args )
++{
++    struct { UINT action; PTR32 unit; UINT error; } *params32 = args;
++    struct systemd_control_params params = { params32->action, ULongToPtr( params32->unit ) };
++    NTSTATUS status = systemd_control( &params );
++
++    params32->error = params.error;
++    return status;
++}
++
++const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
++{
++    systemd_init,
++    wow64_systemd_read,
++    wow64_systemd_copy,
++    wow64_systemd_control,
++};
++
++C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );
++
++#endif  /* _WIN64 */
+diff --git a/dlls/sechost/unixlib.h b/dlls/sechost/unixlib.h
+new file mode 100644
+index 0000000..23e72aa
+--- /dev/null
++++ b/dlls/sechost/unixlib.h
+@@ -0,0 +1,47 @@
++/*
++ * The systemd services' Unix side
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include "wine/unixlib.h"
++
++/* Runs systemctl, which only reads. ARGS are strings, the last one empty. */
++struct systemd_read_params
++{
++    const char *args;
++    UINT64 output;      /* for unix_systemd_copy */
++    UINT size;
++};
++
++/* Copies the output of unix_systemd_read, and frees it */
++struct systemd_copy_params
++{
++    UINT64 output;
++    char *buffer;
++    UINT size;
++};
++
++enum systemd_action { SYSTEMD_START, SYSTEMD_STOP, SYSTEMD_ENABLE, SYSTEMD_DISABLE, SYSTEMD_MASK, SYSTEMD_UNMASK };
++
++/* Asks systemd for something, which may ask the user for a password first */
++struct systemd_control_params
++{
++    UINT action;
++    const char *unit;
++    UINT error;         /* a Win32 error */
++};
++
++enum systemd_funcs
++{
++    unix_systemd_init,
++    unix_systemd_read,
++    unix_systemd_copy,
++    unix_systemd_control,
++    unix_funcs_count
++};
+diff --git a/dlls/setupapi/stubs.c b/dlls/setupapi/stubs.c
+index 6ed90ba..59874a0 100644
+--- a/dlls/setupapi/stubs.c
++++ b/dlls/setupapi/stubs.c
+@@ -37,21 +37,40 @@
+ WINE_DEFAULT_DEBUG_CHANNEL(setupapi);
+ 
+ /***********************************************************************
+- *              CM_Connect_MachineA  (SETUPAPI.@)
++ *		CM_Connect_MachineW  (SETUPAPI.@)
++ *
++ * This computer's handle is NULL, which the functions with a machine take for it.
+  */
+-CONFIGRET WINAPI CM_Connect_MachineA(PCSTR name, PHMACHINE machine)
++CONFIGRET WINAPI CM_Connect_MachineW(PCWSTR name, PHMACHINE machine)
+ {
+-  FIXME("(%s %p) stub\n", name, machine);
+-  return CR_ACCESS_DENIED;
++    WCHAR computer[MAX_COMPUTERNAME_LENGTH + 1];
++    DWORD size = ARRAY_SIZE(computer);
++
++    TRACE("(%s %p)\n", debugstr_w(name), machine);
++
++    if (!machine) return CR_INVALID_POINTER;
++    *machine = NULL;
++    if (!name || !*name) return CR_SUCCESS;
++    if (name[0] != '\\' || name[1] != '\\') return CR_INVALID_MACHINENAME;
++    if (GetComputerNameW(computer, &size) && !wcsicmp(name + 2, computer)) return CR_SUCCESS;
++    /* win4wine: the computer that has systemd's services (sechost.dll) is this one */
++    if (!wcsicmp(name + 2, L"Linux") && win4wine_external_shell()) return CR_SUCCESS;
++    FIXME("%s is not asked\n", debugstr_w(name));
++    return CR_ACCESS_DENIED;
+ }
+ 
+ /***********************************************************************
+- *		CM_Connect_MachineW  (SETUPAPI.@)
++ *              CM_Connect_MachineA  (SETUPAPI.@)
+  */
+-CONFIGRET WINAPI CM_Connect_MachineW(PCWSTR name, PHMACHINE machine)
++CONFIGRET WINAPI CM_Connect_MachineA(PCSTR name, PHMACHINE machine)
+ {
+-  FIXME("stub\n");
+-  return  CR_ACCESS_DENIED;
++    UNICODE_STRING nameW = {0};
++    CONFIGRET ret;
++
++    if (name && !RtlCreateUnicodeStringFromAsciiz(&nameW, name)) return CR_OUT_OF_MEMORY;
++    ret = CM_Connect_MachineW(nameW.Buffer, machine);
++    RtlFreeUnicodeString(&nameW);
++    return ret;
+ }
+ 
+ /***********************************************************************
+@@ -77,9 +96,8 @@ CONFIGRET WINAPI CM_Create_DevNodeW(PDEVINST pdnDevInst, DEVINSTID_W pDeviceID,
+  */
+ CONFIGRET WINAPI CM_Disconnect_Machine(HMACHINE handle)
+ {
+-  FIXME("stub\n");
+-  return  CR_SUCCESS;
+-
++    TRACE("(%p)\n", handle);
++    return CR_SUCCESS;
+ }
+ 
+ /***********************************************************************
+diff --git a/include/winsvc.h b/include/winsvc.h
+index 1580e3b..8d09494 100644
+--- a/include/winsvc.h
++++ b/include/winsvc.h
+@@ -292,6 +292,7 @@ typedef struct _QUERY_SERVICE_CONFIGW {
+ #define SERVICE_CONFIG_SERVICE_SID_INFO         5
+ #define SERVICE_CONFIG_REQUIRED_PRIVILEGES_INFO 6
+ #define SERVICE_CONFIG_PRESHUTDOWN_INFO         7
++#define SERVICE_CONFIG_TRIGGER_INFO              8
+ 
+ 
+ typedef struct _SERVICE_DESCRIPTIONA {
+@@ -363,6 +364,37 @@ typedef struct _SERVICE_PRESHUTDOWN_INFO {
+     DWORD dwPreshutdownTimeout;
+ } SERVICE_PRESHUTDOWN_INFO,*LPSERVICE_PRESHUTDOWN_INFO;
+ 
++#define SERVICE_TRIGGER_TYPE_DEVICE_INTERFACE_ARRIVAL 1
++#define SERVICE_TRIGGER_TYPE_IP_ADDRESS_AVAILABILITY  2
++#define SERVICE_TRIGGER_TYPE_DOMAIN_JOIN              3
++#define SERVICE_TRIGGER_TYPE_FIREWALL_PORT_EVENT      4
++#define SERVICE_TRIGGER_TYPE_GROUP_POLICY             5
++#define SERVICE_TRIGGER_TYPE_NETWORK_ENDPOINT         6
++#define SERVICE_TRIGGER_TYPE_CUSTOM                   20
++
++#define SERVICE_TRIGGER_ACTION_SERVICE_START 1
++#define SERVICE_TRIGGER_ACTION_SERVICE_STOP  2
++
++typedef struct _SERVICE_TRIGGER_SPECIFIC_DATA_ITEM {
++    DWORD dwDataType;
++    DWORD cbData;
++    PBYTE pData;
++} SERVICE_TRIGGER_SPECIFIC_DATA_ITEM, *PSERVICE_TRIGGER_SPECIFIC_DATA_ITEM;
++
++typedef struct _SERVICE_TRIGGER {
++    DWORD dwTriggerType;
++    DWORD dwAction;
++    GUID *pTriggerSubtype;
++    DWORD cDataItems;
++    PSERVICE_TRIGGER_SPECIFIC_DATA_ITEM pDataItems;
++} SERVICE_TRIGGER, *PSERVICE_TRIGGER;
++
++typedef struct _SERVICE_TRIGGER_INFO {
++    DWORD cTriggers;
++    PSERVICE_TRIGGER pTriggers;
++    PBYTE pReserved;
++} SERVICE_TRIGGER_INFO, *PSERVICE_TRIGGER_INFO;
++
+ typedef struct _QUERY_SERVICE_LOCK_STATUSA
+ {
+   DWORD fIsLocked;

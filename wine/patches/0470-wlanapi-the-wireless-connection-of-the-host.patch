@@ -1,0 +1,657 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wlanapi: the wireless connection that Linux has
+
+Purpose: the signal strength in the network icon and its name in the network
+list.
+Windows behavior: WlanQueryInterface gives the connected network's name,
+signal and security.
+Wine before: no answer.
+Change: the current connection, the interface's state and its mode, read
+through a Unix library from Linux's nl80211, which needs no right of any kind.
+Evidence: the structure on Windows 7 and 8.1, and the icon here on a machine
+with a wireless network.
+Scope: all processes; it only reads. Networks in reach are not listed, and
+nothing connects or disconnects.
+---
+ dlls/wlanapi/Makefile.in  |   5 +-
+ dlls/wlanapi/main.c       | 136 +++++++++++++++++++-
+ dlls/wlanapi/unixlib.c    | 331 ++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/wlanapi/unixlib.h    |  47 +++++++
+ dlls/wlanapi/wlanapi.spec |   1 +
+ include/wlanapi.h         |  39 ++++++
+ 6 files changed, 556 insertions(+), 3 deletions(-)
+ create mode 100644 dlls/wlanapi/unixlib.c
+ create mode 100644 dlls/wlanapi/unixlib.h
+
+diff --git a/dlls/wlanapi/Makefile.in b/dlls/wlanapi/Makefile.in
+index bd2bf87..d2846f3 100644
+--- a/dlls/wlanapi/Makefile.in
++++ b/dlls/wlanapi/Makefile.in
+@@ -1,7 +1,10 @@
+ MODULE    = wlanapi.dll
++UNIXLIB   = wlanapi.so
+ IMPORTLIB = wlanapi
++IMPORTS   = iphlpapi
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+ SOURCES = \
+-	main.c
++	main.c \
++	unixlib.c
+diff --git a/dlls/wlanapi/main.c b/dlls/wlanapi/main.c
+index c371266..a9e8c89 100644
+--- a/dlls/wlanapi/main.c
++++ b/dlls/wlanapi/main.c
+@@ -28,11 +28,21 @@
+ 
+ #include <stdarg.h>
+ 
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winbase.h"
++#include "winnls.h"
++#include "winsock2.h"
++#include "ifdef.h"
++#include "ws2ipdef.h"
++#include "iphlpapi.h"
++#include "netioapi.h"
++#include "winternl.h"
+ #include "wine/debug.h"
+ 
+ #include "wlanapi.h"
++#include "unixlib.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(wlanapi);
+ 
+@@ -164,13 +174,135 @@
+     return ERROR_CALL_NOT_IMPLEMENTED;
+ }
+ 
++/* win4wine: the wireless connection that Linux has. It is made and ended in
++ * Linux, so that WlanEnumInterfaces has no interface to connect with. */
++static BOOL get_connection(const GUID *guid, struct get_connection_params *params)
++{
++    static BOOL initialized;
++    NET_IFINDEX index;
++    NET_LUID luid;
++
++    if (!initialized)
++    {
++        if (__wine_init_unix_call()) return FALSE;
++        initialized = TRUE;
++    }
++    if (ConvertInterfaceGuidToLuid(guid, &luid) || ConvertInterfaceLuidToIndex(&luid, &index)) return FALSE;
++    params->index = index;
++    return !WINE_UNIX_CALL(unix_get_connection, params) && params->wireless;
++}
++
++/* Windows' per cent: -100 dBm is none, and -50 is all */
++static ULONG signal_quality(int signal)
++{
++    if (!signal || signal >= -50) return 100;
++    return signal <= -100 ? 0 : 2 * (signal + 100);
++}
++
++static void get_connection_attributes(const struct get_connection_params *params, WLAN_CONNECTION_ATTRIBUTES *attrs)
++{
++    WLAN_ASSOCIATION_ATTRIBUTES *assoc = &attrs->wlanAssociationAttributes;
++
++    attrs->isState = wlan_interface_state_connected;
++    attrs->wlanConnectionMode = wlan_connection_mode_profile;
++    MultiByteToWideChar(CP_UTF8, 0, (const char *)params->ssid, params->ssid_len,
++                        attrs->strProfileName, ARRAY_SIZE(attrs->strProfileName) - 1);
++    assoc->dot11Ssid.uSSIDLength = params->ssid_len;
++    memcpy(assoc->dot11Ssid.ucSSID, params->ssid, params->ssid_len);
++    assoc->dot11BssType = dot11_BSS_type_infrastructure;
++    memcpy(assoc->dot11Bssid, params->bssid, sizeof(assoc->dot11Bssid));
++    assoc->dot11PhyType = params->phy;
++    assoc->wlanSignalQuality = signal_quality(params->signal);
++    assoc->ulRxRate = params->rx_rate;
++    assoc->ulTxRate = params->tx_rate;
++    attrs->wlanSecurityAttributes.bSecurityEnabled = params->secure;
++    attrs->wlanSecurityAttributes.bOneXEnabled = params->onex;
++    attrs->wlanSecurityAttributes.dot11AuthAlgorithm = params->auth;
++    attrs->wlanSecurityAttributes.dot11CipherAlgorithm = params->cipher;
++}
++
++static DWORD channel_from_frequency(DWORD frequency)
++{
++    if (frequency == 2484) return 14;
++    if (frequency < 2484) return (frequency - 2407) / 5;
++    if (frequency < 5950) return (frequency - 5000) / 5;
++    return (frequency - 5950) / 5;
++}
++
+ DWORD WINAPI WlanQueryInterface(HANDLE handle, const GUID *guid, WLAN_INTF_OPCODE opcode,
+                     void *reserved, DWORD *data_size, void **data, WLAN_OPCODE_VALUE_TYPE *opcode_type)
+ {
+-    FIXME("(%p, %s, 0x%x, %p, %p, %p, %p) stub\n",
++    struct get_connection_params params = { 0 };
++    WLAN_CONNECTION_ATTRIBUTES attrs = { 0 };
++    const void *result = &attrs;
++    DWORD value, size = sizeof(value);
++
++    TRACE("(%p, %s, 0x%x, %p, %p, %p, %p)\n",
+           handle, wine_dbgstr_guid(guid), opcode, reserved, data_size, data, opcode_type);
+ 
+-    return ERROR_CALL_NOT_IMPLEMENTED;
++    if (!handle || !guid || reserved || !data_size || !data) return ERROR_INVALID_PARAMETER;
++    if (!handle_index(handle)) return ERROR_INVALID_HANDLE;
++    if (!get_connection(guid, &params)) return ERROR_NOT_FOUND;
++
++    switch (opcode)
++    {
++    case wlan_intf_opcode_autoconf_enabled:
++    case wlan_intf_opcode_background_scan_enabled:
++        value = TRUE;
++        result = &value;
++        break;
++    case wlan_intf_opcode_media_streaming_mode:
++        value = FALSE;
++        result = &value;
++        break;
++    case wlan_intf_opcode_bss_type:
++        value = dot11_BSS_type_infrastructure;
++        result = &value;
++        break;
++    case wlan_intf_opcode_interface_state:
++        value = params.connected ? wlan_interface_state_connected : wlan_interface_state_disconnected;
++        result = &value;
++        break;
++    case wlan_intf_opcode_current_connection:
++        if (!params.connected) return ERROR_INVALID_STATE;
++        get_connection_attributes(&params, &attrs);
++        size = sizeof(attrs);
++        break;
++    case wlan_intf_opcode_channel_number:
++        if (!params.connected || !params.frequency) return ERROR_INVALID_STATE;
++        value = channel_from_frequency(params.frequency);
++        result = &value;
++        break;
++    case wlan_intf_opcode_rssi:
++        if (!params.connected) return ERROR_INVALID_STATE;
++        value = params.signal;
++        result = &value;
++        break;
++    default:
++        FIXME("opcode %#x\n", opcode);
++        return ERROR_CALL_NOT_IMPLEMENTED;
++    }
++
++    if (!(*data = WlanAllocateMemory(size))) return ERROR_NOT_ENOUGH_MEMORY;
++    memcpy(*data, result, size);
++    *data_size = size;
++    if (opcode_type) *opcode_type = wlan_opcode_value_type_query_only;
++    return ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ *      WlanQueryVirtualInterfaceType   (wlanapi.@)
++ *
++ * win4wine: undocumented. Windows 8's network icon leaves the interfaces of
++ * types 1 to 4 out: Wi-Fi Direct's and the hosted network's.
++ */
++DWORD WINAPI WlanQueryVirtualInterfaceType(const GUID *guid, DWORD *type)
++{
++    TRACE("(%s, %p)\n", wine_dbgstr_guid(guid), type);
++
++    if (!guid || !type) return ERROR_INVALID_PARAMETER;
++    *type = 0;
++    return ERROR_SUCCESS;
+ }
+ 
+ DWORD WINAPI WlanHostedNetworkQueryProperty(HANDLE handle, WLAN_HOSTED_NETWORK_OPCODE opcode,
+diff --git a/dlls/wlanapi/unixlib.c b/dlls/wlanapi/unixlib.c
+new file mode 100644
+index 0000000..488cc04
+--- /dev/null
++++ b/dlls/wlanapi/unixlib.c
+@@ -0,0 +1,331 @@
++/*
++ * The current wireless connection, from Linux's nl80211
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#include <errno.h>
++#include <stdarg.h>
++#include <string.h>
++#include <unistd.h>
++
++#if defined(__linux__) && defined(__has_include)
++# if __has_include(<linux/nl80211.h>)
++#  define HAVE_NL80211
++#  include <sys/socket.h>
++#  include <sys/time.h>
++#  include <linux/netlink.h>
++#  include <linux/genetlink.h>
++#  include <linux/nl80211.h>
++# endif
++#endif
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "windot11.h"
++#include "wlanapi.h"
++
++#include "unixlib.h"
++
++#ifdef HAVE_NL80211
++
++/* the kernel's answers, read without a right of any kind */
++
++struct request
++{
++    struct nlmsghdr nl;
++    struct genlmsghdr genl;
++    char attrs[64];
++};
++
++static void add_attr( struct request *req, UINT16 type, const void *data, UINT16 len )
++{
++    struct nlattr *attr = (struct nlattr *)((char *)req + NLMSG_ALIGN( req->nl.nlmsg_len ));
++
++    attr->nla_type = type;
++    attr->nla_len = NLA_HDRLEN + len;
++    memcpy( (char *)attr + NLA_HDRLEN, data, len );
++    req->nl.nlmsg_len = NLMSG_ALIGN( req->nl.nlmsg_len ) + NLA_ALIGN( attr->nla_len );
++}
++
++/* attributes TYPE..COUNT of a message or of an attribute */
++static void parse( const void *data, int len, const struct nlattr **attrs, unsigned int count )
++{
++    const struct nlattr *attr = data;
++
++    memset( attrs, 0, count * sizeof(*attrs) );
++    while (len >= (int)sizeof(*attr) && attr->nla_len >= sizeof(*attr) && attr->nla_len <= len)
++    {
++        unsigned int type = attr->nla_type & NLA_TYPE_MASK;
++        if (type < count) attrs[type] = attr;
++        len -= NLA_ALIGN( attr->nla_len );
++        attr = (const struct nlattr *)((const char *)attr + NLA_ALIGN( attr->nla_len ));
++    }
++}
++
++static const void *attr_data( const struct nlattr *attr )
++{
++    return (const char *)attr + NLA_HDRLEN;
++}
++
++static int attr_len( const struct nlattr *attr )
++{
++    return attr->nla_len - NLA_HDRLEN;
++}
++
++static UINT32 attr_u32( const struct nlattr *attr )
++{
++    UINT32 value = 0;
++    if (attr) memcpy( &value, attr_data( attr ), min( attr_len( attr ), sizeof(value) ));
++    return value;
++}
++
++typedef void (*reply_func)( const struct nlattr **attrs, void *arg );
++
++/* sends a request and gives each reply's attributes to FUNC */
++static BOOL transact( int fd, UINT16 family, UINT8 cmd, BOOL dump, UINT16 type, const void *data, UINT16 len,
++                      unsigned int count, reply_func func, void *arg )
++{
++    static UINT32 seq;
++    const struct nlattr *attrs[512];
++    char buffer[32768] __attribute__((aligned(8)));
++    struct request req;
++    UINT32 id = __sync_add_and_fetch( &seq, 1 );
++    ssize_t size;
++
++    if (count > ARRAY_SIZE(attrs)) return FALSE;
++    memset( &req, 0, sizeof(req) );
++    req.nl.nlmsg_len = NLMSG_LENGTH( GENL_HDRLEN );
++    req.nl.nlmsg_type = family;
++    req.nl.nlmsg_flags = NLM_F_REQUEST | (dump ? NLM_F_DUMP : NLM_F_ACK);
++    req.nl.nlmsg_seq = id;
++    req.genl.cmd = cmd;
++    req.genl.version = 1;
++    add_attr( &req, type, data, len );
++    if (send( fd, &req, req.nl.nlmsg_len, 0 ) != req.nl.nlmsg_len) return FALSE;
++
++    for (;;)
++    {
++        const struct nlmsghdr *nl = (const struct nlmsghdr *)buffer;
++
++        do size = recv( fd, buffer, sizeof(buffer), 0 );
++        while (size == -1 && errno == EINTR);
++        if (size <= 0) return FALSE;
++        for (; NLMSG_OK( nl, size ); nl = NLMSG_NEXT( nl, size ))
++        {
++            if (nl->nlmsg_seq != id) continue;
++            if (nl->nlmsg_type == NLMSG_DONE) return TRUE;
++            if (nl->nlmsg_type == NLMSG_ERROR) return !((const struct nlmsgerr *)NLMSG_DATA( nl ))->error;
++            if (nl->nlmsg_len < NLMSG_LENGTH( GENL_HDRLEN )) continue;
++            parse( (const char *)NLMSG_DATA( nl ) + GENL_HDRLEN, nl->nlmsg_len - NLMSG_LENGTH( GENL_HDRLEN ),
++                   attrs, count );
++            func( attrs, arg );
++        }
++    }
++}
++
++static void family_reply( const struct nlattr **attrs, void *arg )
++{
++    if (attrs[CTRL_ATTR_FAMILY_ID]) *(UINT16 *)arg = attr_u32( attrs[CTRL_ATTR_FAMILY_ID] );
++}
++
++static void interface_reply( const struct nlattr **attrs, void *arg )
++{
++    struct get_connection_params *params = arg;
++
++    if (attr_u32( attrs[NL80211_ATTR_IFTYPE] ) != NL80211_IFTYPE_STATION) return;
++    params->wireless = TRUE;
++    params->frequency = attr_u32( attrs[NL80211_ATTR_WIPHY_FREQ] );
++    if (attrs[NL80211_ATTR_SSID])
++    {
++        params->ssid_len = min( attr_len( attrs[NL80211_ATTR_SSID] ), sizeof(params->ssid) );
++        memcpy( params->ssid, attr_data( attrs[NL80211_ATTR_SSID] ), params->ssid_len );
++    }
++}
++
++/* a rate in kbit/s, and the newest standard it takes */
++static UINT32 parse_rate( const struct nlattr *attr, UINT32 *phy )
++{
++    const struct nlattr *rate[NL80211_RATE_INFO_MAX + 1];
++    UINT32 value;
++
++    if (!attr) return 0;
++    parse( attr_data( attr ), attr_len( attr ), rate, ARRAY_SIZE(rate) );
++    /* later standards than Windows 8.1's 802.11ac are told as that */
++    if (rate[NL80211_RATE_INFO_VHT_MCS]) *phy = max( *phy, dot11_phy_type_vht );
++    else if (rate[NL80211_RATE_INFO_MCS]) *phy = max( *phy, dot11_phy_type_ht );
++#ifdef NL80211_RATE_INFO_HE_MCS
++    else if (rate[NL80211_RATE_INFO_HE_MCS]) *phy = max( *phy, dot11_phy_type_vht );
++#endif
++    value = attr_u32( rate[NL80211_RATE_INFO_BITRATE32] );
++    if (!value) value = attr_u32( rate[NL80211_RATE_INFO_BITRATE] );
++    return value * 100;
++}
++
++static void station_reply( const struct nlattr **attrs, void *arg )
++{
++    const struct nlattr *info[NL80211_STA_INFO_MAX + 1];
++    struct get_connection_params *params = arg;
++    UINT32 phy = 0;
++
++    if (!attrs[NL80211_ATTR_MAC] || attr_len( attrs[NL80211_ATTR_MAC] ) != sizeof(params->bssid)) return;
++    memcpy( params->bssid, attr_data( attrs[NL80211_ATTR_MAC] ), sizeof(params->bssid) );
++    params->connected = TRUE;
++    if (!attrs[NL80211_ATTR_STA_INFO]) return;
++    parse( attr_data( attrs[NL80211_ATTR_STA_INFO] ), attr_len( attrs[NL80211_ATTR_STA_INFO] ),
++           info, ARRAY_SIZE(info) );
++    if (info[NL80211_STA_INFO_SIGNAL_AVG]) params->signal = (INT8)attr_u32( info[NL80211_STA_INFO_SIGNAL_AVG] );
++    else if (info[NL80211_STA_INFO_SIGNAL]) params->signal = (INT8)attr_u32( info[NL80211_STA_INFO_SIGNAL] );
++    params->rx_rate = parse_rate( info[NL80211_STA_INFO_RX_BITRATE], &phy );
++    params->tx_rate = parse_rate( info[NL80211_STA_INFO_TX_BITRATE], &phy );
++    if (!phy) phy = params->frequency > 4000 ? dot11_phy_type_ofdm : dot11_phy_type_erp;
++    params->phy = phy;
++}
++
++static UINT32 suite_cipher( const UINT8 *suite )
++{
++    switch (suite[3])
++    {
++    case 1:  return DOT11_CIPHER_ALGO_WEP40;
++    case 2:  return DOT11_CIPHER_ALGO_TKIP;
++    case 5:  return DOT11_CIPHER_ALGO_WEP104;
++    default: return DOT11_CIPHER_ALGO_CCMP; /* Windows 8.1 knows no later one */
++    }
++}
++
++/* the ciphers and the key management of a beacon's RSN element, or of the
++ * vendor's element of WPA, which begins with four bytes more */
++static void parse_security( const UINT8 *data, int len, BOOL rsn, struct get_connection_params *params )
++{
++    int count;
++
++    if (!rsn) { data += 4; len -= 4; }
++    params->auth = rsn ? DOT11_AUTH_ALGO_RSNA_PSK : DOT11_AUTH_ALGO_WPA_PSK;
++    params->cipher = rsn ? DOT11_CIPHER_ALGO_CCMP : DOT11_CIPHER_ALGO_TKIP;
++    data += 6; len -= 6; /* version, group cipher */
++    if (len < 2) return;
++    count = data[0] | data[1] << 8;
++    data += 2; len -= 2;
++    if (!count || len < count * 4 + 2) return;
++    params->cipher = suite_cipher( data );
++    data += count * 4; len -= count * 4;
++    count = data[0] | data[1] << 8;
++    data += 2; len -= 2;
++    if (!count || len < 4) return;
++    if (data[3] == 1 || data[3] == 3 || data[3] == 5 || data[3] == 11 || data[3] == 12)
++    {
++        params->onex = TRUE;
++        params->auth = rsn ? DOT11_AUTH_ALGO_RSNA : DOT11_AUTH_ALGO_WPA;
++    }
++}
++
++static void scan_reply( const struct nlattr **attrs, void *arg )
++{
++    static const UINT8 wpa[] = { 0x00, 0x50, 0xf2, 0x01 };
++    const struct nlattr *bss[NL80211_BSS_MAX + 1];
++    struct get_connection_params *params = arg;
++    const UINT8 *ie, *found = NULL;
++    BOOL rsn = FALSE;
++    int len;
++
++    if (!attrs[NL80211_ATTR_BSS]) return;
++    parse( attr_data( attrs[NL80211_ATTR_BSS] ), attr_len( attrs[NL80211_ATTR_BSS] ), bss, ARRAY_SIZE(bss) );
++    if (!bss[NL80211_BSS_STATUS] || attr_u32( bss[NL80211_BSS_STATUS] ) != NL80211_BSS_STATUS_ASSOCIATED) return;
++
++    params->secure = !!(attr_u32( bss[NL80211_BSS_CAPABILITY] ) & 0x10); /* privacy */
++    params->auth = DOT11_AUTH_ALGO_80211_OPEN;
++    params->cipher = params->secure ? DOT11_CIPHER_ALGO_WEP104 : DOT11_CIPHER_ALGO_NONE;
++    if (!bss[NL80211_BSS_INFORMATION_ELEMENTS]) return;
++    ie = attr_data( bss[NL80211_BSS_INFORMATION_ELEMENTS] );
++    for (len = attr_len( bss[NL80211_BSS_INFORMATION_ELEMENTS] ); len >= 2 && ie[1] + 2 <= len;
++         len -= ie[1] + 2, ie += ie[1] + 2)
++    {
++        if (ie[0] == 48) { found = ie; rsn = TRUE; }
++        else if (ie[0] == 221 && !rsn && ie[1] >= sizeof(wpa) && !memcmp( ie + 2, wpa, sizeof(wpa) )) found = ie;
++    }
++    if (found)
++    {
++        params->secure = TRUE;
++        parse_security( found + 2, found[1], rsn, params );
++    }
++}
++
++static NTSTATUS get_connection( void *args )
++{
++    struct get_connection_params *params = args;
++    struct sockaddr_nl addr = { .nl_family = AF_NETLINK };
++    struct timeval timeout = { .tv_sec = 2 };
++    UINT32 index = params->index;
++    UINT16 family = 0;
++    int fd;
++
++    memset( params, 0, sizeof(*params) );
++    params->index = index;
++    if ((fd = socket( AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_GENERIC )) == -1) return STATUS_NOT_SUPPORTED;
++    setsockopt( fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout) );
++    if (!bind( fd, (struct sockaddr *)&addr, sizeof(addr) ) &&
++        transact( fd, GENL_ID_CTRL, CTRL_CMD_GETFAMILY, FALSE, CTRL_ATTR_FAMILY_NAME, NL80211_GENL_NAME,
++                  sizeof(NL80211_GENL_NAME), CTRL_ATTR_MAX + 1, family_reply, &family ) && family &&
++        transact( fd, family, NL80211_CMD_GET_INTERFACE, FALSE, NL80211_ATTR_IFINDEX, &index, sizeof(index),
++                  NL80211_ATTR_SSID + 1, interface_reply, params ) && params->wireless)
++    {
++        transact( fd, family, NL80211_CMD_GET_STATION, TRUE, NL80211_ATTR_IFINDEX, &index, sizeof(index),
++                  NL80211_ATTR_STA_INFO + 1, station_reply, params );
++        if (!params->ssid_len) params->connected = FALSE;
++        if (params->connected)
++            transact( fd, family, NL80211_CMD_GET_SCAN, TRUE, NL80211_ATTR_IFINDEX, &index, sizeof(index),
++                      NL80211_ATTR_BSS + 1, scan_reply, params );
++    }
++    close( fd );
++    return STATUS_SUCCESS;
++}
++
++#else  /* HAVE_NL80211 */
++
++static NTSTATUS get_connection( void *args )
++{
++    return STATUS_NOT_SUPPORTED;
++}
++
++#endif  /* HAVE_NL80211 */
++
++const unixlib_entry_t __wine_unix_call_funcs[] =
++{
++    get_connection,
++};
++
++C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
++
++#ifdef _WIN64
++
++const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
++{
++    get_connection,
++};
++
++C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );
++
++#endif  /* _WIN64 */
+diff --git a/dlls/wlanapi/unixlib.h b/dlls/wlanapi/unixlib.h
+new file mode 100644
+index 0000000..c701bfc
+--- /dev/null
++++ b/dlls/wlanapi/unixlib.h
+@@ -0,0 +1,47 @@
++/*
++ * The current wireless connection, from the Unix side
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "wine/unixlib.h"
++
++/* no pointers: the same for 32-bit callers */
++struct get_connection_params
++{
++    UINT32 index;          /* in: the interface */
++    UINT32 wireless;       /* a station's wireless interface */
++    UINT32 connected;
++    UINT32 ssid_len;
++    UINT8  ssid[32];
++    UINT8  bssid[6];
++    INT16  signal;         /* dBm, or 0 */
++    UINT32 frequency;      /* MHz */
++    UINT32 rx_rate;        /* kbit/s */
++    UINT32 tx_rate;
++    UINT32 phy;            /* DOT11_PHY_TYPE */
++    UINT32 secure;
++    UINT32 onex;           /* 802.1X */
++    UINT32 auth;           /* DOT11_AUTH_ALGORITHM */
++    UINT32 cipher;         /* DOT11_CIPHER_ALGORITHM */
++};
++
++enum wlanapi_funcs
++{
++    unix_get_connection,
++    unix_funcs_count
++};
+diff --git a/dlls/wlanapi/wlanapi.spec b/dlls/wlanapi/wlanapi.spec
+index 45d83c8..e13d47c 100644
+--- a/dlls/wlanapi/wlanapi.spec
++++ b/dlls/wlanapi/wlanapi.spec
+@@ -21,6 +21,7 @@
+ @ stdcall WlanOpenHandle(long ptr ptr ptr)
+ @ stub WlanQueryAutoConfigParameter
+ @ stdcall WlanQueryInterface(ptr ptr long ptr ptr ptr ptr)
++@ stdcall WlanQueryVirtualInterfaceType(ptr ptr)
+ @ stub WlanReasonCodeToString
+ @ stdcall WlanRegisterNotification(ptr long long ptr ptr ptr ptr)
+ @ stub WlanRenameProfile
+diff --git a/include/wlanapi.h b/include/wlanapi.h
+index 5150ff0..5fcffe6 100644
+--- a/include/wlanapi.h
++++ b/include/wlanapi.h
+@@ -128,6 +128,45 @@
+     DWORD dwReserved;
+ } WLAN_AVAILABLE_NETWORK, *PWLAN_AVAILABLE_NETWORK;
+ 
++typedef enum _WLAN_CONNECTION_MODE
++{
++    wlan_connection_mode_profile = 0,
++    wlan_connection_mode_temporary_profile,
++    wlan_connection_mode_discovery_secure,
++    wlan_connection_mode_discovery_unsecure,
++    wlan_connection_mode_auto,
++    wlan_connection_mode_invalid
++} WLAN_CONNECTION_MODE, *PWLAN_CONNECTION_MODE;
++
++typedef struct _WLAN_ASSOCIATION_ATTRIBUTES
++{
++    DOT11_SSID dot11Ssid;
++    DOT11_BSS_TYPE dot11BssType;
++    DOT11_MAC_ADDRESS dot11Bssid;
++    DOT11_PHY_TYPE dot11PhyType;
++    ULONG uDot11PhyIndex;
++    WLAN_SIGNAL_QUALITY wlanSignalQuality;
++    ULONG ulRxRate;
++    ULONG ulTxRate;
++} WLAN_ASSOCIATION_ATTRIBUTES, *PWLAN_ASSOCIATION_ATTRIBUTES;
++
++typedef struct _WLAN_SECURITY_ATTRIBUTES
++{
++    BOOL bSecurityEnabled;
++    BOOL bOneXEnabled;
++    DOT11_AUTH_ALGORITHM dot11AuthAlgorithm;
++    DOT11_CIPHER_ALGORITHM dot11CipherAlgorithm;
++} WLAN_SECURITY_ATTRIBUTES, *PWLAN_SECURITY_ATTRIBUTES;
++
++typedef struct _WLAN_CONNECTION_ATTRIBUTES
++{
++    WLAN_INTERFACE_STATE isState;
++    WLAN_CONNECTION_MODE wlanConnectionMode;
++    WCHAR strProfileName[256];
++    WLAN_ASSOCIATION_ATTRIBUTES wlanAssociationAttributes;
++    WLAN_SECURITY_ATTRIBUTES wlanSecurityAttributes;
++} WLAN_CONNECTION_ATTRIBUTES, *PWLAN_CONNECTION_ATTRIBUTES;
++
+ typedef enum _WLAN_INTF_OPCODE
+ {
+     wlan_intf_opcode_autoconf_start = 0x000000000,
