@@ -11,6 +11,7 @@ This adds to the [installation instructions](INSTALL.en.md). You do not need it 
 - [Access rights of files (XP)](#access-rights-of-files-xp)
 - [Japanese and English XP](#japanese-and-english-xp)
 - [ntsync](#ntsync)
+- [Docker](#docker)
 - [ARM64 machines](#arm64-machines)
 
 ## Changes to the machine
@@ -253,6 +254,51 @@ echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf    # and at every start
 ```
 
 It is used from the next login. To stop using it, delete `/etc/modules-load.d/ntsync.conf` and restart.
+
+## Docker
+
+> [!NOTE]
+> This is experimental. In a container, only the ReactOS shell has been tested.
+
+The [Dockerfile](../../Dockerfile) builds win4wine with nothing but Docker (23 or later) on the machine. The first build of Wine takes long (30 minutes on 4 cores); later ones compile only what changed.
+
+### A desktop in the browser
+
+```sh
+docker build --platform linux/amd64 -t win4wine .
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user win4wine
+```
+
+Wait for `Ready` and open <http://localhost:6080/vnc.html?autoconnect=1&resize=scale>. This is the ReactOS shell. For another, mount its ISO and name the shell (`xp`, `win2k` or `win7`). The ISO does not become part of the image.
+
+```sh
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
+    -v /path/to/xp.iso:/media.iso:ro win4wine xp
+```
+
+| `docker run` option | Meaning |
+|---|---|
+| `-v win4wine:/home/user` | the volume that keeps your programs and files, shared by all shells. Use it in one container at a time |
+| `-e GEOMETRY=1600x900` | the screen's size (1280x800 by default) |
+| `-e SHELL_LANG=ja` | ReactOS's language, when the shell is first set up (`en` by default). Later starts keep it |
+| `-e TZ=Asia/Tokyo` | the clock's time zone (UTC by default) |
+| `-e VNC_PASSWORD=...` | a password. Set one before you publish the port beyond `127.0.0.1`: whoever reaches it controls the session |
+| `-p 127.0.0.1:5900:5900` | for a VNC viewer |
+
+- Logging off ends the container.
+- To update, build the image again. win4wine Settings cannot update or add shells in a container. If a new version needs more files from the ISO, it says so: start it with the ISO mounted again.
+- There is no sound, printing, file sharing, lock screen or Wayland session.
+
+### Builds for another machine
+
+This writes `wine-install`, `bridge` and `bin/w4w` to `out`, laid out as in `.local/`.
+
+```sh
+docker build --target dist --output out .                          # for this machine's CPU
+docker build --target dist --output out --platform linux/arm64 .   # for ARM64
+```
+
+For ARM64, Wine is still the x86-64 one, for Box64 (next section). To build for another CPU than the machine's own, Docker needs QEMU. Docker Desktop has it; on Linux, run `docker run --privileged --rm tonistiigi/binfmt --install all`.
 
 ## ARM64 machines
 

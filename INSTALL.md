@@ -218,7 +218,7 @@ KDE の SDDM の場合は、`gdm3` を `sddm`、`gdm.service` を `sddm.service`
 
 | 内容 | ドキュメント |
 |---|---|
-| マシンに加える変更、設定ファイル、英語版の XP、ARM64、ntsync | [docs/setup.md](docs/setup.md) |
+| マシンに加える変更、設定ファイル、英語版の XP、Docker、ARM64、ntsync | [docs/setup.md](docs/setup.md) |
 | 各シェルの対応状況と制限 | [Windows 2000](docs/win2k.md)、[Windows 7](docs/windows7.md)、[ReactOS](docs/reactos.md) |
 | Wayland セッション | [docs/wayland.md](docs/wayland.md) |
 | ソースからのビルドと開発 | [docs/development.md](docs/development.md) |

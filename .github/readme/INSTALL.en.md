@@ -217,7 +217,7 @@ For KDE's SDDM, use `sddm` for `gdm3` and `sddm.service` for `gdm.service`.
 
 | About | Document |
 |---|---|
-| Changes to the machine, the configuration file, English XP, ARM64, ntsync | [setup.en.md](setup.en.md) |
+| Changes to the machine, the configuration file, English XP, Docker, ARM64, ntsync | [setup.en.md](setup.en.md) |
 | Each shell's features and limits (in Japanese) | [Windows 2000](../../docs/win2k.md), [Windows 7](../../docs/windows7.md), [ReactOS](../../docs/reactos.md) |
 | Wayland sessions (in Japanese) | [wayland.md](../../docs/wayland.md) |
 | Building from source and development (in Japanese) | [development.md](../../docs/development.md) |
