@@ -1,0 +1,2838 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wintypes: DataReader, DataWriter, buffers across processes, serialized property sets
+
+Purpose: The tiles, the activation of apps and the settings of Windows 10.
+
+Change: Windows.Storage.Streams.DataReader and DataWriter,
+Windows.Foundation.Collections.ValueSet, RoCreatePropertySetSerializer in Windows'
+format, and buffers and values that go to another process, with RoGetBufferMarshaler.
+
+Origin: win4wine.
+---
+ dlls/wintypes/Makefile.in           |    3 +
+ dlls/wintypes/buffer.c              |    2 +
+ dlls/wintypes/classes.idl           |    2 +
+ dlls/wintypes/main.c                |   24 +-
+ dlls/wintypes/marshal.c             |  280 +++++++
+ dlls/wintypes/private.h             |    4 +
+ dlls/wintypes/propertyset.c         |   20 +-
+ dlls/wintypes/serializer.c          |  579 +++++++++++++++
+ dlls/wintypes/storage.c             | 1385 +++++++++++++++++++++++++++++++++--
+ dlls/wintypes/tests/wintypes.c      |  119 ++-
+ dlls/wintypes/wintypes_classes.idl  |   30 +
+ include/windows.storage.streams.idl |   96 +++
+ 12 files changed, 2473 insertions(+), 71 deletions(-)
+
+diff --git a/dlls/wintypes/Makefile.in b/dlls/wintypes/Makefile.in
+index 4982740..3d86d0d 100644
+--- a/dlls/wintypes/Makefile.in
++++ b/dlls/wintypes/Makefile.in
+@@ -9,6 +9,9 @@ SOURCES = \
+ 	classes.idl \
+ 	main.c \
+ 	map.c \
++	marshal.c \
+ 	propertyset.c \
++	serializer.c \
+ 	storage.c \
++	wintypes_classes.idl \
+ 	wintypes_private.idl
+diff --git a/dlls/wintypes/buffer.c b/dlls/wintypes/buffer.c
+index 620cb39..22b964f 100644
+--- a/dlls/wintypes/buffer.c
++++ b/dlls/wintypes/buffer.c
+@@ -157,6 +157,8 @@ static HRESULT WINAPI buffer_QueryInterface( IBuffer *iface, REFIID iid, void **
+         return S_OK;
+     }
+ 
++    if (IsEqualGUID( iid, &IID_IMarshal )) return RoGetBufferMarshaler( (IMarshal **)out );
++
+     FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
+     *out = NULL;
+     return E_NOINTERFACE;
+diff --git a/dlls/wintypes/classes.idl b/dlls/wintypes/classes.idl
+index 44a0b62..548f835 100644
+--- a/dlls/wintypes/classes.idl
++++ b/dlls/wintypes/classes.idl
+@@ -31,6 +31,7 @@ namespace Windows.Foundation {
+ }
+ namespace Windows.Foundation.Collections {
+     runtimeclass PropertySet;
++    runtimeclass ValueSet;
+ }
+ namespace Windows.Foundation.Diagnostics {
+     runtimeclass AsyncCausalityTracer;
+@@ -40,5 +41,6 @@ namespace Windows.Foundation.Metadata {
+ }
+ namespace Windows.Storage.Streams {
+     runtimeclass Buffer;
++    runtimeclass DataReader;
+     runtimeclass DataWriter;
+ }
+diff --git a/dlls/wintypes/main.c b/dlls/wintypes/main.c
+index 1945377..f0c43e3 100644
+--- a/dlls/wintypes/main.c
++++ b/dlls/wintypes/main.c
+@@ -1933,12 +1933,6 @@ static struct property_value_statics property_value_statics =
+     1
+ };
+ 
+-HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
+-{
+-    FIXME("clsid %s, riid %s, out %p stub!\n", debugstr_guid(clsid), debugstr_guid(riid), out);
+-    return CLASS_E_CLASSNOTAVAILABLE;
+-}
+-
+ HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **factory)
+ {
+     const WCHAR *buffer = WindowsGetStringRawBuffer(classid, NULL);
+@@ -1955,8 +1949,12 @@ HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **fac
+         IActivationFactory_AddRef((*factory = &property_value_statics.IActivationFactory_iface));
+     if (!wcscmp(buffer, L"Windows.Foundation.Collections.PropertySet"))
+         IActivationFactory_AddRef((*factory = property_set_factory));
++    if (!wcscmp(buffer, L"Windows.Foundation.Collections.ValueSet"))
++        IActivationFactory_AddRef((*factory = value_set_factory));
+     if (!wcscmp(buffer, L"Windows.Storage.Streams.Buffer"))
+         IActivationFactory_AddRef((*factory = buffer_activation_factory));
++    if (!wcscmp(buffer, L"Windows.Storage.Streams.DataReader"))
++        IActivationFactory_AddRef((*factory = data_reader_activation_factory));
+     if (!wcscmp(buffer, L"Windows.Storage.Streams.DataWriter"))
+         IActivationFactory_AddRef((*factory = data_writer_activation_factory));
+ 
+@@ -2207,17 +2205,3 @@ HRESULT WINAPI RoCreateNonAgilePropertySet(IInspectable **set)
+     /* the ordinary one may be used from one apartment, too */
+     return IActivationFactory_ActivateInstance(property_set_factory, set);
+ }
+-
+-HRESULT WINAPI RoCreatePropertySetSerializer(IInspectable **serializer)
+-{
+-    FIXME("%p: stub\n", serializer);
+-    if (serializer) *serializer = NULL;
+-    return E_NOTIMPL;
+-}
+-
+-HRESULT WINAPI RoGetBufferMarshaler(IUnknown **marshaler)
+-{
+-    FIXME("%p: stub\n", marshaler);
+-    if (marshaler) *marshaler = NULL;
+-    return E_NOTIMPL;
+-}
+diff --git a/dlls/wintypes/marshal.c b/dlls/wintypes/marshal.c
+new file mode 100644
+index 0000000..f14ded5
+--- /dev/null
++++ b/dlls/wintypes/marshal.c
+@@ -0,0 +1,280 @@
++/* The marshaler of buffers
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "private.h"
++#include "robuffer.h"
++#include "roapi.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(wintypes);
++
++/* There is no proxy for IBuffer. Within a process a buffer goes to other apartments as it is,
++ * another process gets one of its own with the same contents.
++ *
++ * FIXME: Windows shares the memory, so what the other process writes into its buffer comes back. */
++
++static const CLSID CLSID_BufferProxy = { 0xf6c29334, 0x47dc, 0x4397, { 0x91, 0x50, 0xf5, 0x49, 0xcf, 0x1d, 0x48, 0x61 }};
++
++struct marshaled_buffer
++{
++    UINT32 capacity;
++    UINT32 length;
++};
++
++static BOOL in_process( DWORD context )
++{
++    return context == MSHCTX_INPROC || context == MSHCTX_CROSSCTX;
++}
++
++static HRESULT get_free_marshaler( IMarshal **out )
++{
++    IUnknown *unk;
++    HRESULT hr;
++
++    if (FAILED(hr = CoCreateFreeThreadedMarshaler( NULL, &unk ))) return hr;
++    hr = IUnknown_QueryInterface( unk, &IID_IMarshal, (void **)out );
++    IUnknown_Release( unk );
++    return hr;
++}
++
++static HRESULT get_contents( void *obj, struct marshaled_buffer *info, BYTE **data, IBufferByteAccess **access )
++{
++    IBuffer *buffer;
++    HRESULT hr;
++
++    if (!obj) return E_INVALIDARG;
++    if (FAILED(hr = IUnknown_QueryInterface( (IUnknown *)obj, &IID_IBuffer, (void **)&buffer ))) return hr;
++    if (SUCCEEDED(hr = IBuffer_get_Capacity( buffer, &info->capacity )) &&
++        SUCCEEDED(hr = IBuffer_get_Length( buffer, &info->length )) &&
++        SUCCEEDED(hr = IBuffer_QueryInterface( buffer, &IID_IBufferByteAccess, (void **)access )) &&
++        FAILED(hr = IBufferByteAccess_Buffer( *access, data )))
++        IBufferByteAccess_Release( *access );
++    IBuffer_Release( buffer );
++    return hr;
++}
++
++static HRESULT WINAPI marshaler_QueryInterface( IMarshal *iface, REFIID iid, void **out )
++{
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IMarshal ))
++    {
++        *out = iface;
++        return S_OK;
++    }
++    WARN( "%s not supported\n", debugstr_guid( iid ) );
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI marshaler_AddRef( IMarshal *iface )
++{
++    return 2;
++}
++
++static ULONG WINAPI marshaler_Release( IMarshal *iface )
++{
++    return 1;
++}
++
++static HRESULT WINAPI marshaler_GetUnmarshalClass( IMarshal *iface, REFIID iid, void *obj, DWORD context,
++                                                   void *reserved, DWORD flags, CLSID *clsid )
++{
++    IMarshal *marshal;
++    HRESULT hr;
++
++    if (!in_process( context ))
++    {
++        *clsid = CLSID_BufferProxy;
++        return S_OK;
++    }
++    if (FAILED(hr = get_free_marshaler( &marshal ))) return hr;
++    hr = IMarshal_GetUnmarshalClass( marshal, iid, obj, context, reserved, flags, clsid );
++    IMarshal_Release( marshal );
++    return hr;
++}
++
++static HRESULT WINAPI marshaler_GetMarshalSizeMax( IMarshal *iface, REFIID iid, void *obj, DWORD context,
++                                                   void *reserved, DWORD flags, DWORD *size )
++{
++    struct marshaled_buffer info;
++    IBufferByteAccess *access;
++    IMarshal *marshal;
++    HRESULT hr;
++    BYTE *data;
++
++    if (in_process( context ))
++    {
++        if (FAILED(hr = get_free_marshaler( &marshal ))) return hr;
++        hr = IMarshal_GetMarshalSizeMax( marshal, iid, obj, context, reserved, flags, size );
++        IMarshal_Release( marshal );
++        return hr;
++    }
++    if (FAILED(hr = get_contents( obj, &info, &data, &access ))) return hr;
++    IBufferByteAccess_Release( access );
++    *size = sizeof(info) + info.length;
++    return S_OK;
++}
++
++static HRESULT WINAPI marshaler_MarshalInterface( IMarshal *iface, IStream *stream, REFIID iid, void *obj,
++                                                  DWORD context, void *reserved, DWORD flags )
++{
++    struct marshaled_buffer info;
++    IBufferByteAccess *access;
++    IMarshal *marshal;
++    HRESULT hr;
++    BYTE *data;
++
++    TRACE( "%p %s context %lu flags %#lx\n", obj, debugstr_guid( iid ), context, flags );
++
++    if (in_process( context ))
++    {
++        if (FAILED(hr = get_free_marshaler( &marshal ))) return hr;
++        hr = IMarshal_MarshalInterface( marshal, stream, iid, obj, context, reserved, flags );
++        IMarshal_Release( marshal );
++        return hr;
++    }
++    if (FAILED(hr = get_contents( obj, &info, &data, &access ))) return hr;
++    if (SUCCEEDED(hr = IStream_Write( stream, &info, sizeof(info), NULL )) && info.length)
++        hr = IStream_Write( stream, data, info.length, NULL );
++    IBufferByteAccess_Release( access );
++    return hr;
++}
++
++static HRESULT WINAPI marshaler_UnmarshalInterface( IMarshal *iface, IStream *stream, REFIID iid, void **out )
++{
++    struct marshaled_buffer info;
++    IBufferByteAccess *access;
++    IBufferFactory *factory;
++    IBuffer *buffer = NULL;
++    HRESULT hr;
++    ULONG size;
++    BYTE *data;
++
++    *out = NULL;
++    if (FAILED(hr = IStream_Read( stream, &info, sizeof(info), &size ))) return hr;
++    if (size != sizeof(info) || info.length > info.capacity) return RPC_E_INVALID_DATA;
++
++    if (FAILED(hr = IActivationFactory_QueryInterface( buffer_activation_factory, &IID_IBufferFactory, (void **)&factory )))
++        return hr;
++    hr = IBufferFactory_Create( factory, info.capacity, &buffer );
++    IBufferFactory_Release( factory );
++    if (FAILED(hr)) return hr;
++
++    if (SUCCEEDED(hr = IBuffer_QueryInterface( buffer, &IID_IBufferByteAccess, (void **)&access )))
++    {
++        if (SUCCEEDED(hr = IBufferByteAccess_Buffer( access, &data )) && info.length &&
++            SUCCEEDED(hr = IStream_Read( stream, data, info.length, &size )) && size != info.length)
++            hr = RPC_E_INVALID_DATA;
++        IBufferByteAccess_Release( access );
++    }
++    if (SUCCEEDED(hr)) hr = IBuffer_put_Length( buffer, info.length );
++    if (SUCCEEDED(hr)) hr = IBuffer_QueryInterface( buffer, iid, out );
++    IBuffer_Release( buffer );
++    TRACE( "%u bytes, %#lx\n", info.length, hr );
++    return hr;
++}
++
++static HRESULT WINAPI marshaler_ReleaseMarshalData( IMarshal *iface, IStream *stream )
++{
++    return S_OK; /* the stream holds only a copy */
++}
++
++static HRESULT WINAPI marshaler_DisconnectObject( IMarshal *iface, DWORD reserved )
++{
++    return S_OK;
++}
++
++static const IMarshalVtbl marshaler_vtbl =
++{
++    marshaler_QueryInterface,
++    marshaler_AddRef,
++    marshaler_Release,
++    marshaler_GetUnmarshalClass,
++    marshaler_GetMarshalSizeMax,
++    marshaler_MarshalInterface,
++    marshaler_UnmarshalInterface,
++    marshaler_ReleaseMarshalData,
++    marshaler_DisconnectObject,
++};
++
++static IMarshal buffer_marshaler = { &marshaler_vtbl };
++
++/***********************************************************************
++ *      RoGetBufferMarshaler (wintypes.@)
++ */
++HRESULT WINAPI RoGetBufferMarshaler( IMarshal **marshaler )
++{
++    TRACE( "(%p)\n", marshaler );
++
++    if (!marshaler) return E_INVALIDARG;
++    *marshaler = &buffer_marshaler;
++    return S_OK;
++}
++
++static HRESULT WINAPI proxy_factory_QueryInterface( IClassFactory *iface, REFIID iid, void **out )
++{
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IClassFactory ))
++    {
++        *out = iface;
++        return S_OK;
++    }
++    /* unmarshaling asks the class object itself */
++    return marshaler_QueryInterface( &buffer_marshaler, iid, out );
++}
++
++static ULONG WINAPI proxy_factory_AddRef( IClassFactory *iface )
++{
++    return 2;
++}
++
++static ULONG WINAPI proxy_factory_Release( IClassFactory *iface )
++{
++    return 1;
++}
++
++static HRESULT WINAPI proxy_factory_CreateInstance( IClassFactory *iface, IUnknown *outer, REFIID iid, void **out )
++{
++    *out = NULL;
++    if (outer) return CLASS_E_NOAGGREGATION;
++    return marshaler_QueryInterface( &buffer_marshaler, iid, out );
++}
++
++static HRESULT WINAPI proxy_factory_LockServer( IClassFactory *iface, BOOL lock )
++{
++    return S_OK;
++}
++
++static const IClassFactoryVtbl proxy_factory_vtbl =
++{
++    proxy_factory_QueryInterface,
++    proxy_factory_AddRef,
++    proxy_factory_Release,
++    proxy_factory_CreateInstance,
++    proxy_factory_LockServer,
++};
++
++static IClassFactory proxy_factory = { &proxy_factory_vtbl };
++
++HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID iid, void **out )
++{
++    TRACE( "%s %s %p\n", debugstr_guid( clsid ), debugstr_guid( iid ), out );
++
++    *out = NULL;
++    if (IsEqualGUID( clsid, &CLSID_BufferProxy )) return IClassFactory_QueryInterface( &proxy_factory, iid, out );
++    FIXME( "%s isn't implemented\n", debugstr_guid( clsid ) );
++    return CLASS_E_CLASSNOTAVAILABLE;
++}
+diff --git a/dlls/wintypes/private.h b/dlls/wintypes/private.h
+index 9bc08e5..4e853ad 100644
+--- a/dlls/wintypes/private.h
++++ b/dlls/wintypes/private.h
+@@ -52,11 +52,15 @@ struct map_iids
+ extern HRESULT single_threaded_map_create( const struct map_iids *iids, IInspectable *outer, IInspectable **out );
+ extern HRESULT multi_threaded_map_create( const struct map_iids *iids, IInspectable *outer, IInspectable **out );
+ 
++extern IActivationFactory *data_reader_activation_factory;
+ extern IActivationFactory *data_writer_activation_factory;
+ extern IActivationFactory *buffer_activation_factory;
+ extern IActivationFactory *property_set_factory;
++extern IActivationFactory *value_set_factory;
+ extern IActivationFactory *causality_factory;
+ 
++extern HRESULT WINAPI RoGetBufferMarshaler( IMarshal **marshaler );
++
+ extern BOOLEAN is_type_present( HSTRING type );
+ extern BOOLEAN is_method_present( HSTRING type, const WCHAR *prefix, HSTRING member, int arity );
+ extern BOOLEAN is_enum_value_present( HSTRING type, HSTRING value );
+diff --git a/dlls/wintypes/propertyset.c b/dlls/wintypes/propertyset.c
+index df3fd2b..f8338f8 100644
+--- a/dlls/wintypes/propertyset.c
++++ b/dlls/wintypes/propertyset.c
+@@ -46,6 +46,7 @@ struct propertyset
+     struct handler *handlers;
+     UINT32 handler_count;
+     INT64 last_token;
++    const WCHAR *class_name;
+ };
+ 
+ /* what a MapChanged handler is told */
+@@ -259,9 +260,10 @@ static HRESULT STDMETHODCALLTYPE propertyset_GetIids( IPropertySet *iface, ULONG
+ 
+ static HRESULT STDMETHODCALLTYPE propertyset_GetRuntimeClassName( IPropertySet *iface, HSTRING *class_name )
+ {
++    struct propertyset *impl = impl_from_IPropertySet( iface );
++
+     TRACE( "(%p, %p)\n", iface, class_name );
+-    return WindowsCreateString( RuntimeClass_Windows_Foundation_Collections_PropertySet,
+-                                wcslen( RuntimeClass_Windows_Foundation_Collections_PropertySet ), class_name );
++    return WindowsCreateString( impl->class_name, wcslen( impl->class_name ), class_name );
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE propertyset_GetTrustLevel( IPropertySet *iface, TrustLevel *trust_level )
+@@ -418,6 +420,7 @@ struct propertyset_factory
+ {
+     IActivationFactory IActivationFactory_iface;
+     LONG ref;
++    const WCHAR *class_name;
+ };
+ 
+ static inline struct propertyset_factory *impl_from_IActivationFactory( IActivationFactory *iface )
+@@ -499,6 +502,7 @@ static HRESULT STDMETHODCALLTYPE factory_ActivateInstance( IActivationFactory *i
+     impl->IObservableMap_HSTRING_IInspectable_iface.lpVtbl = &propertyset_IObservableMap_vtbl;
+     impl->IMap_HSTRING_IInspectable_iface.lpVtbl = &propertyset_IMap_vtbl;
+     impl->ref = 1;
++    impl->class_name = CONTAINING_RECORD( iface, struct propertyset_factory, IActivationFactory_iface )->class_name;
+ 
+     if (FAILED(hr = multi_threaded_map_create( &iids, (IInspectable *)&impl->IPropertySet_iface, &impl->map_inner )))
+     {
+@@ -529,7 +533,17 @@ static const IActivationFactoryVtbl propertyset_factory_vtbl =
+ static struct propertyset_factory propertyset_factory =
+ {
+     {&propertyset_factory_vtbl},
+-    1
++    1,
++    RuntimeClass_Windows_Foundation_Collections_PropertySet
++};
++
++/* a property set whose values can go to another process */
++static struct propertyset_factory valueset_factory =
++{
++    {&propertyset_factory_vtbl},
++    1,
++    RuntimeClass_Windows_Foundation_Collections_ValueSet
+ };
+ 
+ IActivationFactory *property_set_factory = &propertyset_factory.IActivationFactory_iface;
++IActivationFactory *value_set_factory = &valueset_factory.IActivationFactory_iface;
+diff --git a/dlls/wintypes/serializer.c b/dlls/wintypes/serializer.c
+new file mode 100644
+index 0000000..47baef5
+--- /dev/null
++++ b/dlls/wintypes/serializer.c
+@@ -0,0 +1,579 @@
++/* The serializer of property sets
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "private.h"
++#include "robuffer.h"
++#include "roapi.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(wintypes);
++
++/* What a set turns into is the serializer's own business: the programs only hand the
++ * buffer to another process, which gives it to the same function. All numbers are 32 bits
++ * wide and little endian:
++ *
++ * set:    magic, count, count times { name, value }
++ * string: number of characters, the characters
++ * value:  type, data; an array has the number of its elements before them */
++
++#define SET_MAGIC 0x31535077 /* "wPS1" */
++
++enum
++{
++    VALUE_NULL = 0x10000,   /* no object at all */
++    VALUE_PROPERTY_SET,
++    VALUE_VALUE_SET,
++};
++
++#define PLAIN_TYPES( X ) \
++    X( UInt8, BYTE ) \
++    X( Int16, INT16 ) \
++    X( UInt16, UINT16 ) \
++    X( Int32, INT32 ) \
++    X( UInt32, UINT32 ) \
++    X( Int64, INT64 ) \
++    X( UInt64, UINT64 ) \
++    X( Single, FLOAT ) \
++    X( Double, DOUBLE ) \
++    X( Char16, WCHAR ) \
++    X( Boolean, boolean ) \
++    X( DateTime, DateTime ) \
++    X( TimeSpan, TimeSpan ) \
++    X( Guid, GUID ) \
++    X( Point, Point ) \
++    X( Size, Size ) \
++    X( Rect, Rect )
++
++struct writer
++{
++    BYTE *data;
++    UINT32 size, capacity;
++};
++
++struct reader
++{
++    const BYTE *data;
++    UINT32 size, pos;
++    unsigned int depth;
++};
++
++static HRESULT write_data( struct writer *writer, const void *data, UINT32 size )
++{
++    if (size > ~0u / 4 - writer->size) return E_OUTOFMEMORY;
++    if (writer->size + size > writer->capacity)
++    {
++        UINT32 capacity = max( 256, (writer->size + size) * 2 );
++        BYTE *tmp;
++
++        if (!(tmp = realloc( writer->data, capacity ))) return E_OUTOFMEMORY;
++        writer->data = tmp;
++        writer->capacity = capacity;
++    }
++    if (size) memcpy( writer->data + writer->size, data, size );
++    writer->size += size;
++    return S_OK;
++}
++
++static HRESULT write_uint( struct writer *writer, UINT32 value )
++{
++    return write_data( writer, &value, sizeof(value) );
++}
++
++static HRESULT write_string( struct writer *writer, HSTRING str )
++{
++    UINT32 len;
++    const WCHAR *buffer = WindowsGetStringRawBuffer( str, &len );
++    HRESULT hr;
++
++    if (FAILED(hr = write_uint( writer, len ))) return hr;
++    return write_data( writer, buffer, len * sizeof(WCHAR) );
++}
++
++static HRESULT write_set( struct writer *writer, IPropertySet *set, unsigned int depth );
++
++static HRESULT write_value( struct writer *writer, IInspectable *value, unsigned int depth )
++{
++    IPropertyValue *prop;
++    IPropertySet *set;
++    PropertyType type;
++    UINT32 i, count;
++    HRESULT hr;
++
++    if (!value) return write_uint( writer, VALUE_NULL );
++
++    if (SUCCEEDED(IInspectable_QueryInterface( value, &IID_IPropertySet, (void **)&set )))
++    {
++        UINT32 kind = VALUE_PROPERTY_SET;
++        HSTRING name;
++
++        if (SUCCEEDED(IPropertySet_GetRuntimeClassName( set, &name )))
++        {
++            if (!wcscmp( WindowsGetStringRawBuffer( name, NULL ), RuntimeClass_Windows_Foundation_Collections_ValueSet ))
++                kind = VALUE_VALUE_SET;
++            WindowsDeleteString( name );
++        }
++        if (SUCCEEDED(hr = write_uint( writer, kind ))) hr = write_set( writer, set, depth + 1 );
++        IPropertySet_Release( set );
++        return hr;
++    }
++
++    if (FAILED(hr = IInspectable_QueryInterface( value, &IID_IPropertyValue, (void **)&prop )))
++    {
++        WARN( "%p can't be serialized.\n", value );
++        return hr;
++    }
++    if (FAILED(hr = IPropertyValue_get_Type( prop, &type )) || FAILED(hr = write_uint( writer, type ))) goto done;
++
++    switch (type)
++    {
++    case PropertyType_Empty:
++        break;
++#define X( name, c_type ) \
++    case PropertyType_##name: \
++    { \
++        c_type v; \
++        if (SUCCEEDED(hr = IPropertyValue_Get##name( prop, &v ))) hr = write_data( writer, &v, sizeof(v) ); \
++        break; \
++    } \
++    case PropertyType_##name##Array: \
++    { \
++        c_type *v = NULL; \
++        if (FAILED(hr = IPropertyValue_Get##name##Array( prop, &count, &v ))) break; \
++        if (count > ~0u / 8 / sizeof(*v)) hr = E_OUTOFMEMORY; \
++        else if (SUCCEEDED(hr = write_uint( writer, count ))) hr = write_data( writer, v, count * sizeof(*v) ); \
++        CoTaskMemFree( v ); \
++        break; \
++    }
++    PLAIN_TYPES( X )
++#undef X
++    case PropertyType_String:
++    {
++        HSTRING str;
++        if (FAILED(hr = IPropertyValue_GetString( prop, &str ))) break;
++        hr = write_string( writer, str );
++        WindowsDeleteString( str );
++        break;
++    }
++    case PropertyType_StringArray:
++    {
++        HSTRING *str = NULL;
++        if (FAILED(hr = IPropertyValue_GetStringArray( prop, &count, &str ))) break;
++        hr = write_uint( writer, count );
++        for (i = 0; i < count; i++)
++        {
++            if (SUCCEEDED(hr)) hr = write_string( writer, str[i] );
++            WindowsDeleteString( str[i] );
++        }
++        CoTaskMemFree( str );
++        break;
++    }
++    case PropertyType_InspectableArray:
++    {
++        IInspectable **obj = NULL;
++        if (depth > 32) { hr = E_INVALIDARG; break; }
++        if (FAILED(hr = IPropertyValue_GetInspectableArray( prop, &count, &obj ))) break;
++        hr = write_uint( writer, count );
++        for (i = 0; i < count; i++)
++        {
++            if (SUCCEEDED(hr)) hr = write_value( writer, obj[i], depth + 1 );
++            if (obj[i]) IInspectable_Release( obj[i] );
++        }
++        CoTaskMemFree( obj );
++        break;
++    }
++    default:
++        WARN( "type %u can't be serialized.\n", type );
++        hr = E_INVALIDARG;
++        break;
++    }
++
++done:
++    IPropertyValue_Release( prop );
++    return hr;
++}
++
++static HRESULT write_set( struct writer *writer, IPropertySet *set, unsigned int depth )
++{
++    IIterable_IKeyValuePair_HSTRING_IInspectable *iterable;
++    IIterator_IKeyValuePair_HSTRING_IInspectable *iterator;
++    UINT32 count = 0, count_pos;
++    boolean current;
++    HRESULT hr;
++
++    if (depth > 32) return E_INVALIDARG; /* it contains itself */
++    if (FAILED(hr = write_uint( writer, SET_MAGIC ))) return hr;
++    count_pos = writer->size;
++    if (FAILED(hr = write_uint( writer, 0 ))) return hr;
++
++    if (FAILED(hr = IPropertySet_QueryInterface( set, &IID_IIterable_IKeyValuePair_HSTRING_IInspectable, (void **)&iterable )))
++        return hr;
++    hr = IIterable_IKeyValuePair_HSTRING_IInspectable_First( iterable, &iterator );
++    IIterable_IKeyValuePair_HSTRING_IInspectable_Release( iterable );
++    if (FAILED(hr)) return hr;
++
++    hr = IIterator_IKeyValuePair_HSTRING_IInspectable_get_HasCurrent( iterator, &current );
++    while (SUCCEEDED(hr) && current)
++    {
++        IKeyValuePair_HSTRING_IInspectable *pair;
++        IInspectable *value = NULL;
++        HSTRING name = NULL;
++
++        if (FAILED(hr = IIterator_IKeyValuePair_HSTRING_IInspectable_get_Current( iterator, &pair ))) break;
++        if (SUCCEEDED(hr = IKeyValuePair_HSTRING_IInspectable_get_Key( pair, &name )) &&
++            SUCCEEDED(hr = IKeyValuePair_HSTRING_IInspectable_get_Value( pair, &value )) &&
++            SUCCEEDED(hr = write_string( writer, name )))
++            hr = write_value( writer, value, depth );
++        if (value) IInspectable_Release( value );
++        WindowsDeleteString( name );
++        IKeyValuePair_HSTRING_IInspectable_Release( pair );
++        if (FAILED(hr)) break;
++        count++;
++        hr = IIterator_IKeyValuePair_HSTRING_IInspectable_MoveNext( iterator, &current );
++    }
++    IIterator_IKeyValuePair_HSTRING_IInspectable_Release( iterator );
++    if (SUCCEEDED(hr)) memcpy( writer->data + count_pos, &count, sizeof(count) );
++    return hr;
++}
++
++static const void *read_data( struct reader *reader, UINT32 count, UINT32 size )
++{
++    const void *ret = reader->data + reader->pos;
++
++    if (count > (reader->size - reader->pos) / size) return NULL;
++    reader->pos += count * size;
++    return ret;
++}
++
++static HRESULT read_uint( struct reader *reader, UINT32 *value )
++{
++    const void *data = read_data( reader, 1, sizeof(*value) );
++
++    if (!data) return E_INVALIDARG;
++    memcpy( value, data, sizeof(*value) );
++    return S_OK;
++}
++
++static HRESULT read_string( struct reader *reader, HSTRING *str )
++{
++    const void *data;
++    WCHAR *buffer;
++    UINT32 len;
++    HSTRING_BUFFER handle;
++    HRESULT hr;
++
++    *str = NULL;
++    if (FAILED(hr = read_uint( reader, &len ))) return hr;
++    if (!(data = read_data( reader, len, sizeof(WCHAR) ))) return E_INVALIDARG;
++    if (!len) return S_OK;
++    if (FAILED(hr = WindowsPreallocateStringBuffer( len, &buffer, &handle ))) return hr;
++    memcpy( buffer, data, len * sizeof(WCHAR) );
++    return WindowsPromoteStringBuffer( handle, str );
++}
++
++static HRESULT read_set( struct reader *reader, IPropertySet *set );
++
++static HRESULT read_value( struct reader *reader, IPropertyValueStatics *statics, IInspectable **value )
++{
++    UINT32 type, count, i;
++    const void *data;
++    HRESULT hr;
++
++    *value = NULL;
++    if (FAILED(hr = read_uint( reader, &type ))) return hr;
++    switch (type)
++    {
++    case VALUE_NULL:
++        return S_OK;
++    case VALUE_PROPERTY_SET:
++    case VALUE_VALUE_SET:
++    {
++        IPropertySet *set;
++
++        if (reader->depth > 32) return E_INVALIDARG;
++        if (FAILED(hr = IActivationFactory_ActivateInstance( type == VALUE_VALUE_SET ? value_set_factory
++                                                             : property_set_factory, value ))) return hr;
++        if (SUCCEEDED(hr = IInspectable_QueryInterface( *value, &IID_IPropertySet, (void **)&set )))
++        {
++            reader->depth++;
++            hr = read_set( reader, set );
++            reader->depth--;
++            IPropertySet_Release( set );
++        }
++        if (FAILED(hr))
++        {
++            IInspectable_Release( *value );
++            *value = NULL;
++        }
++        return hr;
++    }
++    case PropertyType_Empty:
++        return IPropertyValueStatics_CreateEmpty( statics, value );
++#define X( name, c_type ) \
++    case PropertyType_##name: \
++    { \
++        c_type v; \
++        if (!(data = read_data( reader, 1, sizeof(v) ))) return E_INVALIDARG; \
++        memcpy( &v, data, sizeof(v) ); \
++        return IPropertyValueStatics_Create##name( statics, v, value ); \
++    } \
++    case PropertyType_##name##Array: \
++    { \
++        c_type *v; \
++        if (FAILED(hr = read_uint( reader, &count ))) return hr; \
++        if (!(data = read_data( reader, count, sizeof(*v) ))) return E_INVALIDARG; \
++        if (!(v = malloc( max( 1, count ) * sizeof(*v) ))) return E_OUTOFMEMORY; \
++        memcpy( v, data, count * sizeof(*v) ); \
++        hr = IPropertyValueStatics_Create##name##Array( statics, count, v, value ); \
++        free( v ); \
++        return hr; \
++    }
++    PLAIN_TYPES( X )
++#undef X
++    case PropertyType_String:
++    {
++        HSTRING str;
++
++        if (FAILED(hr = read_string( reader, &str ))) return hr;
++        hr = IPropertyValueStatics_CreateString( statics, str, value );
++        WindowsDeleteString( str );
++        return hr;
++    }
++    case PropertyType_StringArray:
++    {
++        HSTRING *str;
++
++        if (FAILED(hr = read_uint( reader, &count ))) return hr;
++        if (count > (reader->size - reader->pos) / sizeof(UINT32)) return E_INVALIDARG;
++        if (!(str = calloc( max( 1, count ), sizeof(*str) ))) return E_OUTOFMEMORY;
++        for (i = 0; i < count && SUCCEEDED(hr); i++) hr = read_string( reader, &str[i] );
++        if (SUCCEEDED(hr)) hr = IPropertyValueStatics_CreateStringArray( statics, count, str, value );
++        for (i = 0; i < count; i++) WindowsDeleteString( str[i] );
++        free( str );
++        return hr;
++    }
++    case PropertyType_InspectableArray:
++    {
++        IInspectable **obj;
++
++        if (reader->depth > 32) return E_INVALIDARG;
++        if (FAILED(hr = read_uint( reader, &count ))) return hr;
++        if (count > (reader->size - reader->pos) / sizeof(UINT32)) return E_INVALIDARG;
++        if (!(obj = calloc( max( 1, count ), sizeof(*obj) ))) return E_OUTOFMEMORY;
++        reader->depth++;
++        for (i = 0; i < count && SUCCEEDED(hr); i++) hr = read_value( reader, statics, &obj[i] );
++        reader->depth--;
++        if (SUCCEEDED(hr)) hr = IPropertyValueStatics_CreateInspectableArray( statics, count, obj, value );
++        for (i = 0; i < count; i++) if (obj[i]) IInspectable_Release( obj[i] );
++        free( obj );
++        return hr;
++    }
++    default:
++        WARN( "unknown type %#x.\n", type );
++        return E_INVALIDARG;
++    }
++}
++
++static HRESULT read_set( struct reader *reader, IPropertySet *set )
++{
++    IPropertyValueStatics *statics = NULL;
++    IMap_HSTRING_IInspectable *map;
++    UINT32 magic, count, i;
++    HSTRING_HEADER header;
++    HSTRING class;
++    HRESULT hr;
++
++    if (FAILED(hr = read_uint( reader, &magic )) || FAILED(hr = read_uint( reader, &count ))) return hr;
++    if (magic != SET_MAGIC) return E_INVALIDARG;
++    if (FAILED(hr = IPropertySet_QueryInterface( set, &IID_IMap_HSTRING_IInspectable, (void **)&map ))) return hr;
++
++    WindowsCreateStringReference( RuntimeClass_Windows_Foundation_PropertyValue,
++                                  wcslen( RuntimeClass_Windows_Foundation_PropertyValue ), &header, &class );
++    hr = RoGetActivationFactory( class, &IID_IPropertyValueStatics, (void **)&statics );
++    for (i = 0; i < count && SUCCEEDED(hr); i++)
++    {
++        IInspectable *value;
++        boolean replaced;
++        HSTRING name;
++
++        if (FAILED(hr = read_string( reader, &name ))) break;
++        if (SUCCEEDED(hr = read_value( reader, statics, &value )))
++        {
++            hr = IMap_HSTRING_IInspectable_Insert( map, name, value, &replaced );
++            if (value) IInspectable_Release( value );
++        }
++        WindowsDeleteString( name );
++    }
++    if (statics) IPropertyValueStatics_Release( statics );
++    IMap_HSTRING_IInspectable_Release( map );
++    return hr;
++}
++
++struct serializer
++{
++    IPropertySetSerializer IPropertySetSerializer_iface;
++    LONG ref;
++};
++
++static inline struct serializer *impl_from_IPropertySetSerializer( IPropertySetSerializer *iface )
++{
++    return CONTAINING_RECORD( iface, struct serializer, IPropertySetSerializer_iface );
++}
++
++static HRESULT WINAPI serializer_QueryInterface( IPropertySetSerializer *iface, REFIID iid, void **out )
++{
++    TRACE( "(%p, %s, %p)\n", iface, debugstr_guid( iid ), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) ||
++        IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IPropertySetSerializer ))
++    {
++        IPropertySetSerializer_AddRef( (*out = iface) );
++        return S_OK;
++    }
++
++    FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI serializer_AddRef( IPropertySetSerializer *iface )
++{
++    return InterlockedIncrement( &impl_from_IPropertySetSerializer( iface )->ref );
++}
++
++static ULONG WINAPI serializer_Release( IPropertySetSerializer *iface )
++{
++    struct serializer *impl = impl_from_IPropertySetSerializer( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref) free( impl );
++    return ref;
++}
++
++static HRESULT WINAPI serializer_GetIids( IPropertySetSerializer *iface, ULONG *count, IID **iids )
++{
++    if (!(*iids = CoTaskMemAlloc( sizeof(**iids) ))) return E_OUTOFMEMORY;
++    **iids = IID_IPropertySetSerializer;
++    *count = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI serializer_GetRuntimeClassName( IPropertySetSerializer *iface, HSTRING *name )
++{
++    static const WCHAR class_name[] = L"Windows.Storage.Streams.PropertySetSerializer";
++    return WindowsCreateString( class_name, wcslen( class_name ), name );
++}
++
++static HRESULT WINAPI serializer_GetTrustLevel( IPropertySetSerializer *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI serializer_Serialize( IPropertySetSerializer *iface, IPropertySet *set, IBuffer **buffer )
++{
++    struct writer writer = {0};
++    IBufferByteAccess *access;
++    IBufferFactory *factory;
++    HRESULT hr;
++    BYTE *data;
++
++    TRACE( "(%p, %p, %p)\n", iface, set, buffer );
++
++    if (!buffer) return E_POINTER;
++    *buffer = NULL;
++    if (!set) return E_INVALIDARG;
++
++    if (SUCCEEDED(hr = write_set( &writer, set, 0 )) &&
++        SUCCEEDED(hr = IActivationFactory_QueryInterface( buffer_activation_factory, &IID_IBufferFactory, (void **)&factory )))
++    {
++        hr = IBufferFactory_Create( factory, writer.size, buffer );
++        IBufferFactory_Release( factory );
++    }
++    if (SUCCEEDED(hr) && SUCCEEDED(hr = IBuffer_QueryInterface( *buffer, &IID_IBufferByteAccess, (void **)&access )))
++    {
++        if (SUCCEEDED(hr = IBufferByteAccess_Buffer( access, &data )))
++        {
++            memcpy( data, writer.data, writer.size );
++            hr = IBuffer_put_Length( *buffer, writer.size );
++        }
++        IBufferByteAccess_Release( access );
++    }
++    if (FAILED(hr) && *buffer)
++    {
++        IBuffer_Release( *buffer );
++        *buffer = NULL;
++    }
++    free( writer.data );
++    return hr;
++}
++
++static HRESULT WINAPI serializer_Deserialize( IPropertySetSerializer *iface, IPropertySet *set, IBuffer *buffer )
++{
++    struct reader reader = {0};
++    IBufferByteAccess *access;
++    HRESULT hr;
++    BYTE *data;
++
++    TRACE( "(%p, %p, %p)\n", iface, set, buffer );
++
++    if (!set || !buffer) return E_INVALIDARG;
++    if (FAILED(hr = IBuffer_get_Length( buffer, &reader.size ))) return hr;
++    if (FAILED(hr = IBuffer_QueryInterface( buffer, &IID_IBufferByteAccess, (void **)&access ))) return hr;
++    if (SUCCEEDED(hr = IBufferByteAccess_Buffer( access, &data )))
++    {
++        reader.data = data;
++        hr = read_set( &reader, set );
++    }
++    IBufferByteAccess_Release( access );
++    return hr;
++}
++
++static const IPropertySetSerializerVtbl serializer_vtbl =
++{
++    /* IUnknown */
++    serializer_QueryInterface,
++    serializer_AddRef,
++    serializer_Release,
++    /* IInspectable */
++    serializer_GetIids,
++    serializer_GetRuntimeClassName,
++    serializer_GetTrustLevel,
++    /* IPropertySetSerializer */
++    serializer_Serialize,
++    serializer_Deserialize,
++};
++
++/***********************************************************************
++ *      RoCreatePropertySetSerializer (wintypes.@)
++ */
++HRESULT WINAPI RoCreatePropertySetSerializer( IPropertySetSerializer **serializer )
++{
++    struct serializer *impl;
++
++    TRACE( "(%p)\n", serializer );
++
++    if (!serializer) return E_POINTER;
++    *serializer = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    impl->IPropertySetSerializer_iface.lpVtbl = &serializer_vtbl;
++    impl->ref = 1;
++    *serializer = &impl->IPropertySetSerializer_iface;
++    return S_OK;
++}
+diff --git a/dlls/wintypes/storage.c b/dlls/wintypes/storage.c
+index 096307e..8e198cf 100644
+--- a/dlls/wintypes/storage.c
++++ b/dlls/wintypes/storage.c
+@@ -1,6 +1,7 @@
+ /*
+  * Copyright 2022-2024 Zhiyi Zhang for CodeWeavers
+  * Copyright 2025 Jactry Zeng for CodeWeavers
++ * Copyright 2026 the win4wine contributors
+  *
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Lesser General Public
+@@ -18,101 +19,1391 @@
+  */
+ 
+ #include "private.h"
++#include "roerrorapi.h"
++#include "robuffer.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(wintypes);
+ 
+-struct data_writer
++/* Loading from and storing to a stream: the stream's own operation, whose end changes the reader or writer
++ * before the program hears of it */
++struct stream_operation
+ {
+-    IActivationFactory IActivationFactory_iface;
++    IAsyncOperation_UINT32 IAsyncOperation_UINT32_iface;
++    IAsyncInfo IAsyncInfo_iface;
++    IAsyncOperationWithProgressCompletedHandler_UINT32_UINT32 handler_iface;  /* also for IBuffer: the same functions */
+     LONG ref;
++
++    SRWLOCK lock;
++    IUnknown *owner;
++    HRESULT (*done)( IUnknown *owner, IAsyncOperationWithProgress_UINT32_UINT32 *operation, UINT32 *result );
++    const IID *handler_iid;
++    IAsyncOperationWithProgress_UINT32_UINT32 *operation;
++    IAsyncOperationCompletedHandler_UINT32 *completed;
++    BOOL completed_set;
++    AsyncStatus status;
++    HRESULT hr;
++    UINT32 result;
++};
++
++static struct stream_operation *impl_from_IAsyncOperation_UINT32( IAsyncOperation_UINT32 *iface )
++{
++    return CONTAINING_RECORD( iface, struct stream_operation, IAsyncOperation_UINT32_iface );
++}
++
++static HRESULT WINAPI operation_QueryInterface( IAsyncOperation_UINT32 *iface, REFIID iid, void **out )
++{
++    struct stream_operation *impl = impl_from_IAsyncOperation_UINT32( iface );
++
++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IAsyncOperation_UINT32 ))
++        *out = &impl->IAsyncOperation_UINT32_iface;
++    else if (IsEqualGUID( iid, &IID_IAsyncInfo ))
++        *out = &impl->IAsyncInfo_iface;
++    else
++    {
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    IUnknown_AddRef( (IUnknown *)*out );
++    return S_OK;
++}
++
++static ULONG WINAPI operation_AddRef( IAsyncOperation_UINT32 *iface )
++{
++    return InterlockedIncrement( &impl_from_IAsyncOperation_UINT32( iface )->ref );
++}
++
++static ULONG WINAPI operation_Release( IAsyncOperation_UINT32 *iface )
++{
++    struct stream_operation *impl = impl_from_IAsyncOperation_UINT32( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        if (impl->operation) IAsyncOperationWithProgress_UINT32_UINT32_Release( impl->operation );
++        if (impl->completed) IAsyncOperationCompletedHandler_UINT32_Release( impl->completed );
++        IUnknown_Release( impl->owner );
++        free( impl );
++    }
++    return ref;
++}
++
++static HRESULT WINAPI operation_GetIids( IAsyncOperation_UINT32 *iface, ULONG *iid_count, IID **iids )
++{
++    FIXME( "iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI operation_GetRuntimeClassName( IAsyncOperation_UINT32 *iface, HSTRING *class_name )
++{
++    struct stream_operation *impl = impl_from_IAsyncOperation_UINT32( iface );
++    static const WCHAR load[] = L"Windows.Storage.Streams.DataReaderLoadOperation";
++    static const WCHAR store[] = L"Windows.Storage.Streams.DataWriterStoreOperation";
++
++    if (impl->handler_iid == &IID_IAsyncOperationWithProgressCompletedHandler_IBuffer_UINT32)
++        return WindowsCreateString( load, ARRAY_SIZE(load) - 1, class_name );
++    return WindowsCreateString( store, ARRAY_SIZE(store) - 1, class_name );
++}
++
++static HRESULT WINAPI operation_GetTrustLevel( IAsyncOperation_UINT32 *iface, TrustLevel *trust_level )
++{
++    *trust_level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI operation_put_Completed( IAsyncOperation_UINT32 *iface, IAsyncOperationCompletedHandler_UINT32 *handler )
++{
++    struct stream_operation *impl = impl_from_IAsyncOperation_UINT32( iface );
++    HRESULT hr = S_OK;
++    AsyncStatus status;
++
++    TRACE( "iface %p, handler %p.\n", iface, handler );
++
++    AcquireSRWLockExclusive( &impl->lock );
++    status = impl->status;
++    if (impl->completed_set) hr = E_ILLEGAL_DELEGATE_ASSIGNMENT;
++    else
++    {
++        impl->completed_set = TRUE;
++        if (status == Started && (impl->completed = handler)) IAsyncOperationCompletedHandler_UINT32_AddRef( handler );
++    }
++    ReleaseSRWLockExclusive( &impl->lock );
++
++    if (SUCCEEDED(hr) && status != Started && handler) IAsyncOperationCompletedHandler_UINT32_Invoke( handler, iface, status );
++    return hr;
++}
++
++static HRESULT WINAPI operation_get_Completed( IAsyncOperation_UINT32 *iface, IAsyncOperationCompletedHandler_UINT32 **handler )
++{
++    struct stream_operation *impl = impl_from_IAsyncOperation_UINT32( iface );
++
++    AcquireSRWLockShared( &impl->lock );
++    if ((*handler = impl->completed)) IAsyncOperationCompletedHandler_UINT32_AddRef( *handler );
++    ReleaseSRWLockShared( &impl->lock );
++    return S_OK;
++}
++
++static HRESULT WINAPI operation_GetResults( IAsyncOperation_UINT32 *iface, UINT32 *result )
++{
++    struct stream_operation *impl = impl_from_IAsyncOperation_UINT32( iface );
++    HRESULT hr;
++
++    TRACE( "iface %p, result %p.\n", iface, result );
++
++    AcquireSRWLockShared( &impl->lock );
++    if (impl->status == Started) hr = E_ILLEGAL_METHOD_CALL;
++    else if (SUCCEEDED(hr = impl->hr)) *result = impl->result;
++    ReleaseSRWLockShared( &impl->lock );
++    return hr;
++}
++
++static const struct IAsyncOperation_UINT32Vtbl operation_vtbl =
++{
++    operation_QueryInterface,
++    operation_AddRef,
++    operation_Release,
++    /* IInspectable methods */
++    operation_GetIids,
++    operation_GetRuntimeClassName,
++    operation_GetTrustLevel,
++    /* IAsyncOperation<UINT32> methods */
++    operation_put_Completed,
++    operation_get_Completed,
++    operation_GetResults,
++};
++
++DEFINE_IINSPECTABLE( operation_info, IAsyncInfo, struct stream_operation, IAsyncOperation_UINT32_iface )
++
++static HRESULT get_stream_info( struct stream_operation *impl, IAsyncInfo **info )
++{
++    IAsyncOperationWithProgress_UINT32_UINT32 *operation;
++    HRESULT hr;
++
++    AcquireSRWLockShared( &impl->lock );
++    if ((operation = impl->operation)) IAsyncOperationWithProgress_UINT32_UINT32_AddRef( operation );
++    ReleaseSRWLockShared( &impl->lock );
++    if (!operation) return E_FAIL;
++    hr = IAsyncOperationWithProgress_UINT32_UINT32_QueryInterface( operation, &IID_IAsyncInfo, (void **)info );
++    IAsyncOperationWithProgress_UINT32_UINT32_Release( operation );
++    return hr;
++}
++
++static HRESULT WINAPI operation_info_get_Id( IAsyncInfo *iface, UINT32 *id )
++{
++    *id = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI operation_info_get_Status( IAsyncInfo *iface, AsyncStatus *status )
++{
++    struct stream_operation *impl = impl_from_IAsyncInfo( iface );
++
++    AcquireSRWLockShared( &impl->lock );
++    *status = impl->status;
++    ReleaseSRWLockShared( &impl->lock );
++    return S_OK;
++}
++
++static HRESULT WINAPI operation_info_get_ErrorCode( IAsyncInfo *iface, HRESULT *error )
++{
++    struct stream_operation *impl = impl_from_IAsyncInfo( iface );
++
++    AcquireSRWLockShared( &impl->lock );
++    *error = impl->hr;
++    ReleaseSRWLockShared( &impl->lock );
++    return S_OK;
++}
++
++static HRESULT WINAPI operation_info_Cancel( IAsyncInfo *iface )
++{
++    struct stream_operation *impl = impl_from_IAsyncInfo( iface );
++    IAsyncInfo *info;
++
++    TRACE( "iface %p.\n", iface );
++
++    if (SUCCEEDED(get_stream_info( impl, &info )))
++    {
++        IAsyncInfo_Cancel( info );
++        IAsyncInfo_Release( info );
++    }
++    return S_OK;
++}
++
++static HRESULT WINAPI operation_info_Close( IAsyncInfo *iface )
++{
++    struct stream_operation *impl = impl_from_IAsyncInfo( iface );
++    AsyncStatus status;
++
++    TRACE( "iface %p.\n", iface );
++
++    AcquireSRWLockShared( &impl->lock );
++    status = impl->status;
++    ReleaseSRWLockShared( &impl->lock );
++    return status == Started ? E_ILLEGAL_STATE_CHANGE : S_OK;
++}
++
++static const struct IAsyncInfoVtbl operation_info_vtbl =
++{
++    operation_info_QueryInterface,
++    operation_info_AddRef,
++    operation_info_Release,
++    /* IInspectable methods */
++    operation_info_GetIids,
++    operation_info_GetRuntimeClassName,
++    operation_info_GetTrustLevel,
++    /* IAsyncInfo methods */
++    operation_info_get_Id,
++    operation_info_get_Status,
++    operation_info_get_ErrorCode,
++    operation_info_Cancel,
++    operation_info_Close,
+ };
+ 
+-static inline struct data_writer *impl_data_writer_from_IActivationFactory(IActivationFactory *iface)
++static struct stream_operation *impl_from_handler( IAsyncOperationWithProgressCompletedHandler_UINT32_UINT32 *iface )
+ {
+-    return CONTAINING_RECORD(iface, struct data_writer, IActivationFactory_iface);
++    return CONTAINING_RECORD( iface, struct stream_operation, handler_iface );
+ }
+ 
+-static HRESULT STDMETHODCALLTYPE data_writer_activation_factory_QueryInterface(IActivationFactory *iface, REFIID iid,
+-        void **out)
++static HRESULT WINAPI stream_handler_QueryInterface( IAsyncOperationWithProgressCompletedHandler_UINT32_UINT32 *iface,
++                                                     REFIID iid, void **out )
+ {
+-    TRACE("iface %p, iid %s, out %p.\n", iface, debugstr_guid(iid), out);
++    struct stream_operation *impl = impl_from_handler( iface );
+ 
+-    if (IsEqualGUID(iid, &IID_IUnknown)
+-            || IsEqualGUID(iid, &IID_IInspectable)
+-            || IsEqualGUID(iid, &IID_IAgileObject)
+-            || IsEqualGUID(iid, &IID_IActivationFactory))
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, impl->handler_iid ))
+     {
+-        IUnknown_AddRef(iface);
++        operation_AddRef( &impl->IAsyncOperation_UINT32_iface );
+         *out = iface;
+         return S_OK;
+     }
+-
+-    WARN("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(iid));
+     *out = NULL;
+     return E_NOINTERFACE;
+ }
+ 
+-static ULONG STDMETHODCALLTYPE data_writer_activation_factory_AddRef(IActivationFactory *iface)
++static ULONG WINAPI stream_handler_AddRef( IAsyncOperationWithProgressCompletedHandler_UINT32_UINT32 *iface )
+ {
+-    struct data_writer *impl = impl_data_writer_from_IActivationFactory(iface);
+-    ULONG ref = InterlockedIncrement(&impl->ref);
+-    TRACE("iface %p, ref %lu.\n", iface, ref);
++    return operation_AddRef( &impl_from_handler( iface )->IAsyncOperation_UINT32_iface );
++}
++
++static ULONG WINAPI stream_handler_Release( IAsyncOperationWithProgressCompletedHandler_UINT32_UINT32 *iface )
++{
++    return operation_Release( &impl_from_handler( iface )->IAsyncOperation_UINT32_iface );
++}
++
++static HRESULT WINAPI stream_handler_Invoke( IAsyncOperationWithProgressCompletedHandler_UINT32_UINT32 *iface,
++                                             IAsyncOperationWithProgress_UINT32_UINT32 *operation, AsyncStatus status )
++{
++    struct stream_operation *impl = impl_from_handler( iface );
++    IAsyncOperationCompletedHandler_UINT32 *completed;
++    UINT32 result = 0;
++    IAsyncInfo *info;
++    HRESULT hr;
++
++    TRACE( "iface %p, operation %p, status %u.\n", iface, operation, status );
++
++    if (status == Completed)
++    {
++        if (FAILED(hr = impl->done( impl->owner, operation, &result ))) status = Error;
++    }
++    else if (status == Canceled) hr = E_ABORT;
++    else
++    {
++        hr = E_FAIL;
++        if (SUCCEEDED(IAsyncOperationWithProgress_UINT32_UINT32_QueryInterface( operation, &IID_IAsyncInfo, (void **)&info )))
++        {
++            IAsyncInfo_get_ErrorCode( info, &hr );
++            IAsyncInfo_Release( info );
++        }
++        if (SUCCEEDED(hr)) hr = E_FAIL;
++    }
++
++    AcquireSRWLockExclusive( &impl->lock );
++    impl->status = status;
++    impl->hr = hr;
++    impl->result = result;
++    completed = impl->completed;
++    impl->completed = NULL;
++    operation = impl->operation;
++    impl->operation = NULL;
++    ReleaseSRWLockExclusive( &impl->lock );
++
++    if (completed)
++    {
++        IAsyncOperationCompletedHandler_UINT32_Invoke( completed, &impl->IAsyncOperation_UINT32_iface, status );
++        IAsyncOperationCompletedHandler_UINT32_Release( completed );
++    }
++    if (operation) IAsyncOperationWithProgress_UINT32_UINT32_Release( operation );
++    return S_OK;
++}
++
++static const struct IAsyncOperationWithProgressCompletedHandler_UINT32_UINT32Vtbl stream_handler_vtbl =
++{
++    stream_handler_QueryInterface,
++    stream_handler_AddRef,
++    stream_handler_Release,
++    stream_handler_Invoke,
++};
++
++/* takes over the reference to the stream's operation */
++static HRESULT stream_operation_create( IUnknown *owner, void *operation, const IID *handler_iid,
++                                        HRESULT (*done)( IUnknown *, IAsyncOperationWithProgress_UINT32_UINT32 *, UINT32 * ),
++                                        IAsyncOperation_UINT32 **out )
++{
++    struct stream_operation *impl;
++    HRESULT hr;
++
++    *out = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) )))
++    {
++        IUnknown_Release( (IUnknown *)operation );
++        return E_OUTOFMEMORY;
++    }
++    impl->IAsyncOperation_UINT32_iface.lpVtbl = &operation_vtbl;
++    impl->IAsyncInfo_iface.lpVtbl = &operation_info_vtbl;
++    impl->handler_iface.lpVtbl = &stream_handler_vtbl;
++    impl->ref = 1;
++    InitializeSRWLock( &impl->lock );
++    impl->owner = owner;
++    IUnknown_AddRef( owner );
++    impl->done = done;
++    impl->handler_iid = handler_iid;
++    impl->operation = operation;
++    impl->status = Started;
++
++    IUnknown_AddRef( (IUnknown *)operation );
++    hr = IAsyncOperationWithProgress_UINT32_UINT32_put_Completed( (IAsyncOperationWithProgress_UINT32_UINT32 *)operation,
++                                                                  &impl->handler_iface );
++    IUnknown_Release( (IUnknown *)operation );
++    if (FAILED(hr))
++    {
++        operation_Release( &impl->IAsyncOperation_UINT32_iface );
++        return hr;
++    }
++    *out = &impl->IAsyncOperation_UINT32_iface;
++    return S_OK;
++}
++
++static HRESULT create_buffer( const BYTE *data, UINT32 length, UINT32 capacity, IBuffer **out )
++{
++    IBufferByteAccess *access;
++    IBufferFactory *factory;
++    BYTE *bytes;
++    HRESULT hr;
++
++    *out = NULL;
++    if (FAILED(hr = IActivationFactory_QueryInterface( buffer_activation_factory, &IID_IBufferFactory, (void **)&factory ))) return hr;
++    hr = IBufferFactory_Create( factory, capacity, out );
++    IBufferFactory_Release( factory );
++    if (FAILED(hr) || !length) return hr;
++
++    if (SUCCEEDED(hr = IBuffer_QueryInterface( *out, &IID_IBufferByteAccess, (void **)&access )))
++    {
++        if (SUCCEEDED(hr = IBufferByteAccess_Buffer( access, &bytes )))
++        {
++            memcpy( bytes, data, length );
++            hr = IBuffer_put_Length( *out, length );
++        }
++        IBufferByteAccess_Release( access );
++    }
++    if (FAILED(hr))
++    {
++        IBuffer_Release( *out );
++        *out = NULL;
++    }
++    return hr;
++}
++
++/* the bytes stay valid as long as the buffer does */
++static HRESULT get_buffer_bytes( IBuffer *buffer, BYTE **bytes, UINT32 *length )
++{
++    IBufferByteAccess *access;
++    HRESULT hr;
++
++    if (!buffer) return E_POINTER;
++    if (FAILED(hr = IBuffer_get_Length( buffer, length ))) return hr;
++    if (FAILED(hr = IBuffer_QueryInterface( buffer, &IID_IBufferByteAccess, (void **)&access ))) return hr;
++    hr = IBufferByteAccess_Buffer( access, bytes );
++    IBufferByteAccess_Release( access );
++    return hr;
++}
++
++static void swap_bytes( void *data, UINT32 size )
++{
++    BYTE *bytes = data, tmp;
++    UINT32 i;
++
++    for (i = 0; i < size / 2; i++)
++    {
++        tmp = bytes[i];
++        bytes[i] = bytes[size - 1 - i];
++        bytes[size - 1 - i] = tmp;
++    }
++}
++
++/* bytes that wait to be stored or read */
++struct data
++{
++    BYTE *bytes;
++    UINT32 pos;
++    UINT32 length;
++    UINT32 capacity;
++};
++
++static HRESULT data_append( struct data *data, const void *bytes, UINT32 length )
++{
++    UINT32 capacity;
++    BYTE *new;
++
++    if (data->pos == data->length) data->pos = data->length = 0;
++    if (length > ~0u - data->length) return E_OUTOFMEMORY;
++    if (data->length + length > data->capacity)
++    {
++        capacity = max( data->length + length, max( 64, data->capacity + data->capacity / 2 ));
++        if (!(new = realloc( data->bytes, capacity ))) return E_OUTOFMEMORY;
++        data->bytes = new;
++        data->capacity = capacity;
++    }
++    if (length) memcpy( data->bytes + data->length, bytes, length );
++    data->length += length;
++    return S_OK;
++}
++
++static HRESULT data_detach( struct data *data, IBuffer **buffer )
++{
++    HRESULT hr = create_buffer( data->bytes + data->pos, data->length - data->pos, data->length - data->pos, buffer );
++
++    if (SUCCEEDED(hr))
++    {
++        free( data->bytes );
++        memset( data, 0, sizeof(*data) );
++    }
++    return hr;
++}
++
++struct data_writer
++{
++    IDataWriter IDataWriter_iface;
++    IClosable IClosable_iface;
++    LONG ref;
++
++    IOutputStream *stream;
++    UnicodeEncoding encoding;
++    ByteOrder order;
++    struct data data;
++};
++
++static struct data_writer *impl_from_IDataWriter( IDataWriter *iface )
++{
++    return CONTAINING_RECORD( iface, struct data_writer, IDataWriter_iface );
++}
++
++static HRESULT WINAPI writer_QueryInterface( IDataWriter *iface, REFIID iid, void **out )
++{
++    struct data_writer *impl = impl_from_IDataWriter( iface );
++
++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IDataWriter ))
++        *out = &impl->IDataWriter_iface;
++    else if (IsEqualGUID( iid, &IID_IClosable ))
++        *out = &impl->IClosable_iface;
++    else
++    {
++        FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    IUnknown_AddRef( (IUnknown *)*out );
++    return S_OK;
++}
++
++static ULONG WINAPI writer_AddRef( IDataWriter *iface )
++{
++    return InterlockedIncrement( &impl_from_IDataWriter( iface )->ref );
++}
++
++static ULONG WINAPI writer_Release( IDataWriter *iface )
++{
++    struct data_writer *impl = impl_from_IDataWriter( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        if (impl->stream) IOutputStream_Release( impl->stream );
++        free( impl->data.bytes );
++        free( impl );
++    }
+     return ref;
+ }
+ 
+-static ULONG STDMETHODCALLTYPE data_writer_activation_factory_Release(IActivationFactory *iface)
++static HRESULT WINAPI writer_GetIids( IDataWriter *iface, ULONG *iid_count, IID **iids )
++{
++    FIXME( "iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI writer_GetRuntimeClassName( IDataWriter *iface, HSTRING *class_name )
++{
++    return WindowsCreateString( RuntimeClass_Windows_Storage_Streams_DataWriter,
++                                wcslen( RuntimeClass_Windows_Storage_Streams_DataWriter ), class_name );
++}
++
++static HRESULT WINAPI writer_GetTrustLevel( IDataWriter *iface, TrustLevel *trust_level )
++{
++    *trust_level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI writer_get_UnstoredBufferLength( IDataWriter *iface, UINT32 *value )
++{
++    *value = impl_from_IDataWriter( iface )->data.length;
++    return S_OK;
++}
++
++static HRESULT WINAPI writer_get_UnicodeEncoding( IDataWriter *iface, UnicodeEncoding *value )
++{
++    *value = impl_from_IDataWriter( iface )->encoding;
++    return S_OK;
++}
++
++static HRESULT WINAPI writer_put_UnicodeEncoding( IDataWriter *iface, UnicodeEncoding value )
++{
++    TRACE( "iface %p, value %u.\n", iface, value );
++    if ((UINT32)value > UnicodeEncoding_Utf16BE) return E_INVALIDARG;
++    impl_from_IDataWriter( iface )->encoding = value;
++    return S_OK;
++}
++
++static HRESULT WINAPI writer_get_ByteOrder( IDataWriter *iface, ByteOrder *value )
++{
++    *value = impl_from_IDataWriter( iface )->order;
++    return S_OK;
++}
++
++static HRESULT WINAPI writer_put_ByteOrder( IDataWriter *iface, ByteOrder value )
++{
++    TRACE( "iface %p, value %u.\n", iface, value );
++    if ((UINT32)value > ByteOrder_BigEndian) return E_INVALIDARG;
++    impl_from_IDataWriter( iface )->order = value;
++    return S_OK;
++}
++
++static HRESULT WINAPI writer_WriteBytes( IDataWriter *iface, UINT32 size, BYTE *value )
++{
++    TRACE( "iface %p, size %u, value %p.\n", iface, size, value );
++    if (size && !value) return E_POINTER;
++    return data_append( &impl_from_IDataWriter( iface )->data, value, size );
++}
++
++static HRESULT write_number( IDataWriter *iface, void *value, UINT32 size )
++{
++    struct data_writer *impl = impl_from_IDataWriter( iface );
++
++    if (impl->order == ByteOrder_BigEndian) swap_bytes( value, size );
++    return data_append( &impl->data, value, size );
++}
++
++static HRESULT WINAPI writer_WriteByte( IDataWriter *iface, BYTE value )
++{
++    return write_number( iface, &value, sizeof(value) );
++}
++
++static HRESULT WINAPI writer_WriteBufferRange( IDataWriter *iface, IBuffer *buffer, UINT32 start, UINT32 count )
++{
++    UINT32 length;
++    BYTE *bytes;
++    HRESULT hr;
++
++    TRACE( "iface %p, buffer %p, start %u, count %u.\n", iface, buffer, start, count );
++
++    if (FAILED(hr = get_buffer_bytes( buffer, &bytes, &length ))) return hr;
++    if (start > length || count > length - start) return E_BOUNDS;
++    return data_append( &impl_from_IDataWriter( iface )->data, bytes + start, count );
++}
++
++static HRESULT WINAPI writer_WriteBuffer( IDataWriter *iface, IBuffer *buffer )
++{
++    UINT32 length;
++    HRESULT hr;
++
++    if (!buffer) return E_POINTER;
++    if (FAILED(hr = IBuffer_get_Length( buffer, &length ))) return hr;
++    return writer_WriteBufferRange( iface, buffer, 0, length );
++}
++
++static HRESULT WINAPI writer_WriteBoolean( IDataWriter *iface, boolean value )
++{
++    BYTE byte = !!value;
++    return write_number( iface, &byte, sizeof(byte) );
++}
++
++static HRESULT WINAPI writer_WriteGuid( IDataWriter *iface, GUID value )
++{
++    if (impl_from_IDataWriter( iface )->order == ByteOrder_BigEndian)
++    {
++        swap_bytes( &value.Data1, sizeof(value.Data1) );
++        swap_bytes( &value.Data2, sizeof(value.Data2) );
++        swap_bytes( &value.Data3, sizeof(value.Data3) );
++    }
++    return data_append( &impl_from_IDataWriter( iface )->data, &value, sizeof(value) );
++}
++
++#define WRITE_NUMBER( name, type )                                              \
++    static HRESULT WINAPI writer_Write##name( IDataWriter *iface, type value )  \
++    {                                                                           \
++        return write_number( iface, &value, sizeof(value) );                    \
++    }
++WRITE_NUMBER( Int16, INT16 )
++WRITE_NUMBER( Int32, INT32 )
++WRITE_NUMBER( Int64, INT64 )
++WRITE_NUMBER( UInt16, UINT16 )
++WRITE_NUMBER( UInt32, UINT32 )
++WRITE_NUMBER( UInt64, UINT64 )
++WRITE_NUMBER( Single, FLOAT )
++WRITE_NUMBER( Double, DOUBLE )
++WRITE_NUMBER( DateTime, DateTime )
++WRITE_NUMBER( TimeSpan, TimeSpan )
++
++/* in units of the encoding: bytes or 16-bit characters */
++static HRESULT WINAPI writer_MeasureString( IDataWriter *iface, HSTRING value, UINT32 *count )
++{
++    const WCHAR *str;
++    UINT32 len;
++
++    str = WindowsGetStringRawBuffer( value, &len );
++    if (impl_from_IDataWriter( iface )->encoding != UnicodeEncoding_Utf8) *count = len;
++    else *count = len ? WideCharToMultiByte( CP_UTF8, 0, str, len, NULL, 0, NULL, NULL ) : 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI writer_WriteString( IDataWriter *iface, HSTRING value, UINT32 *count )
++{
++    struct data_writer *impl = impl_from_IDataWriter( iface );
++    UINT32 len, size, i;
++    const WCHAR *str;
++    HRESULT hr;
++    BYTE *bytes;
++
++    TRACE( "iface %p, value %s, count %p.\n", iface, debugstr_hstring( value ), count );
++
++    str = WindowsGetStringRawBuffer( value, &len );
++    writer_MeasureString( iface, value, count );
++    size = *count;
++    if (impl->encoding != UnicodeEncoding_Utf8) size *= sizeof(WCHAR);
++    if (!size) return S_OK;
++    if (!(bytes = malloc( size ))) return E_OUTOFMEMORY;
++    if (impl->encoding == UnicodeEncoding_Utf8) WideCharToMultiByte( CP_UTF8, 0, str, len, (char *)bytes, size, NULL, NULL );
++    else memcpy( bytes, str, size );
++    if (impl->encoding == UnicodeEncoding_Utf16BE)
++        for (i = 0; i < size; i += sizeof(WCHAR)) swap_bytes( bytes + i, sizeof(WCHAR) );
++    hr = data_append( &impl->data, bytes, size );
++    free( bytes );
++    return hr;
++}
++
++static HRESULT store_done( IUnknown *owner, IAsyncOperationWithProgress_UINT32_UINT32 *operation, UINT32 *result )
++{
++    return IAsyncOperationWithProgress_UINT32_UINT32_GetResults( operation, result );
++}
++
++static HRESULT WINAPI writer_StoreAsync( IDataWriter *iface, IAsyncOperation_UINT32 **operation )
++{
++    struct data_writer *impl = impl_from_IDataWriter( iface );
++    IAsyncOperationWithProgress_UINT32_UINT32 *write;
++    IBuffer *buffer;
++    HRESULT hr;
++
++    TRACE( "iface %p, operation %p.\n", iface, operation );
++
++    *operation = NULL;
++    if (!impl->stream) return E_ILLEGAL_METHOD_CALL;
++    if (FAILED(hr = data_detach( &impl->data, &buffer ))) return hr;
++    hr = IOutputStream_WriteAsync( impl->stream, buffer, &write );
++    IBuffer_Release( buffer );
++    if (FAILED(hr)) return hr;
++    return stream_operation_create( (IUnknown *)iface, write, &IID_IAsyncOperationWithProgressCompletedHandler_UINT32_UINT32,
++                                    store_done, operation );
++}
++
++static HRESULT WINAPI writer_FlushAsync( IDataWriter *iface, IAsyncOperation_boolean **operation )
++{
++    struct data_writer *impl = impl_from_IDataWriter( iface );
++
++    TRACE( "iface %p, operation %p.\n", iface, operation );
++
++    *operation = NULL;
++    if (!impl->stream) return E_ILLEGAL_METHOD_CALL;
++    return IOutputStream_FlushAsync( impl->stream, operation );
++}
++
++static HRESULT WINAPI writer_DetachBuffer( IDataWriter *iface, IBuffer **buffer )
++{
++    TRACE( "iface %p, buffer %p.\n", iface, buffer );
++    return data_detach( &impl_from_IDataWriter( iface )->data, buffer );
++}
++
++static HRESULT WINAPI writer_DetachStream( IDataWriter *iface, IOutputStream **stream )
++{
++    struct data_writer *impl = impl_from_IDataWriter( iface );
++
++    TRACE( "iface %p, stream %p.\n", iface, stream );
++
++    *stream = impl->stream;
++    impl->stream = NULL;
++    return S_OK;
++}
++
++static const struct IDataWriterVtbl writer_vtbl =
++{
++    writer_QueryInterface,
++    writer_AddRef,
++    writer_Release,
++    /* IInspectable methods */
++    writer_GetIids,
++    writer_GetRuntimeClassName,
++    writer_GetTrustLevel,
++    /* IDataWriter methods */
++    writer_get_UnstoredBufferLength,
++    writer_get_UnicodeEncoding,
++    writer_put_UnicodeEncoding,
++    writer_get_ByteOrder,
++    writer_put_ByteOrder,
++    writer_WriteByte,
++    writer_WriteBytes,
++    writer_WriteBuffer,
++    writer_WriteBufferRange,
++    writer_WriteBoolean,
++    writer_WriteGuid,
++    writer_WriteInt16,
++    writer_WriteInt32,
++    writer_WriteInt64,
++    writer_WriteUInt16,
++    writer_WriteUInt32,
++    writer_WriteUInt64,
++    writer_WriteSingle,
++    writer_WriteDouble,
++    writer_WriteDateTime,
++    writer_WriteTimeSpan,
++    writer_WriteString,
++    writer_MeasureString,
++    writer_StoreAsync,
++    writer_FlushAsync,
++    writer_DetachBuffer,
++    writer_DetachStream,
++};
++
++DEFINE_IINSPECTABLE_( writer_closable, IClosable, struct data_writer, writer_from_IClosable, IClosable_iface, &impl->IDataWriter_iface )
++
++static HRESULT WINAPI writer_closable_Close( IClosable *iface )
++{
++    struct data_writer *impl = writer_from_IClosable( iface );
++    IClosable *closable;
++
++    TRACE( "iface %p.\n", iface );
++
++    if (impl->stream)
++    {
++        if (SUCCEEDED(IOutputStream_QueryInterface( impl->stream, &IID_IClosable, (void **)&closable )))
++        {
++            IClosable_Close( closable );
++            IClosable_Release( closable );
++        }
++        IOutputStream_Release( impl->stream );
++        impl->stream = NULL;
++    }
++    return S_OK;
++}
++
++static const struct IClosableVtbl writer_closable_vtbl =
++{
++    writer_closable_QueryInterface,
++    writer_closable_AddRef,
++    writer_closable_Release,
++    /* IInspectable methods */
++    writer_closable_GetIids,
++    writer_closable_GetRuntimeClassName,
++    writer_closable_GetTrustLevel,
++    /* IClosable methods */
++    writer_closable_Close,
++};
++
++struct data_reader
++{
++    IDataReader IDataReader_iface;
++    IClosable IClosable_iface;
++    LONG ref;
++
++    IInputStream *stream;
++    InputStreamOptions options;
++    UnicodeEncoding encoding;
++    ByteOrder order;
++    struct data data;
++};
++
++static struct data_reader *impl_from_IDataReader( IDataReader *iface )
++{
++    return CONTAINING_RECORD( iface, struct data_reader, IDataReader_iface );
++}
++
++static HRESULT WINAPI reader_QueryInterface( IDataReader *iface, REFIID iid, void **out )
++{
++    struct data_reader *impl = impl_from_IDataReader( iface );
++
++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IDataReader ))
++        *out = &impl->IDataReader_iface;
++    else if (IsEqualGUID( iid, &IID_IClosable ))
++        *out = &impl->IClosable_iface;
++    else
++    {
++        FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    IUnknown_AddRef( (IUnknown *)*out );
++    return S_OK;
++}
++
++static ULONG WINAPI reader_AddRef( IDataReader *iface )
++{
++    return InterlockedIncrement( &impl_from_IDataReader( iface )->ref );
++}
++
++static ULONG WINAPI reader_Release( IDataReader *iface )
+ {
+-    struct data_writer *impl = impl_data_writer_from_IActivationFactory(iface);
+-    ULONG ref = InterlockedDecrement(&impl->ref);
+-    TRACE("iface %p, ref %lu.\n", iface, ref);
++    struct data_reader *impl = impl_from_IDataReader( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        if (impl->stream) IInputStream_Release( impl->stream );
++        free( impl->data.bytes );
++        free( impl );
++    }
+     return ref;
+ }
+ 
+-static HRESULT STDMETHODCALLTYPE data_writer_activation_factory_GetIids(IActivationFactory *iface, ULONG *iid_count,
+-        IID **iids)
++static HRESULT WINAPI reader_GetIids( IDataReader *iface, ULONG *iid_count, IID **iids )
+ {
+-    FIXME("iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids);
++    FIXME( "iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids );
+     return E_NOTIMPL;
+ }
+ 
+-static HRESULT STDMETHODCALLTYPE data_writer_activation_factory_GetRuntimeClassName(IActivationFactory *iface,
+-        HSTRING *class_name)
++static HRESULT WINAPI reader_GetRuntimeClassName( IDataReader *iface, HSTRING *class_name )
++{
++    return WindowsCreateString( RuntimeClass_Windows_Storage_Streams_DataReader,
++                                wcslen( RuntimeClass_Windows_Storage_Streams_DataReader ), class_name );
++}
++
++static HRESULT WINAPI reader_GetTrustLevel( IDataReader *iface, TrustLevel *trust_level )
++{
++    *trust_level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI reader_get_UnconsumedBufferLength( IDataReader *iface, UINT32 *value )
++{
++    struct data_reader *impl = impl_from_IDataReader( iface );
++    *value = impl->data.length - impl->data.pos;
++    return S_OK;
++}
++
++static HRESULT WINAPI reader_get_UnicodeEncoding( IDataReader *iface, UnicodeEncoding *value )
++{
++    *value = impl_from_IDataReader( iface )->encoding;
++    return S_OK;
++}
++
++static HRESULT WINAPI reader_put_UnicodeEncoding( IDataReader *iface, UnicodeEncoding value )
++{
++    TRACE( "iface %p, value %u.\n", iface, value );
++    if ((UINT32)value > UnicodeEncoding_Utf16BE) return E_INVALIDARG;
++    impl_from_IDataReader( iface )->encoding = value;
++    return S_OK;
++}
++
++static HRESULT WINAPI reader_get_ByteOrder( IDataReader *iface, ByteOrder *value )
++{
++    *value = impl_from_IDataReader( iface )->order;
++    return S_OK;
++}
++
++static HRESULT WINAPI reader_put_ByteOrder( IDataReader *iface, ByteOrder value )
++{
++    TRACE( "iface %p, value %u.\n", iface, value );
++    if ((UINT32)value > ByteOrder_BigEndian) return E_INVALIDARG;
++    impl_from_IDataReader( iface )->order = value;
++    return S_OK;
++}
++
++static HRESULT WINAPI reader_get_InputStreamOptions( IDataReader *iface, InputStreamOptions *value )
+ {
+-    FIXME("iface %p, class_name %p stub!\n", iface, class_name);
++    *value = impl_from_IDataReader( iface )->options;
++    return S_OK;
++}
++
++static HRESULT WINAPI reader_put_InputStreamOptions( IDataReader *iface, InputStreamOptions value )
++{
++    TRACE( "iface %p, value %#x.\n", iface, value );
++    impl_from_IDataReader( iface )->options = value;
++    return S_OK;
++}
++
++static HRESULT WINAPI reader_ReadBytes( IDataReader *iface, UINT32 size, BYTE *value )
++{
++    struct data *data = &impl_from_IDataReader( iface )->data;
++
++    TRACE( "iface %p, size %u, value %p.\n", iface, size, value );
++
++    if (size > data->length - data->pos) return E_BOUNDS;
++    if (size) memcpy( value, data->bytes + data->pos, size );
++    data->pos += size;
++    return S_OK;
++}
++
++static HRESULT read_number( IDataReader *iface, void *value, UINT32 size )
++{
++    HRESULT hr = reader_ReadBytes( iface, size, value );
++
++    if (SUCCEEDED(hr) && impl_from_IDataReader( iface )->order == ByteOrder_BigEndian) swap_bytes( value, size );
++    return hr;
++}
++
++static HRESULT WINAPI reader_ReadByte( IDataReader *iface, BYTE *value )
++{
++    return reader_ReadBytes( iface, sizeof(*value), value );
++}
++
++static HRESULT WINAPI reader_ReadBuffer( IDataReader *iface, UINT32 length, IBuffer **buffer )
++{
++    struct data *data = &impl_from_IDataReader( iface )->data;
++    HRESULT hr;
++
++    TRACE( "iface %p, length %u, buffer %p.\n", iface, length, buffer );
++
++    *buffer = NULL;
++    if (length > data->length - data->pos) return E_BOUNDS;
++    if (SUCCEEDED(hr = create_buffer( data->bytes + data->pos, length, length, buffer ))) data->pos += length;
++    return hr;
++}
++
++static HRESULT WINAPI reader_ReadBoolean( IDataReader *iface, boolean *value )
++{
++    BYTE byte;
++    HRESULT hr;
++
++    if (SUCCEEDED(hr = reader_ReadBytes( iface, sizeof(byte), &byte ))) *value = !!byte;
++    return hr;
++}
++
++static HRESULT WINAPI reader_ReadGuid( IDataReader *iface, GUID *value )
++{
++    HRESULT hr = reader_ReadBytes( iface, sizeof(*value), (BYTE *)value );
++
++    if (SUCCEEDED(hr) && impl_from_IDataReader( iface )->order == ByteOrder_BigEndian)
++    {
++        swap_bytes( &value->Data1, sizeof(value->Data1) );
++        swap_bytes( &value->Data2, sizeof(value->Data2) );
++        swap_bytes( &value->Data3, sizeof(value->Data3) );
++    }
++    return hr;
++}
++
++#define READ_NUMBER( name, type )                                               \
++    static HRESULT WINAPI reader_Read##name( IDataReader *iface, type *value )  \
++    {                                                                           \
++        return read_number( iface, value, sizeof(*value) );                     \
++    }
++READ_NUMBER( Int16, INT16 )
++READ_NUMBER( Int32, INT32 )
++READ_NUMBER( Int64, INT64 )
++READ_NUMBER( UInt16, UINT16 )
++READ_NUMBER( UInt32, UINT32 )
++READ_NUMBER( UInt64, UINT64 )
++READ_NUMBER( Single, FLOAT )
++READ_NUMBER( Double, DOUBLE )
++READ_NUMBER( DateTime, DateTime )
++READ_NUMBER( TimeSpan, TimeSpan )
++
++static HRESULT WINAPI reader_ReadString( IDataReader *iface, UINT32 count, HSTRING *value )
++{
++    struct data_reader *impl = impl_from_IDataReader( iface );
++    UINT32 left = impl->data.length - impl->data.pos, size, len, i;
++    HSTRING_BUFFER buffer;
++    const BYTE *bytes;
++    HRESULT hr;
++    WCHAR *str;
++
++    TRACE( "iface %p, count %u, value %p.\n", iface, count, value );
++
++    *value = NULL;
++    size = count;
++    if (impl->encoding != UnicodeEncoding_Utf8)
++    {
++        if (count > left / sizeof(WCHAR)) return E_BOUNDS;
++        size *= sizeof(WCHAR);
++    }
++    if (size > left) return E_BOUNDS;
++    if (!size) return S_OK;
++
++    bytes = impl->data.bytes + impl->data.pos;
++    if (impl->encoding != UnicodeEncoding_Utf8) len = count;
++    else if (!(len = MultiByteToWideChar( CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)bytes, size, NULL, 0 )))
++        return HRESULT_FROM_WIN32( ERROR_NO_UNICODE_TRANSLATION );
++
++    if (FAILED(hr = WindowsPreallocateStringBuffer( len, &str, &buffer ))) return hr;
++    if (impl->encoding == UnicodeEncoding_Utf8) MultiByteToWideChar( CP_UTF8, 0, (const char *)bytes, size, str, len );
++    else memcpy( str, bytes, size );
++    if (impl->encoding == UnicodeEncoding_Utf16BE)
++        for (i = 0; i < len; i++) swap_bytes( str + i, sizeof(WCHAR) );
++    if (FAILED(hr = WindowsPromoteStringBuffer( buffer, value )))
++    {
++        WindowsDeleteStringBuffer( buffer );
++        return hr;
++    }
++    impl->data.pos += size;
++    return S_OK;
++}
++
++static HRESULT load_done( IUnknown *owner, IAsyncOperationWithProgress_UINT32_UINT32 *operation, UINT32 *result )
++{
++    struct data_reader *impl = impl_from_IDataReader( (IDataReader *)owner );
++    IBuffer *buffer = NULL;
++    BYTE *bytes;
++    HRESULT hr;
++
++    if (FAILED(hr = IAsyncOperationWithProgress_IBuffer_UINT32_GetResults( (IAsyncOperationWithProgress_IBuffer_UINT32 *)operation,
++                                                                           &buffer )))
++        return hr;
++    if (!buffer) return S_OK;
++    if (SUCCEEDED(hr = get_buffer_bytes( buffer, &bytes, result ))) hr = data_append( &impl->data, bytes, *result );
++    IBuffer_Release( buffer );
++    return hr;
++}
++
++static HRESULT WINAPI reader_LoadAsync( IDataReader *iface, UINT32 count, IAsyncOperation_UINT32 **operation )
++{
++    struct data_reader *impl = impl_from_IDataReader( iface );
++    IAsyncOperationWithProgress_IBuffer_UINT32 *read;
++    IBuffer *buffer;
++    HRESULT hr;
++
++    TRACE( "iface %p, count %u, operation %p.\n", iface, count, operation );
++
++    *operation = NULL;
++    if (!impl->stream) return E_ILLEGAL_METHOD_CALL;
++    if (FAILED(hr = create_buffer( NULL, 0, count, &buffer ))) return hr;
++    hr = IInputStream_ReadAsync( impl->stream, buffer, count, impl->options, &read );
++    IBuffer_Release( buffer );
++    if (FAILED(hr)) return hr;
++    return stream_operation_create( (IUnknown *)iface, read, &IID_IAsyncOperationWithProgressCompletedHandler_IBuffer_UINT32,
++                                    load_done, operation );
++}
++
++static HRESULT WINAPI reader_DetachBuffer( IDataReader *iface, IBuffer **buffer )
++{
++    TRACE( "iface %p, buffer %p.\n", iface, buffer );
++    return data_detach( &impl_from_IDataReader( iface )->data, buffer );
++}
++
++static HRESULT WINAPI reader_DetachStream( IDataReader *iface, IInputStream **stream )
++{
++    struct data_reader *impl = impl_from_IDataReader( iface );
++
++    TRACE( "iface %p, stream %p.\n", iface, stream );
++
++    *stream = impl->stream;
++    impl->stream = NULL;
++    return S_OK;
++}
++
++static const struct IDataReaderVtbl reader_vtbl =
++{
++    reader_QueryInterface,
++    reader_AddRef,
++    reader_Release,
++    /* IInspectable methods */
++    reader_GetIids,
++    reader_GetRuntimeClassName,
++    reader_GetTrustLevel,
++    /* IDataReader methods */
++    reader_get_UnconsumedBufferLength,
++    reader_get_UnicodeEncoding,
++    reader_put_UnicodeEncoding,
++    reader_get_ByteOrder,
++    reader_put_ByteOrder,
++    reader_get_InputStreamOptions,
++    reader_put_InputStreamOptions,
++    reader_ReadByte,
++    reader_ReadBytes,
++    reader_ReadBuffer,
++    reader_ReadBoolean,
++    reader_ReadGuid,
++    reader_ReadInt16,
++    reader_ReadInt32,
++    reader_ReadInt64,
++    reader_ReadUInt16,
++    reader_ReadUInt32,
++    reader_ReadUInt64,
++    reader_ReadSingle,
++    reader_ReadDouble,
++    reader_ReadString,
++    reader_ReadDateTime,
++    reader_ReadTimeSpan,
++    reader_LoadAsync,
++    reader_DetachBuffer,
++    reader_DetachStream,
++};
++
++DEFINE_IINSPECTABLE_( reader_closable, IClosable, struct data_reader, reader_from_IClosable, IClosable_iface, &impl->IDataReader_iface )
++
++static HRESULT WINAPI reader_closable_Close( IClosable *iface )
++{
++    struct data_reader *impl = reader_from_IClosable( iface );
++    IClosable *closable;
++
++    TRACE( "iface %p.\n", iface );
++
++    if (impl->stream)
++    {
++        if (SUCCEEDED(IInputStream_QueryInterface( impl->stream, &IID_IClosable, (void **)&closable )))
++        {
++            IClosable_Close( closable );
++            IClosable_Release( closable );
++        }
++        IInputStream_Release( impl->stream );
++        impl->stream = NULL;
++    }
++    return S_OK;
++}
++
++static const struct IClosableVtbl reader_closable_vtbl =
++{
++    reader_closable_QueryInterface,
++    reader_closable_AddRef,
++    reader_closable_Release,
++    /* IInspectable methods */
++    reader_closable_GetIids,
++    reader_closable_GetRuntimeClassName,
++    reader_closable_GetTrustLevel,
++    /* IClosable methods */
++    reader_closable_Close,
++};
++
++static HRESULT create_writer( IOutputStream *stream, IDataWriter **out )
++{
++    struct data_writer *impl;
++
++    *out = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    impl->IDataWriter_iface.lpVtbl = &writer_vtbl;
++    impl->IClosable_iface.lpVtbl = &writer_closable_vtbl;
++    impl->ref = 1;
++    impl->encoding = UnicodeEncoding_Utf8;
++    impl->order = ByteOrder_BigEndian;
++    if ((impl->stream = stream)) IOutputStream_AddRef( stream );
++    *out = &impl->IDataWriter_iface;
++    TRACE( "created %p.\n", *out );
++    return S_OK;
++}
++
++static HRESULT create_reader( IInputStream *stream, IDataReader **out )
++{
++    struct data_reader *impl;
++
++    *out = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    impl->IDataReader_iface.lpVtbl = &reader_vtbl;
++    impl->IClosable_iface.lpVtbl = &reader_closable_vtbl;
++    impl->ref = 1;
++    impl->encoding = UnicodeEncoding_Utf8;
++    impl->order = ByteOrder_BigEndian;
++    if ((impl->stream = stream)) IInputStream_AddRef( stream );
++    *out = &impl->IDataReader_iface;
++    TRACE( "created %p.\n", *out );
++    return S_OK;
++}
++
++/* the factories of both classes; they are never freed */
++struct data_factory
++{
++    IActivationFactory IActivationFactory_iface;
++    IDataWriterFactory IDataWriterFactory_iface;
++    IDataReaderFactory IDataReaderFactory_iface;
++    IDataReaderStatics IDataReaderStatics_iface;
++    BOOL reader;
++    LONG ref;
++};
++
++static struct data_factory *impl_from_IActivationFactory( IActivationFactory *iface )
++{
++    return CONTAINING_RECORD( iface, struct data_factory, IActivationFactory_iface );
++}
++
++static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID iid, void **out )
++{
++    struct data_factory *impl = impl_from_IActivationFactory( iface );
++
++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IActivationFactory ))
++        *out = &impl->IActivationFactory_iface;
++    else if (!impl->reader && IsEqualGUID( iid, &IID_IDataWriterFactory ))
++        *out = &impl->IDataWriterFactory_iface;
++    else if (impl->reader && IsEqualGUID( iid, &IID_IDataReaderFactory ))
++        *out = &impl->IDataReaderFactory_iface;
++    else if (impl->reader && IsEqualGUID( iid, &IID_IDataReaderStatics ))
++        *out = &impl->IDataReaderStatics_iface;
++    else
++    {
++        FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    IUnknown_AddRef( (IUnknown *)*out );
++    return S_OK;
++}
++
++static ULONG WINAPI factory_AddRef( IActivationFactory *iface )
++{
++    return InterlockedIncrement( &impl_from_IActivationFactory( iface )->ref );
++}
++
++static ULONG WINAPI factory_Release( IActivationFactory *iface )
++{
++    return InterlockedDecrement( &impl_from_IActivationFactory( iface )->ref );
++}
++
++static HRESULT WINAPI factory_GetIids( IActivationFactory *iface, ULONG *iid_count, IID **iids )
++{
++    FIXME( "iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids );
+     return E_NOTIMPL;
+ }
+ 
+-static HRESULT STDMETHODCALLTYPE data_writer_activation_factory_GetTrustLevel(IActivationFactory *iface,
+-        TrustLevel *trust_level)
++static HRESULT WINAPI factory_GetRuntimeClassName( IActivationFactory *iface, HSTRING *class_name )
+ {
+-    FIXME("iface %p, trust_level %p stub!\n", iface, trust_level);
++    FIXME( "iface %p, class_name %p stub!\n", iface, class_name );
+     return E_NOTIMPL;
+ }
+ 
+-static HRESULT STDMETHODCALLTYPE data_writer_activation_factory_ActivateInstance(IActivationFactory *iface,
+-        IInspectable **instance)
++static HRESULT WINAPI factory_GetTrustLevel( IActivationFactory *iface, TrustLevel *trust_level )
+ {
+-    FIXME("iface %p, instance %p stub!\n", iface, instance);
+-    return S_OK;
++    FIXME( "iface %p, trust_level %p stub!\n", iface, trust_level );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI factory_ActivateInstance( IActivationFactory *iface, IInspectable **instance )
++{
++    TRACE( "iface %p, instance %p.\n", iface, instance );
++
++    *instance = NULL;
++    if (impl_from_IActivationFactory( iface )->reader) return E_NOTIMPL;  /* a reader is always made from something */
++    return create_writer( NULL, (IDataWriter **)instance );
+ }
+ 
+-static const struct IActivationFactoryVtbl data_writer_activation_factory_vtbl =
++static const struct IActivationFactoryVtbl factory_vtbl =
+ {
+-    data_writer_activation_factory_QueryInterface,
+-    data_writer_activation_factory_AddRef,
+-    data_writer_activation_factory_Release,
++    factory_QueryInterface,
++    factory_AddRef,
++    factory_Release,
+     /* IInspectable methods */
+-    data_writer_activation_factory_GetIids,
+-    data_writer_activation_factory_GetRuntimeClassName,
+-    data_writer_activation_factory_GetTrustLevel,
++    factory_GetIids,
++    factory_GetRuntimeClassName,
++    factory_GetTrustLevel,
+     /* IActivationFactory methods */
+-    data_writer_activation_factory_ActivateInstance,
++    factory_ActivateInstance,
++};
++
++DEFINE_IINSPECTABLE( writer_factory, IDataWriterFactory, struct data_factory, IActivationFactory_iface )
++
++static HRESULT WINAPI writer_factory_CreateDataWriter( IDataWriterFactory *iface, IOutputStream *stream, IDataWriter **writer )
++{
++    TRACE( "iface %p, stream %p, writer %p.\n", iface, stream, writer );
++    return create_writer( stream, writer );
++}
++
++static const struct IDataWriterFactoryVtbl writer_factory_vtbl =
++{
++    writer_factory_QueryInterface,
++    writer_factory_AddRef,
++    writer_factory_Release,
++    /* IInspectable methods */
++    writer_factory_GetIids,
++    writer_factory_GetRuntimeClassName,
++    writer_factory_GetTrustLevel,
++    /* IDataWriterFactory methods */
++    writer_factory_CreateDataWriter,
++};
++
++DEFINE_IINSPECTABLE( reader_factory, IDataReaderFactory, struct data_factory, IActivationFactory_iface )
++
++static HRESULT WINAPI reader_factory_CreateDataReader( IDataReaderFactory *iface, IInputStream *stream, IDataReader **reader )
++{
++    TRACE( "iface %p, stream %p, reader %p.\n", iface, stream, reader );
++    return create_reader( stream, reader );
++}
++
++static const struct IDataReaderFactoryVtbl reader_factory_vtbl =
++{
++    reader_factory_QueryInterface,
++    reader_factory_AddRef,
++    reader_factory_Release,
++    /* IInspectable methods */
++    reader_factory_GetIids,
++    reader_factory_GetRuntimeClassName,
++    reader_factory_GetTrustLevel,
++    /* IDataReaderFactory methods */
++    reader_factory_CreateDataReader,
++};
++
++DEFINE_IINSPECTABLE( reader_statics, IDataReaderStatics, struct data_factory, IActivationFactory_iface )
++
++static HRESULT WINAPI reader_statics_FromBuffer( IDataReaderStatics *iface, IBuffer *buffer, IDataReader **reader )
++{
++    UINT32 length;
++    BYTE *bytes;
++    HRESULT hr;
++
++    TRACE( "iface %p, buffer %p, reader %p.\n", iface, buffer, reader );
++
++    *reader = NULL;
++    if (FAILED(hr = get_buffer_bytes( buffer, &bytes, &length ))) return hr;
++    if (FAILED(hr = create_reader( NULL, reader ))) return hr;
++    if (FAILED(hr = data_append( &impl_from_IDataReader( *reader )->data, bytes, length )))
++    {
++        IDataReader_Release( *reader );
++        *reader = NULL;
++    }
++    return hr;
++}
++
++static const struct IDataReaderStaticsVtbl reader_statics_vtbl =
++{
++    reader_statics_QueryInterface,
++    reader_statics_AddRef,
++    reader_statics_Release,
++    /* IInspectable methods */
++    reader_statics_GetIids,
++    reader_statics_GetRuntimeClassName,
++    reader_statics_GetTrustLevel,
++    /* IDataReaderStatics methods */
++    reader_statics_FromBuffer,
++};
++
++static struct data_factory writer_factory =
++{
++    {&factory_vtbl}, {&writer_factory_vtbl}, {&reader_factory_vtbl}, {&reader_statics_vtbl}, FALSE, 1
+ };
+ 
+-struct data_writer data_writer =
++static struct data_factory reader_factory =
+ {
+-    {&data_writer_activation_factory_vtbl},
+-    1
++    {&factory_vtbl}, {&writer_factory_vtbl}, {&reader_factory_vtbl}, {&reader_statics_vtbl}, TRUE, 1
+ };
+ 
+-IActivationFactory *data_writer_activation_factory = &data_writer.IActivationFactory_iface;
++IActivationFactory *data_writer_activation_factory = &writer_factory.IActivationFactory_iface;
++IActivationFactory *data_reader_activation_factory = &reader_factory.IActivationFactory_iface;
+diff --git a/dlls/wintypes/tests/wintypes.c b/dlls/wintypes/tests/wintypes.c
+index a7af1eb..2c2f0d6 100644
+--- a/dlls/wintypes/tests/wintypes.c
++++ b/dlls/wintypes/tests/wintypes.c
+@@ -110,7 +110,7 @@ static void test_interfaces(void)
+     check_interface(factory, &IID_IInspectable, TRUE);
+     check_interface(factory, &IID_IAgileObject, TRUE);
+     check_interface(factory, &IID_IActivationFactory, TRUE);
+-    todo_wine check_interface(factory, &IID_IDataWriterFactory, TRUE);
++    check_interface(factory, &IID_IDataWriterFactory, TRUE);
+     check_interface(factory, &IID_IRandomAccessStreamReferenceStatics, FALSE);
+     check_interface(factory, &IID_IApiInformationStatics, FALSE);
+     check_interface(factory, &IID_IPropertyValueStatics, FALSE);
+@@ -1488,6 +1488,122 @@ done:
+     RoUninitialize();
+ }
+ 
++static void test_DataReader_DataWriter(void)
++{
++    static const BYTE expect[] = {0x12, 1, 0x01, 0x02, 0x03, 0x04, 0x04, 0x03, 0x02, 0x01, 'h', 0xc3, 0xa9, 0x00, 0x41, 0x3f, 0x80, 0, 0};
++    static const WCHAR *writer_name = L"Windows.Storage.Streams.DataWriter", *reader_name = L"Windows.Storage.Streams.DataReader";
++    IBuffer *buffer = NULL, *buffer2 = NULL;
++    IAsyncOperation_UINT32 *operation;
++    IDataReaderStatics *statics;
++    IActivationFactory *factory;
++    IBufferByteAccess *access;
++    IDataWriter *writer;
++    IDataReader *reader;
++    HSTRING str, str2;
++    UINT32 count;
++    BYTE *bytes, byte;
++    boolean flag;
++    INT32 order;
++    FLOAT single;
++    GUID guid;
++    HRESULT hr;
++
++    hr = RoInitialize(RO_INIT_MULTITHREADED);
++    ok(hr == S_OK, "got %#lx.\n", hr);
++
++    WindowsCreateString(reader_name, wcslen(reader_name), &str);
++    hr = RoGetActivationFactory(str, &IID_IDataReaderStatics, (void **)&statics);
++    WindowsDeleteString(str);
++    ok(hr == S_OK || broken(hr == REGDB_E_CLASSNOTREG), "got %#lx.\n", hr);
++    WindowsCreateString(writer_name, wcslen(writer_name), &str);
++    if (hr == S_OK) hr = RoGetActivationFactory(str, &IID_IActivationFactory, (void **)&factory);
++    WindowsDeleteString(str);
++    if (hr != S_OK)
++    {
++        win_skip("DataReader is not registered, skipping tests.\n");
++        RoUninitialize();
++        return;
++    }
++    hr = IActivationFactory_ActivateInstance(factory, (IInspectable **)&writer);
++    ok(hr == S_OK, "got %#lx.\n", hr);
++
++    hr = IDataWriter_get_ByteOrder(writer, (ByteOrder *)&order);
++    ok(hr == S_OK && order == ByteOrder_BigEndian, "got %#lx, order %d.\n", hr, order);
++    hr = IDataWriter_WriteByte(writer, 0x12);
++    ok(hr == S_OK, "got %#lx.\n", hr);
++    hr = IDataWriter_WriteBoolean(writer, TRUE);
++    ok(hr == S_OK, "got %#lx.\n", hr);
++    hr = IDataWriter_WriteInt32(writer, 0x01020304);
++    ok(hr == S_OK, "got %#lx.\n", hr);
++    IDataWriter_put_ByteOrder(writer, ByteOrder_LittleEndian);
++    hr = IDataWriter_WriteInt32(writer, 0x01020304);
++    ok(hr == S_OK, "got %#lx.\n", hr);
++    IDataWriter_put_ByteOrder(writer, ByteOrder_BigEndian);
++    WindowsCreateString(L"h\x00e9", 2, &str);
++    hr = IDataWriter_WriteString(writer, str, &count);
++    ok(hr == S_OK && count == 3, "got %#lx, count %u.\n", hr, count);
++    WindowsDeleteString(str);
++    IDataWriter_put_UnicodeEncoding(writer, UnicodeEncoding_Utf16BE);
++    WindowsCreateString(L"A", 1, &str);
++    hr = IDataWriter_WriteString(writer, str, &count);
++    ok(hr == S_OK && count == 1, "got %#lx, count %u.\n", hr, count);
++    WindowsDeleteString(str);
++    hr = IDataWriter_WriteSingle(writer, 1.0f);
++    ok(hr == S_OK, "got %#lx.\n", hr);
++    hr = IDataWriter_get_UnstoredBufferLength(writer, &count);
++    ok(hr == S_OK && count == sizeof(expect), "got %#lx, count %u.\n", hr, count);
++    hr = IDataWriter_DetachBuffer(writer, &buffer);
++    ok(hr == S_OK, "got %#lx.\n", hr);
++    IBuffer_get_Length(buffer, &count);
++    ok(count == sizeof(expect), "got %u.\n", count);
++    IBuffer_QueryInterface(buffer, &IID_IBufferByteAccess, (void **)&access);
++    IBufferByteAccess_Buffer(access, &bytes);
++    ok(!memcmp(bytes, expect, sizeof(expect)), "data differs.\n");
++    IBufferByteAccess_Release(access);
++    IDataWriter_get_UnstoredBufferLength(writer, &count);
++    ok(!count, "got %u.\n", count);
++
++    hr = IDataReaderStatics_FromBuffer(statics, buffer, &reader);
++    ok(hr == S_OK, "got %#lx.\n", hr);
++    hr = IDataReader_ReadByte(reader, &byte);
++    ok(hr == S_OK && byte == 0x12, "got %#lx, %#x.\n", hr, byte);
++    hr = IDataReader_ReadBoolean(reader, &flag);
++    ok(hr == S_OK && flag == TRUE, "got %#lx, %u.\n", hr, flag);
++    hr = IDataReader_ReadInt32(reader, &order);
++    ok(hr == S_OK && order == 0x01020304, "got %#lx, %#x.\n", hr, order);
++    IDataReader_put_ByteOrder(reader, ByteOrder_LittleEndian);
++    hr = IDataReader_ReadInt32(reader, &order);
++    ok(hr == S_OK && order == 0x01020304, "got %#lx, %#x.\n", hr, order);
++    IDataReader_put_ByteOrder(reader, ByteOrder_BigEndian);
++    hr = IDataReader_ReadString(reader, 3, &str);
++    WindowsCreateString(L"h\x00e9", 2, &str2);
++    WindowsCompareStringOrdinal(str, str2, &order);
++    ok(hr == S_OK && !order, "got %#lx.\n", hr);
++    WindowsDeleteString(str);
++    WindowsDeleteString(str2);
++    IDataReader_put_UnicodeEncoding(reader, UnicodeEncoding_Utf16BE);
++    hr = IDataReader_ReadString(reader, 1, &str);
++    ok(hr == S_OK && WindowsGetStringRawBuffer(str, NULL)[0] == 'A', "got %#lx.\n", hr);
++    WindowsDeleteString(str);
++    hr = IDataReader_ReadGuid(reader, &guid);
++    ok(hr == E_BOUNDS, "got %#lx.\n", hr);
++    hr = IDataReader_ReadSingle(reader, &single);
++    ok(hr == S_OK && single == 1.0f, "got %#lx, %f.\n", hr, single);
++    IDataReader_get_UnconsumedBufferLength(reader, &count);
++    ok(!count, "got %u.\n", count);
++    hr = IDataReader_ReadBuffer(reader, 1, &buffer2);
++    ok(hr == E_BOUNDS, "got %#lx.\n", hr);
++    hr = IDataReader_LoadAsync(reader, 1, &operation);
++    ok(FAILED(hr), "got %#lx.\n", hr);
++
++    IDataReader_Release(reader);
++    IBuffer_Release(buffer);
++    IDataWriter_Release(writer);
++    IActivationFactory_Release(factory);
++    IDataReaderStatics_Release(statics);
++    RoUninitialize();
++}
++
+ START_TEST(wintypes)
+ {
+     IsWow64Process(GetCurrentProcess(), &is_wow64);
+@@ -1499,4 +1615,5 @@ START_TEST(wintypes)
+     test_RoParseTypeName();
+     test_RoResolveNamespace();
+     test_IPropertySet();
++    test_DataReader_DataWriter();
+ }
+diff --git a/dlls/wintypes/wintypes_classes.idl b/dlls/wintypes/wintypes_classes.idl
+new file mode 100644
+index 0000000..348456d
+--- /dev/null
++++ b/dlls/wintypes/wintypes_classes.idl
+@@ -0,0 +1,30 @@
++/*
++ * COM Classes for wintypes.dll
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep register
++
++import "oaidl.idl";
++
++[
++    helpstring("BufferProxy"),
++    threading(both),
++    uuid(f6c29334-47dc-4397-9150-f549cf1d4861)
++]
++coclass BufferProxy { interface IMarshal; }
+diff --git a/include/windows.storage.streams.idl b/include/windows.storage.streams.idl
+index 161baa8..30d7105 100644
+--- a/include/windows.storage.streams.idl
++++ b/include/windows.storage.streams.idl
+@@ -36,17 +36,23 @@ namespace Windows.Storage.Streams {
+     interface IBufferFactory;
+     interface IBufferStatics;
+     interface IContentTypeProvider;
++    interface IDataReader;
++    interface IDataReaderFactory;
++    interface IDataReaderStatics;
+     interface IDataWriter;
+     interface IDataWriterFactory;
+     interface IInputStream;
+     interface IInputStreamReference;
+     interface IOutputStream;
++    interface IPropertySetSerializer;
+     interface IRandomAccessStream;
+     interface IRandomAccessStreamReference;
+     interface IRandomAccessStreamReferenceStatics;
+     interface IRandomAccessStreamStatics;
+     interface IRandomAccessStreamWithContentType;
+     runtimeclass Buffer;
++    runtimeclass DataReader;
++    runtimeclass DataReaderLoadOperation;
+     runtimeclass DataWriter;
+     runtimeclass DataWriterStoreOperation;
+     runtimeclass InMemoryRandomAccessStream;
+@@ -115,6 +121,16 @@ namespace Windows.Storage.Streams {
+         Utf16BE = 2,
+     };
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        uuid(6e8ebf1c-ef3d-4376-b20e-5be638aeac77)
++    ]
++    interface IPropertySetSerializer : IInspectable
++    {
++        HRESULT Serialize([in] Windows.Foundation.Collections.IPropertySet *set, [out, retval] Windows.Storage.Streams.IBuffer **buffer);
++        HRESULT Deserialize([in] Windows.Foundation.Collections.IPropertySet *set, [in] Windows.Storage.Streams.IBuffer *buffer);
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 1.0),
+         uuid(905a0fe0-bc53-11df-8c49-001e4fc686da)
+@@ -159,6 +175,64 @@ namespace Windows.Storage.Streams {
+         [propget] HRESULT ContentType([out, retval] HSTRING *value);
+     }
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        uuid(e2b50029-b4c1-4314-a4b8-fb813a2f275e)
++    ]
++    interface IDataReader : IInspectable
++    {
++        [propget] HRESULT UnconsumedBufferLength([out, retval] UINT32 *value);
++        [propget] HRESULT UnicodeEncoding([out, retval] Windows.Storage.Streams.UnicodeEncoding *value);
++        [propput] HRESULT UnicodeEncoding([in] Windows.Storage.Streams.UnicodeEncoding value);
++        [propget] HRESULT ByteOrder([out, retval] Windows.Storage.Streams.ByteOrder *value);
++        [propput] HRESULT ByteOrder([in] Windows.Storage.Streams.ByteOrder value);
++        [propget] HRESULT InputStreamOptions([out, retval] Windows.Storage.Streams.InputStreamOptions *value);
++        [propput] HRESULT InputStreamOptions([in] Windows.Storage.Streams.InputStreamOptions value);
++        HRESULT ReadByte([out, retval] BYTE *value);
++        HRESULT ReadBytes([in] UINT32 value_size, [out, size_is(value_size)] BYTE *value);
++        HRESULT ReadBuffer([in] UINT32 length, [out, retval] Windows.Storage.Streams.IBuffer **buffer);
++        HRESULT ReadBoolean([out, retval] boolean *value);
++        HRESULT ReadGuid([out, retval] GUID *value);
++        HRESULT ReadInt16([out, retval] INT16 *value);
++        HRESULT ReadInt32([out, retval] INT32 *value);
++        HRESULT ReadInt64([out, retval] INT64 *value);
++        HRESULT ReadUInt16([out, retval] UINT16 *value);
++        HRESULT ReadUInt32([out, retval] UINT32 *value);
++        HRESULT ReadUInt64([out, retval] UINT64 *value);
++        HRESULT ReadSingle([out, retval] FLOAT *value);
++        HRESULT ReadDouble([out, retval] DOUBLE *value);
++        HRESULT ReadString([in] UINT32 code_unit_count, [out, retval] HSTRING *value);
++        HRESULT ReadDateTime([out, retval] Windows.Foundation.DateTime *value);
++        HRESULT ReadTimeSpan([out, retval] Windows.Foundation.TimeSpan *value);
++        HRESULT LoadAsync([in] UINT32 count, [out, retval] Windows.Storage.Streams.DataReaderLoadOperation **operation);
++        HRESULT DetachBuffer([out, retval] Windows.Storage.Streams.IBuffer **buffer);
++        HRESULT DetachStream([out, retval] Windows.Storage.Streams.IInputStream **stream);
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        exclusiveto(Windows.Storage.Streams.DataReader),
++        uuid(d7527847-57da-4e15-914c-06806699a098)
++    ]
++    interface IDataReaderFactory : IInspectable
++    {
++        HRESULT CreateDataReader(
++            [in] Windows.Storage.Streams.IInputStream *stream,
++            [out, retval] Windows.Storage.Streams.DataReader **reader);
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        exclusiveto(Windows.Storage.Streams.DataReader),
++        uuid(11fcbfc8-f93a-471b-b121-f379e349313c)
++    ]
++    interface IDataReaderStatics : IInspectable
++    {
++        HRESULT FromBuffer(
++            [in] Windows.Storage.Streams.IBuffer *buffer,
++            [out, retval] Windows.Storage.Streams.DataReader **reader);
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 1.0),
+         uuid(64b89265-d341-4922-b38a-dd4af8808c4e)
+@@ -326,6 +400,28 @@ namespace Windows.Storage.Streams {
+         [default] interface Windows.Storage.Streams.IBuffer;
+     }
+ 
++    [
++        activatable(Windows.Storage.Streams.IDataReaderFactory, Windows.Foundation.UniversalApiContract, 1.0),
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        marshaling_behavior(agile),
++        static(Windows.Storage.Streams.IDataReaderStatics, Windows.Foundation.UniversalApiContract, 1.0),
++        threading(both)
++    ]
++    runtimeclass DataReader
++    {
++        [default] interface Windows.Storage.Streams.IDataReader;
++        interface Windows.Foundation.IClosable;
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        marshaling_behavior(agile)
++    ]
++    runtimeclass DataReaderLoadOperation
++    {
++        [default] interface Windows.Foundation.IAsyncOperation<UINT32>;
++    }
++
+     [
+         activatable(Windows.Foundation.UniversalApiContract, 1.0),
+         activatable(Windows.Storage.Streams.IDataWriterFactory, Windows.Foundation.UniversalApiContract, 1.0),

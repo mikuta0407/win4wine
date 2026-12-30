@@ -1,0 +1,410 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wintypes: ApiInformation from the metadata of Windows
+
+Purpose: apps ask with Windows.Foundation.Metadata.ApiInformation what there is before
+they use it.
+Wine before: every question about a type was answered with no.
+Change: types, methods, properties, events, values and contracts are looked up in
+system32\WinMetadata, where Windows has them. Without these files nothing changes.
+Evidence: Calculator of Windows 10.
+Scope: prefixes with Windows' metadata.
+---
+ dlls/wintypes/Makefile.in |   1 +
+ dlls/wintypes/apiinfo.c   | 172 ++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/wintypes/main.c      |  65 ++++++++++++------
+ dlls/wintypes/private.h   |   5 ++
+ 4 files changed, 223 insertions(+), 20 deletions(-)
+
+diff --git a/dlls/wintypes/Makefile.in b/dlls/wintypes/Makefile.in
+index 9ad691d..4982740 100644
+--- a/dlls/wintypes/Makefile.in
++++ b/dlls/wintypes/Makefile.in
+@@ -3,6 +3,7 @@ IMPORTLIB = wintypes
+ IMPORTS   = combase
+ 
+ SOURCES = \
++	apiinfo.c \
+ 	buffer.c \
+ 	causality.c \
+ 	classes.idl \
+diff --git a/dlls/wintypes/apiinfo.c b/dlls/wintypes/apiinfo.c
+new file mode 100644
+index 0000000..9b2a2b6
+--- /dev/null
++++ b/dlls/wintypes/apiinfo.c
+@@ -0,0 +1,172 @@
++/* The API that this Windows describes in its metadata files
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "private.h"
++#include "rometadataapi.h"
++#include "wine/list.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(wintypes);
++
++struct metadata
++{
++    struct list entry;
++    IMetaDataImport *import;         /* NULL: there is no such file */
++    WCHAR name[1];
++};
++
++static struct list files = LIST_INIT( files );
++static SRWLOCK files_lock = SRWLOCK_INIT;
++
++/* The description in system32\WinMetadata\NAME.winmd; the files stay open. */
++static IMetaDataImport *open_metadata( const WCHAR *name, UINT len )
++{
++    static HRESULT (WINAPI *get_dispenser)( REFCLSID, REFIID, void ** );
++    WCHAR path[MAX_PATH], loaded[MAX_PATH];
++    IMetaDataDispenserEx *dispenser;
++    IMetaDataImport *import = NULL;
++    struct metadata *file;
++    HMODULE module;
++    UINT size;
++
++    AcquireSRWLockExclusive( &files_lock );
++    LIST_FOR_EACH_ENTRY( file, &files, struct metadata, entry )
++    {
++        if (wcsnicmp( file->name, name, len ) || file->name[len]) continue;
++        import = file->import;
++        goto done;
++    }
++    size = GetSystemDirectoryW( path, ARRAY_SIZE(path) );
++    if (size + len + ARRAY_SIZE(L"\\WinMetadata\\.winmd") > ARRAY_SIZE(path)) goto done;
++    swprintf( path + size, ARRAY_SIZE(path) - size, L"\\WinMetadata\\%.*s.winmd", len, name );
++    if (GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES)
++    {
++        if (!get_dispenser)
++        {
++            GetSystemDirectoryW( loaded, ARRAY_SIZE(loaded) - 16 );
++            wcscat( loaded, L"\\rometadata.dll" );
++            if ((module = LoadLibraryW( loaded ))) get_dispenser = (void *)GetProcAddress( module, "MetaDataGetDispenser" );
++        }
++        if (get_dispenser && SUCCEEDED(get_dispenser( &CLSID_CorMetaDataDispenser, &IID_IMetaDataDispenserEx, (void **)&dispenser )))
++        {
++            HRESULT hr = IMetaDataDispenserEx_OpenScope( dispenser, path, 0 /* read only */, &IID_IMetaDataImport, (IUnknown **)&import );
++            if (FAILED(hr)) WARN( "%s: %#lx\n", debugstr_w(path), hr );
++            IMetaDataDispenserEx_Release( dispenser );
++        }
++    }
++    if ((file = malloc( offsetof( struct metadata, name[len + 1] ))))
++    {
++        memcpy( file->name, name, len * sizeof(WCHAR) );
++        file->name[len] = 0;
++        file->import = import;
++        list_add_tail( &files, &file->entry );
++    }
++done:
++    ReleaseSRWLockExclusive( &files_lock );
++    return import;
++}
++
++/* Is this Windows described at all? */
++static BOOL have_metadata(void)
++{
++    return open_metadata( L"Windows.Foundation", wcslen( L"Windows.Foundation" )) != NULL;
++}
++
++static IMetaDataImport *find_type( const WCHAR *name, mdTypeDef *type )
++{
++    IMetaDataImport *import;
++    UINT len = wcslen( name );
++
++    /* the file has the longest name that fits */
++    while (len)
++    {
++        while (--len && name[len] != '.') ;
++        if (len && (import = open_metadata( name, len )) &&
++            SUCCEEDED(IMetaDataImport_FindTypeDefByName( import, name, 0, type ))) return import;
++    }
++    return NULL;
++}
++
++BOOLEAN is_type_present( HSTRING type )
++{
++    mdTypeDef token;
++
++    return !!find_type( WindowsGetStringRawBuffer( type, NULL ), &token );
++}
++
++/* arity: the count of parameters, or -1 */
++BOOLEAN is_method_present( HSTRING type, const WCHAR *prefix, HSTRING member, int arity )
++{
++    const WCHAR *name = WindowsGetStringRawBuffer( member, NULL );
++    IMetaDataImport *import;
++    HCORENUM methods = NULL;
++    const BYTE *signature;
++    BOOLEAN found = FALSE;
++    mdMethodDef method;
++    ULONG count, len;
++    mdTypeDef token;
++    WCHAR *full;
++
++    if (!(import = find_type( WindowsGetStringRawBuffer( type, NULL ), &token ))) return FALSE;
++    if (!(full = malloc( (wcslen( prefix ) + wcslen( name ) + 1) * sizeof(WCHAR) ))) return FALSE;
++    wcscpy( full, prefix );
++    wcscat( full, name );
++    while (!found && IMetaDataImport_EnumMethodsWithName( import, &methods, token, full, &method, 1, &count ) == S_OK && count)
++    {
++        if (arity < 0) found = TRUE;
++        /* the calling convention comes first, then the count, in one byte if it is below 128 */
++        else if (SUCCEEDED(IMetaDataImport_GetMethodProps( import, method, NULL, NULL, 0, NULL, NULL, &signature, &len, NULL, NULL )))
++            found = len > 1 && signature[1] == arity;
++    }
++    if (methods) IMetaDataImport_CloseEnum( import, methods );
++    free( full );
++    return found;
++}
++
++BOOLEAN is_enum_value_present( HSTRING type, HSTRING value )
++{
++    IMetaDataImport *import;
++    HCORENUM fields = NULL;
++    mdFieldDef field;
++    mdTypeDef token;
++    ULONG count = 0;
++    BOOLEAN found;
++
++    if (!(import = find_type( WindowsGetStringRawBuffer( type, NULL ), &token ))) return FALSE;
++    found = IMetaDataImport_EnumFieldsWithName( import, &fields, token, WindowsGetStringRawBuffer( value, NULL ),
++                                                &field, 1, &count ) == S_OK && count;
++    if (fields) IMetaDataImport_CloseEnum( import, fields );
++    return found;
++}
++
++/* A contract is a type with its version.  FALSE if there is no metadata. */
++BOOL get_api_contract_version( const WCHAR *name, UINT32 *version )
++{
++    IMetaDataImport *import;
++    const BYTE *data;
++    mdTypeDef token;
++    ULONG len;
++
++    if (!have_metadata()) return FALSE;
++    *version = 0;
++    if (!(import = find_type( name, &token ))) return TRUE;
++    if (IMetaDataImport_GetCustomAttributeByName( import, token, L"Windows.Foundation.Metadata.ContractVersionAttribute",
++                                                  &data, &len ) == S_OK && len >= 6)
++        memcpy( version, data + 2, sizeof(*version) );
++    return TRUE;
++}
+diff --git a/dlls/wintypes/main.c b/dlls/wintypes/main.c
+index b95b792..1945377 100644
+--- a/dlls/wintypes/main.c
++++ b/dlls/wintypes/main.c
+@@ -22,6 +22,7 @@
+ #include <stdint.h>
+ #include "initguid.h"
+ #include "private.h"
++#include "rometadataapi.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(wintypes);
+ 
+@@ -39,7 +40,9 @@ static BOOLEAN is_api_contract_present( const HSTRING hname, unsigned int versio
+ {
+     const WCHAR *name = WindowsGetStringRawBuffer( hname, NULL );
+     unsigned int i;
++    UINT32 known;
+ 
++    if (get_api_contract_version( name, &known )) return known && version <= HIWORD(known);
+     for (i = 0; i < ARRAY_SIZE(present_contracts); ++i)
+         if (!wcsicmp( name, present_contracts[i].name )) return version <= present_contracts[i].max_major;
+ 
+@@ -149,99 +152,109 @@ DEFINE_IINSPECTABLE(api_information_statics, IApiInformationStatics, struct api_
+ static HRESULT STDMETHODCALLTYPE api_information_statics_IsTypePresent(
+         IApiInformationStatics *iface, HSTRING type_name, BOOLEAN *value)
+ {
+-    FIXME("iface %p, type_name %s, value %p stub!\n", iface, debugstr_hstring(type_name), value);
++    TRACE("iface %p, type_name %s, value %p\n", iface, debugstr_hstring(type_name), value);
+ 
+     if (!type_name)
+         return E_INVALIDARG;
+ 
+-    return E_NOTIMPL;
++    *value = is_type_present( type_name );
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresent(
+         IApiInformationStatics *iface, HSTRING type_name, HSTRING method_name, BOOLEAN *value)
+ {
+-    FIXME("iface %p, type_name %s, method_name %s, value %p stub!\n", iface,
++    TRACE("iface %p, type_name %s, method_name %s, value %p\n", iface,
+             debugstr_hstring(type_name), debugstr_hstring(method_name), value);
+ 
+     if (!type_name)
+         return E_INVALIDARG;
+ 
+-    return E_NOTIMPL;
++    *value = is_method_present( type_name, L"", method_name, -1 );
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE api_information_statics_IsMethodPresentWithArity(
+         IApiInformationStatics *iface, HSTRING type_name, HSTRING method_name,
+         UINT32 input_parameter_count, BOOLEAN *value)
+ {
+-    FIXME("iface %p, type_name %s, method_name %s, input_parameter_count %u, value %p stub!\n",
++    TRACE("iface %p, type_name %s, method_name %s, input_parameter_count %u, value %p\n",
+             iface, debugstr_hstring(type_name), debugstr_hstring(method_name),
+             input_parameter_count, value);
+ 
+     if (!type_name)
+         return E_INVALIDARG;
+ 
+-    return E_NOTIMPL;
++    *value = is_method_present( type_name, L"", method_name, input_parameter_count );
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE api_information_statics_IsEventPresent(
+         IApiInformationStatics *iface, HSTRING type_name, HSTRING event_name, BOOLEAN *value)
+ {
+-    FIXME("iface %p, type_name %s, event_name %s, value %p stub!\n", iface,
++    TRACE("iface %p, type_name %s, event_name %s, value %p\n", iface,
+             debugstr_hstring(type_name), debugstr_hstring(event_name), value);
+ 
+     if (!type_name)
+         return E_INVALIDARG;
+ 
+-    return E_NOTIMPL;
++    *value = is_method_present( type_name, L"add_", event_name, -1 );
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE api_information_statics_IsPropertyPresent(
+         IApiInformationStatics *iface, HSTRING type_name, HSTRING property_name, BOOLEAN *value)
+ {
+-    FIXME("iface %p, type_name %s, property_name %s, value %p stub!\n", iface,
++    TRACE("iface %p, type_name %s, property_name %s, value %p\n", iface,
+             debugstr_hstring(type_name), debugstr_hstring(property_name), value);
+ 
+     if (!type_name)
+         return E_INVALIDARG;
+ 
+-    return E_NOTIMPL;
++    *value = is_method_present( type_name, L"get_", property_name, -1 ) ||
++             is_method_present( type_name, L"put_", property_name, -1 );
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE api_information_statics_IsReadOnlyPropertyPresent(
+         IApiInformationStatics *iface, HSTRING type_name, HSTRING property_name,
+         BOOLEAN *value)
+ {
+-    FIXME("iface %p, type_name %s, property_name %s, value %p stub!\n", iface,
++    TRACE("iface %p, type_name %s, property_name %s, value %p\n", iface,
+             debugstr_hstring(type_name), debugstr_hstring(property_name), value);
+ 
+     if (!type_name)
+         return E_INVALIDARG;
+ 
+-    return E_NOTIMPL;
++    *value = is_method_present( type_name, L"get_", property_name, -1 ) &&
++             !is_method_present( type_name, L"put_", property_name, -1 );
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE api_information_statics_IsWriteablePropertyPresent(
+         IApiInformationStatics *iface, HSTRING type_name, HSTRING property_name, BOOLEAN *value)
+ {
+-    FIXME("iface %p, type_name %s, property_name %s, value %p stub!\n", iface,
++    TRACE("iface %p, type_name %s, property_name %s, value %p\n", iface,
+             debugstr_hstring(type_name), debugstr_hstring(property_name), value);
+ 
+     if (!type_name)
+         return E_INVALIDARG;
+ 
+-    return E_NOTIMPL;
++    *value = is_method_present( type_name, L"put_", property_name, -1 );
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE api_information_statics_IsEnumNamedValuePresent(
+         IApiInformationStatics *iface, HSTRING enum_type_name, HSTRING value_name, BOOLEAN *value)
+ {
+-    FIXME("iface %p, enum_type_name %s, value_name %s, value %p stub!\n", iface,
++    TRACE("iface %p, enum_type_name %s, value_name %s, value %p\n", iface,
+             debugstr_hstring(enum_type_name), debugstr_hstring(value_name), value);
+ 
+     if (!enum_type_name)
+         return E_INVALIDARG;
+ 
+-    return E_NOTIMPL;
++    *value = is_enum_value_present( enum_type_name, value_name );
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE api_information_statics_IsApiContractPresentByMajor(
+@@ -261,13 +274,19 @@ static HRESULT STDMETHODCALLTYPE api_information_statics_IsApiContractPresentByM
+         IApiInformationStatics *iface, HSTRING contract_name, UINT16 major_version,
+         UINT16 minor_version, BOOLEAN *value)
+ {
+-    FIXME("iface %p, contract_name %s, major_version %u, minor_version %u, value %p stub!\n", iface,
++    UINT32 known;
++
++    TRACE("iface %p, contract_name %s, major_version %u, minor_version %u, value %p\n", iface,
+             debugstr_hstring(contract_name), major_version, minor_version, value);
+ 
+     if (!contract_name)
+         return E_INVALIDARG;
+ 
+-    return E_NOTIMPL;
++    if (get_api_contract_version( WindowsGetStringRawBuffer( contract_name, NULL ), &known ))
++        *value = known && MAKELONG( minor_version, major_version ) <= known;
++    else
++        *value = is_api_contract_present( contract_name, major_version );
++    return S_OK;
+ }
+ 
+ static const struct IApiInformationStaticsVtbl api_information_statics_vtbl =
+@@ -1947,8 +1966,14 @@ HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **fac
+ 
+ HRESULT WINAPI RoIsApiContractMajorVersionPresent(const WCHAR *name, UINT16 major, BOOL *result)
+ {
+-    FIXME("name %s, major %u, result %p\n", debugstr_w(name), major, result);
+-    *result = FALSE;
++    HSTRING_HEADER header;
++    HSTRING str;
++    HRESULT hr;
++
++    TRACE("name %s, major %u, result %p\n", debugstr_w(name), major, result);
++
++    if (FAILED(hr = WindowsCreateStringReference( name, wcslen( name ), &header, &str ))) return hr;
++    *result = is_api_contract_present( str, major );
+     return S_OK;
+ }
+ 
+diff --git a/dlls/wintypes/private.h b/dlls/wintypes/private.h
+index 5c9ad3f..9bc08e5 100644
+--- a/dlls/wintypes/private.h
++++ b/dlls/wintypes/private.h
+@@ -57,6 +57,11 @@ extern IActivationFactory *buffer_activation_factory;
+ extern IActivationFactory *property_set_factory;
+ extern IActivationFactory *causality_factory;
+ 
++extern BOOLEAN is_type_present( HSTRING type );
++extern BOOLEAN is_method_present( HSTRING type, const WCHAR *prefix, HSTRING member, int arity );
++extern BOOLEAN is_enum_value_present( HSTRING type, HSTRING value );
++extern BOOL get_api_contract_version( const WCHAR *name, UINT32 *version );
++
+ #define DEFINE_IINSPECTABLE_( pfx, iface_type, impl_type, impl_from, iface_mem, expr )             \
+     static inline impl_type *impl_from( iface_type *iface )                                        \
+     {                                                                                              \

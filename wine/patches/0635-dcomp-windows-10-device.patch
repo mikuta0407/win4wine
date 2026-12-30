@@ -1,0 +1,860 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dcomp: the device of Windows 10
+
+Purpose: XAML of Windows 10 in the shell and in Settings.
+
+Change: The desktop device has Windows 10's interfaces and the relative sizes and
+offsets of its visuals. A window can have two targets, one above and one below its
+children. The compositor's thread gives others its lock between two pictures. A layered
+window's picture is placed at its client area, and its borders are cleared when its size
+changes. The frame of an app and the app's window, two processes, make one picture: the
+frame leaves the app's place to it and shares what it has below and over it there, so
+that an app shows in its title bar behind the frame's buttons.
+DCompositionCreateInputSink (1019) gives the handle that Calculator asks for.
+
+Origin: win4wine.
+---
+ dlls/dcomp/compositor.c    | 324 ++++++++++++++++++++++++++++++++++++++++-----
+ dlls/dcomp/dcomp.spec      |   2 +-
+ dlls/dcomp/dcomp_private.h |   7 +
+ dlls/dcomp/device.c        | 203 +++++++++++++++++++++++++++-
+ dlls/dcomp/surface.c       |  15 ++-
+ include/dcomp.idl          |  37 ++++++
+ 6 files changed, 547 insertions(+), 41 deletions(-)
+
+diff --git a/dlls/dcomp/compositor.c b/dlls/dcomp/compositor.c
+index c3fd813..c0a6900 100644
+--- a/dlls/dcomp/compositor.c
++++ b/dlls/dcomp/compositor.c
+@@ -1008,8 +1008,162 @@ static BOOL has_own_content( const struct node *target )
+            (!root || !(GetWindowLongW( root, GWL_EXSTYLE ) & (WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)));
+ }
+ 
++/* Around the client area there is nothing: the invisible borders of a Windows 10 window, in which parts of
++ * the picture stayed when its size changed. ORIGIN is the window's corner in client coordinates. */
++static void clear_borders( HWND hwnd, const POINT *origin, const RECT *client, const RECT *window )
++{
++    int width = window->right - window->left, height = window->bottom - window->top;
++    int left = -origin->x, top = -origin->y, right = left + client->right, bottom = top + client->bottom;
++    RECT strips[4] = {{0, 0, width, top}, {0, bottom, width, height}, {0, top, left, bottom}, {right, top, width, bottom}};
++    BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
++    UPDATELAYEREDWINDOWINFO info = {sizeof(info)};
++    BITMAPINFO bmi = {{sizeof(bmi.bmiHeader), 0, 0, 1, 32}};
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(strips); i++)
++    {
++        RECT *strip = &strips[i];
++        HBITMAP bitmap;
++        POINT pt = {-strip->left, -strip->top};
++        void *bits;
++        HDC hdc;
++
++        if (IsRectEmpty( strip )) continue;
++        bmi.bmiHeader.biWidth = strip->right - strip->left;
++        bmi.bmiHeader.biHeight = strip->top - strip->bottom;
++        hdc = CreateCompatibleDC( 0 );
++        if ((bitmap = CreateDIBSection( hdc, &bmi, DIB_RGB_COLORS, &bits, NULL, 0 )))
++        {
++            HGDIOBJ old = SelectObject( hdc, bitmap );  /* all transparent */
++            info.hdcSrc = hdc;
++            info.pptSrc = &pt;
++            info.pblend = &blend;
++            info.dwFlags = ULW_ALPHA;
++            info.prcDirty = strip;
++            UpdateLayeredWindowIndirect( hwnd, &info );
++            SelectObject( hdc, old );
++            DeleteObject( bitmap );
++        }
++        DeleteDC( hdc );
++    }
++}
++
++/* The frame of a Windows 10 app and the window of the app in it belong to two processes, and make one picture:
++ * the visuals of the frame's target below its children, those of the app, those of the frame's topmost target.
++ * The frame leaves the place of the app to the app's process, which gets the frame's two layers there. */
++static UINT layers_message(void)
++{
++    static UINT message;
++
++    if (!message) message = RegisterWindowMessageW( L"win4wine_dcomp_layers" );
++    return message;
++}
++
++/* The layers, below and over HWND, one after the other */
++static BOOL open_layers( struct node *target, HWND hwnd, int width, int height, BOOL create )
++{
++    UINT64 size = (UINT64)width * height * 8;
++    WCHAR name[64];
++
++    if (target->layer_bits)
++    {
++        if (target->layers_width == width && target->layers_height == height) return TRUE;
++        UnmapViewOfFile( target->layer_bits );
++        CloseHandle( target->layers );
++        target->layer_bits = NULL;
++    }
++    swprintf( name, ARRAY_SIZE(name), L"Global\\__wine_dcomp_%08x_%dx%d", HandleToUlong( hwnd ), width, height );
++    if (create) target->layers = CreateFileMappingW( INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, size >> 32, size, name );
++    else target->layers = OpenFileMappingW( FILE_MAP_READ, FALSE, name );
++    if (!target->layers) return FALSE;
++    if (!(target->layer_bits = MapViewOfFile( target->layers, create ? FILE_MAP_WRITE : FILE_MAP_READ, 0, 0, size )))
++    {
++        CloseHandle( target->layers );
++        return FALSE;
++    }
++    target->layers_width = width;
++    target->layers_height = height;
++    return TRUE;
++}
++
++/* The process of the window around this one, if it is another one that shows its picture as a whole */
++static HWND foreign_frame( HWND hwnd )
++{
++    HWND root = GetAncestor( hwnd, GA_ROOT );
++    DWORD pid;
++
++    if (!root || root == hwnd || !(GetWindowLongW( root, GWL_EXSTYLE ) & WS_EX_NOREDIRECTIONBITMAP)) return 0;
++    return GetWindowThreadProcessId( root, &pid ) && pid != GetCurrentProcessId() ? root : 0;
++}
++
++/* The window of another process with visuals in this one. TRUE if it is not where it was. */
++static BOOL find_between( struct node *target )
++{
++    HWND child = 0;
++    RECT rect = {0};
++    DWORD pid;
++    BOOL ret;
++
++    if (GetWindowLongW( target->hwnd, GWL_EXSTYLE ) & WS_EX_NOREDIRECTIONBITMAP &&
++        GetAncestor( target->hwnd, GA_ROOT ) == target->hwnd)
++        for (child = GetWindow( target->hwnd, GW_CHILD ); child; child = GetWindow( child, GW_HWNDNEXT ))
++            if (IsWindowVisible( child ) && GetPropW( child, L"Win4WineTarget" ) &&
++                GetWindowThreadProcessId( child, &pid ) && pid != GetCurrentProcessId()) break;
++    if (child && (!GetClientRect( child, &rect ) || IsRectEmpty( &rect ) ||
++                  !open_layers( target, child, rect.right, rect.bottom, TRUE ))) child = 0;
++    if (child) MapWindowPoints( child, target->hwnd, (POINT *)&rect, 2 );
++    else SetRectEmpty( &rect );
++    ret = child != target->between || !EqualRect( &rect, &target->between_rect );
++    target->between = child;
++    target->between_rect = rect;
++    return ret;
++}
++
++/* part of the target's picture becomes a layer of the window in it */
++static void store_layer( const struct node *target, const RECT *rect, UINT layer )
++{
++    const RECT *between = &target->between_rect;
++    DWORD *dst = target->layer_bits + (SIZE_T)layer * target->layers_width * target->layers_height;
++    int y;
++
++    for (y = rect->top; y < rect->bottom; y++)
++        memcpy( dst + (SIZE_T)(y - between->top) * target->layers_width + rect->left - between->left,
++                target->bits + (SIZE_T)y * target->width + rect->left, (rect->right - rect->left) * 4 );
++}
++
++/* the picture gets what the frame has below and over it */
++static void add_layers( struct node *target, const RECT *rect )
++{
++    int y, width = rect->right - rect->left;
++    DWORD *row;
++
++    if (!foreign_frame( target->hwnd ) || !open_layers( target, target->hwnd, target->width, target->height, FALSE )) return;
++    if (!(row = malloc( width * sizeof(*row) ))) return;
++    for (y = rect->top; y < rect->bottom; y++)
++    {
++        SIZE_T offset = (SIZE_T)y * target->width + rect->left;
++
++        memcpy( row, target->layer_bits + offset, width * sizeof(*row) );
++        blend_row( row, target->bits + offset, width, 255 );
++        blend_row( row, target->layer_bits + (SIZE_T)target->width * target->height + offset, width, 255 );
++        memcpy( target->bits + offset, row, width * sizeof(*row) );
++    }
++    free( row );
++}
++
++static void close_layers( struct node *target )
++{
++    if (!target->layer_bits) return;
++    UnmapViewOfFile( target->layer_bits );
++    CloseHandle( target->layers );
++    target->layer_bits = NULL;
++}
++
+ static void present( struct node *target, const RECT *dirty, const RECT *client, const RECT *window )
+ {
++    DWORD flags = DCX_CACHE | DCX_CLIPCHILDREN | DCX_CLIPSIBLINGS;
++    POINT offset = {0, 0};
++    HWND hwnd;
+     HWND root = GetAncestor( target->hwnd, GA_ROOT );
+     HDC hdc;
+ 
+@@ -1029,29 +1183,56 @@ static void present( struct node *target, const RECT *dirty, const RECT *client,
+     {
+         BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+         UPDATELAYEREDWINDOWINFO info = {sizeof(info)};
+-        RECT rect = *dirty, frame;
++        RECT parts[4], frame, rect;
+         POINT pt = {0, 0};
++        BOOL done = TRUE;
++        UINT i;
+ 
+-        if (root != target->hwnd)
++        /* all but the place of another process' window */
++        for (i = 0; i < ARRAY_SIZE(parts); i++) parts[i] = *dirty;
++        if (IntersectRect( &rect, dirty, &target->between_rect ))
+         {
+-            GetWindowRect( root, &frame );
+-            MapWindowPoints( target->hwnd, 0, &pt, 1 );
+-            pt.x = frame.left - pt.x;
+-            pt.y = frame.top - pt.y;
+-            OffsetRect( &rect, -pt.x, -pt.y );
++            parts[0].bottom = parts[2].top = parts[3].top = rect.top;
++            parts[1].top = parts[2].bottom = parts[3].bottom = rect.bottom;
++            parts[2].right = rect.left;
++            parts[3].left = rect.right;
+         }
++        else for (i = 1; i < ARRAY_SIZE(parts); i++) SetRectEmpty( &parts[i] );
++
++        /* the picture is that of the client area, which on Windows 10 lies within invisible borders */
++        GetWindowRect( root, &frame );
++        MapWindowPoints( target->hwnd, 0, &pt, 1 );
++        pt.x = frame.left - pt.x;
++        pt.y = frame.top - pt.y;
+         info.hdcSrc = target->dc;
+         info.pptSrc = &pt;
+         info.pblend = &blend;
+         info.dwFlags = ULW_ALPHA;
+-        info.prcDirty = &rect;
+-        if (UpdateLayeredWindowIndirect( root, &info )) return;
++        for (i = 0; i < ARRAY_SIZE(parts) && done; i++)
++        {
++            if (IsRectEmpty( &parts[i] )) continue;
++            OffsetRect( &parts[i], -pt.x, -pt.y );
++            info.prcDirty = &parts[i];
++            done = UpdateLayeredWindowIndirect( root, &info );
++        }
++        if (done)
++        {
++            if (root == target->hwnd && EqualRect( dirty, client )) clear_borders( root, &pt, client, window );
++            return;
++        }
+         WARN( "window %p does not take the picture, error %lu\n", root, GetLastError() );
+     }
+-    if (!(hdc = GetDCEx( target->hwnd, 0, DCX_CACHE | DCX_CLIPCHILDREN | DCX_CLIPSIBLINGS ))) return;
+-    BitBlt( hdc, dirty->left, dirty->top, dirty->right - dirty->left, dirty->bottom - dirty->top,
++    /* with the frame's layers the picture also has what the windows of the frame over this one show */
++    if (target->layer_bits && (hwnd = foreign_frame( target->hwnd )))
++    {
++        flags = DCX_CACHE;
++        MapWindowPoints( target->hwnd, hwnd, &offset, 1 );
++    }
++    else hwnd = target->hwnd;
++    if (!(hdc = GetDCEx( hwnd, 0, flags ))) return;
++    BitBlt( hdc, dirty->left + offset.x, dirty->top + offset.y, dirty->right - dirty->left, dirty->bottom - dirty->top,
+             target->dc, dirty->left, dirty->top, SRCCOPY );
+-    ReleaseDC( target->hwnd, hdc );
++    ReleaseDC( hwnd, hdc );
+ }
+ 
+ /* What the targets in a window and its children show, for a visual with the picture of that window.
+@@ -1080,15 +1261,36 @@ void compositor_get_picture( HWND hwnd, DWORD *bits, int width, int height )
+     }
+ }
+ 
++/* A window can have two targets, below and over its children. They make one picture, which
++ * belongs to the first of them. */
++static struct node *leading_target( const struct node *target )
++{
++    struct node *first;
++
++    LIST_FOR_EACH_ENTRY( first, &all_targets, struct node, entry_all )
++        if (first->hwnd == target->hwnd) break;
++    return first;
++}
++
++static void walk_targets( struct walk *walk, const struct context *ctx, HWND hwnd, BOOL topmost )
++{
++    struct node *target;
++
++    LIST_FOR_EACH_ENTRY( target, &all_targets, struct node, entry_all )
++        if (target->hwnd == hwnd && !target->topmost == !topmost && target->current.transform)
++            walk_visual( walk, target->current.transform, ctx );
++}
++
+ /* TRUE if there will be another frame without a commit */
+ static BOOL compose( struct node *target, LONGLONG now )
+ {
+     struct walk walk = {target, now};
+     struct context ctx = {identity};
+     struct canvas canvas;
+-    RECT client, window, dirty;
++    RECT client, window, dirty, window_part;
+     struct item *items;
+-    UINT count;
++    UINT count, below;
++    BOOL moved;
+ 
+     target->need_frame = FALSE;
+     if (!IsWindowVisible( target->hwnd ) || !GetClientRect( target->hwnd, &client ) || IsRectEmpty( &client )) return FALSE;
+@@ -1101,10 +1303,15 @@ static BOOL compose( struct node *target, LONGLONG now )
+     ctx.clip = client;
+     ctx.mask = -1;
+     ctx.interpolation = DCOMPOSITION_BITMAP_INTERPOLATION_MODE_LINEAR;
+-    if (target->current.transform) walk_visual( &walk, target->current.transform, &ctx );
++    walk_targets( &walk, &ctx, target->hwnd, FALSE );
++    below = target->new_count;
++    walk_targets( &walk, &ctx, target->hwnd, TRUE );
+ 
+-    if (accent_update( target ) || !target->item_count) dirty = client;
++    moved = find_between( target );
++    if (accent_update( target ) || !target->item_count || moved) dirty = client;
+     else find_dirty( target, &dirty );
++    UnionRect( &dirty, &dirty, &target->extra_dirty );
++    SetRectEmpty( &target->extra_dirty );
+     IntersectRect( &dirty, &dirty, &client );
+ 
+     if (!target->new_count && has_own_content( target ))
+@@ -1117,8 +1324,23 @@ static BOOL compose( struct node *target, LONGLONG now )
+         canvas.bits = target->bits;
+         canvas.width = target->width;
+         canvas.height = target->height;
++        if (IntersectRect( &window_part, &dirty, &target->between_rect ))
++        {
++            const RECT *between = &target->between_rect;
++
++            accent_paint( target, &window_part );
++            draw_items( &canvas, target->new_items, below, target->new_count, &window_part );
++            store_layer( target, &window_part, 1 );
++            accent_paint( target, &window_part );
++            draw_items( &canvas, target->new_items, 0, below, &window_part );
++            store_layer( target, &window_part, 0 );
++            PostMessageW( target->between, layers_message(),
++                          MAKELONG( window_part.left - between->left, window_part.top - between->top ),
++                          MAKELONG( window_part.right - between->left, window_part.bottom - between->top ));
++        }
+         accent_paint( target, &dirty );
+         draw_items( &canvas, target->new_items, 0, target->new_count, &dirty );
++        add_layers( target, &dirty );
+         TRACE( "window %p: %u pictures, painted %s\n", target->hwnd, target->new_count, wine_dbgstr_rect( &dirty ) );
+         present( target, &dirty, &client, &window );
+     }
+@@ -1152,16 +1374,24 @@ static DWORD WINAPI compositor_thread( void *arg )
+         {
+             int left;
+ 
+-            /* sixty steps a second */
++            /* sixty steps a second, and always a moment for the threads that wait for dcomp_cs */
+             QueryPerformanceCounter( &start );
+             left = 16 - (int)((start.QuadPart - end.QuadPart) * 1000 / frequency.QuadPart);
+-            if (left > 0) Sleep( left );
++            Sleep( max( left, 4 ) );
+         }
+         else WaitForSingleObject( wake_event, INFINITE );
+         QueryPerformanceCounter( &end );
+ 
+         active = FALSE;
+         EnterCriticalSection( &dcomp_cs );
++        LIST_FOR_EACH_ENTRY( target, &all_targets, struct node, entry_all )
++        {
++            struct node *first = leading_target( target );
++
++            if (first == target || !target->need_frame) continue;
++            target->need_frame = FALSE;
++            first->need_frame = TRUE;
++        }
+         LIST_FOR_EACH_SAFE( ptr, next, &all_targets )
+         {
+             target = LIST_ENTRY( ptr, struct node, entry_all );
+@@ -1216,9 +1446,29 @@ static LRESULT CALLBACK target_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM
+ {
+     struct node *target;
+ 
++    if (msg == layers_message())
++    {
++        RECT rect = {LOWORD(wparam), HIWORD(wparam), LOWORD(lparam), HIWORD(lparam)};
++
++        EnterCriticalSection( &dcomp_cs );
++        LIST_FOR_EACH_ENTRY( target, &all_targets, struct node, entry_all )
++            if (target->hwnd == hwnd)
++            {
++                target->need_frame = TRUE;
++                UnionRect( &target->extra_dirty, &target->extra_dirty, &rect );
++            }
++        LeaveCriticalSection( &dcomp_cs );
++        compositor_wake();
++        return 0;
++    }
++
+     switch (msg)
+     {
+     case WM_WINDOWPOSCHANGED:
++    {
++        HWND frame = foreign_frame( hwnd );
++
++        if (frame) PostMessageW( frame, layers_message(), 0, 0 );
+         if ((((WINDOWPOS *)lparam)->flags & (SWP_NOSIZE | SWP_FRAMECHANGED | SWP_SHOWWINDOW | SWP_HIDEWINDOW)) != SWP_NOSIZE)
+         {
+             LRESULT ret = DefSubclassProc( hwnd, msg, wparam, lparam );
+@@ -1235,21 +1485,25 @@ static LRESULT CALLBACK target_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM
+             return ret;
+         }
+         break;
++    }
+     case WM_PAINT:
+-        /* the X window got its size after the picture was drawn, or lost it: a window that has nothing of its own has only this one */
+-        if (GetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_NOREDIRECTIONBITMAP)
+-        {
+-            EnterCriticalSection( &dcomp_cs );
+-            LIST_FOR_EACH_ENTRY( target, &all_targets, struct node, entry_all )
+-                if (target->hwnd == hwnd)
+-                {
+-                    target->need_frame = TRUE;
+-                    target->item_count = 0;
+-                }
+-            LeaveCriticalSection( &dcomp_cs );
+-            compositor_wake();
+-        }
+-        break;
++    case WM_ERASEBKGND:
++        /* the X window got its size after the picture was drawn, or lost it, and what the window paints itself
++         * went over the picture */
++    {
++        LRESULT ret = DefSubclassProc( hwnd, msg, wparam, lparam );
++
++        EnterCriticalSection( &dcomp_cs );
++        LIST_FOR_EACH_ENTRY( target, &all_targets, struct node, entry_all )
++            if (target->hwnd == hwnd && (target->item_count || (GetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_NOREDIRECTIONBITMAP)))
++            {
++                target->need_frame = TRUE;
++                target->item_count = 0;
++            }
++        LeaveCriticalSection( &dcomp_cs );
++        compositor_wake();
++        return ret;
++    }
+     case WM_NCDESTROY:
+         RemoveWindowSubclass( hwnd, target_proc, id );
+         break;
+@@ -1265,6 +1519,7 @@ void compositor_target_added( struct node *target )
+     list_add_tail( &target->device->targets, &target->target_entry );
+     LeaveCriticalSection( &dcomp_cs );
+     SetWindowSubclass( target->hwnd, target_proc, (UINT_PTR)&all_targets, 0 );
++    SetPropW( target->hwnd, L"Win4WineTarget", (HANDLE)1 );
+     SetPropW( GetAncestor( target->hwnd, GA_ROOT ), L"Win4WineComposed", (HANDLE)1 );
+ }
+ 
+@@ -1273,11 +1528,16 @@ void compositor_target_removed( struct node *target )
+ {
+     if (target->target_entry.next)
+     {
++        struct node *other;
++
+         list_remove( &target->target_entry );
+         list_remove( &target->entry_all );
++        LIST_FOR_EACH_ENTRY( other, &all_targets, struct node, entry_all )
++            if (other->hwnd == target->hwnd) other->need_frame = TRUE;
+     }
+     if (target->dc) DeleteDC( target->dc );
+     if (target->bitmap) DeleteObject( target->bitmap );
++    close_layers( target );
+     free( target->items );
+     free( target->new_items );
+ }
+diff --git a/dlls/dcomp/dcomp.spec b/dlls/dcomp/dcomp.spec
+index ec58d3b..be6c38a 100644
+--- a/dlls/dcomp/dcomp.spec
++++ b/dlls/dcomp/dcomp.spec
+@@ -1,5 +1,5 @@
+ 1017 stdcall -noname DCompositionCreateDevice1017(ptr ptr ptr)
+-1019 stub @
++1019 stdcall -noname DCompositionCreateInputSink(ptr ptr)
+ 1028 stub @
+ 1031 stub @
+ 1033 stub @
+diff --git a/dlls/dcomp/dcomp_private.h b/dlls/dcomp/dcomp_private.h
+index 02bac45..e170994 100644
+--- a/dlls/dcomp/dcomp_private.h
++++ b/dlls/dcomp/dcomp_private.h
+@@ -153,6 +153,12 @@ struct node
+     struct item *items;
+     UINT item_count, item_size, new_count, new_size;
+     struct item *new_items;
++    /* a window of another process between the layers of this one's targets, or the other way round */
++    HWND between;
++    RECT between_rect, extra_dirty;
++    HANDLE layers;
++    DWORD *layer_bits;
++    int layers_width, layers_height;
+ };
+ 
+ /* what draws on the surfaces: the caller gave an IDXGIDevice, or an ID2D1Device since Windows 8.1 */
+@@ -168,6 +174,7 @@ struct device
+ {
+     IDCompositionDevice IDCompositionDevice_iface;
+     IDCompositionDesktopDevice IDCompositionDesktopDevice_iface;
++    IDCompositionDevice3 IDCompositionDevice3_iface;
+     IUnknown partner2_iface;
+     IDCompositionDeviceDebug IDCompositionDeviceDebug_iface;         /* with more methods, see device.c */
+     LONG ref;
+diff --git a/dlls/dcomp/device.c b/dlls/dcomp/device.c
+index 6db07af..ab15500 100644
+--- a/dlls/dcomp/device.c
++++ b/dlls/dcomp/device.c
+@@ -52,6 +52,9 @@ static const GUID iid_device_partner2 = {0x6b556968, 0x2d25, 0x11e2, {0x99, 0xf6
+ static const GUID iid_number = {0xa657389a, 0xfde3, 0x42a5, {0xaa, 0x6a, 0x6a, 0xce, 0x3d, 0xee, 0xf3, 0x8f}};
+ static const GUID iid_factory_partner = {0x6c530579, 0xf7b7, 0x4884, {0xaa, 0xae, 0xb1, 0xd4, 0x16, 0x68, 0x52, 0x5d}};
+ static const GUID iid_desktop_partner = {0xd14b6158, 0xc3fa, 0x4bce, {0x9c, 0x1f, 0xb6, 0x1d, 0x86, 0x65, 0xea, 0xb0}};
++/* two more names of Windows 10 for the same functions */
++static const GUID iid_desktop_partner2 = {0x69e42256, 0x0d75, 0x4c43, {0xb8, 0x17, 0x04, 0x4f, 0x4a, 0xd9, 0x42, 0xe9}};
++static const GUID iid_desktop_partner3 = {0xe669f781, 0x4574, 0x4472, {0x86, 0xe9, 0xd7, 0x9e, 0xdd, 0xfd, 0x50, 0xa4}};
+ 
+ static HRESULT WINAPI device_QueryInterface( IDCompositionDevice *iface, REFIID iid, void **out )
+ {
+@@ -62,8 +65,11 @@ static HRESULT WINAPI device_QueryInterface( IDCompositionDevice *iface, REFIID
+         IsEqualGUID( iid, &iid_device_partner ))
+         *out = iface;
+     else if (IsEqualGUID( iid, &IID_IDCompositionDevice2 ) || IsEqualGUID( iid, &IID_IDCompositionDesktopDevice ) ||
+-             IsEqualGUID( iid, &iid_desktop_partner ))
++             IsEqualGUID( iid, &iid_desktop_partner ) || IsEqualGUID( iid, &iid_desktop_partner2 ) ||
++             IsEqualGUID( iid, &iid_desktop_partner3 ))
+         *out = &device->IDCompositionDesktopDevice_iface;
++    else if (IsEqualGUID( iid, &IID_IDCompositionDevice3 ))
++        *out = &device->IDCompositionDevice3_iface;
+     else if (IsEqualGUID( iid, &iid_device_partner2 ))
+         *out = &device->partner2_iface;
+     else if (IsEqualGUID( iid, &IID_IDCompositionDeviceDebug ))
+@@ -859,6 +865,10 @@ MISSING(66)
+ MISSING(67)
+ MISSING(68)
+ MISSING(70)
++MISSING(73)
++MISSING(74)
++MISSING(75)
++MISSING(76)
+ #undef MISSING
+ 
+ static const struct
+@@ -887,7 +897,7 @@ static const struct
+     HRESULT (WINAPI *Resume)( IDCompositionDesktopDevice *iface, UINT *flags );
+     HRESULT (WINAPI *Mark)( IDCompositionDesktopDevice *iface );
+     HRESULT (WINAPI *GetErrors)( IDCompositionDesktopDevice *iface );
+-    void *windows10[28];
++    void *windows10[34];
+ } desktop_vtbl =
+ {
+     {
+@@ -964,10 +974,170 @@ static const struct
+         desktop_missing68,
+         desktop_succeed,
+         desktop_missing70,
++        desktop_succeed,  /* the time at which the next animations start: here always that of the commit */
++        desktop_succeed,
++        desktop_missing73,
++        desktop_missing74,
++        desktop_missing75,
++        desktop_missing76,
+         desktop_succeed,
+     },
+ };
+ 
++/* The interface of Windows 10: the same without windows, and effects. */
++
++#define DESKTOP &CONTAINING_RECORD( iface, struct device, IDCompositionDevice3_iface )->IDCompositionDesktopDevice_iface
++
++static HRESULT WINAPI device3_QueryInterface( IDCompositionDevice3 *iface, REFIID iid, void **out ) { return desktop_QueryInterface( DESKTOP, iid, out ); }
++static ULONG WINAPI device3_AddRef( IDCompositionDevice3 *iface ) { return desktop_AddRef( DESKTOP ); }
++static ULONG WINAPI device3_Release( IDCompositionDevice3 *iface ) { return desktop_Release( DESKTOP ); }
++static HRESULT WINAPI device3_Commit( IDCompositionDevice3 *iface )
++{
++    return desktop_Commit( DESKTOP );
++}
++static HRESULT WINAPI device3_WaitForCommitCompletion( IDCompositionDevice3 *iface )
++{
++    return desktop_WaitForCommitCompletion( DESKTOP );
++}
++static HRESULT WINAPI device3_GetFrameStatistics( IDCompositionDevice3 *iface, DCOMPOSITION_FRAME_STATISTICS *statistics )
++{
++    return desktop_GetFrameStatistics( DESKTOP, statistics );
++}
++static HRESULT WINAPI device3_CreateVisual( IDCompositionDevice3 *iface, IDCompositionVisual2 **visual )
++{
++    return desktop_CreateVisual( DESKTOP, visual );
++}
++static HRESULT WINAPI device3_CreateSurfaceFactory( IDCompositionDevice3 *iface, IUnknown *rendering_device, IDCompositionSurfaceFactory **surface_factory )
++{
++    return desktop_CreateSurfaceFactory( DESKTOP, rendering_device, surface_factory );
++}
++static HRESULT WINAPI device3_CreateSurface( IDCompositionDevice3 *iface, UINT width, UINT height, DXGI_FORMAT pixel_format, DXGI_ALPHA_MODE alpha_mode, IDCompositionSurface **surface )
++{
++    return desktop_CreateSurface( DESKTOP, width, height, pixel_format, alpha_mode, surface );
++}
++static HRESULT WINAPI device3_CreateVirtualSurface( IDCompositionDevice3 *iface, UINT width, UINT height, DXGI_FORMAT pixel_format, DXGI_ALPHA_MODE alpha_mode, IDCompositionVirtualSurface **surface )
++{
++    return desktop_CreateVirtualSurface( DESKTOP, width, height, pixel_format, alpha_mode, surface );
++}
++static HRESULT WINAPI device3_CreateTranslateTransform( IDCompositionDevice3 *iface, IDCompositionTranslateTransform **transform )
++{
++    return desktop_CreateTranslateTransform( DESKTOP, transform );
++}
++static HRESULT WINAPI device3_CreateScaleTransform( IDCompositionDevice3 *iface, IDCompositionScaleTransform **transform )
++{
++    return desktop_CreateScaleTransform( DESKTOP, transform );
++}
++static HRESULT WINAPI device3_CreateRotateTransform( IDCompositionDevice3 *iface, IDCompositionRotateTransform **transform )
++{
++    return desktop_CreateRotateTransform( DESKTOP, transform );
++}
++static HRESULT WINAPI device3_CreateSkewTransform( IDCompositionDevice3 *iface, IDCompositionSkewTransform **transform )
++{
++    return desktop_CreateSkewTransform( DESKTOP, transform );
++}
++static HRESULT WINAPI device3_CreateMatrixTransform( IDCompositionDevice3 *iface, IDCompositionMatrixTransform **transform )
++{
++    return desktop_CreateMatrixTransform( DESKTOP, transform );
++}
++static HRESULT WINAPI device3_CreateTransformGroup( IDCompositionDevice3 *iface, IDCompositionTransform **transforms, UINT elements, IDCompositionTransform **transform_group )
++{
++    return desktop_CreateTransformGroup( DESKTOP, transforms, elements, transform_group );
++}
++static HRESULT WINAPI device3_CreateTranslateTransform3D( IDCompositionDevice3 *iface, IDCompositionTranslateTransform3D **transform_3d )
++{
++    return desktop_CreateTranslateTransform3D( DESKTOP, transform_3d );
++}
++static HRESULT WINAPI device3_CreateScaleTransform3D( IDCompositionDevice3 *iface, IDCompositionScaleTransform3D **transform_3d )
++{
++    return desktop_CreateScaleTransform3D( DESKTOP, transform_3d );
++}
++static HRESULT WINAPI device3_CreateRotateTransform3D( IDCompositionDevice3 *iface, IDCompositionRotateTransform3D **transform_3d )
++{
++    return desktop_CreateRotateTransform3D( DESKTOP, transform_3d );
++}
++static HRESULT WINAPI device3_CreateMatrixTransform3D( IDCompositionDevice3 *iface, IDCompositionMatrixTransform3D **transform_3d )
++{
++    return desktop_CreateMatrixTransform3D( DESKTOP, transform_3d );
++}
++static HRESULT WINAPI device3_CreateTransform3DGroup( IDCompositionDevice3 *iface, IDCompositionTransform3D **transforms_3d, UINT elements, IDCompositionTransform3D **transform_3d_group )
++{
++    return desktop_CreateTransform3DGroup( DESKTOP, transforms_3d, elements, transform_3d_group );
++}
++static HRESULT WINAPI device3_CreateEffectGroup( IDCompositionDevice3 *iface, IDCompositionEffectGroup **effect_group )
++{
++    return desktop_CreateEffectGroup( DESKTOP, effect_group );
++}
++static HRESULT WINAPI device3_CreateRectangleClip( IDCompositionDevice3 *iface, IDCompositionRectangleClip **clip )
++{
++    return desktop_CreateRectangleClip( DESKTOP, clip );
++}
++static HRESULT WINAPI device3_CreateAnimation( IDCompositionDevice3 *iface, IDCompositionAnimation **animation )
++{
++    return desktop_CreateAnimation( DESKTOP, animation );
++}
++
++#define CREATE_EFFECT(name) \
++static HRESULT WINAPI device3_Create##name##Effect( IDCompositionDevice3 *iface, IDComposition##name##Effect **effect ) \
++{ \
++    FIXME( #name " effects are not supported\n" ); \
++    *effect = NULL; \
++    return E_NOTIMPL; \
++}
++CREATE_EFFECT(GaussianBlur)
++CREATE_EFFECT(Brightness)
++CREATE_EFFECT(ColorMatrix)
++CREATE_EFFECT(Shadow)
++CREATE_EFFECT(HueRotation)
++CREATE_EFFECT(Saturation)
++CREATE_EFFECT(Turbulence)
++CREATE_EFFECT(LinearTransfer)
++CREATE_EFFECT(TableTransfer)
++CREATE_EFFECT(Composite)
++CREATE_EFFECT(Blend)
++CREATE_EFFECT(ArithmeticComposite)
++CREATE_EFFECT(AffineTransform2D)
++
++static const IDCompositionDevice3Vtbl device3_vtbl =
++{
++    device3_QueryInterface,
++    device3_AddRef,
++    device3_Release,
++    device3_Commit,
++    device3_WaitForCommitCompletion,
++    device3_GetFrameStatistics,
++    device3_CreateVisual,
++    device3_CreateSurfaceFactory,
++    device3_CreateSurface,
++    device3_CreateVirtualSurface,
++    device3_CreateTranslateTransform,
++    device3_CreateScaleTransform,
++    device3_CreateRotateTransform,
++    device3_CreateSkewTransform,
++    device3_CreateMatrixTransform,
++    device3_CreateTransformGroup,
++    device3_CreateTranslateTransform3D,
++    device3_CreateScaleTransform3D,
++    device3_CreateRotateTransform3D,
++    device3_CreateMatrixTransform3D,
++    device3_CreateTransform3DGroup,
++    device3_CreateEffectGroup,
++    device3_CreateRectangleClip,
++    device3_CreateAnimation,
++    device3_CreateGaussianBlurEffect,
++    device3_CreateBrightnessEffect,
++    device3_CreateColorMatrixEffect,
++    device3_CreateShadowEffect,
++    device3_CreateHueRotationEffect,
++    device3_CreateSaturationEffect,
++    device3_CreateTurbulenceEffect,
++    device3_CreateLinearTransferEffect,
++    device3_CreateTableTransferEffect,
++    device3_CreateCompositeEffect,
++    device3_CreateBlendEffect,
++    device3_CreateArithmeticCompositeEffect,
++    device3_CreateAffineTransform2DEffect,
++};
++
+ static struct device *device_create( IUnknown *rendering )
+ {
+     struct device *device;
+@@ -975,6 +1145,7 @@ static struct device *device_create( IUnknown *rendering )
+     if (!(device = calloc( 1, sizeof(*device) ))) return NULL;
+     device->IDCompositionDevice_iface.lpVtbl = &device_vtbl.device;
+     device->IDCompositionDesktopDevice_iface.lpVtbl = &desktop_vtbl.device;
++    device->IDCompositionDevice3_iface.lpVtbl = &device3_vtbl;
+     device->partner2_iface.lpVtbl = &partner2_vtbl.unk;
+     device->IDCompositionDeviceDebug_iface.lpVtbl = &debug_vtbl;
+     device->ref = 1;
+@@ -1016,3 +1187,31 @@ HRESULT WINAPI DCompositionCreateDevice3(IUnknown *rendering_device, REFIID iid,
+ {
+     return create( rendering_device, iid, device );
+ }
++
++/***********************************************************************
++ *           DCompositionCreateInputSink   (DCOMP.1019)
++ *
++ * A handle for the windows that get the input at a visual, by its kind (the
++ * name is Wine's): Windows 10's application views and the independent input
++ * sources of windows.ui.dll give it to theirs. In Wine an app's visuals have
++ * the input of the window they are in, and nothing depends on the handle.
++ */
++struct input_sink_desc
++{
++    DWORD size;
++    struct
++    {
++        DWORD type; /* 2: a window */
++        HWND window;
++        DWORD_PTR unknown[4];
++    } kinds[4];
++};
++
++HRESULT WINAPI DCompositionCreateInputSink( const struct input_sink_desc *desc, HANDLE *sink )
++{
++    TRACE( "%p, %p\n", desc, sink );
++
++    if (!desc || desc->size != sizeof(*desc) || !sink) return E_INVALIDARG;
++    if (!(*sink = CreateEventW( NULL, TRUE, FALSE, NULL ))) return HRESULT_FROM_WIN32( GetLastError() );
++    return S_OK;
++}
+diff --git a/dlls/dcomp/surface.c b/dlls/dcomp/surface.c
+index ac48256..4176315 100644
+--- a/dlls/dcomp/surface.c
++++ b/dlls/dcomp/surface.c
+@@ -48,6 +48,7 @@ struct surface
+     struct list entry;               /* in the device's list, if there are patches */
+     struct list patches;
+     BOOL queued, virtual;
++    BOOL drawn;                      /* there was a BeginDraw() */
+     DXGI_FORMAT format;
+     ID3D11Texture2D *texture;
+     ID2D1DeviceContext *d2d;         /* draws on the texture, from BeginDraw() to EndDraw() */
+@@ -298,7 +299,7 @@ static HRESULT WINAPI surface_BeginDraw( IDCompositionVirtualSurface *iface, con
+         return hr;
+     }
+     surface->draw = draw;
+-    surface->drawing = TRUE;
++    surface->drawing = surface->drawn = TRUE;
+     offset->x = offset->y = 0;
+     return S_OK;
+ }
+@@ -598,10 +599,12 @@ static HRESULT WINAPI partner_BeginDrawWithSides( IDCompositionSurface *iface, c
+     return surface_BeginDraw( from_partner( iface ), rect, iid, object, offset );
+ }
+ 
+-static HRESULT WINAPI partner_SharesTexture( IDCompositionSurface *iface, BOOL *shares )
++/* Windows can take the pixels of a surface back when memory is short.  XAML asks before it uses a
++ * picture again, and draws it anew without them. */
++static HRESULT WINAPI partner_HasPixels( IDCompositionSurface *iface, BOOL *has )
+ {
+-    if (!shares) return E_INVALIDARG;
+-    *shares = FALSE;
++    if (!has) return E_INVALIDARG;
++    *has = impl_from_IDCompositionVirtualSurface( from_partner( iface ) )->drawn;
+     return S_OK;
+ }
+ 
+@@ -609,7 +612,7 @@ static const struct
+ {
+     IDCompositionSurfaceVtbl surface;
+     HRESULT (WINAPI *BeginDrawWithSides)( IDCompositionSurface *iface, const RECT *rect, REFIID iid, void **object, POINT *offset, UINT *sides );
+-    HRESULT (WINAPI *SharesTexture)( IDCompositionSurface *iface, BOOL *shares );
++    HRESULT (WINAPI *HasPixels)( IDCompositionSurface *iface, BOOL *has );
+ } partner_vtbl =
+ {
+     {
+@@ -623,7 +626,7 @@ static const struct
+         partner_Scroll,
+     },
+     partner_BeginDrawWithSides,
+-    partner_SharesTexture,
++    partner_HasPixels,
+ };
+ 
+ void surface_commit_all( struct device *device )
+diff --git a/include/dcomp.idl b/include/dcomp.idl
+index d0bf8cc..d2bf0c6 100644
+--- a/include/dcomp.idl
++++ b/include/dcomp.idl
+@@ -427,6 +427,43 @@ interface IDCompositionDevice2 : IUnknown
+     HRESULT CreateAnimation([out] IDCompositionAnimation **animation);
+ }
+ 
++interface IDCompositionGaussianBlurEffect;
++interface IDCompositionBrightnessEffect;
++interface IDCompositionColorMatrixEffect;
++interface IDCompositionShadowEffect;
++interface IDCompositionHueRotationEffect;
++interface IDCompositionSaturationEffect;
++interface IDCompositionTurbulenceEffect;
++interface IDCompositionLinearTransferEffect;
++interface IDCompositionTableTransferEffect;
++interface IDCompositionCompositeEffect;
++interface IDCompositionBlendEffect;
++interface IDCompositionArithmeticCompositeEffect;
++interface IDCompositionAffineTransform2DEffect;
++
++[
++    object,
++    uuid(0987cb06-f916-48bf-8d35-ce7641781bd9),
++    local,
++    pointer_default(unique)
++]
++interface IDCompositionDevice3 : IDCompositionDevice2
++{
++    HRESULT CreateGaussianBlurEffect([out] IDCompositionGaussianBlurEffect **effect);
++    HRESULT CreateBrightnessEffect([out] IDCompositionBrightnessEffect **effect);
++    HRESULT CreateColorMatrixEffect([out] IDCompositionColorMatrixEffect **effect);
++    HRESULT CreateShadowEffect([out] IDCompositionShadowEffect **effect);
++    HRESULT CreateHueRotationEffect([out] IDCompositionHueRotationEffect **effect);
++    HRESULT CreateSaturationEffect([out] IDCompositionSaturationEffect **effect);
++    HRESULT CreateTurbulenceEffect([out] IDCompositionTurbulenceEffect **effect);
++    HRESULT CreateLinearTransferEffect([out] IDCompositionLinearTransferEffect **effect);
++    HRESULT CreateTableTransferEffect([out] IDCompositionTableTransferEffect **effect);
++    HRESULT CreateCompositeEffect([out] IDCompositionCompositeEffect **effect);
++    HRESULT CreateBlendEffect([out] IDCompositionBlendEffect **effect);
++    HRESULT CreateArithmeticCompositeEffect([out] IDCompositionArithmeticCompositeEffect **effect);
++    HRESULT CreateAffineTransform2DEffect([out] IDCompositionAffineTransform2DEffect **effect);
++}
++
+ [
+     object,
+     uuid(5f4633fe-1e08-4cb8-8c75-ce24333f5602),

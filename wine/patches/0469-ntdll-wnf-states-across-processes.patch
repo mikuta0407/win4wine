@@ -1,0 +1,379 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: notification states (WNF) that are kept and watched
+
+Purpose: the network icon of Windows 8.1 and 10, which takes its state from
+such notifications.
+Windows behavior: a state has a change stamp and up to 4096 bytes; every
+process can publish, read and subscribe to it, and a subscriber hears of the
+state it has not seen yet.
+Wine before: a query found no data, and a subscription was never called.
+Change: the states are values of a volatile registry key, and a thread pool
+wait on the key calls the subscribers.
+Evidence: the calls of pnidui.dll on Windows 8.1 and 10, and a test between
+two processes here.
+Scope: all processes. Permissions and the life time of a state are not looked
+at.
+---
+ dlls/ntdll/ntdll.spec |   1 +
+ dlls/ntdll/wnf.c      | 271 +++++++++++++++++++++++++++++++++++++++++++++---
+ 2 files changed, 254 insertions(+), 18 deletions(-)
+
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index 4fb2536..163b06d 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -1796,6 +1796,7 @@
+ @ cdecl wine_get_build_id()
+ @ cdecl wine_get_host_version(ptr ptr)
+ @ stdcall NtQueryWnfStateData(ptr ptr ptr ptr ptr ptr)
++@ stdcall NtUpdateWnfStateData(ptr ptr long ptr ptr long long)
+ @ stdcall RtlQueryWnfStateData(ptr int64 ptr ptr ptr)
+ @ stdcall RtlQueryWnfStateDataWithExplicitScope(ptr int64 ptr ptr ptr ptr)
+ @ stdcall RtlSubscribeWnfStateChangeNotification(ptr int64 long ptr ptr ptr long long)
+diff --git a/dlls/ntdll/wnf.c b/dlls/ntdll/wnf.c
+index 3615c63..d0e3910 100644
+--- a/dlls/ntdll/wnf.c
++++ b/dlls/ntdll/wnf.c
+@@ -1,7 +1,10 @@
+ /*
+  * Windows Notification Facility: states that Windows' own components publish
+- * and watch. Nothing publishes them here: a query finds no data, and a
+- * subscription is never called.
++ * and watch, across processes.
++ *
++ * The states are values of a volatile key: a change stamp, which counts the
++ * publications, and the data. Subscribers wait for the key's changes in the
++ * thread pool.
+  *
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Lesser General Public
+@@ -10,34 +13,233 @@
+  */
+ 
+ #include <stdarg.h>
++#include <stdio.h>
+ 
+ #include "ntstatus.h"
+ #define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winternl.h"
+ #include "wine/debug.h"
++#include "wine/list.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ntdll);
+ 
+ typedef NTSTATUS (WINAPI *PWNF_USER_CALLBACK)( ULONG64 name, ULONG stamp, void *type, void *context,
+                                                const void *data, ULONG size );
+ 
++#define WNF_MAX_DATA 4096
++
++struct wnf_value
++{
++    KEY_VALUE_PARTIAL_INFORMATION info;     /* 12 bytes, then the data */
++    BYTE                          data[sizeof(ULONG) + WNF_MAX_DATA];
++};
++
++struct wnf_subscription
++{
++    struct list        entry;
++    ULONG64            name;
++    ULONG              stamp;               /* of the state that the callback has seen */
++    PWNF_USER_CALLBACK callback;
++    void              *context;
++    void              *type;
++    DWORD              running;             /* the thread that runs the callback */
++    BOOL               removed;
++};
++
++static struct list wnf_subscriptions = LIST_INIT( wnf_subscriptions );
++static HANDLE wnf_key, wnf_event;
++static TP_WAIT *wnf_wait;
++
++static RTL_CRITICAL_SECTION wnf_section;
++static RTL_CRITICAL_SECTION_DEBUG wnf_section_debug =
++{
++    0, 0, &wnf_section,
++    { &wnf_section_debug.ProcessLocksList, &wnf_section_debug.ProcessLocksList },
++    0, 0, { (DWORD_PTR)(__FILE__ ": wnf_section") }
++};
++static RTL_CRITICAL_SECTION wnf_section = { &wnf_section_debug, -1, 0, 0, 0, 0 };
++static RTL_CONDITION_VARIABLE wnf_done = RTL_CONDITION_VARIABLE_INIT;
++
++static HANDLE get_wnf_key(void)
++{
++    UNICODE_STRING name = RTL_CONSTANT_STRING( L"\\Registry\\Machine\\System\\CurrentControlSet\\Control\\Notifications" );
++    OBJECT_ATTRIBUTES attr;
++    HANDLE key;
++
++    if (wnf_key) return wnf_key;
++    InitializeObjectAttributes( &attr, &name, OBJ_CASE_INSENSITIVE, 0, NULL );
++    if (NtCreateKey( &key, KEY_READ | KEY_SET_VALUE, &attr, 0, NULL, REG_OPTION_VOLATILE, NULL ) &&
++        NtOpenKey( &key, KEY_READ, &attr )) return 0;
++    if (InterlockedCompareExchangePointer( &wnf_key, key, 0 )) NtClose( key );
++    return wnf_key;
++}
++
++static void get_value_name( ULONG64 name, WCHAR *buffer, UNICODE_STRING *str )
++{
++    swprintf( buffer, 17, L"%08X%08X", (ULONG)(name >> 32), (ULONG)name );
++    RtlInitUnicodeString( str, buffer );
++}
++
++/* a state's data and its size; the stamp is 0 when nothing has published it */
++static ULONG read_state( ULONG64 name, struct wnf_value *value, ULONG *size )
++{
++    WCHAR buffer[17];
++    UNICODE_STRING str;
++    HANDLE key = get_wnf_key();
++    ULONG len;
++
++    *size = 0;
++    get_value_name( name, buffer, &str );
++    if (!key || NtQueryValueKey( key, &str, KeyValuePartialInformation, value, sizeof(*value), &len )) return 0;
++    if (value->info.Type != REG_BINARY || value->info.DataLength < sizeof(ULONG)) return 0;
++    *size = value->info.DataLength - sizeof(ULONG);
++    return *(ULONG *)value->info.Data;
++}
++
++static const void *state_data( const struct wnf_value *value )
++{
++    return value->info.Data + sizeof(ULONG);
++}
++
++static NTSTATUS write_state( ULONG64 name, const void *data, ULONG size, const ULONG *expect )
++{
++    struct wnf_value *value;
++    WCHAR buffer[17];
++    UNICODE_STRING str;
++    NTSTATUS status;
++    ULONG stamp, old;
++
++    if (size > WNF_MAX_DATA || (size && !data)) return STATUS_INVALID_PARAMETER;
++    if (!get_wnf_key()) return STATUS_ACCESS_DENIED;
++    if (!(value = RtlAllocateHeap( GetProcessHeap(), 0, sizeof(*value) ))) return STATUS_NO_MEMORY;
++    stamp = read_state( name, value, &old );
++    if (expect && *expect != stamp) status = STATUS_UNSUCCESSFUL;
++    else
++    {
++        if (!++stamp) stamp = 1;
++        *(ULONG *)value->data = stamp;
++        memcpy( value->data + sizeof(ULONG), data, size );
++        get_value_name( name, buffer, &str );
++        status = NtSetValueKey( wnf_key, &str, 0, REG_BINARY, value->data, sizeof(ULONG) + size );
++    }
++    RtlFreeHeap( GetProcessHeap(), 0, value );
++    return status;
++}
++
++/* calls each subscriber whose state has changed */
++static void call_subscribers(void)
++{
++    struct wnf_subscription *sub;
++    struct wnf_value *value;
++    ULONG stamp, size;
++    BOOL again;
++
++    if (!(value = RtlAllocateHeap( GetProcessHeap(), 0, sizeof(*value) ))) return;
++    RtlEnterCriticalSection( &wnf_section );
++    do
++    {
++        again = FALSE;
++        LIST_FOR_EACH_ENTRY( sub, &wnf_subscriptions, struct wnf_subscription, entry )
++        {
++            if (sub->running || !(stamp = read_state( sub->name, value, &size )) || stamp == sub->stamp) continue;
++            sub->stamp = stamp;
++            sub->running = GetCurrentThreadId();
++            RtlLeaveCriticalSection( &wnf_section );
++
++            TRACE( "%s: stamp %lu, %lu bytes to %p\n", wine_dbgstr_longlong(sub->name), stamp, size, sub->callback );
++            sub->callback( sub->name, stamp, sub->type, sub->context, size ? state_data( value ) : NULL, size );
++
++            RtlEnterCriticalSection( &wnf_section );
++            sub->running = 0;
++            if (sub->removed) RtlFreeHeap( GetProcessHeap(), 0, sub );
++            RtlWakeAllConditionVariable( &wnf_done );
++            again = TRUE;  /* the list may have changed */
++            break;
++        }
++    } while (again);
++    RtlLeaveCriticalSection( &wnf_section );
++    RtlFreeHeap( GetProcessHeap(), 0, value );
++}
++
++static void watch_states(void)
++{
++    static IO_STATUS_BLOCK io;
++
++    if (NtNotifyChangeKey( wnf_key, wnf_event, NULL, NULL, &io, REG_NOTIFY_CHANGE_LAST_SET, FALSE,
++                           NULL, 0, TRUE ) != STATUS_PENDING) return;
++    TpSetWait( wnf_wait, wnf_event, NULL );
++}
++
++static void CALLBACK states_changed( TP_CALLBACK_INSTANCE *instance, void *context, TP_WAIT *wait, TP_WAIT_RESULT result )
++{
++    watch_states();  /* before the look at them, for no change to be lost */
++    call_subscribers();
++}
++
++static void CALLBACK states_subscribed( TP_CALLBACK_INSTANCE *instance, void *context )
++{
++    call_subscribers();
++}
++
++/* with the section held */
++static BOOL start_watching(void)
++{
++    if (wnf_wait) return TRUE;
++    if (!get_wnf_key()) return FALSE;
++    if (!wnf_event && NtCreateEvent( &wnf_event, EVENT_ALL_ACCESS, NULL, SynchronizationEvent, FALSE )) return FALSE;
++    if (TpAllocWait( &wnf_wait, states_changed, NULL, NULL )) return FALSE;
++    watch_states();
++    return TRUE;
++}
++
++/***********************************************************************
++ *           NtQueryWnfStateData   (NTDLL.@)
++ */
+ NTSTATUS WINAPI NtQueryWnfStateData( const ULONG64 *name, const void *type, const void *scope, ULONG *stamp,
+                                      void *buffer, ULONG *size )
+ {
++    NTSTATUS status = STATUS_SUCCESS;
++    struct wnf_value *value;
++    ULONG available, count;
++
+     TRACE( "%s\n", name ? wine_dbgstr_longlong(*name) : "(null)" );
+-    if (stamp) *stamp = 0;
+-    if (size) *size = 0;
+-    return STATUS_SUCCESS;
++    if (!name || !stamp || !size) return STATUS_ACCESS_VIOLATION;
++    if (!(value = RtlAllocateHeap( GetProcessHeap(), 0, sizeof(*value) ))) return STATUS_NO_MEMORY;
++    count = read_state( *name, value, &available );
++    if (available > *size || (available && !buffer)) status = STATUS_BUFFER_TOO_SMALL;
++    else memcpy( buffer, state_data( value ), available );
++    *stamp = count;
++    *size = available;
++    RtlFreeHeap( GetProcessHeap(), 0, value );
++    return status;
++}
++
++/***********************************************************************
++ *           NtUpdateWnfStateData   (NTDLL.@)
++ */
++NTSTATUS WINAPI NtUpdateWnfStateData( const ULONG64 *name, const void *data, ULONG size, const void *type,
++                                      const void *scope, ULONG stamp, ULONG check )
++{
++    TRACE( "%s, %lu bytes, stamp %lu, %lu\n", name ? wine_dbgstr_longlong(*name) : "(null)", size, stamp, check );
++    if (!name) return STATUS_ACCESS_VIOLATION;
++    return write_state( *name, data, size, check ? &stamp : NULL );
+ }
+ 
+ NTSTATUS WINAPI RtlQueryWnfStateData( ULONG *stamp, ULONG64 name, PWNF_USER_CALLBACK callback, void *context,
+                                       void *type )
+ {
++    struct wnf_value *value;
++    NTSTATUS status;
++    ULONG size, count;
++
+     TRACE( "%s\n", wine_dbgstr_longlong(name) );
+-    /* a state that nothing has published yet */
+-    if (stamp) *stamp = 0;
+-    return callback( name, 0, type, context, NULL, 0 );
++    if (!(value = RtlAllocateHeap( GetProcessHeap(), 0, sizeof(*value) ))) return STATUS_NO_MEMORY;
++    count = read_state( name, value, &size );
++    if (stamp) *stamp = count;
++    status = callback( name, count, type, context, size ? state_data( value ) : NULL, size );
++    RtlFreeHeap( GetProcessHeap(), 0, value );
++    return status;
+ }
+ 
+ NTSTATUS WINAPI RtlQueryWnfStateDataWithExplicitScope( ULONG *stamp, ULONG64 name, PWNF_USER_CALLBACK callback,
+@@ -46,38 +248,71 @@
+     return RtlQueryWnfStateData( stamp, name, callback, context, type );
+ }
+ 
++/***********************************************************************
++ *           RtlSubscribeWnfStateChangeNotification   (NTDLL.@)
++ *
++ * The callback runs in the thread pool for each publication after STAMP's.
++ */
+ NTSTATUS WINAPI RtlSubscribeWnfStateChangeNotification( void **subscription, ULONG64 name, ULONG stamp,
+                                                         PWNF_USER_CALLBACK callback, void *context, void *type,
+                                                         ULONG group, ULONG unknown )
+ {
+-    TRACE( "%s\n", wine_dbgstr_longlong(name) );
+-    if (!(*subscription = RtlAllocateHeap( GetProcessHeap(), 0, sizeof(name) ))) return STATUS_NO_MEMORY;
+-    *(ULONG64 *)*subscription = name;
++    struct wnf_subscription *sub;
++    BOOL watching;
++
++    TRACE( "%s, stamp %lu, %p, %p\n", wine_dbgstr_longlong(name), stamp, callback, context );
++    if (!(sub = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*sub) ))) return STATUS_NO_MEMORY;
++    sub->name = name;
++    sub->stamp = stamp;
++    sub->callback = callback;
++    sub->context = context;
++    sub->type = type;
++    *subscription = sub;
++
++    RtlEnterCriticalSection( &wnf_section );
++    list_add_tail( &wnf_subscriptions, &sub->entry );
++    watching = start_watching();
++    RtlLeaveCriticalSection( &wnf_section );
++    if (watching) TpSimpleTryPost( states_subscribed, NULL, NULL );
+     return STATUS_SUCCESS;
+ }
+ 
+-NTSTATUS WINAPI RtlUnsubscribeWnfStateChangeNotification( void *subscription )
++static NTSTATUS unsubscribe( struct wnf_subscription *sub, BOOL wait )
+ {
+-    RtlFreeHeap( GetProcessHeap(), 0, subscription );
++    if (!sub) return STATUS_INVALID_PARAMETER;
++    RtlEnterCriticalSection( &wnf_section );
++    list_remove( &sub->entry );
++    if (wait)
++        while (sub->running && sub->running != GetCurrentThreadId())
++            RtlSleepConditionVariableCS( &wnf_done, &wnf_section, NULL );
++    if (sub->running) sub->removed = TRUE;
++    else RtlFreeHeap( GetProcessHeap(), 0, sub );
++    RtlLeaveCriticalSection( &wnf_section );
+     return STATUS_SUCCESS;
+ }
+ 
++NTSTATUS WINAPI RtlUnsubscribeWnfStateChangeNotification( void *subscription )
++{
++    return unsubscribe( subscription, FALSE );
++}
++
+ NTSTATUS WINAPI RtlUnsubscribeWnfNotificationWaitForCompletion( void *subscription )
+ {
+-    return RtlUnsubscribeWnfStateChangeNotification( subscription );
++    return unsubscribe( subscription, TRUE );
+ }
+ 
+ NTSTATUS WINAPI RtlPublishWnfStateData( ULONG64 name, const void *type, const void *data, ULONG size,
+                                         const void *scope )
+ {
+-    TRACE( "%s\n", wine_dbgstr_longlong(name) );
+-    return STATUS_SUCCESS;
++    TRACE( "%s, %lu bytes\n", wine_dbgstr_longlong(name), size );
++    return write_state( name, data, size, NULL );
+ }
+ 
+ NTSTATUS WINAPI RtlTestAndPublishWnfStateData( ULONG64 name, const void *type, const void *data, ULONG size,
+                                                const void *scope, ULONG stamp )
+ {
+-    return RtlPublishWnfStateData( name, type, data, size, scope );
++    TRACE( "%s, %lu bytes, stamp %lu\n", wine_dbgstr_longlong(name), size, stamp );
++    return write_state( name, data, size, &stamp );
+ }
+ 
+ /* The variant of a routine for the Windows version that the program was made
+@@ -97,7 +332,7 @@
+ NTSTATUS WINAPI RtlUnsubscribeWnfNotificationWithCompletionCallback( void *subscription, void (WINAPI *callback)(void *),
+                                                                      void *context )
+ {
+-    RtlUnsubscribeWnfStateChangeNotification( subscription );
++    RtlUnsubscribeWnfNotificationWaitForCompletion( subscription );
+     if (callback) callback( context );
+     return STATUS_SUCCESS;
+ }

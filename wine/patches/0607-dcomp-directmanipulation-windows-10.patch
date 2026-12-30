@@ -1,0 +1,2136 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dcomp, directmanipulation: what the XAML of Windows 10 asks for
+
+Purpose: Windows 10's Windows.UI.Xaml.dll, which draws through further interfaces of
+DirectComposition.
+Change: the surface factory and compositor classes; animations that repeat, run
+backwards, hold, are paused and moved, and call back at a time; viewports with an empty
+rectangle and parametric curves.
+Evidence: Calculator of Windows 10 (1507) draws and is used with the mouse.
+Scope: programs that use DirectComposition.
+---
+ dlls/dcomp/Makefile.in                       |   2 +
+ dlls/dcomp/animation.c                       | 455 ++++++++++++++++-
+ dlls/dcomp/classes.idl                       |  28 ++
+ dlls/dcomp/compositor.c                      |  25 +-
+ dlls/dcomp/dcomp.spec                        |   2 +-
+ dlls/dcomp/dcomp_private.h                   |  13 +-
+ dlls/dcomp/device.c                          | 112 ++++-
+ dlls/dcomp/factory.c                         | 188 +++++++
+ dlls/dcomp/node.c                            |  82 +++-
+ dlls/directmanipulation/directmanipulation.c | 699 ++++++++++++++++++++++++++-
+ 10 files changed, 1563 insertions(+), 43 deletions(-)
+
+diff --git a/dlls/dcomp/Makefile.in b/dlls/dcomp/Makefile.in
+index bfe4a9c..18ab82c 100644
+--- a/dlls/dcomp/Makefile.in
++++ b/dlls/dcomp/Makefile.in
+@@ -6,8 +6,10 @@ EXTRADLLFLAGS = -Wb,--prefer-native
+ SOURCES = \
+ 	accent.c \
+ 	animation.c \
++	classes.idl \
+ 	compositor.c \
+ 	device.c \
++	factory.c \
+ 	node.c \
+ 	primitive.c \
+ 	startbutton.c \
+diff --git a/dlls/dcomp/animation.c b/dlls/dcomp/animation.c
+index dd330d6..bff5900 100644
+--- a/dlls/dcomp/animation.c
++++ b/dlls/dcomp/animation.c
+@@ -32,6 +32,29 @@ struct animation
+     UINT count, size;
+ };
+ 
++/* what somebody wants to do at a point of an animation that plays */
++struct time_event
++{
++    struct list entry;
++    double time;
++    void (WINAPI *callback)( void *context );
++    void *context;
++};
++
++/* Windows 10: an animation that plays, to be paused, moved and watched */
++struct instance
++{
++    IDCompositionAnimation IDCompositionAnimation_iface;
++    LONG ref;
++    struct curve *curve;             /* the properties have this very one */
++    struct list entry;               /* in instances, while there is a timer */
++    struct list events;              /* the first one first */
++    UINT_PTR timer;
++    DWORD thread;
++};
++
++static struct list instances = LIST_INIT( instances );
++
+ static struct animation *impl_from_IDCompositionAnimation( IDCompositionAnimation *iface )
+ {
+     return CONTAINING_RECORD( iface, struct animation, IDCompositionAnimation_iface );
+@@ -39,7 +62,12 @@ static struct animation *impl_from_IDCompositionAnimation( IDCompositionAnimatio
+ 
+ static HRESULT WINAPI animation_QueryInterface( IDCompositionAnimation *iface, REFIID iid, void **out )
+ {
+-    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IDCompositionAnimation ))
++    /* Windows 10's extensions */
++    static const GUID partner = {0xcadfc221,0x2187,0x4f55,{0xb2,0x89,0x01,0x54,0x48,0x17,0xb1,0x58}};
++    static const GUID partner2 = {0x0bca27ef,0x7885,0x4a7a,{0x95,0xb0,0xcc,0x40,0x79,0xb1,0x94,0xad}};
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IDCompositionAnimation ) ||
++        IsEqualGUID( iid, &partner ) || IsEqualGUID( iid, &partner2 ))
+     {
+         IUnknown_AddRef( (IUnknown *)iface );
+         *out = iface;
+@@ -132,8 +160,49 @@ static HRESULT WINAPI animation_End( IDCompositionAnimation *iface, double offse
+     return add_segment( iface, SEG_END, offset, 0, value, 0, 0, 0 );
+ }
+ 
+-static const IDCompositionAnimationVtbl animation_vtbl =
++static HRESULT WINAPI animation_SetTrigger( IDCompositionAnimation *iface, void *trigger )
++{
++    FIXME( "%p %p\n", iface, trigger );
++    return E_NOTIMPL;
++}
++
++/* a name for traces */
++static HRESULT WINAPI animation_SetTag( IDCompositionAnimation *iface, const GUID *tag )
++{
++    TRACE( "%p %s\n", iface, debugstr_guid( tag ) );
++    return S_OK;
++}
++
++/* how often a new frame is wanted */
++static HRESULT WINAPI animation_SetFrameDuration( IDCompositionAnimation *iface, double seconds, BOOL exact )
++{
++    TRACE( "%p %f %d\n", iface, seconds, exact );
++    return isfinite( seconds ) && seconds > 0 ? S_OK : E_INVALIDARG;
++}
++
++/* everything up to here, backwards */
++static HRESULT WINAPI animation_AddReverse( IDCompositionAnimation *iface, double offset )
++{
++    return add_segment( iface, SEG_REVERSE, offset, 0, 0, 0, 0, 0 );
++}
++
++/* the property stays as it is by then */
++static HRESULT WINAPI animation_Hold( IDCompositionAnimation *iface, double offset )
+ {
++    return add_segment( iface, SEG_HOLD, offset, 0, 0, 0, 0, 0 );
++}
++
++static const struct
++{
++    IDCompositionAnimationVtbl vtbl;
++    HRESULT (WINAPI *SetTrigger)( IDCompositionAnimation *, void * );
++    HRESULT (WINAPI *SetTag)( IDCompositionAnimation *, const GUID * );
++    HRESULT (WINAPI *SetFrameDuration)( IDCompositionAnimation *, double, BOOL );
++    HRESULT (WINAPI *AddReverse)( IDCompositionAnimation *, double );
++    HRESULT (WINAPI *Hold)( IDCompositionAnimation *, double );
++} animation_vtbl =
++{
++    {
+     animation_QueryInterface,
+     animation_AddRef,
+     animation_Release,
+@@ -143,6 +212,12 @@ static const IDCompositionAnimationVtbl animation_vtbl =
+     animation_AddSinusoidal,
+     animation_AddRepeat,
+     animation_End,
++    },
++    animation_SetTrigger,
++    animation_SetTag,
++    animation_SetFrameDuration,
++    animation_AddReverse,
++    animation_Hold
+ };
+ 
+ HRESULT animation_create( IDCompositionAnimation **out )
+@@ -151,7 +226,7 @@ HRESULT animation_create( IDCompositionAnimation **out )
+ 
+     if (!out) return E_INVALIDARG;
+     if (!(anim = calloc( 1, sizeof(*anim) ))) return E_OUTOFMEMORY;
+-    anim->IDCompositionAnimation_iface.lpVtbl = &animation_vtbl;
++    anim->IDCompositionAnimation_iface.lpVtbl = &animation_vtbl.vtbl;
+     anim->ref = 1;
+     *out = &anim->IDCompositionAnimation_iface;
+     return S_OK;
+@@ -160,13 +235,13 @@ HRESULT animation_create( IDCompositionAnimation **out )
+ /* A property takes the curve as it is now; later changes to the animation object
+  * count once it is given to a property again.  Other implementations of the
+  * interface, such as those of the animation manager, cannot be read. */
+-struct curve *curve_from_animation( IDCompositionAnimation *iface )
++static struct curve *curve_from_animation( IDCompositionAnimation *iface )
+ {
+     struct animation *anim;
+     struct curve *curve;
+ 
+     if (!iface) return NULL;
+-    if (iface->lpVtbl != &animation_vtbl)
++    if (iface->lpVtbl != &animation_vtbl.vtbl)
+     {
+         FIXME( "foreign animation %p\n", iface );
+         return NULL;
+@@ -176,6 +251,8 @@ struct curve *curve_from_animation( IDCompositionAnimation *iface )
+     if (!(curve = malloc( offsetof( struct curve, seg[anim->count] )))) return NULL;
+     curve->ref = 1;
+     curve->begin = anim->begin;
++    curve->position = 0;
++    curve->paused = FALSE;
+     curve->count = anim->count;
+     memcpy( curve->seg, anim->seg, anim->count * sizeof(*anim->seg) );
+     return curve;
+@@ -199,6 +276,7 @@ static float segment_value( const struct segment *seg, double t )
+ static float curve_value( const struct curve *curve, double t, BOOL *active )
+ {
+     UINT i, n = curve->count, depth = 0;
++    BOOL held = FALSE;
+ 
+     if (t < curve->seg[0].begin) t = curve->seg[0].begin;
+ again:
+@@ -210,25 +288,380 @@ again:
+         if (!i || duration <= 0 || depth++ > 4) return curve->seg[0].a;
+         t = curve->seg[i].begin - duration + fmod( t - curve->seg[i].begin, duration );
+         n = i;
+-        *active = TRUE;
++        if (!held) *active = TRUE;
++        goto again;
++    }
++    if (curve->seg[i].type == SEG_REVERSE)
++    {
++        double back = t - curve->seg[i].begin, whole = curve->seg[i].begin - curve->seg[0].begin;
++        if (!i || depth++ > 4) return curve->seg[0].a;
++        if (back < whole && !held) *active = TRUE;
++        t = nextafter( curve->seg[i].begin - min( back, whole ), 0 );
++        n = i;
++        held = TRUE;
+         goto again;
+     }
+-    if (curve->seg[i].type != SEG_END) *active = TRUE;
++    if (curve->seg[i].type == SEG_HOLD)
++    {
++        if (!i) return curve->seg[0].a;
++        t = nextafter( curve->seg[i].begin, 0 );
++        n = i;
++        held = TRUE;
++        goto again;
++    }
++    if (curve->seg[i].type != SEG_END && !held) *active = TRUE;
+     return segment_value( &curve->seg[i], t - curve->seg[i].begin );
+ }
+ 
+-float value_get( const struct value *value, LONGLONG now, BOOL *active )
++static LONGLONG timer_frequency(void)
+ {
+     static LONGLONG frequency;
+ 
+-    if (value->source) return value->source->current.val[0].v;
+-    if (!value->curve) return value->v;
+     if (!frequency)
+     {
+         LARGE_INTEGER f;
+         QueryPerformanceFrequency( &f );
+         frequency = f.QuadPart;
+     }
++    return frequency;
++}
++
++/* With dcomp_cs held. */
++void curve_start( struct curve *curve, LONGLONG now )
++{
++    if (!curve->begin) curve->begin = max( 1, now - (LONGLONG)(curve->position * timer_frequency()) );
++}
++
++static double curve_position( const struct curve *curve, LONGLONG now )
++{
++    if (curve->paused || !curve->begin) return curve->position;
++    return (double)(now - curve->begin) / timer_frequency();
++}
++
++float value_get( const struct value *value, LONGLONG now, BOOL *active )
++{
++    BOOL moves = FALSE;
++    float ret;
++
++    if (value->source) return value->source->current.val[0].v;
++    if (!value->curve) return value->v;
+     if (now < value->curve->begin) *active = TRUE;
+-    return curve_value( value->curve, (double)(now - value->curve->begin) / frequency, active );
++    ret = curve_value( value->curve, curve_position( value->curve, now ), &moves );
++    if (moves && !value->curve->paused) *active = TRUE;
++    return ret;
++}
++
++static inline struct instance *impl_from_instance( IDCompositionAnimation *iface )
++{
++    return CONTAINING_RECORD( iface, struct instance, IDCompositionAnimation_iface );
++}
++
++static LONGLONG counter_now(void)
++{
++    LARGE_INTEGER now;
++    QueryPerformanceCounter( &now );
++    return now.QuadPart;
++}
++
++/* the event that is due by now, or the time until the next one; with dcomp_cs held */
++static struct time_event *next_event( struct instance *instance, UINT *wait )
++{
++    struct time_event *event;
++    double left;
++
++    if (list_empty( &instance->events )) return NULL;
++    event = LIST_ENTRY( list_head( &instance->events ), struct time_event, entry );
++    *wait = 15;
++    if (!instance->curve->begin || instance->curve->paused) return NULL;
++    left = event->time - curve_position( instance->curve, counter_now() );
++    if (left <= 0) return event;
++    *wait = max( 1, min( left * 1000 + 1, 1000 ));
++    return NULL;
++}
++
++/* with dcomp_cs held */
++static void stop_timer( struct instance *instance )
++{
++    if (!instance->timer) return;
++    if (instance->thread == GetCurrentThreadId()) KillTimer( NULL, instance->timer );
++    instance->timer = 0;             /* another thread's timer ends at its next turn */
++    list_remove( &instance->entry );
++}
++
++static void free_events( struct instance *instance )
++{
++    struct time_event *event, *next;
++
++    LIST_FOR_EACH_ENTRY_SAFE( event, next, &instance->events, struct time_event, entry )
++    {
++        list_remove( &event->entry );
++        free( event );
++    }
++}
++
++static void CALLBACK instance_timer( HWND hwnd, UINT msg, UINT_PTR id, DWORD time )
++{
++    struct instance *instance, *found = NULL;
++    struct time_event *event;
++    UINT wait = 0;
++
++    EnterCriticalSection( &dcomp_cs );
++    LIST_FOR_EACH_ENTRY( instance, &instances, struct instance, entry )
++    {
++        if (instance->timer != id || instance->thread != GetCurrentThreadId()) continue;
++        found = instance;
++        break;
++    }
++    if (!found)
++    {
++        LeaveCriticalSection( &dcomp_cs );
++        KillTimer( NULL, id );
++        return;
++    }
++    IDCompositionAnimation_AddRef( &found->IDCompositionAnimation_iface );
++    while ((event = next_event( found, &wait )))
++    {
++        list_remove( &event->entry );
++        LeaveCriticalSection( &dcomp_cs );
++        TRACE( "%p: %f\n", found, event->time );
++        event->callback( event->context );
++        free( event );
++        EnterCriticalSection( &dcomp_cs );
++    }
++    if (list_empty( &found->events )) stop_timer( found );
++    else if (found->timer == id) SetTimer( NULL, id, wait, instance_timer );
++    LeaveCriticalSection( &dcomp_cs );
++    IDCompositionAnimation_Release( &found->IDCompositionAnimation_iface );
++}
++
++static HRESULT WINAPI instance_QueryInterface( IDCompositionAnimation *iface, REFIID iid, void **out )
++{
++    static const GUID iid_instance = {0x15522914,0xd657,0x46ec,{0x89,0xbb,0x5f,0xdc,0xd1,0x76,0x56,0x4b}};
++
++    if (!out) return E_INVALIDARG;
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &iid_instance ))
++    {
++        IUnknown_AddRef( (IUnknown *)iface );
++        *out = iface;
++        return S_OK;
++    }
++    WARN( "no interface %s\n", debugstr_guid(iid) );
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI instance_AddRef( IDCompositionAnimation *iface )
++{
++    return InterlockedIncrement( &impl_from_instance( iface )->ref );
++}
++
++static ULONG WINAPI instance_Release( IDCompositionAnimation *iface )
++{
++    struct instance *instance = impl_from_instance( iface );
++    ULONG ref;
++
++    EnterCriticalSection( &dcomp_cs );
++    if (!(ref = InterlockedDecrement( &instance->ref )))
++    {
++        stop_timer( instance );
++        free_events( instance );
++        curve_release( instance->curve );
++        free( instance );
++    }
++    LeaveCriticalSection( &dcomp_cs );
++    return ref;
++}
++
++/* An animation that plays keeps its course. */
++static HRESULT WINAPI instance_Reset( IDCompositionAnimation *iface )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI instance_SetAbsoluteBeginTime( IDCompositionAnimation *iface, LARGE_INTEGER time )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI instance_AddCubic( IDCompositionAnimation *iface, double offset, float a, float b, float c, float d )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI instance_AddSinusoidal( IDCompositionAnimation *iface, double offset, float bias, float amplitude,
++                                              float frequency, float phase )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI instance_AddRepeat( IDCompositionAnimation *iface, double offset, double duration )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI instance_End( IDCompositionAnimation *iface, double offset, float value )
++{
++    return E_NOTIMPL;
++}
++
++/* With dcomp_cs held: it goes on from there. */
++static void set_position( struct curve *curve, double position, BOOL paused )
++{
++    curve->position = position;
++    curve->paused = paused;
++    if (curve->begin)
++    {
++        curve->begin = 0;
++        curve_start( curve, counter_now() );
++    }
++}
++
++static HRESULT WINAPI instance_Pause( IDCompositionAnimation *iface )
++{
++    struct curve *curve = impl_from_instance( iface )->curve;
++
++    TRACE( "%p\n", iface );
++    EnterCriticalSection( &dcomp_cs );
++    set_position( curve, curve_position( curve, counter_now() ), TRUE );
++    LeaveCriticalSection( &dcomp_cs );
++    return S_OK;
++}
++
++static HRESULT WINAPI instance_Resume( IDCompositionAnimation *iface )
++{
++    struct curve *curve = impl_from_instance( iface )->curve;
++
++    TRACE( "%p\n", iface );
++    EnterCriticalSection( &dcomp_cs );
++    set_position( curve, curve_position( curve, counter_now() ), FALSE );
++    compositor_content_changed();
++    LeaveCriticalSection( &dcomp_cs );
++    return S_OK;
++}
++
++static HRESULT WINAPI instance_Seek( IDCompositionAnimation *iface, double position )
++{
++    struct curve *curve = impl_from_instance( iface )->curve;
++
++    TRACE( "%p %f\n", iface, position );
++    if (!isfinite( position )) return E_INVALIDARG;
++    EnterCriticalSection( &dcomp_cs );
++    set_position( curve, position, curve->paused );
++    compositor_content_changed();
++    LeaveCriticalSection( &dcomp_cs );
++    return S_OK;
++}
++
++static HRESULT WINAPI instance_AddTimeEvent( IDCompositionAnimation *iface, double time,
++                                             void (WINAPI *callback)( void *context ), void *context )
++{
++    struct instance *instance = impl_from_instance( iface );
++    const struct segment *last = &instance->curve->seg[instance->curve->count - 1];
++    struct time_event *event, *other;
++
++    TRACE( "%p %f %p %p\n", iface, time, callback, context );
++    if (!isfinite( time ) || !callback || time < instance->curve->seg[0].begin) return E_INVALIDARG;
++    if ((last->type == SEG_END || last->type == SEG_HOLD) && time > last->begin) return E_INVALIDARG;
++    if (!(event = malloc( sizeof(*event) ))) return E_OUTOFMEMORY;
++    event->time = time;
++    event->callback = callback;
++    event->context = context;
++
++    EnterCriticalSection( &dcomp_cs );
++    LIST_FOR_EACH_ENTRY( other, &instance->events, struct time_event, entry ) if (other->time > time) break;
++    list_add_before( &other->entry, &event->entry );
++    if (!instance->timer && (instance->timer = SetTimer( NULL, 0, 10, instance_timer )))
++    {
++        instance->thread = GetCurrentThreadId();
++        list_add_tail( &instances, &instance->entry );
++    }
++    LeaveCriticalSection( &dcomp_cs );
++    return S_OK;
++}
++
++static HRESULT WINAPI instance_ClearTimeEvents( IDCompositionAnimation *iface )
++{
++    struct instance *instance = impl_from_instance( iface );
++
++    TRACE( "%p\n", iface );
++    EnterCriticalSection( &dcomp_cs );
++    stop_timer( instance );
++    free_events( instance );
++    LeaveCriticalSection( &dcomp_cs );
++    return S_OK;
++}
++
++static HRESULT WINAPI instance_GetValue( IDCompositionAnimation *iface, float *value )
++{
++    struct curve *curve = impl_from_instance( iface )->curve;
++    BOOL active = FALSE;
++
++    TRACE( "%p %p\n", iface, value );
++    if (!value) return E_INVALIDARG;
++    EnterCriticalSection( &dcomp_cs );
++    *value = curve_value( curve, curve_position( curve, counter_now() ), &active );
++    LeaveCriticalSection( &dcomp_cs );
++    return S_OK;
++}
++
++static const struct
++{
++    IDCompositionAnimationVtbl vtbl;
++    HRESULT (WINAPI *Pause)( IDCompositionAnimation * );
++    HRESULT (WINAPI *Resume)( IDCompositionAnimation * );
++    HRESULT (WINAPI *Seek)( IDCompositionAnimation *, double );
++    HRESULT (WINAPI *AddTimeEvent)( IDCompositionAnimation *, double, void (WINAPI *)( void * ), void * );
++    HRESULT (WINAPI *ClearTimeEvents)( IDCompositionAnimation * );
++    HRESULT (WINAPI *GetValue)( IDCompositionAnimation *, float * );
++} instance_vtbl =
++{
++    {
++    instance_QueryInterface,
++    instance_AddRef,
++    instance_Release,
++    instance_Reset,
++    instance_SetAbsoluteBeginTime,
++    instance_AddCubic,
++    instance_AddSinusoidal,
++    instance_AddRepeat,
++    instance_End,
++    },
++    instance_Pause,
++    instance_Resume,
++    instance_Seek,
++    instance_AddTimeEvent,
++    instance_ClearTimeEvents,
++    instance_GetValue
++};
++
++/* An animation as it is now, to be given to properties and to be played by itself. */
++HRESULT animation_create_instance( IDCompositionAnimation *animation, IDCompositionAnimation **out )
++{
++    struct instance *instance;
++
++    if (!out) return E_INVALIDARG;
++    *out = NULL;
++    if (!animation || animation->lpVtbl != &animation_vtbl.vtbl) return E_INVALIDARG;
++    if (!(instance = calloc( 1, sizeof(*instance) ))) return E_OUTOFMEMORY;
++    if (!(instance->curve = curve_from_animation( animation )))
++    {
++        free( instance );
++        return E_INVALIDARG;
++    }
++    instance->IDCompositionAnimation_iface.lpVtbl = &instance_vtbl.vtbl;
++    instance->ref = 1;
++    list_init( &instance->events );
++    *out = &instance->IDCompositionAnimation_iface;
++    return S_OK;
++}
++
++/* The curve that a property gets. */
++struct curve *curve_for_property( IDCompositionAnimation *animation )
++{
++    struct curve *curve;
++
++    if (!animation || animation->lpVtbl != &instance_vtbl.vtbl) return curve_from_animation( animation );
++    curve = impl_from_instance( animation )->curve;
++    InterlockedIncrement( &curve->ref );
++    return curve;
+ }
+diff --git a/dlls/dcomp/classes.idl b/dlls/dcomp/classes.idl
+new file mode 100644
+index 0000000..65ff6ec
+--- /dev/null
++++ b/dlls/dcomp/classes.idl
+@@ -0,0 +1,28 @@
++/*
++ * Runtime Classes for windows.ui.dll
++ *
++ * Copyright (C) 2023 Mohamad Al-Jaf
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep register
++#pragma winrt ns_prefix
++
++import "windows.ui.composition.idl";
++
++namespace Windows.UI.Composition {
++    runtimeclass Compositor;
++}
+diff --git a/dlls/dcomp/compositor.c b/dlls/dcomp/compositor.c
+index d1d6993..c3fd813 100644
+--- a/dlls/dcomp/compositor.c
++++ b/dlls/dcomp/compositor.c
+@@ -289,6 +289,28 @@ struct context
+     int interpolation, composite;
+ };
+ 
++/* how wide (i is 0) or high (1) a visual is: its own size, and a share of its parent's */
++static float visual_size( struct walk *walk, struct node *node, UINT i, int depth )
++{
++    float size = value_get( &node->current.val[VISUAL_SIZE + i], walk->now, &walk->active );
++    float share = value_get( &node->current.val[VISUAL_RELATIVE_SIZE + i], walk->now, &walk->active );
++
++    if (!share || depth > 200) return size;
++    if (node->shown_parent) return size + share * visual_size( walk, node->shown_parent, i, depth + 1 );
++    return size + share * (i ? walk->target->height : walk->target->width);
++}
++
++/* where a visual is on one axis: its own offset, and a share of its parent's size */
++static float visual_offset( struct walk *walk, struct node *node, UINT i )
++{
++    float offset = value_get( &node->current.val[i], walk->now, &walk->active );
++    float share = value_get( &node->current.val[VISUAL_RELATIVE_OFFSET + i], walk->now, &walk->active );
++
++    if (!share) return offset;
++    if (node->shown_parent) return offset + share * visual_size( walk, node->shown_parent, i, 0 );
++    return offset + share * (i ? walk->target->height : walk->target->width);
++}
++
+ /* the coordinates of a visual, for SetTransformParent() */
+ static struct matrix visual_matrix( struct walk *walk, struct node *node, int depth )
+ {
+@@ -304,8 +326,7 @@ static struct matrix visual_matrix( struct walk *walk, struct node *node, int de
+         m.m[3][0] = node->current.val[6].v;
+         m.m[3][1] = node->current.val[7].v;
+     }
+-    r = translation( value_get( &node->current.val[0], walk->now, &walk->active ),
+-                     value_get( &node->current.val[1], walk->now, &walk->active ), 0 );
++    r = translation( visual_offset( walk, node, 0 ), visual_offset( walk, node, 1 ), 0 );
+     r = mul( &m, &r );
+     if (depth >= 0)
+     {
+diff --git a/dlls/dcomp/dcomp.spec b/dlls/dcomp/dcomp.spec
+index 8b3d2db..ec58d3b 100644
+--- a/dlls/dcomp/dcomp.spec
++++ b/dlls/dcomp/dcomp.spec
+@@ -19,7 +19,7 @@
+ @ stub DCompositionCreateSurfaceHandle
+ @ stub DeserializeEffectDescription
+ @ stdcall -private DllCanUnloadNow()
+-@ stub DllGetActivationFactory
++@ stdcall -private DllGetActivationFactory(ptr ptr)
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+ @ stub DwmEnableMMCSS
+ @ stub DwmFlush
+diff --git a/dlls/dcomp/dcomp_private.h b/dlls/dcomp/dcomp_private.h
+index 7ed97c8..02bac45 100644
+--- a/dlls/dcomp/dcomp_private.h
++++ b/dlls/dcomp/dcomp_private.h
+@@ -73,7 +73,7 @@ struct content
+ 
+ struct segment
+ {
+-    enum { SEG_CUBIC, SEG_SINE, SEG_REPEAT, SEG_END } type;
++    enum { SEG_CUBIC, SEG_SINE, SEG_REPEAT, SEG_END, SEG_REVERSE, SEG_HOLD } type;
+     double begin, duration;
+     float a, b, c, d;
+ };
+@@ -82,6 +82,8 @@ struct curve
+ {
+     LONG ref;
+     LONGLONG begin;                  /* counter value; 0: with the next commit */
++    double position;                 /* seconds, where it begins or is paused */
++    BOOL paused;
+     UINT count;
+     struct segment seg[1];
+ };
+@@ -100,6 +102,11 @@ enum node_type
+     NODE_EFFECT_GROUP, NODE_CLIP, NODE_VISUAL, NODE_TARGET, NODE_NUMBER, NODE_LAST
+ };
+ 
++/* the values of a visual: offset, matrix and, since Windows 10, these */
++#define VISUAL_SIZE             8
++#define VISUAL_RELATIVE_OFFSET  10
++#define VISUAL_RELATIVE_SIZE    12
++
+ /* The part of a node that Commit() hands to the compositor. */
+ struct state
+ {
+@@ -184,9 +191,11 @@ extern void node_addref( struct node *node );
+ extern void node_release( struct node *node );
+ extern void node_commit( struct node *node, LONGLONG now );
+ extern void node_mark_dirty( struct node *node );
+-extern struct curve *curve_from_animation( IDCompositionAnimation *animation );
++extern struct curve *curve_for_property( IDCompositionAnimation *animation );
+ extern void curve_release( struct curve *curve );
++extern void curve_start( struct curve *curve, LONGLONG now );
+ extern HRESULT animation_create( IDCompositionAnimation **out );
++extern HRESULT animation_create_instance( IDCompositionAnimation *animation, IDCompositionAnimation **out );
+ extern float value_get( const struct value *value, LONGLONG now, BOOL *active );
+ 
+ extern void renderer_init( struct renderer *renderer, IUnknown *rendering );
+diff --git a/dlls/dcomp/device.c b/dlls/dcomp/device.c
+index 1cd4064..6db07af 100644
+--- a/dlls/dcomp/device.c
++++ b/dlls/dcomp/device.c
+@@ -50,6 +50,7 @@ static const GUID iid_device_partner2 = {0x6b556968, 0x2d25, 0x11e2, {0x99, 0xf6
+ /* What the interface of Windows 8.1's apps (windows.ui.xaml.dll) and its shell ask for: more methods after
+  * IDCompositionDesktopDevice's, most of which are for the surfaces that processes share. */
+ static const GUID iid_number = {0xa657389a, 0xfde3, 0x42a5, {0xaa, 0x6a, 0x6a, 0xce, 0x3d, 0xee, 0xf3, 0x8f}};
++static const GUID iid_factory_partner = {0x6c530579, 0xf7b7, 0x4884, {0xaa, 0xae, 0xb1, 0xd4, 0x16, 0x68, 0x52, 0x5d}};
+ static const GUID iid_desktop_partner = {0xd14b6158, 0xc3fa, 0x4bce, {0x9c, 0x1f, 0xb6, 0x1d, 0x86, 0x65, 0xea, 0xb0}};
+ 
+ static HRESULT WINAPI device_QueryInterface( IDCompositionDevice *iface, REFIID iid, void **out )
+@@ -528,12 +529,14 @@ static inline struct factory *impl_from_IDCompositionSurfaceFactory( IDCompositi
+ 
+ static HRESULT WINAPI factory_QueryInterface( IDCompositionSurfaceFactory *iface, REFIID iid, void **out )
+ {
+-    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IDCompositionSurfaceFactory ))
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IDCompositionSurfaceFactory ) ||
++        IsEqualGUID( iid, &iid_factory_partner ))
+     {
+         IUnknown_AddRef( iface );
+         *out = iface;
+         return S_OK;
+     }
++    WARN( "no interface %s\n", debugstr_guid( iid ) );
+     *out = NULL;
+     return E_NOINTERFACE;
+ }
+@@ -573,9 +576,31 @@ static HRESULT WINAPI factory_CreateVirtualSurface( IDCompositionSurfaceFactory
+     return surface_create( factory->device, &factory->renderer, width, height, format, alpha, TRUE, (void **)surface );
+ }
+ 
+-static const IDCompositionSurfaceFactoryVtbl factory_vtbl =
++static HRESULT WINAPI factory_AllocateBuffer( IDCompositionSurfaceFactory *iface, UINT size, UINT a, UINT b, BOOLEAN c, void **buffer, UINT *offset )
+ {
+-    factory_QueryInterface, factory_AddRef, factory_Release, factory_CreateSurface, factory_CreateVirtualSurface,
++    FIXME( "%p, %u, %#x, %#x, %#x, %p, %p\n", iface, size, a, b, c, buffer, offset );
++    if (buffer) *buffer = NULL;
++    if (offset) *offset = 0;
++    return E_NOTIMPL;
++}
++
++/* gives unused memory of the surfaces back; ours keep none */
++static HRESULT WINAPI factory_Trim( IDCompositionSurfaceFactory *iface )
++{
++    TRACE( "%p\n", iface );
++    return S_OK;
++}
++
++static const struct
++{
++    IDCompositionSurfaceFactoryVtbl factory;
++    HRESULT (WINAPI *AllocateBuffer)( IDCompositionSurfaceFactory *iface, UINT size, UINT a, UINT b, BOOLEAN c, void **buffer, UINT *offset );
++    HRESULT (WINAPI *Trim)( IDCompositionSurfaceFactory *iface );
++} factory_vtbl =
++{
++    { factory_QueryInterface, factory_AddRef, factory_Release, factory_CreateSurface, factory_CreateVirtualSurface },
++    factory_AllocateBuffer,
++    factory_Trim,
+ };
+ 
+ static HRESULT WINAPI desktop_CreateSurfaceFactory( IDCompositionDesktopDevice *iface, IUnknown *rendering, IDCompositionSurfaceFactory **out )
+@@ -585,7 +610,7 @@ static HRESULT WINAPI desktop_CreateSurfaceFactory( IDCompositionDesktopDevice *
+     TRACE( "%p, %p, %p\n", iface, rendering, out );
+     if (!rendering || !out) return E_INVALIDARG;
+     if (!(factory = calloc( 1, sizeof(*factory) ))) return E_OUTOFMEMORY;
+-    factory->IDCompositionSurfaceFactory_iface.lpVtbl = &factory_vtbl;
++    factory->IDCompositionSurfaceFactory_iface.lpVtbl = &factory_vtbl.factory;
+     factory->ref = 1;
+     /* Surfaces are committed with the device they were made for. */
+     factory->device = impl_from_IDCompositionDesktopDevice( iface );
+@@ -788,6 +813,54 @@ static HRESULT WINAPI desktop_succeed( IDCompositionDesktopDevice *iface )
+     return S_OK;
+ }
+ 
++/* what Windows 10 added */
++
++static HRESULT WINAPI desktop_GetValue( IDCompositionDesktopDevice *iface, DWORD *value )
++{
++    TRACE( "%p, %p\n", iface, value );
++    if (!value) return E_INVALIDARG;
++    *value = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI desktop_CreateAnimationInstance( IDCompositionDesktopDevice *iface, IDCompositionAnimation *animation,
++                                                       IDCompositionAnimation **instance )
++{
++    TRACE( "%p, %p, %p\n", iface, animation, instance );
++    return animation_create_instance( animation, instance );
++}
++
++static HRESULT desktop_missing( IDCompositionDesktopDevice *iface, UINT slot )
++{
++    FIXME( "%p: method %u is not there\n", iface, slot );
++    return E_NOTIMPL;
++}
++#define MISSING(slot) static HRESULT WINAPI desktop_missing##slot( IDCompositionDesktopDevice *iface ) { return desktop_missing( iface, slot ); }
++MISSING(44)
++MISSING(45)
++MISSING(46)
++MISSING(47)
++MISSING(48)
++MISSING(49)
++MISSING(50)
++MISSING(51)
++MISSING(52)
++MISSING(53)
++MISSING(54)
++MISSING(58)
++MISSING(59)
++MISSING(60)
++MISSING(61)
++MISSING(62)
++MISSING(63)
++MISSING(64)
++MISSING(65)
++MISSING(66)
++MISSING(67)
++MISSING(68)
++MISSING(70)
++#undef MISSING
++
+ static const struct
+ {
+     IDCompositionDesktopDeviceVtbl device;
+@@ -814,6 +887,7 @@ static const struct
+     HRESULT (WINAPI *Resume)( IDCompositionDesktopDevice *iface, UINT *flags );
+     HRESULT (WINAPI *Mark)( IDCompositionDesktopDevice *iface );
+     HRESULT (WINAPI *GetErrors)( IDCompositionDesktopDevice *iface );
++    void *windows10[28];
+ } desktop_vtbl =
+ {
+     {
+@@ -862,6 +936,36 @@ static const struct
+     desktop_Resume,
+     desktop_succeed,
+     desktop_succeed,
++    {
++        desktop_missing44,
++        desktop_missing45,
++        desktop_missing46,
++        desktop_missing47,
++        desktop_missing48,
++        desktop_missing49,
++        desktop_missing50,
++        desktop_missing51,
++        desktop_missing52,
++        desktop_missing53,
++        desktop_missing54,
++        desktop_CreateAnimationInstance,
++        desktop_GetValue,
++        desktop_GetValue,
++        desktop_missing58,
++        desktop_missing59,
++        desktop_missing60,
++        desktop_missing61,
++        desktop_missing62,
++        desktop_missing63,
++        desktop_missing64,
++        desktop_missing65,
++        desktop_missing66,
++        desktop_missing67,
++        desktop_missing68,
++        desktop_succeed,
++        desktop_missing70,
++        desktop_succeed,
++    },
+ };
+ 
+ static struct device *device_create( IUnknown *rendering )
+diff --git a/dlls/dcomp/factory.c b/dlls/dcomp/factory.c
+new file mode 100644
+index 0000000..eea15dc
+--- /dev/null
++++ b/dlls/dcomp/factory.c
+@@ -0,0 +1,188 @@
++/*
++ * Windows.UI.Composition.Compositor's factory
++ *
++ * Copyright 2026 win4wine
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "dcomp_private.h"
++#include "initguid.h"
++#include "activation.h"
++#include "winstring.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
++
++/* The first Windows 10 has the Compositor as a preview that is switched off: programs ask this interface, Windows' XAML
++ * among them, and go on with DirectComposition's devices. */
++DEFINE_GUID( IID_compositor_interop, 0x22118adf, 0x23f1, 0x4801, 0xbc, 0xfa, 0x66, 0xcb, 0xf4, 0x8c, 0xc5, 0x1b );
++
++typedef struct compositor_interop compositor_interop;
++struct compositor_interop_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)( compositor_interop *iface, REFIID iid, void **out );
++    ULONG (WINAPI *AddRef)( compositor_interop *iface );
++    ULONG (WINAPI *Release)( compositor_interop *iface );
++    HRESULT (WINAPI *GetIids)( compositor_interop *iface, ULONG *count, IID **iids );
++    HRESULT (WINAPI *GetRuntimeClassName)( compositor_interop *iface, HSTRING *name );
++    HRESULT (WINAPI *GetTrustLevel)( compositor_interop *iface, TrustLevel *level );
++    HRESULT (WINAPI *CreateInteropDevice)( compositor_interop *iface, IUnknown *rendering, void *unk, REFIID iid, void **out );
++    HRESULT (WINAPI *IsEnabled)( compositor_interop *iface, BOOLEAN *enabled, BOOLEAN *enabled2 );
++};
++struct compositor_interop { const struct compositor_interop_vtbl *vtbl; };
++
++static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID iid, void **out );
++
++static ULONG WINAPI factory_AddRef( IActivationFactory *iface )
++{
++    return 2;
++}
++
++static ULONG WINAPI factory_Release( IActivationFactory *iface )
++{
++    return 1;
++}
++
++static HRESULT WINAPI factory_GetIids( IActivationFactory *iface, ULONG *count, IID **iids )
++{
++    TRACE( "%p, %p, %p\n", iface, count, iids );
++    *count = 0;
++    if (!(*iids = CoTaskMemAlloc( 2 * sizeof(**iids) ))) return E_OUTOFMEMORY;
++    (*iids)[0] = IID_IActivationFactory;
++    (*iids)[1] = IID_compositor_interop;
++    *count = 2;
++    return S_OK;
++}
++
++static HRESULT WINAPI factory_GetRuntimeClassName( IActivationFactory *iface, HSTRING *name )
++{
++    static const WCHAR nameW[] = L"Windows.UI.Composition.Compositor";
++
++    return WindowsCreateString( nameW, ARRAY_SIZE(nameW) - 1, name );
++}
++
++static HRESULT WINAPI factory_GetTrustLevel( IActivationFactory *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI factory_ActivateInstance( IActivationFactory *iface, IInspectable **instance )
++{
++    WARN( "%p, %p: the Compositor is switched off\n", iface, instance );
++    *instance = NULL;
++    return E_ACCESSDENIED;
++}
++
++static const struct IActivationFactoryVtbl factory_vtbl =
++{
++    factory_QueryInterface,
++    factory_AddRef,
++    factory_Release,
++    factory_GetIids,
++    factory_GetRuntimeClassName,
++    factory_GetTrustLevel,
++    factory_ActivateInstance,
++};
++static IActivationFactory factory = { &factory_vtbl };
++
++static HRESULT WINAPI interop_QueryInterface( compositor_interop *iface, REFIID iid, void **out )
++{
++    return factory_QueryInterface( &factory, iid, out );
++}
++
++static ULONG WINAPI interop_AddRef( compositor_interop *iface )
++{
++    return 2;
++}
++
++static ULONG WINAPI interop_Release( compositor_interop *iface )
++{
++    return 1;
++}
++
++static HRESULT WINAPI interop_GetIids( compositor_interop *iface, ULONG *count, IID **iids )
++{
++    return factory_GetIids( &factory, count, iids );
++}
++
++static HRESULT WINAPI interop_GetRuntimeClassName( compositor_interop *iface, HSTRING *name )
++{
++    return factory_GetRuntimeClassName( &factory, name );
++}
++
++static HRESULT WINAPI interop_GetTrustLevel( compositor_interop *iface, TrustLevel *level )
++{
++    return factory_GetTrustLevel( &factory, level );
++}
++
++static HRESULT WINAPI interop_CreateInteropDevice( compositor_interop *iface, IUnknown *rendering, void *unk, REFIID iid, void **out )
++{
++    WARN( "%p, %p, %p, %s, %p: the Compositor is switched off\n", iface, rendering, unk, debugstr_guid( iid ), out );
++    *out = NULL;
++    return E_ACCESSDENIED;
++}
++
++static HRESULT WINAPI interop_IsEnabled( compositor_interop *iface, BOOLEAN *enabled, BOOLEAN *enabled2 )
++{
++    TRACE( "%p, %p, %p\n", iface, enabled, enabled2 );
++    *enabled = *enabled2 = FALSE;
++    return S_OK;
++}
++
++static const struct compositor_interop_vtbl interop_vtbl =
++{
++    interop_QueryInterface,
++    interop_AddRef,
++    interop_Release,
++    interop_GetIids,
++    interop_GetRuntimeClassName,
++    interop_GetTrustLevel,
++    interop_CreateInteropDevice,
++    interop_IsEnabled,
++};
++static compositor_interop interop = { &interop_vtbl };
++
++static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID iid, void **out )
++{
++    TRACE( "%p, %s, %p\n", iface, debugstr_guid( iid ), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IActivationFactory ))
++    {
++        *out = &factory;
++        return S_OK;
++    }
++    if (IsEqualGUID( iid, &IID_compositor_interop ))
++    {
++        *out = &interop;
++        return S_OK;
++    }
++    WARN( "%s not implemented\n", debugstr_guid( iid ) );
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **out )
++{
++    const WCHAR *name = WindowsGetStringRawBuffer( classid, NULL );
++
++    TRACE( "%s, %p\n", debugstr_w( name ), out );
++    *out = NULL;
++    if (wcscmp( name, L"Windows.UI.Composition.Compositor" )) return CLASS_E_CLASSNOTAVAILABLE;
++    *out = &factory;
++    return S_OK;
++}
+diff --git a/dlls/dcomp/node.c b/dlls/dcomp/node.c
+index 42bf44d..fb6a27a 100644
+--- a/dlls/dcomp/node.c
++++ b/dlls/dcomp/node.c
+@@ -32,8 +32,12 @@ static inline struct node *impl( void *iface )
+ /* Not documented: a number for one device to set and another to show */
+ static const GUID iid_number = {0xa657389a, 0xfde3, 0x42a5, {0xaa, 0x6a, 0x6a, 0xce, 0x3d, 0xee, 0xf3, 0x8f}};
+ 
++/* Not documented: the visual of Windows 10, with a size and a place in its parent */
++static const GUID iid_visual10 = {0xa9f0146c, 0xd150, 0x4be3, {0x9a, 0x77, 0xa2, 0x86, 0x57, 0x1c, 0x8b, 0xf5}};
++static const GUID iid_visual10_debug = {0x2713a9da, 0xe5bf, 0x43a1, {0xb2, 0x82, 0x6d, 0xd4, 0xf1, 0x21, 0xaf, 0xf7}};
++
+ /* what a node answers to besides IUnknown */
+-static const GUID *const node_iids[NODE_LAST][4] =
++static const GUID *const node_iids[NODE_LAST][5] =
+ {
+     [NODE_TRANSLATE]    = { &IID_IDCompositionTranslateTransform, &IID_IDCompositionTransform, &IID_IDCompositionTransform3D, &IID_IDCompositionEffect },
+     [NODE_SCALE]        = { &IID_IDCompositionScaleTransform, &IID_IDCompositionTransform, &IID_IDCompositionTransform3D, &IID_IDCompositionEffect },
+@@ -48,7 +52,8 @@ static const GUID *const node_iids[NODE_LAST][4] =
+     [NODE_GROUP3D]      = { &IID_IDCompositionTransform3D, &IID_IDCompositionEffect },
+     [NODE_EFFECT_GROUP] = { &IID_IDCompositionEffectGroup, &IID_IDCompositionEffect },
+     [NODE_CLIP]         = { &IID_IDCompositionRectangleClip, &IID_IDCompositionClip },
+-    [NODE_VISUAL]       = { &IID_IDCompositionVisual, &IID_IDCompositionVisual2, &IID_IDCompositionVisualDebug },
++    [NODE_VISUAL]       = { &IID_IDCompositionVisual, &IID_IDCompositionVisual2, &IID_IDCompositionVisualDebug,
++                            &iid_visual10, &iid_visual10_debug },
+     [NODE_TARGET]       = { &IID_IDCompositionTarget },
+     [NODE_NUMBER]       = { &IID_IDCompositionAnimation, &iid_number },
+ };
+@@ -59,7 +64,7 @@ static HRESULT STDMETHODCALLTYPE node_QueryInterface( void *iface, REFIID iid, v
+     UINT i;
+ 
+     if (IsEqualGUID( iid, &IID_IUnknown )) goto done;
+-    for (i = 0; i < 4 && node_iids[node->type][i]; i++)
++    for (i = 0; i < 5 && node_iids[node->type][i]; i++)
+         if (IsEqualGUID( iid, node_iids[node->type][i] )) goto done;
+     WARN( "type %u: no interface %s\n", node->type, debugstr_guid(iid) );
+     *out = NULL;
+@@ -224,7 +229,7 @@ void node_commit( struct node *node, LONGLONG now )
+     for (i = 0; i < old.count; i++)
+         if (old.child[i]->shown_parent == node) old.child[i]->shown_parent = NULL;
+     for (i = 0; i < ARRAY_SIZE(node->pending.val); i++)
+-        if (node->pending.val[i].curve && !node->pending.val[i].curve->begin) node->pending.val[i].curve->begin = now;
++        if (node->pending.val[i].curve) curve_start( node->pending.val[i].curve, now );
+ 
+     node->current = node->pending;
+     for (i = 0; i < ARRAY_SIZE(node->current.val); i++)
+@@ -259,7 +264,7 @@ static HRESULT set_value( void *iface, UINT index, IDCompositionAnimation *anima
+     if (source && source->type != NODE_NUMBER) return E_INVALIDARG;
+     if (animation && !source)
+     {
+-        if (!(curve = curve_from_animation( animation ))) return E_INVALIDARG;
++        if (!(curve = curve_for_property( animation ))) return E_INVALIDARG;
+     }
+     else if (isnan( value )) return E_INVALIDARG;
+ 
+@@ -748,8 +753,60 @@ static HRESULT STDMETHODCALLTYPE visual_DisableRedrawRegions( IDCompositionVisua
+     return S_OK;
+ }
+ 
+-static const IDCompositionVisualDebugVtbl visual_vtbl =
++/* What follows is not documented; Windows 10's window frames and app views use it */
++
++static HRESULT STDMETHODCALLTYPE visual10_int( IDCompositionVisualDebug *iface, int value )
++{
++    FIXME( "%p, %d: stub\n", iface, value );
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual10_visual( IDCompositionVisualDebug *iface, IUnknown *visual )
++{
++    FIXME( "%p, %p: stub\n", iface, visual );
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual10_matrix( IDCompositionVisualDebug *iface, const D3DMATRIX *matrix )
++{
++    FIXME( "%p, %p: stub\n", iface, matrix );
++    return S_OK;
++}
++
++static HRESULT STDMETHODCALLTYPE visual10_SetWindow( IDCompositionVisualDebug *iface, HWND hwnd )
++{
++    /* which window gets the pointer's messages over this visual: here it is always the one below */
++    TRACE( "%p, %p\n", iface, hwnd );
++    return S_OK;
++}
++
++#define VALUE10(name, index) \
++static HRESULT STDMETHODCALLTYPE visual10_Set##name( IDCompositionVisualDebug *iface, float value ) \
++{ \
++    TRACE( "%p, %f\n", iface, value ); \
++    return set_value( iface, index, NULL, value ); \
++}
++
++VALUE10(Width, VISUAL_SIZE)
++VALUE10(Height, VISUAL_SIZE + 1)
++VALUE10(RelativeOffsetX, VISUAL_RELATIVE_OFFSET)
++VALUE10(RelativeOffsetY, VISUAL_RELATIVE_OFFSET + 1)
++VALUE10(RelativeWidth, VISUAL_RELATIVE_SIZE)
++VALUE10(RelativeHeight, VISUAL_RELATIVE_SIZE + 1)
++
++static const struct
+ {
++    IDCompositionVisualDebugVtbl debug;
++    HRESULT (STDMETHODCALLTYPE *set_flag18)( IDCompositionVisualDebug *, int );
++    HRESULT (STDMETHODCALLTYPE *set_visual3)( IDCompositionVisualDebug *, IUnknown * );
++    HRESULT (STDMETHODCALLTYPE *set_matrix)( IDCompositionVisualDebug *, const D3DMATRIX * );
++    HRESULT (STDMETHODCALLTYPE *set_window)( IDCompositionVisualDebug *, HWND );
++    HRESULT (STDMETHODCALLTYPE *set_value[6])( IDCompositionVisualDebug *, float );
++    HRESULT (STDMETHODCALLTYPE *set_visual19)( IDCompositionVisualDebug *, IUnknown * );
++    HRESULT (STDMETHODCALLTYPE *set_flag23)( IDCompositionVisualDebug *, int );
++    HRESULT (STDMETHODCALLTYPE *set_flag30)( IDCompositionVisualDebug *, int );
++} visual_vtbl =
++{ {
+     UNKNOWN_METHODS(IDCompositionVisualDebug),
+     visual_SetOffsetXAnimation, visual_SetOffsetX,
+     visual_SetOffsetYAnimation, visual_SetOffsetY,
+@@ -770,6 +827,19 @@ static const IDCompositionVisualDebugVtbl visual_vtbl =
+     visual_DisableHeatMap,
+     visual_EnableRedrawRegions,
+     visual_DisableRedrawRegions,
++    },
++    visual10_int,
++    visual10_visual,
++    visual10_matrix,
++    visual10_SetWindow,
++    {
++        visual10_SetWidth, visual10_SetHeight,
++        visual10_SetRelativeOffsetX, visual10_SetRelativeOffsetY,
++        visual10_SetRelativeWidth, visual10_SetRelativeHeight,
++    },
++    visual10_visual,
++    visual10_int,
++    visual10_int,
+ };
+ 
+ static HRESULT STDMETHODCALLTYPE target_SetRoot( IDCompositionTarget *iface, IDCompositionVisual *visual )
+diff --git a/dlls/directmanipulation/directmanipulation.c b/dlls/directmanipulation/directmanipulation.c
+index 2d7bd03..68657ff 100644
+--- a/dlls/directmanipulation/directmanipulation.c
++++ b/dlls/directmanipulation/directmanipulation.c
+@@ -21,6 +21,7 @@
+ #define COBJMACROS
+ 
+ #include <stdarg.h>
++#include <float.h>
+ #include <math.h>
+ 
+ #include "windef.h"
+@@ -87,6 +88,14 @@ enum { AXIS_X, AXIS_Y, AXIS_ZOOM, AXIS_COUNT };
+ 
+ struct viewport;
+ 
++/* the curves that give one component of the transform */
++struct relation
++{
++    DWORD input;
++    struct curve_data *curves;
++    UINT32 count;
++};
++
+ struct content
+ {
+     IDirectManipulationContent IDirectManipulationContent_iface;
+@@ -96,6 +105,9 @@ struct content
+     BOOL primary;
+     BOOL indicator;                     /* the slider of a scroll bar */
+     int axis;                           /* that it shows */
++    BOOL parametric;                    /* moves as curves say */
++    IUnknown parametric_iface;          /* {820c0b62-...} */
++    struct relation relation[4];        /* x, y, scale of x, of y */
+     struct viewport *viewport;          /* no reference */
+     struct list entry;                  /* secondary contents of the viewport */
+     RECT rect;
+@@ -201,6 +213,7 @@ struct compositor
+ {
+     IDirectManipulationCompositor2 IDirectManipulationCompositor2_iface;
+     IDirectManipulationFrameInfoProvider IDirectManipulationFrameInfoProvider_iface;
++    IUnknown partner_iface;             /* see partner_vtbl */
+     LONG ref;
+     IDirectManipulationUpdateManager *manager;
+     IDCompositionDevice *device;        /* our own: it commits without the application */
+@@ -215,6 +228,7 @@ struct layer
+     struct compositor *compositor;
+     struct content *content;            /* with a reference */
+     IDCompositionVisual *outer, *inner, *parent, *child;
++    IDCompositionMatrixTransform *transform;    /* given to the application instead */
+ };
+ 
+ static const struct transform identity = { 1.0f, 0.0f, 0.0f };
+@@ -272,6 +286,474 @@ static struct transform content_output( const struct content *content )
+     return ret;
+ }
+ 
++static HRESULT content_query( struct content *content, REFIID riid, void **out );
++static ULONG content_unref( struct content *content );
++static void content_show( struct content *content );
++
++/***********************************************************************
++ *           parametric content
++ *
++ * Content that the position of the primary content determines, such as a
++ * header that stays at the edge.  Curves say how: each is made of pieces, and
++ * positions count from the start of the content, so they are the negative of
++ * the transform.
++ */
++
++/* the scale of one direction */
++#define MOTION_ZOOMX 0x40
++#define MOTION_ZOOMY 0x80
++
++enum piece_type { PIECE_POINTS = 1, PIECE_POLYNOMIAL, PIECE_TANH };
++
++struct piece
++{
++    enum piece_type type;
++    float begin;
++    float factor[4];
++    float *points;                      /* pairs of an input and an output */
++    UINT32 count;
++};
++
++struct curve_side
++{
++    float offset, scale, min, max;      /* of the origin */
++    int mode;                           /* 0 when values are multiplied by the zoom, 1 when not */
++};
++
++struct curve_data
++{
++    struct curve_side input, output;
++    struct piece *pieces;
++    UINT32 count;
++};
++
++static const GUID IID_curve = {0xcca6498e,0xf33f,0x4bf5,{0xa3,0x44,0xc0,0x80,0x67,0xa8,0x63,0xe4}};
++
++struct curve
++{
++    const struct curve_vtbl *vtbl;
++    LONG ref;
++    struct curve_data data;
++};
++
++struct curve_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)( struct curve *curve, REFIID riid, void **out );
++    ULONG (WINAPI *AddRef)( struct curve *curve );
++    ULONG (WINAPI *Release)( struct curve *curve );
++    HRESULT (WINAPI *SetInput)( struct curve *curve, float offset, float scale, const float *range, UINT32 mode );
++    HRESULT (WINAPI *SetOutput)( struct curve *curve, float offset, float scale, const float *range, UINT32 mode );
++    HRESULT (WINAPI *AddPoints)( struct curve *curve, const float *points, UINT32 count );
++    HRESULT (WINAPI *AddPolynomial)( struct curve *curve, float begin, float constant, float linear,
++                                     float quadratic, float cubic );
++    HRESULT (WINAPI *AddTanh)( struct curve *curve, float begin, float input_offset, float input_scale,
++                               float output_offset, float output_scale );
++    HRESULT (WINAPI *Reset)( struct curve *curve );
++};
++
++static void curve_data_init( struct curve_data *data )
++{
++    static const struct curve_side side = { 0.0f, 0.0f, -FLT_MAX, FLT_MAX, 0 };
++
++    data->input = data->output = side;
++    data->pieces = NULL;
++    data->count = 0;
++}
++
++static void curve_data_clear( struct curve_data *data )
++{
++    UINT32 i;
++
++    for (i = 0; i < data->count; i++) free( data->pieces[i].points );
++    free( data->pieces );
++    curve_data_init( data );
++}
++
++static HRESULT curve_data_add( struct curve_data *data, const struct piece *piece )
++{
++    struct piece *pieces, copy = *piece;
++
++    if (piece->points)
++    {
++        if (!(copy.points = malloc( piece->count * 2 * sizeof(float) ))) return E_OUTOFMEMORY;
++        memcpy( copy.points, piece->points, piece->count * 2 * sizeof(float) );
++    }
++    if (!(pieces = realloc( data->pieces, (data->count + 1) * sizeof(*pieces) )))
++    {
++        free( copy.points );
++        return E_OUTOFMEMORY;
++    }
++    data->pieces = pieces;
++    pieces[data->count++] = copy;
++    return S_OK;
++}
++
++static HRESULT curve_data_copy( struct curve_data *dst, const struct curve_data *src )
++{
++    HRESULT hr;
++    UINT32 i;
++
++    curve_data_init( dst );
++    dst->input = src->input;
++    dst->output = src->output;
++    for (i = 0; i < src->count; i++)
++    {
++        if (SUCCEEDED(hr = curve_data_add( dst, &src->pieces[i] ))) continue;
++        curve_data_clear( dst );
++        return hr;
++    }
++    return S_OK;
++}
++
++static float side_origin( const struct curve_side *side, float zoom )
++{
++    return min( side->max, max( side->min, side->offset + side->scale * zoom ));
++}
++
++static float side_position( const struct curve_side *side, float zoom, float value )
++{
++    return side_origin( side, zoom ) + (side->mode ? value : value * zoom);
++}
++
++static float piece_begin( const struct piece *piece )
++{
++    return piece->type == PIECE_POINTS ? piece->points[0] : piece->begin;
++}
++
++static BOOL curve_value( const struct curve_data *data, float position, float in_zoom, float out_zoom, float *ret )
++{
++    const struct piece *piece = NULL, *next = NULL;
++    float distance, best = 0, nearest = 0, value, result = 0;
++    UINT32 i;
++
++    if (fabsf( in_zoom ) < 0.0001f) in_zoom = in_zoom > 0.0f ? 0.0001f : -0.0001f;
++    for (i = data->count; i--; )
++    {
++        distance = side_position( &data->input, in_zoom, piece_begin( &data->pieces[i] )) - position;
++        if (distance > 0.0f)
++        {
++            if (next && distance > nearest) continue;
++            next = &data->pieces[i];
++            nearest = distance;
++        }
++        else if (!piece || -distance < best)
++        {
++            piece = &data->pieces[i];
++            best = -distance;
++        }
++    }
++    if (piece && piece->type == PIECE_POINTS &&
++        side_position( &data->input, in_zoom, piece->points[2 * piece->count - 2] ) <= position) piece = NULL;
++    if (!piece)
++    {
++        if (!next || next->type == PIECE_POINTS) return FALSE;
++        piece = next;
++    }
++
++    value = position - side_origin( &data->input, in_zoom );
++    if (!data->input.mode) value /= in_zoom;
++    switch (piece->type)
++    {
++    case PIECE_POINTS:
++        if (piece->count == 1)
++        {
++            result = value;
++            break;
++        }
++        for (i = 0; i + 2 < piece->count; i++) if (value < piece->points[2 * i + 2]) break;
++        result = piece->points[2 * i + 1] + (value - piece->points[2 * i]) *
++                 (piece->points[2 * i + 3] - piece->points[2 * i + 1]) /
++                 (piece->points[2 * i + 2] - piece->points[2 * i]);
++        break;
++    case PIECE_POLYNOMIAL:
++        value -= piece->begin;
++        result = piece->factor[0] + value * (piece->factor[1] + value * (piece->factor[2] + value * piece->factor[3]));
++        break;
++    case PIECE_TANH:
++        result = (tanhf( (value + piece->factor[0]) * piece->factor[1] ) + piece->factor[2]) * piece->factor[3];
++        break;
++    }
++    *ret = side_position( &data->output, out_zoom, result );
++    return TRUE;
++}
++
++static BOOL relation_value( const struct relation *relation, const struct transform *primary, float zoom, float *ret )
++{
++    float position, in_zoom = primary->scale;
++    UINT32 i;
++
++    switch (relation->input)
++    {
++    case DIRECTMANIPULATION_MOTION_TRANSLATEX: position = -primary->x; break;
++    case DIRECTMANIPULATION_MOTION_TRANSLATEY: position = -primary->y; break;
++    default: position = primary->scale; in_zoom = 1.0f; break;
++    }
++    for (i = relation->count; i--; )
++        if (curve_value( &relation->curves[i], position, in_zoom, zoom, ret )) return TRUE;
++    return FALSE;
++}
++
++static void relation_clear( struct relation *relation )
++{
++    UINT32 i;
++
++    for (i = 0; i < relation->count; i++) curve_data_clear( &relation->curves[i] );
++    free( relation->curves );
++    memset( relation, 0, sizeof(*relation) );
++}
++
++static HRESULT WINAPI curve_QueryInterface( struct curve *curve, REFIID riid, void **out )
++{
++    if (!out) return E_POINTER;
++    if (IsEqualGUID( riid, &IID_IUnknown ) || IsEqualGUID( riid, &IID_IAgileObject ) ||
++        IsEqualGUID( riid, &IID_curve ))
++    {
++        InterlockedIncrement( &curve->ref );
++        *out = curve;
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI curve_AddRef( struct curve *curve )
++{
++    return InterlockedIncrement( &curve->ref );
++}
++
++static ULONG WINAPI curve_Release( struct curve *curve )
++{
++    ULONG ref = InterlockedDecrement( &curve->ref );
++
++    if (ref) return ref;
++    curve_data_clear( &curve->data );
++    free( curve );
++    return 0;
++}
++
++static HRESULT side_set( struct curve_side *side, float offset, float scale, const float *range, UINT32 mode )
++{
++    side->offset = offset;
++    side->scale = scale;
++    side->min = range ? min( range[0], range[1] ) : -FLT_MAX;
++    side->max = range ? max( range[0], range[1] ) : FLT_MAX;
++    side->mode = mode;
++    return S_OK;
++}
++
++static HRESULT WINAPI curve_SetInput( struct curve *curve, float offset, float scale, const float *range, UINT32 mode )
++{
++    TRACE( "%p %f %f %p %u\n", curve, offset, scale, range, mode );
++    return side_set( &curve->data.input, offset, scale, range, mode );
++}
++
++static HRESULT WINAPI curve_SetOutput( struct curve *curve, float offset, float scale, const float *range, UINT32 mode )
++{
++    TRACE( "%p %f %f %p %u\n", curve, offset, scale, range, mode );
++    return side_set( &curve->data.output, offset, scale, range, mode );
++}
++
++static HRESULT WINAPI curve_AddPoints( struct curve *curve, const float *points, UINT32 count )
++{
++    struct piece piece = { PIECE_POINTS };
++    UINT32 i;
++
++    TRACE( "%p %p %u\n", curve, points, count );
++
++    if (!points || !count || (count & 1)) return E_INVALIDARG;
++    for (i = 2; i < count; i += 2) if (points[i] <= points[i - 2]) return E_INVALIDARG;
++    piece.points = (float *)points;
++    piece.count = count / 2;
++    return curve_data_add( &curve->data, &piece );
++}
++
++static HRESULT WINAPI curve_AddPolynomial( struct curve *curve, float begin, float constant, float linear,
++                                           float quadratic, float cubic )
++{
++    struct piece piece = { PIECE_POLYNOMIAL, begin, { constant, linear, quadratic, cubic }};
++
++    TRACE( "%p %f %f %f %f %f\n", curve, begin, constant, linear, quadratic, cubic );
++    return curve_data_add( &curve->data, &piece );
++}
++
++static HRESULT WINAPI curve_AddTanh( struct curve *curve, float begin, float input_offset, float input_scale,
++                                     float output_offset, float output_scale )
++{
++    struct piece piece = { PIECE_TANH, begin, { input_offset, input_scale, output_offset, output_scale }};
++
++    TRACE( "%p %f %f %f %f %f\n", curve, begin, input_offset, input_scale, output_offset, output_scale );
++    return curve_data_add( &curve->data, &piece );
++}
++
++static HRESULT WINAPI curve_Reset( struct curve *curve )
++{
++    TRACE( "%p\n", curve );
++    curve_data_clear( &curve->data );
++    return S_OK;
++}
++
++static const struct curve_vtbl curve_vtbl =
++{
++    curve_QueryInterface,
++    curve_AddRef,
++    curve_Release,
++    curve_SetInput,
++    curve_SetOutput,
++    curve_AddPoints,
++    curve_AddPolynomial,
++    curve_AddTanh,
++    curve_Reset
++};
++
++/* the interface {820c0b62-...} of such a content */
++struct parametric_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)( IUnknown *iface, REFIID riid, void **out );
++    ULONG (WINAPI *AddRef)( IUnknown *iface );
++    ULONG (WINAPI *Release)( IUnknown *iface );
++    HRESULT (WINAPI *CreateCurve)( IUnknown *iface, REFIID riid, void **out );
++    HRESULT (WINAPI *SetCurves)( IUnknown *iface, UINT32 output, UINT32 input, struct curve **curves, UINT32 count );
++    HRESULT (WINAPI *Restart)( IUnknown *iface );
++};
++
++static inline struct content *impl_from_parametric( IUnknown *iface )
++{
++    return CONTAINING_RECORD( iface, struct content, parametric_iface );
++}
++
++static HRESULT WINAPI parametric_QueryInterface( IUnknown *iface, REFIID riid, void **out )
++{
++    return content_query( impl_from_parametric( iface ), riid, out );
++}
++
++static ULONG WINAPI parametric_AddRef( IUnknown *iface )
++{
++    return InterlockedIncrement( &impl_from_parametric( iface )->ref );
++}
++
++static ULONG WINAPI parametric_Release( IUnknown *iface )
++{
++    return content_unref( impl_from_parametric( iface ) );
++}
++
++static HRESULT WINAPI parametric_CreateCurve( IUnknown *iface, REFIID riid, void **out )
++{
++    struct curve *curve;
++    HRESULT hr;
++
++    TRACE( "%p %s %p\n", iface, debugstr_guid( riid ), out );
++
++    if (!out) return E_POINTER;
++    *out = NULL;
++    if (!(curve = calloc( 1, sizeof(*curve) ))) return E_OUTOFMEMORY;
++    curve->vtbl = &curve_vtbl;
++    curve->ref = 1;
++    curve_data_init( &curve->data );
++    hr = curve_QueryInterface( curve, riid, out );
++    curve_Release( curve );
++    return hr;
++}
++
++static HRESULT WINAPI parametric_SetCurves( IUnknown *iface, UINT32 output, UINT32 input,
++                                            struct curve **curves, UINT32 count )
++{
++    static const DWORD outputs[] = { DIRECTMANIPULATION_MOTION_TRANSLATEX, DIRECTMANIPULATION_MOTION_TRANSLATEY,
++                                     MOTION_ZOOMX, MOTION_ZOOMY };
++    struct content *content = impl_from_parametric( iface );
++    struct relation relation[ARRAY_SIZE(outputs)] = {{ 0 }};
++    HRESULT hr = S_OK;
++    UINT32 i, j;
++
++    TRACE( "%p %#x %#x %p %u\n", content, output, input, curves, count );
++
++    if (!curves != !count) return E_POINTER;
++    if (input == DIRECTMANIPULATION_MOTION_ZOOM) input = MOTION_ZOOMX;
++    if (output == DIRECTMANIPULATION_MOTION_ZOOM) output = MOTION_ZOOMX | MOTION_ZOOMY;
++    else if (count && (output & (output - 1))) return E_INVALIDARG;
++    if ((output | input) & ~0x103c3 || !output) return E_INVALIDARG;
++    if (count && (!input || (input & (input - 1)))) return E_INVALIDARG;
++    if ((output | input) & ~0xc3)
++    {
++        FIXME( "output %#x of %#x\n", output, input );  /* velocities and centers */
++        return S_OK;
++    }
++
++    for (i = 0; i < ARRAY_SIZE(outputs) && SUCCEEDED(hr); i++)
++    {
++        if (!count || !(output & outputs[i])) continue;
++        relation[i].input = input;
++        if (!(relation[i].curves = calloc( count, sizeof(*relation[i].curves) ))) hr = E_OUTOFMEMORY;
++        for (j = 0; j < count && SUCCEEDED(hr); j++)
++        {
++            struct curve *curve;
++
++            if (!curves[j]) hr = E_POINTER;
++            else if (SUCCEEDED(hr = curves[j]->vtbl->QueryInterface( curves[j], &IID_curve, (void **)&curve )))
++            {
++                if (curve->vtbl != &curve_vtbl) hr = E_INVALIDARG;
++                else hr = curve_data_copy( &relation[i].curves[relation[i].count], &curve->data );
++                if (SUCCEEDED(hr)) relation[i].count++;
++                curve->vtbl->Release( curve );
++            }
++        }
++    }
++    if (FAILED(hr))
++    {
++        for (i = 0; i < ARRAY_SIZE(outputs); i++) relation_clear( &relation[i] );
++        return hr;
++    }
++
++    EnterCriticalSection( &dm_cs );
++    for (i = 0; i < ARRAY_SIZE(outputs); i++)
++    {
++        if (!(output & outputs[i])) continue;
++        relation_clear( &content->relation[i] );
++        content->relation[i] = relation[i];
++    }
++    content_show( content );
++    LeaveCriticalSection( &dm_cs );
++    return S_OK;
++}
++
++/* only of importance for velocities */
++static HRESULT WINAPI parametric_Restart( IUnknown *iface )
++{
++    TRACE( "%p\n", iface );
++    return S_OK;
++}
++
++static const struct parametric_vtbl parametric_vtbl =
++{
++    parametric_QueryInterface,
++    parametric_AddRef,
++    parametric_Release,
++    parametric_CreateCurve,
++    parametric_SetCurves,
++    parametric_Restart
++};
++
++/* The scale comes first, as the position can depend on it. */
++static void parametric_matrix( const struct content *content, float *matrix )
++{
++    struct transform primary = identity;
++    float value, zoom[2];
++    int i;
++
++    if (content->viewport) primary = content->viewport->primary->transform;
++    transform_to_matrix( &primary, matrix );
++    for (i = 0; i < 2; i++)
++    {
++        zoom[i] = primary.scale;
++        if (relation_value( &content->relation[2 + i], &primary, 1.0f, &value )) zoom[i] = value;
++        matrix[3 * i] = zoom[i];
++        if (relation_value( &content->relation[i], &primary, zoom[i], &value )) matrix[4 + i] = -value;
++    }
++}
++
++/***********************************************************************
++ *           output of the contents
++ */
++
+ /* A slider is as long, and where, the visible part is in the whole; both as
+  * long as the viewport. */
+ static void indicator_matrix( const struct content *indicator, float *matrix )
+@@ -311,6 +793,17 @@ static void output_matrix( const struct content *content, float *matrix )
+         indicator_matrix( content, matrix );
+         return;
+     }
++    if (content->parametric)
++    {
++        parametric_matrix( content, matrix );
++        transform = content->sync;
++        if (content->viewport) transform = combine( &transform, &content->viewport->display );
++        matrix[0] *= transform.scale;
++        matrix[3] *= transform.scale;
++        matrix[4] = matrix[4] * transform.scale + transform.x;
++        matrix[5] = matrix[5] * transform.scale + transform.y;
++        return;
++    }
+     transform = content_output( content );
+     transform_to_matrix( &transform, matrix );
+ }
+@@ -324,18 +817,20 @@ static void content_show( struct content *content )
+     output_matrix( content, (float *)&matrix );
+     LIST_FOR_EACH_ENTRY( layer, &content->layers, struct layer, entry )
+     {
+-        if (!layer->outer) continue;
+-        IDCompositionVisual_SetTransform( layer->outer, &matrix );
++        if (layer->outer) IDCompositionVisual_SetTransform( layer->outer, &matrix );
++        else if (layer->transform) IDCompositionMatrixTransform_SetMatrix( layer->transform, &matrix );
++        else continue;
+         IDCompositionDevice_Commit( layer->compositor->device );
+     }
+ }
+ 
++/* those that the primary content moves */
+ static void show_indicators( struct viewport *viewport )
+ {
+     struct content *content;
+ 
+     LIST_FOR_EACH_ENTRY( content, &viewport->contents, struct content, entry )
+-        if (content->indicator) content_show( content );
++        if (content->indicator || content->parametric) content_show( content );
+ }
+ 
+ /***********************************************************************
+@@ -399,7 +894,7 @@ static void report_changes( struct viewport *viewport )
+     viewport->changed = FALSE;
+     queue_event( viewport, EVENT_CONTENT, 0, viewport->primary );
+     LIST_FOR_EACH_ENTRY( content, &viewport->contents, struct content, entry )
+-        if (content->indicator) queue_event( viewport, EVENT_CONTENT, 0, content );
++        if (content->indicator || content->parametric) queue_event( viewport, EVENT_CONTENT, 0, content );
+     queue_event( viewport, EVENT_VIEWPORT, 0, NULL );
+ }
+ 
+@@ -753,18 +1248,26 @@ static inline struct content *impl_from_content( IDirectManipulationContent *ifa
+     return CONTAINING_RECORD( iface, struct content, IDirectManipulationContent_iface );
+ }
+ 
++static void jump_to( struct viewport *viewport, const struct transform *to );
++static void limit_transform( const struct viewport *viewport, struct transform *transform );
++
+ static HRESULT content_query( struct content *content, REFIID riid, void **out )
+ {
++    static const GUID parametric = {0x820c0b62,0x45be,0x41dd,{0xa2,0xdc,0x6c,0xca,0xf6,0xae,0x0f,0x04}};
++    static const GUID primary2 = {0xd8042f40,0xa051,0x4fee,{0x87,0x5e,0x24,0x3b,0x7b,0x38,0xd6,0x6e}};
+     static const GUID snap_mode = {0x8f9d2584,0x5a86,0x47ff,{0xa2,0x9b,0x5a,0xae,0x5d,0x52,0x26,0x26}};
+ 
+     if (!out) return E_POINTER;
+     *out = NULL;
+     if (IsEqualGUID( riid, &IID_IUnknown ) || IsEqualGUID( riid, &IID_IDirectManipulationContent ))
+         *out = &content->IDirectManipulationContent_iface;
+-    else if (content->primary && IsEqualGUID( riid, &IID_IDirectManipulationPrimaryContent ))
++    else if (content->primary && (IsEqualGUID( riid, &IID_IDirectManipulationPrimaryContent ) ||
++                                  IsEqualGUID( riid, &primary2 )))
+         *out = &content->IDirectManipulationPrimaryContent_iface;
+     else if (content->primary && IsEqualGUID( riid, &snap_mode ))
+         *out = &content->snap_mode_iface;
++    else if (content->parametric && IsEqualGUID( riid, &parametric ))
++        *out = &content->parametric_iface;
+     else if (IsEqualGUID( riid, &IID_IDirectManipulationViewport ) && content->viewport)
+         return IDirectManipulationViewport2_QueryInterface( &content->viewport->IDirectManipulationViewport2_iface,
+                                                             riid, out );
+@@ -785,6 +1288,7 @@ static ULONG content_unref( struct content *content )
+     if (ref) return ref;
+     if (content->tag) IUnknown_Release( content->tag );
+     for (i = 0; i < AXIS_COUNT; i++) free( content->snap[i].points );
++    for (i = 0; i < ARRAY_SIZE(content->relation); i++) relation_clear( &content->relation[i] );
+     free( content );
+     return 0;
+ }
+@@ -820,10 +1324,10 @@ static HRESULT WINAPI content_SetContentRect( IDirectManipulationContent *iface,
+ 
+     TRACE( "%p %s\n", content, wine_dbgstr_rect( rect ) );
+ 
+-    if (!rect || rect->left >= rect->right || rect->top >= rect->bottom) return E_INVALIDARG;
++    if (rect && (rect->left > rect->right || rect->top > rect->bottom)) return E_INVALIDARG;
+     EnterCriticalSection( &dm_cs );
+-    content->rect = *rect;
+-    content->has_rect = TRUE;
++    if ((content->has_rect = !!rect)) content->rect = *rect;
++    else SetRectEmpty( &content->rect );
+     if (content->primary && content->viewport) update_limits( content->viewport );
+     LeaveCriticalSection( &dm_cs );
+     return S_OK;
+@@ -889,6 +1393,7 @@ static HRESULT WINAPI content_GetContentTransform( IDirectManipulationContent *i
+     if (!matrix || count != 6) return E_INVALIDARG;
+     EnterCriticalSection( &dm_cs );
+     if (content->indicator) indicator_matrix( content, matrix );
++    else if (content->parametric) parametric_matrix( content, matrix );
+     else transform_to_matrix( &content->transform, matrix );
+     LeaveCriticalSection( &dm_cs );
+     return S_OK;
+@@ -1113,8 +1618,60 @@ static HRESULT WINAPI primary_GetCenterPoint( IDirectManipulationPrimaryContent
+     return S_OK;
+ }
+ 
+-static const IDirectManipulationPrimaryContentVtbl primary_vtbl =
++/* Windows 10's extension {d8042f40-...}: moves the content at once, to the values that are given */
++static HRESULT WINAPI primary_SetTransformValues( IDirectManipulationPrimaryContent *iface, const DWORD *types,
++                                                  const float *values, DWORD count )
+ {
++    struct content *content = impl_from_primary( iface );
++    struct viewport *viewport = content->viewport;
++    struct transform to;
++    DWORD i, type, seen = 0;
++    float scale = 0.0f;
++    HRESULT hr = S_OK;
++
++    TRACE( "%p %p %p %lu\n", content, types, values, count );
++
++    if (!types || !values || !count) return E_INVALIDARG;
++    for (i = 0; i < count; i++)
++    {
++        if (!(type = types[i])) continue;
++        if ((type & (type - 1)) || (type & 0x10300) || (seen & type)) return E_INVALIDARG;
++        if (type & (DIRECTMANIPULATION_MOTION_ZOOM | MOTION_ZOOMX | MOTION_ZOOMY))
++        {
++            if (type == DIRECTMANIPULATION_MOTION_ZOOM) type = MOTION_ZOOMX | MOTION_ZOOMY;
++            if ((seen & type) || values[i] < 0.1f || (scale && values[i] != scale)) return E_INVALIDARG;
++            scale = values[i];
++        }
++        seen |= type;
++    }
++    if (!viewport) return HRESULT_FROM_WIN32( ERROR_INVALID_STATE );
++
++    EnterCriticalSection( &dm_cs );
++    if (viewport->abandoned || viewport->status == DIRECTMANIPULATION_DISABLED)
++        hr = HRESULT_FROM_WIN32( ERROR_INVALID_STATE );
++    else
++    {
++        to = content->transform;
++        for (i = 0; i < count; i++)
++        {
++            if (types[i] == DIRECTMANIPULATION_MOTION_TRANSLATEX) to.x = values[i];
++            else if (types[i] == DIRECTMANIPULATION_MOTION_TRANSLATEY) to.y = values[i];
++        }
++        if (scale) to.scale = scale;
++        limit_transform( viewport, &to );
++        jump_to( viewport, &to );
++    }
++    LeaveCriticalSection( &dm_cs );
++    return hr;
++}
++
++static const struct
++{
++    IDirectManipulationPrimaryContentVtbl vtbl;
++    HRESULT (WINAPI *SetTransformValues)( IDirectManipulationPrimaryContent *, const DWORD *, const float *, DWORD );
++} primary_vtbl =
++{
++    {
+     primary_QueryInterface,
+     primary_AddRef,
+     primary_Release,
+@@ -1127,6 +1684,8 @@ static const IDirectManipulationPrimaryContentVtbl primary_vtbl =
+     primary_SetVerticalAlignment,
+     primary_GetInertiaEndTransform,
+     primary_GetCenterPoint
++    },
++    primary_SetTransformValues
+ };
+ 
+ /***********************************************************************
+@@ -1176,7 +1735,8 @@ static struct content *content_create( BOOL primary )
+ 
+     if (!(content = calloc( 1, sizeof(*content) ))) return NULL;
+     content->IDirectManipulationContent_iface.lpVtbl = &content_vtbl;
+-    content->IDirectManipulationPrimaryContent_iface.lpVtbl = &primary_vtbl;
++    content->IDirectManipulationPrimaryContent_iface.lpVtbl = &primary_vtbl.vtbl;
++    content->parametric_iface.lpVtbl = (const IUnknownVtbl *)&parametric_vtbl;
+     content->snap_mode_iface.lpVtbl = &snap_mode_vtbl.unknown;
+     content->ref = 1;
+     content->primary = primary;
+@@ -1481,7 +2041,7 @@ static HRESULT WINAPI viewport_SetViewportRect( IDirectManipulationViewport2 *if
+ 
+     TRACE( "%p %s\n", viewport, wine_dbgstr_rect( rect ) );
+ 
+-    if (!rect || rect->left >= rect->right || rect->top >= rect->bottom) return E_INVALIDARG;
++    if (!rect || rect->left > rect->right || rect->top > rect->bottom) return E_INVALIDARG;
+     EnterCriticalSection( &dm_cs );
+     viewport->rect = *rect;
+     update_limits( viewport );
+@@ -1489,6 +2049,15 @@ static HRESULT WINAPI viewport_SetViewportRect( IDirectManipulationViewport2 *if
+     return S_OK;
+ }
+ 
++/* to a place without an animation; the caller holds the lock */
++static void jump_to( struct viewport *viewport, const struct transform *to )
++{
++    viewport->motion.active = FALSE;
++    move_to( viewport, to );
++    if (viewport->status != DIRECTMANIPULATION_BUILDING) set_status( viewport, DIRECTMANIPULATION_READY );
++    if (viewport->self_updating) report_changes( viewport );
++}
++
+ static HRESULT WINAPI viewport_ZoomToRect( IDirectManipulationViewport2 *iface, const float left, const float top,
+                                            const float right, const float bottom, BOOL animate )
+ {
+@@ -1530,10 +2099,7 @@ static HRESULT WINAPI viewport_ZoomToRect( IDirectManipulationViewport2 *iface,
+     }
+     else
+     {
+-        viewport->motion.active = FALSE;
+-        move_to( viewport, &to );
+-        if (viewport->status != DIRECTMANIPULATION_BUILDING) set_status( viewport, DIRECTMANIPULATION_READY );
+-        if (viewport->self_updating) report_changes( viewport );
++        jump_to( viewport, &to );
+         hr = S_FALSE;
+     }
+     LeaveCriticalSection( &dm_cs );
+@@ -1587,7 +2153,7 @@ static HRESULT WINAPI viewport_AddContent( IDirectManipulationViewport2 *iface,
+     InterlockedIncrement( &content->ref );
+     content->viewport = viewport;
+     list_add_tail( &viewport->contents, &content->entry );
+-    if (content->indicator) content_show( content );
++    if (content->indicator || content->parametric) content_show( content );
+     LeaveCriticalSection( &dm_cs );
+     return S_OK;
+ }
+@@ -2164,6 +2730,7 @@ static HRESULT WINAPI manager_CreateContent( IDirectManipulationManager2 *iface,
+                                              REFIID riid, void **out )
+ {
+     static const GUID horizontal = {0xe7d18cf5,0x3ec7,0x44d5,{0xa7,0x6b,0x37,0x70,0xf3,0xcf,0x90,0x3d}};
++    static const GUID parametric = {0x8a7bd110,0x3f9d,0x472d,{0xba,0x35,0xdd,0xd2,0xe0,0xce,0x94,0xa6}};
+     static const GUID vertical = {0xa10b5f17,0xafe0,0x4aa2,{0x91,0xe9,0x3e,0x70,0x01,0xd2,0xe6,0xb4}};
+     struct content *content;
+     HRESULT hr;
+@@ -2178,6 +2745,7 @@ static HRESULT WINAPI manager_CreateContent( IDirectManipulationManager2 *iface,
+         content->indicator = TRUE;
+         content->axis = IsEqualGUID( clsid, &horizontal ) ? AXIS_X : AXIS_Y;
+     }
++    else if (IsEqualGUID( clsid, &parametric )) content->parametric = TRUE;
+     else FIXME( "%s does not move\n", debugstr_guid( clsid ) );
+     hr = content_query( content, riid, out );
+     content_unref( content );
+@@ -2260,6 +2828,8 @@ static inline struct compositor *impl_from_compositor( IDirectManipulationCompos
+ 
+ static HRESULT WINAPI compositor_QueryInterface( IDirectManipulationCompositor2 *iface, REFIID riid, void **out )
+ {
++    /* not documented: XAML of Windows 10 */
++    static const GUID partner = {0x59f4c99d,0x084e,0x46b9,{0xad,0x3b,0xc9,0x77,0x6f,0x45,0x31,0x63}};
+     struct compositor *compositor = impl_from_compositor( iface );
+ 
+     if (!out) return E_POINTER;
+@@ -2269,6 +2839,8 @@ static HRESULT WINAPI compositor_QueryInterface( IDirectManipulationCompositor2
+         *out = iface;
+     else if (IsEqualGUID( riid, &IID_IDirectManipulationFrameInfoProvider ))
+         *out = &compositor->IDirectManipulationFrameInfoProvider_iface;
++    else if (IsEqualGUID( riid, &partner ))
++        *out = &compositor->partner_iface;
+     else
+     {
+         FIXME( "%p %s\n", compositor, debugstr_guid( riid ) );
+@@ -2290,6 +2862,7 @@ static void layer_free( struct layer *layer )
+     if (layer->inner) IDCompositionVisual_Release( layer->inner );
+     if (layer->parent) IDCompositionVisual_Release( layer->parent );
+     if (layer->child) IDCompositionVisual_Release( layer->child );
++    if (layer->transform) IDCompositionMatrixTransform_Release( layer->transform );
+     content_unref( layer->content );
+     free( layer );
+ }
+@@ -2441,11 +3014,102 @@ static HRESULT WINAPI compositor_AddContentWithCrossProcessChaining( IDirectMani
+ {
+     TRACE( "%p %p %p %p %p\n", iface, content, device, parent, child );
+ 
+-    if (!content || content->lpVtbl != &primary_vtbl) return E_INVALIDARG;
++    if (!content || content->lpVtbl != &primary_vtbl.vtbl) return E_INVALIDARG;
+     return compositor_AddContent( iface, &impl_from_primary( content )->IDirectManipulationContent_iface,
+                                   device, parent, child );
+ }
+ 
++static inline IDirectManipulationCompositor2 *impl_from_partner( IUnknown *iface )
++{
++    return &CONTAINING_RECORD( iface, struct compositor, partner_iface )->IDirectManipulationCompositor2_iface;
++}
++
++static HRESULT WINAPI partner_QueryInterface( IUnknown *iface, REFIID riid, void **out )
++{
++    return compositor_QueryInterface( impl_from_partner( iface ), riid, out );
++}
++
++static ULONG WINAPI partner_AddRef( IUnknown *iface )
++{
++    return compositor_AddRef( impl_from_partner( iface ) );
++}
++
++static ULONG WINAPI partner_Release( IUnknown *iface )
++{
++    return compositor_Release( impl_from_partner( iface ) );
++}
++
++/* what the compositor needs to answer to fingers without the application */
++static HRESULT WINAPI partner_CreateInteraction( IUnknown *iface, IDirectManipulationViewport *viewport, IUnknown *device,
++                                                 void **out )
++{
++    FIXME( "%p %p %p %p\n", iface, viewport, device, out );
++    if (!out) return E_POINTER;
++    *out = NULL;
++    return E_NOTIMPL;
++}
++
++/* A transform that follows the content, for the application to put into its own tree */
++static HRESULT WINAPI partner_CreateSharedTransform( IUnknown *iface, IDirectManipulationContent *unk, IUnknown *device,
++                                                     IDCompositionTransform **out )
++{
++    struct compositor *compositor = impl_from_compositor( impl_from_partner( iface ) );
++    struct content *content;
++    struct layer *layer;
++    HRESULT hr;
++
++    TRACE( "%p %p %p %p\n", compositor, unk, device, out );
++
++    if (!unk || !device || !out || unk->lpVtbl != &content_vtbl) return E_INVALIDARG;
++    *out = NULL;
++    content = impl_from_content( unk );
++    LIST_FOR_EACH_ENTRY( layer, &compositor->layers, struct layer, compositor_entry )
++        if (layer->content == content && layer->transform) return HRESULT_FROM_WIN32( ERROR_OBJECT_ALREADY_EXISTS );
++
++    if (!compositor->device &&
++        FAILED(hr = DCompositionCreateDevice( NULL, &IID_IDCompositionDevice, (void **)&compositor->device )))
++        return hr;
++    if (!(layer = calloc( 1, sizeof(*layer) ))) return E_OUTOFMEMORY;
++    InterlockedIncrement( &content->ref );
++    layer->content = content;
++    layer->compositor = compositor;
++    if (FAILED(hr = IDCompositionDevice_CreateMatrixTransform( compositor->device, &layer->transform )))
++    {
++        layer_free( layer );
++        return hr;
++    }
++    EnterCriticalSection( &dm_cs );
++    list_add_tail( &content->layers, &layer->entry );
++    list_add_tail( &compositor->layers, &layer->compositor_entry );
++    content_show( content );
++    LeaveCriticalSection( &dm_cs );
++    *out = (IDCompositionTransform *)layer->transform;
++    IDCompositionTransform_AddRef( *out );
++    return S_OK;
++}
++
++static HRESULT WINAPI partner_AddContentWithCrossProcessChaining( IUnknown *iface, IDirectManipulationPrimaryContent *content,
++                                                                  IUnknown *device, IUnknown *parent, IUnknown *child )
++{
++    return compositor_AddContentWithCrossProcessChaining( impl_from_partner( iface ), content, device, parent, child );
++}
++
++static const struct
++{
++    IUnknownVtbl unk;
++    HRESULT (WINAPI *CreateInteraction)( IUnknown *iface, IDirectManipulationViewport *viewport, IUnknown *device, void **out );
++    HRESULT (WINAPI *CreateSharedTransform)( IUnknown *iface, IDirectManipulationContent *content, IUnknown *device,
++                                             IDCompositionTransform **out );
++    HRESULT (WINAPI *AddContentWithCrossProcessChaining)( IUnknown *iface, IDirectManipulationPrimaryContent *content,
++                                                          IUnknown *device, IUnknown *parent, IUnknown *child );
++} partner_vtbl =
++{
++    { partner_QueryInterface, partner_AddRef, partner_Release },
++    partner_CreateInteraction,
++    partner_CreateSharedTransform,
++    partner_AddContentWithCrossProcessChaining,
++};
++
+ static const IDirectManipulationCompositor2Vtbl compositor_vtbl =
+ {
+     compositor_QueryInterface,
+@@ -2509,6 +3173,7 @@ static HRESULT WINAPI compositor_CreateInstance( IClassFactory *iface, IUnknown
+     if (!(compositor = calloc( 1, sizeof(*compositor) ))) return E_OUTOFMEMORY;
+     compositor->IDirectManipulationCompositor2_iface.lpVtbl = &compositor_vtbl;
+     compositor->IDirectManipulationFrameInfoProvider_iface.lpVtbl = &frame_info_vtbl;
++    compositor->partner_iface.lpVtbl = &partner_vtbl.unk;
+     compositor->ref = 1;
+     list_init( &compositor->layers );
+ 

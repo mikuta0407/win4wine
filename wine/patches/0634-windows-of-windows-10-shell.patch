@@ -1,0 +1,1424 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, win32u, server, winex11: windows that Windows 10's shell manages
+
+Purpose: Apps in Microsoft's own frame window, and the Start menu and panels that
+another process than Explorer draws.
+
+Change: The shell gets the codes with which Windows 10's kernel tells it about windows
+(created, shown, activated, moved, uncloaked, ...), and its own thread the right to
+arrange other processes' windows. A window that the shell manages is cloaked until the
+shell shows it. SetModernAppWindow ties an app's window to its frame, behind which it
+stacks. AllowSetForegroundWindow passes the right to take the foreground, through a new
+request at the end of the server's protocol, whose version stays. IsGUIThread,
+WM_DISPATCHNOTIFICATION. SPI_SETWORKAREA counts at once in GetMonitorInfo. A device
+context of a window within another process's gets its visible region anew each time, as
+the cache does not hear of the other process's windows.
+
+Origin: win4wine.
+---
+ dlls/user32/bands.c            | 225 ++++++++++++++++++++++++++++++++++++-----
+ dlls/user32/message.c          |   5 +-
+ dlls/user32/user32.spec        |  14 +--
+ dlls/user32/user_main.c        |   2 +
+ dlls/user32/user_private.h     |   1 +
+ dlls/user32/win.c              |  16 +--
+ dlls/win32u/dce.c              |  10 +-
+ dlls/win32u/defwnd.c           |  12 +++
+ dlls/win32u/input.c            |  45 ++++++++-
+ dlls/win32u/main.c             |   5 +
+ dlls/win32u/message.c          |  71 ++++++++++++-
+ dlls/win32u/ntuser_private.h   |   1 +
+ dlls/win32u/sysparams.c        |  55 +++++++++-
+ dlls/win32u/win32syscalls.h    |   5 +-
+ dlls/win32u/win32u.spec        |   2 +-
+ dlls/win32u/win32u_private.h   |   7 ++
+ dlls/win32u/window.c           |   8 +-
+ dlls/winex11.drv/window.c      |  41 +++++++-
+ dlls/winex11.drv/x11drv.h      |   1 +
+ dlls/winex11.drv/x11drv_main.c |   1 +
+ dlls/winex11.drv/xinerama.c    |   2 +
+ dlls/wow64win/user.c           |   7 ++
+ include/ntuser.h               |   6 ++
+ include/wine/server_protocol.h |  15 +++
+ server/protocol.def            |   6 ++
+ server/queue.c                 |  51 +++++++++-
+ server/request_handlers.h      |   4 +
+ server/request_trace.h         |   9 ++
+ server/user.h                  |   1 +
+ server/window.c                |   7 ++
+ 30 files changed, 567 insertions(+), 68 deletions(-)
+
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+index 03212d6..6367585 100644
+--- a/dlls/user32/bands.c
++++ b/dlls/user32/bands.c
+@@ -12,6 +12,7 @@
+  */
+ 
+ #include "user_private.h"
++#include "appmodel.h"
+ #include "wine/debug.h"
+ /* the header is for the modules above user32 */
+ #define GetWindowDC NtUserGetWindowDC
+@@ -37,39 +38,66 @@ static void set_band( HWND hwnd, DWORD band )
+     else RemovePropW( hwnd, L"Win4WineBand" );
+ }
+ 
++/* Windows 10 marks the windows of apps that its immersive shell looks after, and the frames that the
++ * shell puts round apps on the desktop. Both are told when the window is created. */
++static const WCHAR shell_managedW[] = L"Win4WineShellManaged";
++static const WCHAR shell_frameW[] = L"Win4WineShellFrame";
++static const WCHAR modern_appW[] = L"Win4WineModernApp"; /* the app in that frame */
++
++enum { UI_CONTEXT_DESKTOP, UI_CONTEXT_IMMERSIVE, UI_CONTEXT_IMMERSIVE_BROKER };
++static DWORD get_ui_context( HANDLE process );
++
++static BOOL is_windows_10_app(void)
++{
++    static LONG app = -1;
++
++    if (app == -1) app = NtCurrentTeb()->Peb->OSMajorVersion >= 10 && get_ui_context( GetCurrentProcess() ) == UI_CONTEXT_IMMERSIVE;
++    return app;
++}
++
+ enum { CLOAKED_APP = 1, CLOAKED_SHELL = 2 };
+ static void cloak_window( HWND hwnd, DWORD flag, BOOL cloak );
+ 
+-HWND WINAPI CreateWindowInBand( DWORD ex_style, const WCHAR *class, const WCHAR *title, DWORD style, int x, int y,
+-                                int width, int height, HWND parent, HMENU menu, HINSTANCE instance, void *param,
+-                                DWORD band )
++/* the last argument of CreateWindowInBandEx */
++enum { BAND_WINDOW_MANAGED = 1, BAND_WINDOW_FRAME = 2 };
++
++HWND WINAPI CreateWindowInBandEx( DWORD ex_style, const WCHAR *class, const WCHAR *title, DWORD style, int x, int y,
++                                  int width, int height, HWND parent, HMENU menu, HINSTANCE instance, void *param,
++                                  DWORD band, DWORD type )
+ {
+     HWND hwnd;
+ 
+-    TRACE( "%s band %lu\n", debugstr_w(IS_INTRESOURCE(class) ? NULL : class), band );
++    TRACE( "%s band %lu type %#lx\n", debugstr_w(IS_INTRESOURCE(class) ? NULL : class), band, type );
++    if (!band && !parent && is_windows_10_app())
++    {
++        band = 15;
++        type |= BAND_WINDOW_MANAGED;
++    }
+     if (band > ZBID_DESKTOP) ex_style |= WS_EX_TOPMOST;
+     /* the band has to be known before the window shows, and to those who hear of it */
+     if ((hwnd = CreateWindowExW( ex_style, class, title, style & ~WS_VISIBLE, x, y, width, height, parent, menu,
+                                  instance, param )))
+     {
+         set_band( hwnd, band );
++        if (type & BAND_WINDOW_MANAGED) SetPropW( hwnd, shell_managedW, (HANDLE)1 );
++        if (type & BAND_WINDOW_FRAME) SetPropW( hwnd, shell_frameW, (HANDLE)1 );
+         if (band > ZBID_DESKTOP) NtUserSetWindowPos( hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
+                                                      SWP_NOACTIVATE | SWP_NOSENDCHANGING );
+         /* apps and the panes next to them come hidden: the shell uncovers them in time. Windows 8.1's does
+          * not for the background (band 12), which has the place of an app that is not there: it hides that itself. */
+-        if (band >= 8 && band <= 15 && (band != 12 || NtCurrentTeb()->Peb->OSMinorVersion < 3) && band != 14 &&
+-            !GetWindow( hwnd, GW_OWNER ))
++        if (((band >= 8 && band <= 15 && (band != 12 || NtCurrentTeb()->Peb->OSMinorVersion < 3) && band != 14) ||
++             (type & BAND_WINDOW_MANAGED)) && !GetWindow( hwnd, GW_OWNER ))
+             cloak_window( hwnd, CLOAKED_SHELL, TRUE );
+         if (style & WS_VISIBLE) NtUserShowWindow( hwnd, SW_SHOW );
+     }
+     return hwnd;
+ }
+ 
+-HWND WINAPI CreateWindowInBandEx( DWORD ex_style, const WCHAR *class, const WCHAR *title, DWORD style, int x, int y,
+-                                  int width, int height, HWND parent, HMENU menu, HINSTANCE instance, void *param,
+-                                  DWORD band, DWORD type )
++HWND WINAPI CreateWindowInBand( DWORD ex_style, const WCHAR *class, const WCHAR *title, DWORD style, int x, int y,
++                                int width, int height, HWND parent, HMENU menu, HINSTANCE instance, void *param,
++                                DWORD band )
+ {
+-    return CreateWindowInBand( ex_style, class, title, style, x, y, width, height, parent, menu, instance, param, band );
++    return CreateWindowInBandEx( ex_style, class, title, style, x, y, width, height, parent, menu, instance, param, band, 0 );
+ }
+ 
+ BOOL WINAPI GetWindowBand( HWND hwnd, DWORD *band )
+@@ -152,13 +180,18 @@ BOOL WINAPI IsWindowBroadcastingDpiToChildren( HWND hwnd )
+     return FALSE;
+ }
+ 
+-/* The immersive shell's window manager gets a key with which its threads may
+- * do more to other programs' windows. Wine lets them anyway; here it says who hides a window. */
+-static DWORD iam_index = TLS_OUT_OF_INDEXES;
++/* what Windows' kernel posts to the shell of the windows, see also win32u's post_shell_event() */
++static BOOL tell_shell( UINT code, HWND hwnd )
++{
++    HWND taskman = NtUserGetTaskmanWindow();
++
++    if (!taskman || !GetPropW( taskman, L"Win4WineShellEvents" )) return TRUE;
++    return PostMessageW( taskman, RegisterWindowMessageW( L"SHELLHOOK" ), code, (LPARAM)hwnd );
++}
+ 
+ static BOOL has_iam_access(void)
+ {
+-    return iam_index != TLS_OUT_OF_INDEXES && TlsGetValue( iam_index );
++    return NtUserGetThreadInfo()->iam_access;
+ }
+ 
+ /* A window that exists and is not shown: Windows 8's immersive windows while the desktop is up.
+@@ -180,6 +213,7 @@ static void cloak_window( HWND hwnd, DWORD flag, BOOL cloak )
+             NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE |
+                                 SWP_NOREDRAW | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING );
+             NtUserNotifyWinEvent( new ? EVENT_OBJECT_CLOAKED : EVENT_OBJECT_UNCLOAKED, hwnd, OBJID_WINDOW, 0 );
++            if (!new && NtCurrentTeb()->Peb->OSMajorVersion >= 10) tell_shell( 0x24, hwnd );
+         }
+     }
+     if (!(list = WIN_ListChildren( GetDesktopWindow() ))) return;
+@@ -229,7 +263,6 @@ BOOL WINAPI SetChildWindowNoActivate( HWND hwnd )
+     return TRUE;
+ }
+ 
+-enum { UI_CONTEXT_DESKTOP, UI_CONTEXT_IMMERSIVE, UI_CONTEXT_IMMERSIVE_BROKER };
+ 
+ /* Windows 8 tells its programs apart by their files: apps run in an app container, and programs
+  * that belong to the immersive shell (Explorer, PC settings, the runtime broker) have a section .imrsiv. */
+@@ -257,6 +290,12 @@ static DWORD get_ui_context( HANDLE process )
+             if ((const char *)(sec + 1) > buffer + sizeof(buffer)) break;
+             if (!memcmp( sec->Name, ".imrsiv", 8 )) ret = UI_CONTEXT_IMMERSIVE_BROKER;
+         }
++        /* Windows 10's own apps don't have the mark; they come in packages */
++        if (ret == UI_CONTEXT_DESKTOP && NtCurrentTeb()->Peb->OSMajorVersion >= 10)
++        {
++            UINT32 length = 0;
++            if (GetPackageFullName( process, &length, NULL ) == ERROR_INSUFFICIENT_BUFFER) ret = UI_CONTEXT_IMMERSIVE;
++        }
+     }
+     CloseHandle( process );
+     return ret;
+@@ -472,6 +511,10 @@ BOOL WINAPI GetWindowCompositionAttribute( HWND hwnd, void *data )
+     return FALSE;
+ }
+ 
++/* The immersive shell's window manager gets a key with which its threads may
++ * do more to other programs' windows. Wine lets them anyway; here it says who hides a window,
++ * and win32u lets such a thread take the foreground. */
++
+ /***********************************************************************
+  *              AcquireIAMKey   (USER32.2509)
+  */
+@@ -486,12 +529,8 @@ BOOL WINAPI AcquireIAMKey( ULONG64 *key )
+  */
+ BOOL WINAPI EnableIAMAccess( ULONG64 key, BOOL enable )
+ {
+-    if (iam_index == TLS_OUT_OF_INDEXES)
+-    {
+-        DWORD index = TlsAlloc();
+-        if (InterlockedCompareExchange( (LONG *)&iam_index, index, TLS_OUT_OF_INDEXES ) != TLS_OUT_OF_INDEXES) TlsFree( index );
+-    }
+-    return TlsSetValue( iam_index, ULongToHandle( !!enable ) );
++    NtUserGetThreadInfo()->iam_access = !!enable;
++    return TRUE;
+ }
+ 
+ /***********************************************************************
+@@ -544,12 +583,10 @@ BOOL WINAPI GetDisplayAutoRotationPreferencesByProcessId( DWORD process, DWORD *
+ BOOL WINAPI LayoutCompleted( HWND hwnd )
+ {
+     const PEB *peb = NtCurrentTeb()->Peb;
+-    HWND taskman = NtUserGetTaskmanWindow();
+ 
+     TRACE( "%p\n", hwnd );
+     if (peb->OSMajorVersion < 6 || (peb->OSMajorVersion == 6 && peb->OSMinorVersion < 3)) return TRUE;
+-    if (!taskman || !GetPropW( taskman, L"Win4WineShellEvents" )) return TRUE;
+-    return PostMessageW( taskman, RegisterWindowMessageW( L"SHELLHOOK" ), 0x26, (LPARAM)hwnd );
++    return tell_shell( 0x26, hwnd );
+ }
+ 
+ /***********************************************************************
+@@ -868,15 +905,91 @@ BOOL WINAPI IsMouseInputEnabled(void)
+ BOOL WINAPI IsShellFrameWindow( HWND hwnd )
+ {
+     TRACE( "%p\n", hwnd );
+-    return FALSE;
++    return GetPropW( hwnd, shell_frameW ) != 0;
+ }
+ 
+ BOOL WINAPI IsShellManagedWindow( HWND hwnd )
+ {
+     TRACE( "%p\n", hwnd );
++    /* so are the windows that it owns */
++    for ( ; hwnd; hwnd = GetWindow( hwnd, GW_OWNER )) if (GetPropW( hwnd, shell_managedW )) return TRUE;
+     return FALSE;
+ }
+ 
++/***********************************************************************
++ *              GetModernAppWindow   (USER32.2569)
++ *
++ * The app's own window in the frame window of a Store app
++ */
++HWND WINAPI GetModernAppWindow( HWND hwnd )
++{
++    HWND app;
++
++    TRACE( "%p\n", hwnd );
++    if (!GetPropW( hwnd, shell_frameW ))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return 0;
++    }
++    app = GetPropW( hwnd, modern_appW );
++    return IsWindow( app ) ? app : 0;
++}
++
++/***********************************************************************
++ *              SetModernAppWindow   (USER32.2568)
++ *
++ * Puts the window of an app, of another process, into a frame of the calling
++ * one, in place of the one that is there. It learns with WM_MODERN_APP_ACTIVATE
++ * whether its frame is active (see DefWindowProc).
++ */
++BOOL WINAPI SetModernAppWindow( HWND hwnd, HWND app )
++{
++    HWND old = GetPropW( hwnd, modern_appW );
++    DWORD pid, tid;
++
++    TRACE( "%p, %p\n", hwnd, app );
++
++    if (!GetPropW( hwnd, shell_frameW ))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    tid = GetWindowThreadProcessId( hwnd, &pid );
++    if (pid != GetCurrentProcessId())
++    {
++        SetLastError( ERROR_ACCESS_DENIED );
++        return FALSE;
++    }
++    if (!IsWindow( old )) old = 0;
++    if (app && (!IsWindow( app ) || app == hwnd || app == old || NtUserGetAncestor( app, GA_PARENT ) == hwnd ||
++                GetWindowThreadProcessId( app, NULL ) == tid))
++    {
++        SetLastError( ERROR_INVALID_WINDOW_HANDLE );
++        return FALSE;
++    }
++
++    if (app) SetPropW( hwnd, modern_appW, app );
++    else RemovePropW( hwnd, modern_appW );
++
++    if (old) SendNotifyMessageW( old, WM_MODERN_APP_ACTIVATE, 0, 0 );
++    if (app)
++    {
++        SetWindowLongW( app, GWL_STYLE, (GetWindowLongW( app, GWL_STYLE ) & ~WS_POPUP) | WS_CHILD );
++        SetWindowLongW( app, GWL_EXSTYLE, GetWindowLongW( app, GWL_EXSTYLE ) | WS_EX_LAYERED );
++        NtUserSetParent( app, hwnd );
++        cloak_window( app, CLOAKED_SHELL, FALSE );
++        if (NtUserGetForegroundWindow() == hwnd) SendNotifyMessageW( app, WM_MODERN_APP_ACTIVATE, 1, 0 );
++    }
++    if (old && NtUserGetAncestor( old, GA_PARENT ) == hwnd)
++    {
++        cloak_window( old, CLOAKED_SHELL, TRUE );
++        NtUserSetParent( old, 0 );
++        SetWindowLongW( old, GWL_STYLE, (GetWindowLongW( old, GWL_STYLE ) & ~WS_CHILD) | WS_POPUP );
++        SetWindowLongW( old, GWL_EXSTYLE, GetWindowLongW( old, GWL_EXSTYLE ) & ~WS_EX_LAYERED );
++    }
++    return TRUE;
++}
++
+ /***********************************************************************
+  *              GetOwnerTransformedMonitorRect   (USER32.2559)
+  *
+@@ -1029,3 +1142,65 @@ BOOL WINAPI GetWindowMinimizeRect( HWND hwnd, RECT *rect )
+     SetRect( rect, (short)LOWORD(at), (short)HIWORD(at), (short)LOWORD(at) + LOWORD(size), (short)HIWORD(at) + HIWORD(size) );
+     return TRUE;
+ }
++
++/***********************************************************************
++ * What Windows 10's window manager in Explorer asks for. The arrangement of
++ * windows at the edges of the screen isn't ours, so its callouts never come.
++ */
++
++/***********************************************************************
++ *              RegisterWindowArrangementCallout   (USER32.2564)
++ */
++BOOL WINAPI RegisterWindowArrangementCallout( void *callout, BOOL enable )
++{
++    TRACE( "%p, %d\n", callout, enable );
++    return TRUE;
++}
++
++/***********************************************************************
++ *              EnableShellWindowManagementBehavior   (USER32.2567)
++ */
++BOOL WINAPI EnableShellWindowManagementBehavior( DWORD mask, DWORD behavior )
++{
++    TRACE( "%#lx, %#lx\n", mask, behavior );
++    return TRUE;
++}
++
++/***********************************************************************
++ *              SetCoveredWindowStates   (USER32.2542)
++ */
++BOOL WINAPI SetCoveredWindowStates( HWND hwnd, BOOL covered )
++{
++    TRACE( "%p, %d\n", hwnd, covered );
++    return TRUE;
++}
++
++/***********************************************************************
++ *              SetWindowShowState   (USER32.2579)
++ */
++BOOL WINAPI SetWindowShowState( HWND hwnd, INT show )
++{
++    TRACE( "%p, %d\n", hwnd, show );
++    if (!IsWindow( hwnd ))
++    {
++        SetLastError( ERROR_INVALID_WINDOW_HANDLE );
++        return FALSE;
++    }
++    NtUserShowWindowAsync( hwnd, show );
++    return TRUE;
++}
++
++/***********************************************************************
++ *              GetWindowTrackInfoAsync   (USER32.2581)
++ */
++BOOL WINAPI GetWindowTrackInfoAsync( HWND hwnd )
++{
++    FIXME( "%p: no answer will come\n", hwnd );
++    return IsWindow( hwnd );
++}
++
++BOOL WINAPI user32_2566( HWND hwnd, HWND other, DWORD arg )
++{
++    FIXME( "%p, %p, %#lx\n", hwnd, other, arg );
++    return TRUE;
++}
+diff --git a/dlls/user32/message.c b/dlls/user32/message.c
+index 60f7f6b..34bdded 100644
+--- a/dlls/user32/message.c
++++ b/dlls/user32/message.c
+@@ -1460,8 +1460,9 @@ UINT_PTR WINAPI SetSystemTimer( HWND hwnd, UINT_PTR id, UINT timeout, void *unkn
+  */
+ BOOL WINAPI IsGUIThread( BOOL convert )
+ {
+-    FIXME( "%u: stub\n", convert );
+-    return TRUE;
++    /* the thread that loads user32 is one from the start */
++    if (GetCurrentThreadId() == user32_thread) return TRUE;
++    return NtUserGetThreadState( convert ? UserThreadStateMakeGUIThread : UserThreadStateIsGUIThread );
+ }
+ 
+ 
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 04d17c8..972b12e 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -54,7 +54,7 @@
+ 2539 stub -noname HidePointerContactVisualization  # NtUserHidePointerContactVisualization
+ 2540 stdcall -noname SetCancelRotationDelayHintWindow(long)
+ 2541 stdcall -noname GetQueueStatusReadonly(long)
+-2542 stub SetCoveredWindowStates  # NtUserSetCoveredWindowStates
++2542 stdcall SetCoveredWindowStates(long long)
+ 
+ 2544 stub -noname EnableTouchPad  # NtUserEnableTouchPad
+ 2545 stub -noname GetPhysicalDeviceRect  # NtUserGetPhysicalDeviceRect
+@@ -76,11 +76,11 @@
+ 2561 stdcall -noname EnableMouseInPointerForThread() NtUserEnableMouseInPointerForThread
+ 
+ 2563 stdcall -noname ClearForeground()
+-2564 stub -noname RegisterWindowArrangementCallout  # NtUserRegisterWindowArrangementCallout
++2564 stdcall -noname RegisterWindowArrangementCallout(ptr long)
+ 2565 stub @
+-2566 stub @
+-2567 stub -noname EnableShellWindowManagementBehavior  # NtUserEnableShellWindowManagementBehavior
+-2568 stub -noname SetModernAppWindow  # NtUserSetModernAppWindow
++2566 stdcall -noname user32_2566(long long long)
++2567 stdcall -noname EnableShellWindowManagementBehavior(long long)
++2568 stdcall -noname SetModernAppWindow(long long)
+ 2569 stdcall -noname GetModernAppWindow(long)
+ 2570 stub @
+ 2571 stdcall SetCoreWindow(long long)
+@@ -91,9 +91,9 @@
+ 2576 stdcall -noname SetCoreWindowPartner(long long)
+ 2577 stdcall -noname EnablePerMonitorDialogScaling()
+ 2578 stdcall -noname NavigateFocus(long long)
+-2579 stub -noname SetWindowShowState  # NtUserSetWindowShowState
++2579 stdcall -noname SetWindowShowState(long long)
+ 
+-2581 stub -noname GetWindowTrackInfoAsync  # NtUserGetWindowTrackInfoAsync
++2581 stdcall -noname GetWindowTrackInfoAsync(long)
+ 2582 stdcall -noname ScheduleDispatchNotification(ptr) NtUserScheduleDispatchNotification
+ 
+ 2584 stub -noname EnableModernAppWindowKeyboardIntercept  # NtUserEnableModernAppWindowKeyboardIntercept
+diff --git a/dlls/user32/user_main.c b/dlls/user32/user_main.c
+index 68cad75..15f7bc9 100644
+--- a/dlls/user32/user_main.c
++++ b/dlls/user32/user_main.c
+@@ -34,6 +34,7 @@ WINE_DEFAULT_DEBUG_CHANNEL(graphics);
+ WINE_DECLARE_DEBUG_CHANNEL(message);
+ 
+ HMODULE user32_module = 0;
++DWORD user32_thread = 0;  /* the thread that loaded user32 */
+ 
+ extern void WDML_NotifyThreadDetach(void);
+ 
+@@ -321,6 +322,7 @@ BOOL WINAPI DllMain( HINSTANCE inst, DWORD reason, LPVOID reserved )
+     {
+     case DLL_PROCESS_ATTACH:
+         user32_module = inst;
++        user32_thread = GetCurrentThreadId();
+         ret = process_attach();
+         if(ret)
+             imm32_module = LoadLibraryW(L"imm32.dll");
+diff --git a/dlls/user32/user_private.h b/dlls/user32/user_private.h
+index d3ceff4..81bb7b6 100644
+--- a/dlls/user32/user_private.h
++++ b/dlls/user32/user_private.h
+@@ -44,6 +44,7 @@ struct wm_char_mapping_data
+ };
+ 
+ extern HMODULE user32_module;
++extern DWORD user32_thread;
+ 
+ extern NTSTATUS post_dde_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, DWORD dest_tid );
+ extern BOOL unpack_dde_message( HWND hwnd, UINT message, WPARAM *wparam, LPARAM *lparam,
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+index 193ff04..28209eb 100644
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -866,9 +866,7 @@ BOOL WINAPI IsZoomed( HWND hwnd )
+  */
+ BOOL WINAPI AllowSetForegroundWindow( DWORD procid )
+ {
+-    /* FIXME: If Win98/2000 style SetForegroundWindow behavior is
+-     * implemented, then fix this function. */
+-    return TRUE;
++    return NtUserAllowSetForegroundWindow( procid );
+ }
+ 
+ 
+@@ -1917,18 +1915,6 @@ WORD WINAPI TileChildWindows( HWND parent, UINT flags )
+ }
+ 
+ 
+-/***********************************************************************
+- *           GetModernAppWindow   (USER32.2569)
+- *
+- * The app's own window behind the frame window of a modern app: there are none here
+- */
+-HWND WINAPI GetModernAppWindow( HWND hwnd )
+-{
+-    TRACE( "%p\n", hwnd );
+-    return 0;
+-}
+-
+-
+ /***********************************************************************
+  *           SetCoreWindow   (USER32.2571)
+  *
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index 181a122..4ede61a 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -1469,14 +1469,14 @@ static INT release_dc( HWND hwnd, HDC hdc, BOOL end_paint )
+     user_unlock();
+ 
+     /* win4wine: a child of another process's window, as a screen saver's
+-     * preview, paints straight on that window's X window: no window surface
++     * preview, or that window itself, is painted straight on the X window: no window surface
+      * flushes it, so the driver must (X11DRV_ReleaseDC) */
+     if (foreign)
+     {
+         DWORD process;
+         HWND top = NtUserGetAncestor( hwnd, GA_ROOT );
+ 
+-        if (top && top != hwnd && get_window_thread( top, &process ) && process != GetCurrentProcessId())
++        if (top && get_window_thread( top, &process ) && process != GetCurrentProcessId())
+             user_driver->pReleaseDC( hwnd, hdc );
+     }
+ 
+@@ -1620,6 +1620,12 @@ HDC WINAPI NtUserGetDCEx( HWND hwnd, HRGN clip_rgn, DWORD flags )
+ 
+     /* cross-process invalidation is not supported yet, so always update the vis rgn */
+     if (!is_current_process_window( hwnd )) update_vis_rgn = TRUE;
++    else if (!update_vis_rgn)
++    {
++        /* win4wine: nor does the cache hear of what other processes do to the windows around this one */
++        HWND root = NtUserGetAncestor( hwnd, GA_ROOT );
++        if (root && root != hwnd && !is_current_process_window( root )) update_vis_rgn = TRUE;
++    }
+ 
+     if (set_dce_flags( dce->hdc, DCHF_VALIDATEVISRGN )) update_vis_rgn = TRUE;  /* DC was dirty */
+ 
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 78dcb0e..511ba4b 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1272,6 +1272,7 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+                        (moved ? SIZE_MOVE_MOVED : 0) | (shaken ? SIZE_MOVE_SHAKEN : 0) |
+                        (cancelled ? SIZE_MOVE_CANCELLED : 0) ) );
+         NtUserNotifyWinEvent( EVENT_SYSTEM_MOVESIZEEND, hwnd, OBJID_WINDOW, CHILDID_SELF );
++        post_shell_event( SHELL_EVENT_MOVED, hwnd );
+     }
+ 
+     if (is_iconic(hwnd) && !moved && (style & WS_SYSMENU))
+@@ -3568,6 +3569,17 @@ LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
+         /* The default action in Windows is to set the keyboard focus to
+          * the window, if it's being activated and not minimized */
+         if (LOWORD(wparam) != WA_INACTIVE && !is_iconic( hwnd )) NtUserSetFocus( hwnd );
++        {
++            /* the frame of a Store app: see SetModernAppWindow() */
++            static const WCHAR modern_appW[] = {'W','i','n','4','W','i','n','e','M','o','d','e','r','n','A','p','p',0};
++            HWND app = NtUserGetProp( hwnd, modern_appW );
++
++            if (app) NtUserMessageCall( app, WM_MODERN_APP_ACTIVATE, wparam, 0, NULL, NtUserSendNotifyMessage, FALSE );
++        }
++        break;
++
++    case WM_MODERN_APP_ACTIVATE:
++        if (wparam && (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_CHILD)) NtUserSetFocus( hwnd );
+         break;
+ 
+     case WM_POINTERUPDATE:
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index c1c78bc..06f5792 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -972,6 +972,12 @@ ULONG_PTR WINAPI NtUserGetThreadState( USERTHREADSTATECLASS cls )
+         return MAKELONG( changed_bits, wake_bits );
+     }
+ 
++    case UserThreadStateMakeGUIThread:
++        return make_gui_thread();
++
++    case UserThreadStateIsGUIThread:
++        return is_gui_thread();
++
+     case UserThreadStateIsForeground:
+     default:
+         WARN( "unsupported class %u\n", cls );
+@@ -2423,7 +2429,27 @@ HWND WINAPI NtUserSetFocus( HWND hwnd )
+  */
+ BOOL WINAPI NtUserSetForegroundWindow( HWND hwnd )
+ {
+-    return set_foreground_window( hwnd, FALSE, allow_shell_foreground( 0 ));
++    /* as in Windows' kernel, the immersive shell's window manager always may: the last click
++     * was often in another program, like the one on an app in Windows 10's Start menu */
++    return set_foreground_window( hwnd, FALSE, NtUserGetThreadInfo()->iam_access || allow_shell_foreground( 0 ));
++}
++
++/*******************************************************************
++ *           NtUserAllowSetForegroundWindow  (win32u.@)
++ */
++BOOL WINAPI NtUserAllowSetForegroundWindow( DWORD pid )
++{
++    BOOL ret;
++
++    TRACE( "%#x\n", pid );
++
++    SERVER_START_REQ( allow_foreground )
++    {
++        req->pid = pid;
++        ret = !wine_server_call_err( req );
++    }
++    SERVER_END_REQ;
++    return ret;
+ }
+ 
+ /*******************************************************************
+@@ -3260,10 +3286,19 @@ BOOL WINAPI NtUserRegisterTouchPadCapable( BOOL capable )
+  */
+ INT WINAPI NtUserScheduleDispatchNotification( HWND hwnd )
+ {
+-    FIXME("hwnd %p stub!\n", hwnd);
++    struct user_thread_info *info = get_user_thread_info();
++    HWND full = get_full_window_handle( hwnd );
+ 
+-    if (is_window(hwnd))
+-        return 2;
++    TRACE( "hwnd %p\n", hwnd );
+ 
+-    return 0;
++    if (get_window_thread( full, NULL ) != GetCurrentThreadId())
++    {
++        RtlSetLastWin32Error( ERROR_INVALID_WINDOW_HANDLE );
++        return 0;
++    }
++    /* one window of a thread waits at a time, an earlier one does not have to wait any longer */
++    if (info->dispatch_window && info->dispatch_window != full)
++        NtUserPostMessage( info->dispatch_window, WM_DISPATCHNOTIFICATION, 0, 0 );
++    info->dispatch_window = full;
++    return 2;  /* 1 is for a caller that has to ask again */
+ }
+diff --git a/dlls/win32u/main.c b/dlls/win32u/main.c
+index 6d79aff..41caf1f 100644
+--- a/dlls/win32u/main.c
++++ b/dlls/win32u/main.c
+@@ -1177,6 +1177,11 @@ BOOL SYSCALL_API NtUserAddClipboardFormatListener( HWND hwnd )
+     SYSCALL_FUNC( NtUserAddClipboardFormatListener );
+ }
+ 
++BOOL SYSCALL_API NtUserAllowSetForegroundWindow( DWORD pid )
++{
++    SYSCALL_FUNC( NtUserAllowSetForegroundWindow );
++}
++
+ ULONG SYSCALL_API NtUserAlterWindowStyle( HWND hwnd, UINT mask, UINT style )
+ {
+     SYSCALL_FUNC( NtUserAlterWindowStyle );
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 49817be..ea9b483 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2657,6 +2657,16 @@ void post_shell_event( UINT code, HWND hwnd )
+         if (!is_window_visible( hwnd ) || hwnd != NtUserGetForegroundWindow()) return;
+         if (owned && !(ex_style & WS_EX_APPWINDOW)) code = SHELL_EVENT_OWNED_ACTIVATED;
+         break;
++    case SHELL_EVENT_MOVED:
++        if (NtCurrentTeb()->Peb->OSMajorVersion < 10 || (!tray && !owned)) return;
++        if (owned) code = SHELL_EVENT_OWNED_MOVED;
++        break;
++    case SHELL_EVENT_OWNER_GONE:
++    case SHELL_EVENT_OWNER_SET:
++    case SHELL_EVENT_OWNER_CHANGED:
++        if (NtCurrentTeb()->Peb->OSMajorVersion < 10) return;
++        if (hwnd != NtUserGetForegroundWindow()) code += 3;
++        break;
+     default:
+         if (!(win_get_flags( hwnd ) & WIN_SHELL_NOTIFIED)) return;
+         break;
+@@ -3564,6 +3574,26 @@ static HANDLE get_server_queue_handle(void)
+     return ret;
+ }
+ 
++/* whether the current thread has a message queue; windows, hooks and looking for messages give it one */
++BOOL is_gui_thread(void)
++{
++    BOOL ret = FALSE;
++
++    if (get_user_thread_info()->server_queue) return TRUE;
++    SERVER_START_REQ( get_thread_input )
++    {
++        req->tid = GetCurrentThreadId();
++        if (!wine_server_call( req )) ret = reply->locator.id != 0;
++    }
++    SERVER_END_REQ;
++    return ret;
++}
++
++BOOL make_gui_thread(void)
++{
++    return get_server_queue_handle() != 0;
++}
++
+ static BOOL is_queue_signaled(void)
+ {
+     struct object_lock lock = OBJECT_LOCK_INIT;
+@@ -3742,6 +3772,36 @@ static HANDLE normalize_std_handle( HANDLE handle )
+     return handle;
+ }
+ 
++/* the message that ScheduleDispatchNotification asked for comes once the thread's queue holds nothing else */
++static BOOL get_dispatch_notification( MSG *msg, const struct peek_message_filter *filter )
++{
++    struct user_thread_info *info = get_user_thread_info();
++    HWND hwnd = info->dispatch_window;
++    UINT bits = filter->flags >> 16;
++    POINT pos;
++
++    if (!hwnd) return FALSE;
++    if (!is_window( hwnd ))
++    {
++        info->dispatch_window = 0;
++        return FALSE;
++    }
++    if (filter->hwnd && get_full_window_handle( filter->hwnd ) != hwnd) return FALSE;
++    if ((filter->first || filter->last) &&
++        (filter->first > WM_DISPATCHNOTIFICATION || filter->last < WM_DISPATCHNOTIFICATION)) return FALSE;
++    if (bits && !(bits & QS_INPUT)) return FALSE;
++
++    if (filter->flags & PM_REMOVE) info->dispatch_window = 0;
++    NtUserGetCursorPos( &pos );
++    msg->hwnd    = hwnd;
++    msg->message = WM_DISPATCHNOTIFICATION;
++    msg->wParam  = 0;
++    msg->lParam  = 0;
++    msg->time    = NtGetTickCount();
++    msg->pt      = pos;
++    return TRUE;
++}
++
+ /***********************************************************************
+  *           NtUserMsgWaitForMultipleObjectsEx   (win32u.@)
+  */
+@@ -3761,6 +3821,13 @@ DWORD WINAPI NtUserMsgWaitForMultipleObjectsEx( DWORD count, const HANDLE *handl
+     for (i = 0; i < count; i++) wait_handles[i] = normalize_std_handle( handles[i] );
+     wait_handles[count] = get_server_queue_handle();
+ 
++    if ((mask & QS_INPUT) && !(flags & MWMO_WAITALL) && get_user_thread_info()->dispatch_window)
++    {
++        DWORD ret = wait_objects( count+1, wait_handles, 0,
++                                  (flags & MWMO_INPUTAVAILABLE) ? mask : 0, mask, flags );
++        return ret == WAIT_TIMEOUT ? WAIT_OBJECT_0 + count : ret;
++    }
++
+     return wait_objects( count+1, wait_handles, timeout,
+                          (flags & MWMO_INPUTAVAILABLE) ? mask : 0, mask, flags );
+ }
+@@ -3837,7 +3904,8 @@ BOOL WINAPI NtUserPeekMessage( MSG *msg_out, HWND hwnd, UINT first, UINT last, U
+     user_check_not_lock();
+     check_for_driver_events();
+ 
+-    if ((ret = peek_message( &msg, &filter )) <= 0)
++    if (!(ret = peek_message( &msg, &filter ))) ret = get_dispatch_notification( &msg, &filter );
++    if (ret <= 0)
+     {
+         if (!ret)
+         {
+@@ -3902,6 +3970,7 @@ BOOL WINAPI NtUserGetMessage( MSG *msg, HWND hwnd, UINT first, UINT last )
+     filter.flags = PM_REMOVE | (mask << 16);
+     while (!(ret = peek_message( msg, &filter )))
+     {
++        if ((ret = get_dispatch_notification( msg, &filter ))) break;
+         wait_objects( 1, &server_queue, INFINITE, mask & (QS_SENDMESSAGE | QS_SMRESULT), mask, 0 );
+     }
+     if (ret < 0) return -1;
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index e02cffc..7a916f5 100644
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -134,6 +134,7 @@ struct user_thread_info
+     BOOL                          classic_menu_bar;       /* win4wine: DrawMenuBarTemp from a program draws a classic menu bar */
+     HWND                          clicked_taskbar;        /* win4wine: the taskbar whose button was clicked, while the click is handled */
+     BOOL                          mouse_in_pointer;       /* win4wine: EnableMouseInPointerForThread was called */
++    HWND                          dispatch_window;        /* win4wine: window that asked for WM_DISPATCHNOTIFICATION */
+ };
+ 
+ C_ASSERT( sizeof(struct user_thread_info) <= sizeof(((TEB *)0)->Win32ClientInfo) );
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 6971602..e30dccb 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -2385,10 +2385,51 @@ static RECT monitor_get_rect( struct monitor *monitor, UINT dpi, MONITOR_DPI_TYP
+ }
+ 
+ /* display_lock must be held */
++/* On Windows, SPI_SETWORKAREA is the monitor's work area from that moment on. Here
++ * the window manager tells it later; until it has said anything new, this process
++ * goes by what it has set itself. Without that Windows 10's taskbar sets it forever. */
++static struct
++{
++    RECT monitor;  /* raw rect of the monitor, empty when not used */
++    RECT reported; /* its work area when this one was set */
++    RECT work;
++} set_work_areas[8];
++
++/* display lock must be held */
++static void monitor_set_work_area( struct monitor *monitor, const RECT *work )
++{
++    RECT rect = monitor_get_rect( monitor, 0, MDT_RAW_DPI );
++    unsigned int i, free_slot = ARRAY_SIZE(set_work_areas) - 1;
++
++    for (i = 0; i < ARRAY_SIZE(set_work_areas); i++)
++    {
++        if (EqualRect( &set_work_areas[i].monitor, &rect )) break;
++        if (IsRectEmpty( &set_work_areas[i].monitor )) free_slot = min( free_slot, i );
++    }
++    if (i == ARRAY_SIZE(set_work_areas)) i = free_slot;
++    set_work_areas[i].monitor = rect;
++    set_work_areas[i].reported = monitor->rc_work;
++    set_work_areas[i].work = *work;
++}
++
++/* display lock must be held */
++static RECT monitor_get_work_area( struct monitor *monitor )
++{
++    RECT rect = monitor_get_rect( monitor, 0, MDT_RAW_DPI );
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(set_work_areas); i++)
++        if (!IsRectEmpty( &set_work_areas[i].monitor ) &&
++            EqualRect( &set_work_areas[i].monitor, &rect ) &&
++            EqualRect( &set_work_areas[i].reported, &monitor->rc_work ))
++            return set_work_areas[i].work;
++    return monitor->rc_work;
++}
++
+ static void monitor_get_info( struct monitor *monitor, MONITORINFO *info, UINT dpi )
+ {
+     info->rcMonitor = monitor_get_rect( monitor, dpi, MDT_DEFAULT );
+-    info->rcWork = map_monitor_rect( monitor, monitor->rc_work, 0, MDT_RAW_DPI, dpi, MDT_DEFAULT );
++    info->rcWork = map_monitor_rect( monitor, monitor_get_work_area( monitor ), 0, MDT_RAW_DPI, dpi, MDT_DEFAULT );
+     intersect_rect( &info->rcWork, &info->rcWork, &info->rcMonitor );
+     info->dwFlags = is_monitor_primary( monitor ) ? MONITORINFOF_PRIMARY : 0;
+ 
+@@ -6739,6 +6780,18 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+         work_area_explicit = TRUE;
+         work_area_monitor = get_primary_monitor_rect( 0 );
+         spi_loaded[spi_idx] = TRUE;
++        if (win4wine_external_shell() && lock_display_devices( FALSE ))
++        {
++            UINT dpi = get_thread_dpi();
++            struct monitor *monitor;
++
++            if ((monitor = get_monitor_from_rect( work_area, MONITOR_DEFAULTTONULL, dpi, MDT_DEFAULT )))
++            {
++                RECT rect = map_monitor_rect( monitor, work_area, dpi, MDT_DEFAULT, 0, MDT_RAW_DPI );
++                monitor_set_work_area( monitor, &rect );
++            }
++            unlock_display_devices();
++        }
+         ret = TRUE;
+         break;
+     }
+diff --git a/dlls/win32u/win32syscalls.h b/dlls/win32u/win32syscalls.h
+index ecb5d90..cfb415b 100644
+--- a/dlls/win32u/win32syscalls.h
++++ b/dlls/win32u/win32syscalls.h
+@@ -798,7 +798,7 @@
+     SYSCALL_ENTRY( 0x131a, NtUserAddClipboardFormatListener, 4 ) \
+     SYSCALL_ENTRY( 0x131b, NtUserAddVisualIdentifier, 0 ) \
+     SYSCALL_ENTRY( 0x131c, NtUserAllowForegroundActivation, 0 ) \
+-    SYSCALL_ENTRY( 0x131d, NtUserAllowSetForegroundWindow, 0 ) \
++    SYSCALL_ENTRY( 0x131d, NtUserAllowSetForegroundWindow, 4 ) \
+     SYSCALL_ENTRY( 0x131e, NtUserAlterWindowStyle, 12 ) \
+     SYSCALL_ENTRY( 0x131f, NtUserApplyWindowAction, 0 ) \
+     SYSCALL_ENTRY( 0x1320, NtUserArrangeIconicWindows, 4 ) \
+@@ -2340,7 +2340,7 @@
+     SYSCALL_ENTRY( 0x131a, NtUserAddClipboardFormatListener, 8 ) \
+     SYSCALL_ENTRY( 0x131b, NtUserAddVisualIdentifier, 0 ) \
+     SYSCALL_ENTRY( 0x131c, NtUserAllowForegroundActivation, 0 ) \
+-    SYSCALL_ENTRY( 0x131d, NtUserAllowSetForegroundWindow, 0 ) \
++    SYSCALL_ENTRY( 0x131d, NtUserAllowSetForegroundWindow, 8 ) \
+     SYSCALL_ENTRY( 0x131e, NtUserAlterWindowStyle, 24 ) \
+     SYSCALL_ENTRY( 0x131f, NtUserApplyWindowAction, 0 ) \
+     SYSCALL_ENTRY( 0x1320, NtUserArrangeIconicWindows, 8 ) \
+@@ -3670,7 +3670,6 @@
+     SYSCALL_STUB( NtUserAcquireInteractiveControlBackgroundAccess ) \
+     SYSCALL_STUB( NtUserAddVisualIdentifier ) \
+     SYSCALL_STUB( NtUserAllowForegroundActivation ) \
+-    SYSCALL_STUB( NtUserAllowSetForegroundWindow ) \
+     SYSCALL_STUB( NtUserApplyWindowAction ) \
+     SYSCALL_STUB( NtUserAutoPromoteMouseInPointer ) \
+     SYSCALL_STUB( NtUserAutoRotateScreen ) \
+diff --git a/dlls/win32u/win32u.spec b/dlls/win32u/win32u.spec
+index df9dd26..3892a24 100644
+--- a/dlls/win32u/win32u.spec
++++ b/dlls/win32u/win32u.spec
+@@ -796,7 +796,7 @@
+ @ stdcall -syscall NtUserAddClipboardFormatListener(long)
+ @ stub -syscall NtUserAddVisualIdentifier
+ @ stub -syscall NtUserAllowForegroundActivation
+-@ stub -syscall NtUserAllowSetForegroundWindow
++@ stdcall -syscall NtUserAllowSetForegroundWindow(long)
+ @ stdcall -syscall NtUserAlterWindowStyle(ptr long long)
+ @ stub -syscall NtUserApplyWindowAction
+ @ stdcall -syscall NtUserArrangeIconicWindows(long)
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index ed35d83..7bcfe00 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -142,14 +142,21 @@ extern void track_menu_bar_hot_item( HWND hwnd, const POINT *pt );
+ extern void post_shell_redraw( HWND hwnd );
+ extern void post_shell_event( UINT code, HWND hwnd );
+ extern BOOL allow_shell_foreground( DWORD time );
++extern BOOL is_gui_thread(void);
++extern BOOL make_gui_thread(void);
+ enum
+ {
+     SHELL_EVENT_SHOWN           = 0x11,
+     SHELL_EVENT_DESTROYED       = 0x12,
+     SHELL_EVENT_ACTIVATED       = 0x13,
++    SHELL_EVENT_MOVED           = 0x14,  /* by the user, Windows 10 like the ones for owners */
+     SHELL_EVENT_OWNED_SHOWN     = 0x15,
+     SHELL_EVENT_HIDDEN          = 0x16,
+     SHELL_EVENT_OWNED_ACTIVATED = 0x17,
++    SHELL_EVENT_OWNED_MOVED     = 0x18,
++    SHELL_EVENT_OWNER_GONE      = 0x19,  /* and 3 more for a window that isn't the active one */
++    SHELL_EVENT_OWNER_SET       = 0x1a,
++    SHELL_EVENT_OWNER_CHANGED   = 0x1b,
+     SHELL_EVENT_POSITIONED      = 0x1f,
+ };
+ extern NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 5373399..1d5cbcf 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -1455,8 +1455,14 @@ LONG_PTR set_window_long( HWND hwnd, INT offset, UINT size, LONG_PTR newval, BOO
+     case GWLP_HWNDPARENT:
+         if (win->parent == get_desktop_window())
+         {
++            HWND previous;
++
+             release_win_ptr( win );
+-            return (ULONG_PTR)set_window_owner( hwnd, (HWND)newval );
++            previous = set_window_owner( hwnd, (HWND)newval );
++            if (previous && !newval) post_shell_event( SHELL_EVENT_OWNER_GONE, hwnd );
++            else if (!previous && newval) post_shell_event( SHELL_EVENT_OWNER_SET, hwnd );
++            else if (previous != (HWND)newval) post_shell_event( SHELL_EVENT_OWNER_CHANGED, hwnd );
++            return (ULONG_PTR)previous;
+         }
+         else
+         {
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 98df1e7..657e248 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -105,6 +105,8 @@ static const WCHAR band_prop[] = {'W','i','n','4','W','i','n','e','B','a','n','d
+ static const WCHAR no_peek_prop[] = {'W','i','n','4','W','i','n','e','N','o','P','e','e','k',0};
+ static const WCHAR whole_window_prop[] =
+     {'_','_','w','i','n','e','_','x','1','1','_','w','h','o','l','e','_','w','i','n','d','o','w',0};
++static const WCHAR whole_visual_prop[] =
++    {'_','_','w','i','n','e','_','x','1','1','_','w','h','o','l','e','_','v','i','s','u','a','l',0};
+ static const WCHAR clip_window_prop[] =
+     {'_','_','w','i','n','e','_','x','1','1','_','c','l','i','p','_','w','i','n','d','o','w',0};
+ static const WCHAR focus_time_prop[] =
+@@ -2311,6 +2313,20 @@ static UINT window_update_client_config( struct x11drv_win_data *data )
+ 
+ /* Whether a window that is visible for the programs is not to be seen, as Windows 8's Start screen
+  * while the desktop is up (DwmSetWindowAttribute's DWMWA_CLOAK) */
++/* the frame of a Windows 10 app is shown, but not on the screen yet */
++static BOOL is_frame_appearing( HWND hwnd )
++{
++    static const WCHAR frame_prop[] = {'W','i','n','4','W','i','n','e','S','h','e','l','l','F','r','a','m','e',0};
++    struct x11drv_win_data *data;
++    BOOL ret;
++
++    if (!NtUserGetProp( hwnd, frame_prop ) || !(NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_VISIBLE)) return FALSE;
++    if (!(data = get_win_data( hwnd ))) return FALSE;
++    ret = data->pending_state.wm_state == WithdrawnState;
++    release_win_data( data );
++    return ret;
++}
++
+ static BOOL is_window_cloaked( HWND hwnd )
+ {
+     static const WCHAR cloaked_prop[] = {'W','i','n','4','W','i','n','e','C','l','o','a','k','e','d',0};
+@@ -2355,6 +2371,9 @@ BOOL X11DRV_GetWindowStateUpdates( HWND hwnd, UINT *state_cmd, UINT *swp_flags,
+             NtUserGetWindowThread( NtUserGetShellWindow(), &shell );
+             if (shell != GetCurrentProcessId()) *foreground = 0;
+         }
++        /* nor that of a Windows 10 app's frame, which the shell makes the foreground window just
++         * before it appears */
++        if (*foreground && is_frame_appearing( old_foreground )) *foreground = 0;
+     }
+ 
+     if ((data = get_win_data( hwnd )))
+@@ -2770,7 +2789,7 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+     DWORD style = NtUserGetWindowLongW( data->hwnd, GWL_STYLE );
+     DWORD ex_style = NtUserGetWindowLongW( data->hwnd, GWL_EXSTYLE );
+     RECT new_rect, window_rect;
+-    BOOL above = FALSE, below = FALSE;
++    BOOL above = FALSE, below = FALSE, behind = FALSE;
+     XWindowChanges changes;
+ 
+     /* win4wine: a window that is restored from an icon to another rectangle than
+@@ -2784,7 +2803,10 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+         /* find window that this one must be after */
+         HWND prev = NtUserGetWindowRelative( data->hwnd, GW_HWNDPREV );
+         /* the window manager keeps the shell's bands apart: only the windows of its own count */
+-        while (prev && (!(NtUserGetWindowLongW( prev, GWL_STYLE ) & WS_VISIBLE) || is_window_cloaked( prev ) ||
++        while (prev && (!(NtUserGetWindowLongW( prev, GWL_STYLE ) & WS_VISIBLE) ||
++                        /* the frame behind Windows 10's Start is arranged before Start is uncovered */
++                        (is_window_cloaked( prev ) && (data->managed || !data->band ||
++                         HandleToULong( NtUserGetProp( prev, band_prop ) ) != data->band)) ||
+                         (data->managed && data->band && HandleToULong( NtUserGetProp( prev, band_prop ) ) != data->band)))
+             prev = NtUserGetWindowRelative( prev, GW_HWNDPREV );
+         if (!prev) above = TRUE;  /* top child */
+@@ -2794,6 +2816,7 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+         {
+             changes.stack_mode = Below;
+             below = data->whole_window != 0;
++            behind = HandleToULong( NtUserGetProp( prev, band_prop ) ) == data->band;
+         }
+         /* should use stack_mode Below but most window managers don't get it right */
+         /* and Above with a sibling doesn't work so well either, so we ignore it */
+@@ -2812,6 +2835,12 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+ 
+     window_set_config( data, new_rect, above );
+     if (below) XConfigureWindow( data->display, data->whole_window, CWSibling | CWStackMode, &changes );
++
++    /* the window manager lays such windows over the others of their band, unless they belong behind one */
++    if (behind) XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_UNDER), XA_WINDOW, 32,
++                                 PropModeReplace, (unsigned char *)&changes.sibling, 1 );
++    else if (above && !data->managed && data->band && data->whole_window)
++        XDeleteProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_UNDER) );
+ }
+ 
+ 
+@@ -3172,6 +3201,8 @@ static void create_whole_window( struct x11drv_win_data *data )
+ 
+     XSaveContext( data->display, data->whole_window, winContext, (char *)data->hwnd );
+     NtUserSetProp( data->hwnd, whole_window_prop, (HANDLE)data->whole_window );
++    if (data->vis.visualid != default_visual.visualid)  /* for the other processes that draw on it */
++        NtUserSetProp( data->hwnd, whole_visual_prop, (HANDLE)data->vis.visualid );
+ 
+     /* set the window text */
+     if (!NtUserInternalGetWindowText( data->hwnd, text, ARRAY_SIZE( text ))) text[0] = 0;
+@@ -3256,6 +3287,7 @@ static void destroy_whole_window( struct x11drv_win_data *data, BOOL already_des
+     /* Outlook stops processing messages after destroying a dialog, so we need an explicit flush */
+     XFlush( data->display );
+     NtUserRemoveProp( data->hwnd, whole_window_prop );
++    NtUserRemoveProp( data->hwnd, whole_visual_prop );
+ 
+     /* It's possible that we are in a different thread, when called from
+      * set_window_visual, and about to recreate the window. In this case
+@@ -4470,7 +4502,10 @@ void X11DRV_GetDC( HDC hdc, HWND hwnd, HWND top, const RECT *win_rect,
+     else
+     {
+         escape.drawable = X11DRV_get_whole_window( top );
+-        escape.visual = default_visual; /* FIXME: use the right visual for other process window */
++        escape.visual = default_visual;
++        /* a window of another process, the parent of ours, may have transparency */
++        if (argb_visual.visualid && (VisualID)NtUserGetProp( top, whole_visual_prop ) == argb_visual.visualid)
++            escape.visual = argb_visual;
+     }
+ 
+     if (!escape.drawable) return; /* don't create a GC for foreign windows */
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index c371021..827c1df 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -606,6 +606,7 @@ enum x11drv_atoms
+     XATOM__NET_WM_WINDOW_OPACITY,
+     XATOM__WIN4WINE_BAND,
+     XATOM__WIN4WINE_BEHIND,
++    XATOM__WIN4WINE_UNDER,
+     XATOM__WIN4WINE_CLIENT,
+     XATOM__WIN4WINE_CLOAKED,
+     XATOM__WIN4WINE_PICTURE,
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index aa9cdc5..02d37bb 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -156,6 +156,7 @@ const char * const X11DRV_atom_names[NB_XATOMS - FIRST_XATOM] =
+     "_NET_WM_WINDOW_OPACITY",
+     "_WIN4WINE_BAND",
+     "_WIN4WINE_BEHIND",
++    "_WIN4WINE_UNDER",
+     "_WIN4WINE_CLIENT",
+     "_WIN4WINE_CLOAKED",
+     "_WIN4WINE_PICTURE",
+diff --git a/dlls/winex11.drv/xinerama.c b/dlls/winex11.drv/xinerama.c
+index 81f7392..ff0eaf7 100644
+--- a/dlls/winex11.drv/xinerama.c
++++ b/dlls/winex11.drv/xinerama.c
+@@ -301,6 +301,8 @@ static BOOL xinerama_get_monitors( ULONG_PTR adapter_id, struct gdi_monitor **ne
+                 && !IsRectEmpty( &monitors[first].rcMonitor )))
+         {
+             monitor[index].rc_monitor = monitors[i].rcMonitor;
++            /* the window manager changes it when a taskbar comes */
++            if (nb_monitors == 1) monitors[i].rcWork = get_work_area( &monitors[i].rcMonitor );
+             monitor[index].rc_work = monitors[i].rcWork;
+             /* Xinerama only reports monitors already attached */
+             monitor[index].edid_len = 0;
+diff --git a/dlls/wow64win/user.c b/dlls/wow64win/user.c
+index 0fb638b..bcd0751 100644
+--- a/dlls/wow64win/user.c
++++ b/dlls/wow64win/user.c
+@@ -1556,6 +1556,13 @@ NTSTATUS WINAPI wow64_NtUserAddClipboardFormatListener( UINT *args )
+     return NtUserAddClipboardFormatListener( hwnd );
+ }
+ 
++NTSTATUS WINAPI wow64_NtUserAllowSetForegroundWindow( UINT *args )
++{
++    DWORD pid = get_ulong( &args );
++
++    return NtUserAllowSetForegroundWindow( pid );
++}
++
+ NTSTATUS WINAPI wow64_NtUserAlterWindowStyle( UINT *args )
+ {
+     HWND hwnd = get_handle( &args );
+diff --git a/include/ntuser.h b/include/ntuser.h
+index c876565..1f6e023 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -129,6 +129,7 @@ struct ntuser_thread_info
+     UINT64         message_extra;     /* value for GetMessageExtraInfo */
+     INPUT_MESSAGE_SOURCE msg_source;  /* Message source for current message */
+     WORD           recursion_count;   /* SendMessage recursion counter */
++    WORD           iam_access;        /* thread of the immersive shell's window manager */
+     UINT           receive_flags;     /* currently received message flags */
+     UINT           top_window;        /* desktop window */
+     UINT           msg_window;        /* HWND_MESSAGE parent window */
+@@ -789,6 +790,8 @@ struct ntuser_name_list
+ };
+ 
+ #define WM_SYSTIMER  0x0118
++#define WM_DISPATCHNOTIFICATION 0x0060  /* ScheduleDispatchNotification */
++#define WM_MODERN_APP_ACTIVATE  0x0349  /* to the app in the frame of SetModernAppWindow */
+ 
+ /* NtUserQueryWindow info classes */
+ typedef enum _WINDOWINFOCLASS
+@@ -820,10 +823,13 @@ typedef enum _USERTHREADSTATECLASS
+     UserThreadStateMessageTime,
+     UserThreadStateIsForeground,
+     UserThreadStateQueueStatus,
++    UserThreadStateIsGUIThread, /* win4wine: whether the thread has a message queue */
++    UserThreadStateMakeGUIThread, /* win4wine: the same, giving it one if necessary */
+ } USERTHREADSTATECLASS;
+ 
+ W32KAPI HKL     WINAPI NtUserActivateKeyboardLayout( HKL layout, UINT flags );
+ W32KAPI BOOL    WINAPI NtUserAddClipboardFormatListener( HWND hwnd );
++W32KAPI BOOL    WINAPI NtUserAllowSetForegroundWindow( DWORD pid );
+ W32KAPI ULONG   WINAPI NtUserAlterWindowStyle( HWND hwnd, UINT mask, UINT style );
+ W32KAPI UINT    WINAPI NtUserArrangeIconicWindows( HWND parent );
+ W32KAPI UINT    WINAPI NtUserAssociateInputContext( HWND hwnd, HIMC ctx, ULONG flags );
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index 3b8aea5..a1b50bf 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -6329,6 +6329,18 @@ struct alpc_query_info_reply
+ };
+ 
+ 
++
++struct allow_foreground_request
++{
++    struct request_header __header;
++    process_id_t        pid;
++};
++struct allow_foreground_reply
++{
++    struct reply_header __header;
++};
++
++
+ enum request
+ {
+     REQ_new_process,
+@@ -6646,6 +6658,7 @@ enum request
+     REQ_alpc_receive,
+     REQ_alpc_disconnect,
+     REQ_alpc_query_info,
++    REQ_allow_foreground,
+     REQ_NB_REQUESTS
+ };
+ 
+@@ -6968,6 +6981,7 @@ union generic_request
+     struct alpc_receive_request alpc_receive_request;
+     struct alpc_disconnect_request alpc_disconnect_request;
+     struct alpc_query_info_request alpc_query_info_request;
++    struct allow_foreground_request allow_foreground_request;
+ };
+ union generic_reply
+ {
+@@ -7288,6 +7302,7 @@ union generic_reply
+     struct alpc_receive_reply alpc_receive_reply;
+     struct alpc_disconnect_reply alpc_disconnect_reply;
+     struct alpc_query_info_reply alpc_query_info_reply;
++    struct allow_foreground_reply allow_foreground_reply;
+ };
+ 
+ #define SERVER_PROTOCOL_VERSION 933
+diff --git a/server/protocol.def b/server/protocol.def
+index 999f624..e9dc519 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -4390,3 +4390,9 @@ enum inproc_sync_type
+     unsigned int        sequence;       /* receive sequence number */
+     client_ptr_t        context;        /* port context */
+ @END
++
++
++/* Pass the right to take the foreground to another process */
++@REQ(allow_foreground)
++    process_id_t        pid;            /* the process, ~0 for any */
++@END
+diff --git a/server/queue.c b/server/queue.c
+index 3b4d46a..5905233 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -673,6 +673,8 @@ void set_clip_rectangle( struct desktop *desktop, const struct rectangle *rect,
+ /* win4wine: the last key or mouse button press, and the process that got it */
+ static timeout_t last_press_time;
+ static process_id_t last_press_process;
++/* and the one that was allowed to take the foreground since (AllowSetForegroundWindow), ~0 for any */
++static process_id_t foreground_right;
+ 
+ static void note_press( struct process *process, unsigned int msg )
+ {
+@@ -682,6 +684,7 @@ static void note_press( struct process *process, unsigned int msg )
+     case WM_MBUTTONDOWN: case WM_XBUTTONDOWN:
+         last_press_time = monotonic_time;
+         last_press_process = process->id;
++        foreground_right = 0;
+         break;
+     }
+ }
+@@ -3942,6 +3945,22 @@ static int user_left_starting_app( struct desktop *desktop, user_handle_t window
+     return last_press_time <= foreground_time || last_press_time > created;
+ }
+ 
++/* The immersive shell switches to a program that was chosen in its Start menu, which another process
++ * draws on Windows 10: the press was there. */
++static int is_shell_in_front( struct desktop *desktop, struct process *process )
++{
++    const unsigned int desktop_band = 1;
++    timeout_t created;
++
++    if (!is_taskman_process( desktop, process ) || !desktop->foreground_input) return 0;
++    return get_window_band( desktop->foreground_input->shared->active, &created ) > desktop_band;
++}
++
++static int has_foreground_right( struct process *process )
++{
++    return foreground_right && (foreground_right == process->id || foreground_right == ~0u);
++}
++
+ DECL_HANDLER(set_foreground_window)
+ {
+     struct thread *thread = NULL;
+@@ -3959,7 +3978,7 @@ DECL_HANDLER(set_foreground_window)
+     }
+ 
+     if (!req->internal && !is_current_process_foreground( desktop ) && desktop->foreground_input &&
+-        pressed_elsewhere_since_start( current->process ))
++        pressed_elsewhere_since_start( current->process ) && !has_foreground_right( current->process ))
+     {
+         set_error( STATUS_ACCESS_DENIED );
+         goto done;
+@@ -3976,7 +3995,8 @@ DECL_HANDLER(set_foreground_window)
+                  queue->input->user_time < desktop->foreground_input->user_time &&
+                  /* win4wine: the last press was this program's hotkey, only its release went to
+                   * the foreground: 8.1's Alt+Tab took the foreground just when it was faster */
+-                 !(win4wine_external_shell() && last_press_process == current->process->id))
++                 !(win4wine_external_shell() && last_press_process == current->process->id) &&
++                 !has_foreground_right( current->process ) && !is_shell_in_front( desktop, current->process ))
+         {
+             set_error( STATUS_ACCESS_DENIED );
+             goto done;
+@@ -3995,6 +4015,33 @@ done:
+ }
+ 
+ 
++/* pass the right to take the foreground to another process */
++DECL_HANDLER(allow_foreground)
++{
++    struct process *process = current->process, *target = NULL;
++    struct desktop *desktop;
++    int allowed;
++
++    if (req->pid != ~0u && !(target = get_process_from_id( req->pid )))
++    {
++        set_win32_error( ERROR_INVALID_PARAMETER );
++        return;
++    }
++    if ((desktop = get_thread_desktop( current, 0 )))
++    {
++        allowed = has_foreground_right( process ) || last_press_process == process->id ||
++                  is_current_process_foreground( desktop );
++        /* Windows refuses every process that hasn't got the right. Windows 10's session host passes it
++         * on for the Start menu, from which it got it in ways that Wine doesn't follow: only
++         * refuse what a program could use for itself. */
++        if (allowed || (target && target != process)) foreground_right = req->pid;
++        else set_error( STATUS_ACCESS_DENIED );
++        release_object( desktop );
++    }
++    if (target) release_object( target );
++}
++
++
+ /* set the current thread focus window */
+ DECL_HANDLER(set_focus_window)
+ {
+diff --git a/server/request_handlers.h b/server/request_handlers.h
+index aae769c..76d5ad9 100644
+--- a/server/request_handlers.h
++++ b/server/request_handlers.h
+@@ -322,6 +322,7 @@ DECL_HANDLER(alpc_send);
+ DECL_HANDLER(alpc_receive);
+ DECL_HANDLER(alpc_disconnect);
+ DECL_HANDLER(alpc_query_info);
++DECL_HANDLER(allow_foreground);
+ 
+ typedef void (*req_handler)( const void *req, void *reply );
+ static const req_handler req_handlers[REQ_NB_REQUESTS] =
+@@ -641,6 +642,7 @@ static const req_handler req_handlers[REQ_NB_REQUESTS] =
+     (req_handler)req_alpc_receive,
+     (req_handler)req_alpc_disconnect,
+     (req_handler)req_alpc_query_info,
++    (req_handler)req_allow_foreground,
+ };
+ 
+ C_ASSERT( sizeof(abstime_t) == 8 );
+@@ -2450,3 +2452,5 @@ C_ASSERT( offsetof(struct alpc_query_info_reply, flags) == 8 );
+ C_ASSERT( offsetof(struct alpc_query_info_reply, sequence) == 12 );
+ C_ASSERT( offsetof(struct alpc_query_info_reply, context) == 16 );
+ C_ASSERT( sizeof(struct alpc_query_info_reply) == 24 );
++C_ASSERT( offsetof(struct allow_foreground_request, pid) == 12 );
++C_ASSERT( sizeof(struct allow_foreground_request) == 16 );
+diff --git a/server/request_trace.h b/server/request_trace.h
+index 07053e1..c526289 100644
+--- a/server/request_trace.h
++++ b/server/request_trace.h
+@@ -3623,6 +3623,11 @@ static void dump_alpc_query_info_reply( const struct alpc_query_info_reply *req
+     dump_uint64( ", context=", &req->context );
+ }
+ 
++static void dump_allow_foreground_request( const struct allow_foreground_request *req )
++{
++    fprintf( stderr, " pid=%04x", req->pid );
++}
++
+ typedef void (*dump_func)( const void *req );
+ 
+ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
+@@ -3942,6 +3947,7 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
+     (dump_func)dump_alpc_receive_request,
+     (dump_func)dump_alpc_disconnect_request,
+     (dump_func)dump_alpc_query_info_request,
++    (dump_func)dump_allow_foreground_request,
+ };
+ 
+ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
+@@ -4261,6 +4267,7 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
+     (dump_func)dump_alpc_receive_reply,
+     NULL,
+     (dump_func)dump_alpc_query_info_reply,
++    NULL,
+ };
+ 
+ static const char * const req_names[REQ_NB_REQUESTS] =
+@@ -4580,6 +4587,7 @@ static const char * const req_names[REQ_NB_REQUESTS] =
+     "alpc_receive",
+     "alpc_disconnect",
+     "alpc_query_info",
++    "allow_foreground",
+ };
+ 
+ static const struct
+@@ -4620,6 +4628,7 @@ static const struct
+     { "ERROR_INVALID_CURSOR_HANDLE", 0xc0010000 | ERROR_INVALID_CURSOR_HANDLE },
+     { "ERROR_INVALID_HANDLE",        0xc0010000 | ERROR_INVALID_HANDLE },
+     { "ERROR_INVALID_INDEX",         0xc0010000 | ERROR_INVALID_INDEX },
++    { "ERROR_INVALID_PARAMETER",     0xc0010000 | ERROR_INVALID_PARAMETER },
+     { "ERROR_INVALID_WINDOW_HANDLE", 0xc0010000 | ERROR_INVALID_WINDOW_HANDLE },
+     { "ERROR_NO_MORE_USER_HANDLES",  0xc0010000 | ERROR_NO_MORE_USER_HANDLES },
+     { "ERROR_WINDOW_OF_OTHER_THREAD", 0xc0010000 | ERROR_WINDOW_OF_OTHER_THREAD },
+diff --git a/server/user.h b/server/user.h
+index 27022e6..ae6aa64 100644
+--- a/server/user.h
++++ b/server/user.h
+@@ -179,6 +179,7 @@ extern struct thread *make_window_foreground( struct desktop *desktop, user_hand
+ extern int is_window_visible( user_handle_t window );
+ extern int is_window_transparent( user_handle_t window );
+ extern unsigned int get_window_band( user_handle_t handle, timeout_t *created );
++extern int is_taskman_process( struct desktop *desktop, struct process *process );
+ extern int make_window_active( user_handle_t window );
+ extern struct thread *get_window_thread( user_handle_t handle );
+ extern user_handle_t shallow_window_from_point( struct desktop *desktop, int x, int y );
+diff --git a/server/window.c b/server/window.c
+index 1ef0aee..a3baef2 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -833,6 +833,13 @@ unsigned int get_window_band( user_handle_t handle, timeout_t *created )
+     return win->band;
+ }
+ 
++/* whether a process is the shell that watches the windows (SetTaskmanWindow) */
++int is_taskman_process( struct desktop *desktop, struct process *process )
++{
++    struct window *win = desktop->taskman_window;
++    return win && win->thread && win->thread->process == process;
++}
++
+ /* make a window active if possible */
+ int make_window_active( user_handle_t window )
+ {

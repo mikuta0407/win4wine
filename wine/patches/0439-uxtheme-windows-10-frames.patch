@@ -1,0 +1,162 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme, winex11: the window frames of Windows 10
+
+Purpose: Windows 10's desktop with bridge-wm/glass.c.
+Windows behavior: a white title bar with the title at the left and buttons 46
+wide; the borders at the sides and below are there for the mouse, but only a
+line of one pixel is seen.
+Wine before: Windows 8's frame, coloured and with visible borders.
+Change: a theme with Windows 10's buttons gets this frame. The window's
+property says that the borders are clear (GLASS_CLEAR) and how wide they are;
+the compositor leaves them out, and puts the shadow around what is seen.
+Evidence: Notepad, File Explorer and dialogs; Windows 8's and 8.1's frames are
+as before.
+Scope: sessions with WIN4WINE_COMPOSITION=1 and a Windows 10 theme.
+---
+ dlls/uxtheme/window.c     | 30 +++++++++++++++++++++++-------
+ dlls/winex11.drv/window.c | 10 ++++++----
+ include/wine/glass.h      |  1 +
+ 3 files changed, 30 insertions(+), 11 deletions(-)
+
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index 2f47b90..dd6c777 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -397,6 +397,7 @@ struct glass_theme
+     HGDIOBJ old;
+     BOOL vista;
+     BOOL flat;  /* Windows 8's */
++    BOOL clear; /* Windows 10's: a white title bar, and side borders that are not seen */
+ };
+ 
+ static BOOL composited_frame(HWND hwnd, DWORD style, DWORD exstyle)
+@@ -424,6 +425,9 @@ static BOOL open_glass_theme(HWND hwnd, struct glass_theme *glass)
+             glass->old = SelectObject(glass->atlas, bitmap);
+             /* Windows 7's has more parts */
+             glass->flat = win4wine_flat_glass();
++            /* whose Maximize button is as wide as Close */
++            glass->clear = glass->flat && SUCCEEDED(GetThemeRect(glass->theme, DWM_MAX, 0, TMT_ATLASRECT, &rect)) &&
++                           rect.right - rect.left > 40;
+             glass->vista = !glass->flat && FAILED(GetThemeRect(glass->theme, 71, 0, TMT_ATLASRECT, &rect));
+             return TRUE;
+         }
+@@ -496,11 +500,11 @@ static void draw_glass_part(HDC dc, const struct glass_theme *glass, int part, i
+ 
+ /* Draw a caption's icon (or else its title) with the alpha that GDI does not
+  * give: over black and over white, whose difference is what shows through. */
+-static void draw_with_alpha(HDC dc, const RECT *rect, HICON icon, HFONT font, const WCHAR *title)
++static void draw_with_alpha(HDC dc, const RECT *rect, HICON icon, HFONT font, const WCHAR *title, BYTE alpha)
+ {
+     int width = rect->right - rect->left, height = rect->bottom - rect->top, i, count = width * height;
+     BITMAPINFO info = {{sizeof(BITMAPINFOHEADER), width, -2 * height, 1, 32, BI_RGB}};
+-    BLENDFUNCTION blend = {AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
++    BLENDFUNCTION blend = {AC_SRC_OVER, 0, alpha, AC_SRC_ALPHA};
+     RECT part = {0, 0, width, height};
+     HGDIOBJ old_bitmap, old_font;
+     HBITMAP bitmap;
+@@ -545,11 +549,18 @@ static void glass_button_geometry(const struct glass_theme *glass, DWORD style,
+     static const int parts[3] = {DWM_CLOSE, DWM_MAX, DWM_MIN};
+ 
+     if (glass->flat) right = window->right - (maximized ? border_x : max(border_x - 2, 2));
++    if (glass->clear) right = window->right - border_x;
+     for (i = 0; i < 3; i++)
+     {
+         SetRectEmpty(&buttons[i]);
+         if (!glass_image(glass, !i && alone ? DWM_CLOSE_ALONE : parts[i], 1, 4, &image)) continue;
+         SetRect(&buttons[i], right - (image.right - image.left), top, right, top + image.bottom - image.top);
++        if (glass->clear)
++        {
++            /* as high as the title bar, and all of a width */
++            buttons[i].left = right - MulDiv(46, GetSystemMetrics(SM_CYCAPTION), 23);
++            buttons[i].bottom = border_y + GetSystemMetrics(SM_CYCAPTION) - 1;
++        }
+         right = buttons[i].left;
+     }
+ }
+@@ -705,13 +716,18 @@ static void draw_glass(HDC dc, const struct glass_theme *glass, const struct gla
+         HGDIOBJ old = SelectObject(dc, frame->font);
+         GetTextExtentPoint32W(dc, frame->title, lstrlenW(frame->title), &size);
+         SelectObject(dc, old);
++        if (glass->clear)
++        {
++            draw_with_alpha(dc, &frame->text, NULL, frame->font, frame->title, frame->active ? 255 : 102);
++            goto icon;
++        }
+         if (glass->flat)
+         {
+             /* in the middle of the window, unless something is there; no glow */
+             part = frame->text;
+             i = (frame->window.right - size.cx) / 2;
+             if (i > part.left) part.left = max(part.left, min(i, part.right - size.cx));
+-            draw_with_alpha(dc, &part, NULL, frame->font, frame->title);
++            draw_with_alpha(dc, &part, NULL, frame->font, frame->title, 255);
+             goto icon;
+         }
+         part.left = frame->text.left - 14;
+@@ -720,10 +736,10 @@ static void draw_glass(HDC dc, const struct glass_theme *glass, const struct gla
+         part.bottom = min(frame->inside.top - 1, (frame->text.top + frame->text.bottom + size.cy) / 2 + 8);
+         draw_glass_part(dc, glass, glass->vista ? VISTA_TEXT_GLOW : WIN7_TEXT_GLOW, 1, 1, &part, 24, 24,
+                         min(17, (part.bottom - part.top) / 2), min(17, (part.bottom - part.top) / 2), 255);
+-        draw_with_alpha(dc, &frame->text, NULL, frame->font, frame->title);
++        draw_with_alpha(dc, &frame->text, NULL, frame->font, frame->title, 255);
+     }
+ icon:
+-    if (frame->icon) draw_with_alpha(dc, &frame->icon_rect, frame->icon, NULL, NULL);
++    if (frame->icon) draw_with_alpha(dc, &frame->icon_rect, frame->icon, NULL, NULL, 255);
+     if (frame->style & WS_SYSMENU)
+     {
+         BOOL alone = !(frame->style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX));
+@@ -812,9 +828,9 @@ static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle)
+     params.frame[2] = border_x;
+     params.frame[3] = border_y;
+     params.state = (frame.active ? 0 : GLASS_INACTIVE) | (frame.maximized ? GLASS_MAXIMIZED : 0) |
+-                   (glass.flat ? GLASS_SQUARE : 0);
++                   (glass.flat ? GLASS_SQUARE : 0) | (glass.clear ? GLASS_CLEAR : 0);
+     /* the compositor colours all of the window's glass, that in its client area too */
+-    params.tint = win4wine_frame_tint(frame.active);
++    params.tint = glass.clear ? 0xffffffff : win4wine_frame_tint(frame.active);
+     if (!(win4wine_set_glass(hwnd, &params, sizeof(params)) & 1))
+     {
+         close_glass_theme(&glass);
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index b57781b..02515cd 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -3078,8 +3078,10 @@ static void sync_window_glass( struct x11drv_win_data *data )
+     glass->opaque = opaque;
+ 
+     out = values;
+-    /* 1: a frame, with its shadow; 2: inactive; 4: maximized */
+-    *out++ = frame ? 1 | glass->frame_state << 1 : 0;
++    /* 1: a frame, with its shadow; 2: inactive; 4: maximized; 16: with borders
++     * that are not seen, of the width in the second byte */
++    *out++ = !frame ? 0 : 1 | glass->frame_state << 1 |
++             (glass->frame_state & 8 /* GLASS_CLEAR */ ? min( 255, max( 0, glass->frame[0] - 1 )) << 8 : 0);
+     *out++ = glass->accent ? glass->accent_tint : glass->blur ? glass->tint : glass->frame_tint;
+     /* what the frame goes round, further in where the glass extends into the client area */
+     *out++ = opaque.left;
+@@ -3154,10 +3156,10 @@ INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT size )
+             memcpy( glass->frame, params->frame, sizeof(glass->frame) );
+             changed = TRUE;
+         }
+-        if (glass->frame_tint != params->tint || glass->frame_state != (params->state & 7))
++        if (glass->frame_tint != params->tint || glass->frame_state != (params->state & 15))
+         {
+             glass->frame_tint = params->tint;
+-            glass->frame_state = params->state & 7;
++            glass->frame_state = params->state & 15;
+             changed = TRUE;
+         }
+     }
+diff --git a/include/wine/glass.h b/include/wine/glass.h
+index c7e3d07..f39ef3f 100644
+--- a/include/wine/glass.h
++++ b/include/wine/glass.h
+@@ -24,6 +24,7 @@
+ #define GLASS_INACTIVE  1
+ #define GLASS_MAXIMIZED 2
+ #define GLASS_SQUARE    4  /* without round corners */
++#define GLASS_CLEAR     8  /* Windows 10's: only the outermost line of the borders is seen, and none of them above */
+ 
+ struct set_glass
+ {

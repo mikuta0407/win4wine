@@ -1,0 +1,213 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, server, svchost: ALPC as CoreMessaging uses it
+
+Purpose: The messages between the programs of Windows 10's shell, which
+CoreMessaging.dll sends through ALPC.
+
+Change: A port made with ALPC_PORFLG_WAITABLE_PORT is waited for by its handle.
+NtAlpcConnectPort without ALPC_MSGFLG_SYNC_REQUEST does not wait: the answer arrives as
+a message. A message that its sender does not release is a request; the receiver's
+release of it arrives as an empty reply, and one that is not held is released without a
+word to the peer. svchost starts COM for a group whose settings ask for its security.
+
+Origin: win4wine, on the ports of 0606 (wine-uwp by designgears, LGPL-2.1).
+---
+ dlls/ntdll/unix/alpc.c     | 43 ++++++++++++++++++++++++++++++++++++++++---
+ include/wine/alpc.h        |  3 +++
+ programs/svchost/svchost.c | 22 ++++++++++++++++++++++
+ server/alpc.c              | 16 +++++++++++++---
+ 4 files changed, 78 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/ntdll/unix/alpc.c b/dlls/ntdll/unix/alpc.c
+index 67ac58c..86d81f3 100644
+--- a/dlls/ntdll/unix/alpc.c
++++ b/dlls/ntdll/unix/alpc.c
+@@ -67,6 +67,22 @@ static NTSTATUS answer_for_power_coordinator( ALPC_PORT_MESSAGE *send, ALPC_PORT
+ }
+ 
+ /* same layout rules as ntdll's AlpcGetMessageAttribute, which lives on the PE side */
++static void trace_message( const ALPC_PORT_MESSAGE *msg )
++{
++    const unsigned int *data = (const unsigned int *)(msg + 1);
++    char buffer[16 * 9 + 1];
++    unsigned int i, len;
++
++    if (!TRACE_ON(alpc)) return;
++    for (i = len = 0; i < msg->DataLength / 4; i++)
++    {
++        len += snprintf( buffer + len, sizeof(buffer) - len, " %08x", data[i] );
++        if (i % 16 != 15 && i + 1 != msg->DataLength / 4) continue;
++        TRACE( "  %04x:%s\n", (i & ~15) * 4, buffer );
++        len = 0;
++    }
++}
++
+ static SIZE_T attr_header_size( ULONG flags )
+ {
+     static const struct { ULONG attribute; SIZE_T size; } sizes[] =
+@@ -112,6 +128,7 @@ static NTSTATUS fill_received_message( ALPC_PORT_MESSAGE *msg, SIZE_T *msg_size,
+     memcpy( msg + 1, data, reply->size );
+     TRACE( "received type %u len %u id %u from %04x.%04x\n", msg->Type, msg->DataLength, (unsigned int)msg->MessageId,
+            (unsigned int)reply->pid, (unsigned int)reply->tid );
++    trace_message( msg );
+     if (msg_size) *msg_size = total;
+ 
+     if (attrs)
+@@ -291,6 +308,19 @@ NTSTATUS WINAPI NtAlpcConnectPort( HANDLE *port_handle, UNICODE_STRING *port_nam
+     }
+     port = wine_server_ptr_handle( handle );
+ 
++    if (!(flags & ALPC_MSGFLG_SYNC_REQUEST))
++    {
++        /* the answer comes as a message, for which the caller waits on the port */
++        if (connect_msg)
++        {
++            connect_msg->MessageId = msg_id;
++            connect_msg->Type      = ALPC_MESSAGE_TYPE_CONNECTION_REQUEST;
++        }
++        *port_handle = port;
++        TRACE( "connecting %p to %s\n", port, debugstr_us( port_name ) );
++        return STATUS_SUCCESS;
++    }
++
+     /* wait for the server's accept / refuse */
+     {
+         char buffer[sizeof(ALPC_PORT_MESSAGE) + 65535];
+@@ -423,9 +453,9 @@ NTSTATUS WINAPI NtAlpcSendWaitReceivePort( HANDLE port_handle, ULONG flags, ALPC
+         client_ptr_t context;
+ 
+         get_send_attributes( send_msg_attr, &xfer_handle, &xfer_access, &context );
+-        TRACE( "sending type %u len %u id %u total %u flags %#x header %s\n", send_msg->Type, send_msg->DataLength,
+-               (unsigned int)send_msg->MessageId, send_msg->TotalLength, (unsigned int)flags,
+-               wine_dbgstr_an( (const char *)send_msg, sizeof(*send_msg) + min( send_msg->DataLength, 32 ) ) );
++        TRACE( "sending type %u len %u id %u total %u flags %#x\n", send_msg->Type, send_msg->DataLength,
++               (unsigned int)send_msg->MessageId, send_msg->TotalLength, (unsigned int)flags );
++        trace_message( send_msg );
+         SERVER_START_REQ( alpc_send )
+         {
+             req->handle        = wine_server_obj_handle( port_handle );
+@@ -444,6 +474,13 @@ NTSTATUS WINAPI NtAlpcSendWaitReceivePort( HANDLE port_handle, ULONG flags, ALPC
+             WARN( "send on %p failed, status %#x\n", port_handle, status );
+             return status;
+         }
++        if (send_msg_attr && (send_msg_attr->AllocatedAttributes & ALPC_MESSAGE_CONTEXT_ATTRIBUTE))
++        {
++            /* the id by which the sender recognizes the reply */
++            ALPC_CONTEXT_ATTR *ctx = get_attribute( send_msg_attr, ALPC_MESSAGE_CONTEXT_ATTRIBUTE );
++            ctx->MessageId  = reply_id;
++            ctx->CallbackId = 0;
++        }
+         if (!(flags & ALPC_MSGFLG_SYNC_REQUEST)) reply_id = 0;
+     }
+ 
+diff --git a/include/wine/alpc.h b/include/wine/alpc.h
+index 2a8aa43..2fdcb04 100644
+--- a/include/wine/alpc.h
++++ b/include/wine/alpc.h
+@@ -64,6 +64,9 @@ typedef enum _ALPC_MESSAGE_TYPE
+     ALPC_MESSAGE_TYPE_UNREGISTER_PROCESS
+ } ALPC_MESSAGE_TYPE;
+ 
++/* in the type of a received message: it is held until the receiver replies to it or releases it */
++#define ALPC_MESSAGE_CONTINUATION_REQUIRED     0x2000
++
+ typedef struct _ALPC_PORT_MESSAGE
+ {
+     union
+diff --git a/programs/svchost/svchost.c b/programs/svchost/svchost.c
+index 0e7fc3e..4b5ccd9 100644
+--- a/programs/svchost/svchost.c
++++ b/programs/svchost/svchost.c
+@@ -377,6 +377,27 @@ static BOOL StartGroupServices(LPWSTR services)
+     return ret;
+ }
+ 
++/* A group whose services are COM servers asks for a process with COM, whose
++ * apartment outlives those that they make and leave. */
++static void InitializeGroupCom(HKEY svchost_hkey, const WCHAR *group_name)
++{
++    HRESULT (WINAPI *initialize_security)(void *, LONG, void *, void *, DWORD, DWORD, void *, DWORD, void *);
++    HRESULT (WINAPI *initialize)(void *, DWORD);
++    DWORD size = sizeof(DWORD), enabled = 0, level = 6 /* RPC_C_AUTHN_LEVEL_PKT_PRIVACY */;
++    HMODULE ole32;
++
++    if (RegGetValueW(svchost_hkey, group_name, L"CoInitializeSecurityParam", RRF_RT_REG_DWORD, NULL, &enabled, &size) || !enabled)
++        return;
++    size = sizeof(DWORD);
++    RegGetValueW(svchost_hkey, group_name, L"AuthenticationLevel", RRF_RT_REG_DWORD, NULL, &level, &size);
++    if (!(ole32 = LoadLibraryW(L"ole32.dll"))) return;
++    initialize = (void *)GetProcAddress(ole32, "CoInitializeEx");
++    initialize_security = (void *)GetProcAddress(ole32, "CoInitializeSecurity");
++    if (!initialize || FAILED(initialize(NULL, 0 /* COINIT_MULTITHREADED */))) return;
++    if (initialize_security)
++        initialize_security(NULL, -1, NULL, NULL, level, 3 /* RPC_C_IMP_LEVEL_IMPERSONATE */, NULL, 0, NULL);
++}
++
+ /* Find the list of services associated with a group name and start those
+  * services */
+ static BOOL LoadGroup(PWCHAR group_name)
+@@ -397,6 +418,7 @@ static BOOL LoadGroup(PWCHAR group_name)
+         return FALSE;
+     }
+     services = GetRegValue(group_hkey, group_name);
++    if (services) InitializeGroupCom(group_hkey, group_name);
+     RegCloseKey(group_hkey);
+     if (!services)
+     {
+diff --git a/server/alpc.c b/server/alpc.c
+index 346f2e1..26fa1d4 100644
+--- a/server/alpc.c
++++ b/server/alpc.c
+@@ -95,6 +95,8 @@ struct alpc_port
+     struct object           *sync;                  /* signaled while a message (or a connection verdict) is waiting */
+ };
+ 
++#define ALPC_PORFLG_WAITABLE_PORT 0x40000
++
+ static unsigned int next_msg_id = 1;
+ 
+ static void alpc_port_dump( struct object *obj, int verbose );
+@@ -462,9 +464,10 @@ DECL_HANDLER(alpc_send)
+         dest = pending->reply_port;
+         type = ALPC_MESSAGE_TYPE_REPLY;
+     }
+-    else if ((req->flags & ALPC_MSGFLG_RELEASE_MESSAGE) && port->type == CONNECTION_PORT)
++    else if ((req->flags & ALPC_MSGFLG_RELEASE_MESSAGE) && (req->msg_id || port->type == CONNECTION_PORT))
+     {
+-        /* releasing a message that is not (or no longer) held: nothing to do */
++        /* releasing a message that is not (or no longer) held, such as a datagram: nothing to do,
++         * the peer doesn't hear of it */
+         reply->msg_id = 0;
+         release_object( port );
+         return;
+@@ -472,7 +475,9 @@ DECL_HANDLER(alpc_send)
+     else
+     {
+         if (port->type == COMMUNICATION_PORT) dest = port->peer;
+-        type = (req->flags & ALPC_MSGFLG_SYNC_REQUEST) ? ALPC_MESSAGE_TYPE_REQUEST : ALPC_MESSAGE_TYPE_DATAGRAM;
++        /* a message that its sender doesn't release is held for the receiver: the reply to it, which is
++         * empty when the receiver only releases it, tells the sender that it has been dealt with */
++        type = (req->flags & ALPC_MSGFLG_RELEASE_MESSAGE) ? ALPC_MESSAGE_TYPE_DATAGRAM : ALPC_MESSAGE_TYPE_REQUEST;
+     }
+     if (!dest)
+     {
+@@ -534,6 +539,8 @@ DECL_HANDLER(alpc_receive)
+     {
+         if (port->status == REFUSED) set_error( STATUS_PORT_CONNECTION_REFUSED );
+         else if (port->status == DISCONNECTED) set_error( STATUS_PORT_DISCONNECTED );
++        /* the owner of a waitable port waits on its handle, and takes messages until there are none */
++        else if ((port->flags & ALPC_PORFLG_WAITABLE_PORT) && !req->reply_id) set_error( STATUS_UNSUCCESSFUL );
+         else set_error( STATUS_PENDING );
+         release_object( port );
+         return;
+@@ -568,7 +575,10 @@ DECL_HANDLER(alpc_receive)
+     set_reply_data( msg->data, size );
+ 
+     if (msg->type == ALPC_MESSAGE_TYPE_CONNECTION_REQUEST || msg->type == ALPC_MESSAGE_TYPE_REQUEST)
++    {
++        reply->type |= ALPC_MESSAGE_CONTINUATION_REQUIRED;
+         list_add_tail( &owner->pending, &msg->entry );   /* kept until accepted, refused or replied to */
++    }
+     else
+         free_msg( msg );
+     release_object( port );

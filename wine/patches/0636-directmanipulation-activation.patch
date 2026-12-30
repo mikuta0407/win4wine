@@ -1,0 +1,92 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] directmanipulation: count activations of a window
+
+Purpose: The volume panel of Windows 10, which crashed as it closed.
+
+Change: Activate and Deactivate count for each window, as on Windows, and a window that
+has been destroyed can still be deactivated. With an error there XAML gave up tearing
+its view down.
+
+Origin: win4wine.
+---
+ dlls/directmanipulation/directmanipulation.c | 48 ++++++++++++++++++++++++++--
+ 1 file changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/directmanipulation/directmanipulation.c b/dlls/directmanipulation/directmanipulation.c
+index 68657ff..478c69d 100644
+--- a/dlls/directmanipulation/directmanipulation.c
++++ b/dlls/directmanipulation/directmanipulation.c
+@@ -207,6 +207,8 @@ struct manager
+     LONG ref;
+     struct update_manager *update_manager;
+     struct list viewports;
++    struct { HWND window; unsigned int count; } *active; /* activations of each window */
++    unsigned int active_count;
+ };
+ 
+ struct compositor
+@@ -2632,20 +2634,62 @@ static ULONG WINAPI manager_Release( IDirectManipulationManager2 *iface )
+     manager->update_manager->manager = NULL;
+     LeaveCriticalSection( &dm_cs );
+     IDirectManipulationUpdateManager_Release( &manager->update_manager->IDirectManipulationUpdateManager_iface );
++    free( manager->active );
+     free( manager );
+     return 0;
+ }
+ 
++/* the index of a window's activations, or active_count; called with dm_cs held */
++static unsigned int manager_find_active( const struct manager *manager, HWND window )
++{
++    unsigned int i;
++
++    for (i = 0; i < manager->active_count; i++) if (manager->active[i].window == window) break;
++    return i;
++}
++
+ static HRESULT WINAPI manager_Activate( IDirectManipulationManager2 *iface, HWND window )
+ {
++    struct manager *manager = impl_from_manager( iface );
++    HRESULT hr = S_OK;
++    unsigned int i;
++    void *array;
++
+     TRACE( "%p %p\n", iface, window );
+-    return IsWindow( window ) ? S_OK : E_INVALIDARG;
++
++    if (!IsWindow( window )) return E_INVALIDARG;
++    if (GetWindowThreadProcessId( window, NULL ) != GetCurrentThreadId())
++        return HRESULT_FROM_WIN32( ERROR_WINDOW_OF_OTHER_THREAD );
++
++    EnterCriticalSection( &dm_cs );
++    if ((i = manager_find_active( manager, window )) < manager->active_count) manager->active[i].count++;
++    else if (!(array = realloc( manager->active, (i + 1) * sizeof(*manager->active) ))) hr = E_OUTOFMEMORY;
++    else
++    {
++        manager->active = array;
++        manager->active[i].window = window;
++        manager->active[i].count = 1;
++        manager->active_count++;
++    }
++    LeaveCriticalSection( &dm_cs );
++    return hr;
+ }
+ 
++/* The window may be gone by now: Windows.UI.Xaml deactivates it while it shuts down, and leaves
++ * the rest of its shutdown undone if that fails. */
+ static HRESULT WINAPI manager_Deactivate( IDirectManipulationManager2 *iface, HWND window )
+ {
++    struct manager *manager = impl_from_manager( iface );
++    HRESULT hr = S_OK;
++    unsigned int i;
++
+     TRACE( "%p %p\n", iface, window );
+-    return IsWindow( window ) ? S_OK : E_INVALIDARG;
++
++    EnterCriticalSection( &dm_cs );
++    if ((i = manager_find_active( manager, window )) == manager->active_count) hr = HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
++    else if (!--manager->active[i].count) manager->active[i] = manager->active[--manager->active_count];
++    LeaveCriticalSection( &dm_cs );
++    return hr;
+ }
+ 
+ static HRESULT WINAPI manager_RegisterHitTestTarget( IDirectManipulationManager2 *iface, HWND window, HWND hittest,

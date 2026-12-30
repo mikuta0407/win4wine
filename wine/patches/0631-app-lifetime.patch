@@ -1,0 +1,1384 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase, kernel32, twinapi.appcore, systemeventsbrokerclient: lifetime and packages of apps on Windows 10
+
+Purpose: Apps that Microsoft's own lifetime manager starts, suspends and ends on Windows
+10.
+
+Change: The process state manager's functions for a user (Psm...2), with notifications
+in Windows 10's form; BiTerminateApplicationHostForUser ends an app's processes.
+Properties of packages and of their context, the status of a package. The table of what
+a delay-loaded function answers when its library is absent has 126 more functions, with
+the answers of Windows 10's own table. QuirkIsEnabledForPackage2 to 4. The registrations
+of systemeventsbrokerclient.dll are accepted; no event comes.
+SystemTimeToTzSpecificLocalTimeEx and its reverse. The flags of EnumUILanguages.
+
+Origin: win4wine.
+---
+ dlls/kernel32/kernel32.spec                        |   4 +-
+ dlls/kernelbase/delayload.c                        | 131 +++++++++++-
+ dlls/kernelbase/kernelbase.spec                    |  34 ++-
+ dlls/kernelbase/locale.c                           |  71 +++++-
+ dlls/kernelbase/main.c                             |  41 ++++
+ dlls/kernelbase/package.c                          | 195 +++++++++++++++--
+ dlls/kernelbase/psm.c                              | 238 ++++++++++++++++++++-
+ dlls/systemeventsbrokerclient/main.c               |  38 ++++
+ .../systemeventsbrokerclient.spec                  |  37 +++-
+ dlls/twinapi.appcore/twinapi.appcore.spec          |  30 +--
+ 10 files changed, 760 insertions(+), 59 deletions(-)
+
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 778f701..4bdb00b 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -1547,7 +1547,7 @@
+ @ stdcall -import SwitchToThread()
+ @ stdcall -import SystemTimeToFileTime(ptr ptr)
+ @ stdcall -import SystemTimeToTzSpecificLocalTime (ptr ptr ptr)
+-# @ stub SystemTimeToTzSpecificLocalTimeEx
++@ stdcall -import SystemTimeToTzSpecificLocalTimeEx(ptr ptr ptr)
+ @ stdcall TerminateJobObject(long long)
+ @ stdcall -import TerminateProcess(long long)
+ @ stdcall -import TerminateThread(long long)
+@@ -1570,7 +1570,7 @@
+ @ stdcall TryEnterCriticalSection(ptr) NTDLL.RtlTryEnterCriticalSection
+ @ stdcall -import TrySubmitThreadpoolCallback(ptr ptr ptr)
+ @ stdcall -import TzSpecificLocalTimeToSystemTime(ptr ptr ptr)
+-# @ stub TzSpecificLocalTimeToSystemTimeEx
++@ stdcall -import TzSpecificLocalTimeToSystemTimeEx(ptr ptr ptr)
+ # @ stub -arch=x86_64 uaw_lstrcmpW
+ # @ stub -arch=x86_64 uaw_lstrcmpiW
+ # @ stub -arch=x86_64 uaw_lstrlenW
+diff --git a/dlls/kernelbase/delayload.c b/dlls/kernelbase/delayload.c
+index 4a742cf..8e12a69 100644
+--- a/dlls/kernelbase/delayload.c
++++ b/dlls/kernelbase/delayload.c
+@@ -3,7 +3,7 @@
+  *
+  * Windows' kernelbase.dll has a table of the functions that its programs load
+  * with a delay, with a function for each that fails as its callers expect it.
+- * These are the ones that the shell of Windows 10 asks for and neither Wine nor
++ * These are the ones that the shell and the apps of Windows 10 ask for and neither Wine nor
+  * a win4wine prefix has.
+  *
+  * This library is free software; you can redistribute it and/or
+@@ -44,6 +44,7 @@ FAIL( fail_minus_one, ~0u )
+ 
+ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failures[] =
+ {
++    { "ActivateHost", fail_zero },
+     { "AddPointerInteractionContext", fail_hresult },
+     { "AttachVirtualDisk", fail_error },
+     { "AuthBrokerClearThreadClientContext", fail_hresult },
+@@ -61,13 +62,26 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "BiPtQueryWorkItem", fail_unsuccessful },
+     { "BrandingLoadImage", fail_zero },
+     { "BrandingLoadString", fail_zero },
++    { "ConfigureDesktop", fail_zero },
++    { "ConfigureStatusBarDefaults", fail_notimpl },
+     { "CoreUICreate", fail_hresult },
+     { "CoreUICreateDuplicateWindowFactory", fail_hresult },
+     { "CoreUIFactoryCreate", fail_hresult },
++    { "CreateAppChrome", fail_notimpl },
++    { "CreateAppChromeProxy", fail_notimpl },
+     { "CreateApplicationBarProxy", fail_hresult },
++    { "CreateCameraSoundPlaybackWrapper", fail_notimpl },
++    { "CreateDebuggerMux", fail_notimpl },
++    { "CreateExecutionManager", fail_notimpl },
+     { "CreateGameConfigStoreClient", fail_hresult },
++    { "CreateInputDeviceWatcher", fail_notimpl },
++    { "CreateInputHost", fail_notimpl },
++    { "CreatePhoneAppBarProxy", fail_notimpl },
++    { "CreatePointerInputHost", fail_notimpl },
+     { "CreateStorageItemFromShellItem_FullTrustCaller_ForPackage", fail_hresult },
++    { "CreateTokenFromChamberSid", fail_notimpl },
+     { "CreateWinTextBoxProxy", fail_hresult },
++    { "CreateWordBreakerProxy", fail_notimpl },
+     { "CredIsProtectedW", fail_zero },
+     { "CredProtectW", fail_zero },
+     { "CredUIPromptForWindowsCredentialsWorker", fail_error },
+@@ -91,7 +105,16 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "DavGetHTTPFromUNCPath", fail_error },
+     { "DavGetUNCFromHTTPPath", fail_error },
+     { "DeleteAppContainerProfile", fail_hresult },
++    { "DeliverPhoneLegacyTileNotification", fail_notimpl },
++    { "DeliverPhoneLegacyToastNotification", fail_notimpl },
++    { "DeliverPhoneVoipNotification", fail_notimpl },
+     { "DeriveAppContainerSidFromAppContainerName", fail_hresult },
++    { "DeviceAttached", fail_zero },
++    { "DeviceOrientationDeinit", fail_notimpl },
++    { "DeviceOrientationInit", fail_notimpl },
++    { "DeviceOrientationStart", fail_notimpl },
++    { "DeviceOrientationStop", fail_notimpl },
++    { "DeviceRemoved", fail_zero },
+     { "DoesLinkTrackingExist", fail_zero },
+     { "DriveIsMounted", fail_zero },
+     { "DsAddressToSiteNamesExW", fail_error },
+@@ -110,8 +133,10 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "EfsUIUtilPromptForPinDialog", fail_hresult },
+     { "EfsUIUtilSelectCard", fail_hresult },
+     { "EfsUtilGetCurrentKey", fail_error },
++    { "EmptyDeviceList", fail_zero },
+     { "EncryptedFileKeyInfo", fail_error },
+     { "EnrollEngineInitialize", fail_fail },
++    { "EnsurePackageRegisteredForMultiUserSession", fail_zero },
+     { "EnterpriseDataGetStatus", fail_hresult },
+     { "FhServiceBlockBackup", fail_hresult },
+     { "FhServiceClearProtectionState", fail_hresult },
+@@ -125,37 +150,96 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "FveGetStatusW", fail_hresult },
+     { "FveIsDeviceLockable", fail_hresult },
+     { "FveOpenVolumeW", fail_hresult },
++    { "GetAppContainerOverridePath", fail_zero },
+     { "GetAppModelVersion", fail_not_implemented },
+     { "GetApplicationLanguages", fail_hresult },
+     { "GetApplicationURL", fail_fail },
++    { "GetCallingProcessPhoneAppId", fail_notimpl },
++    { "GetChamberSidFromId", fail_notimpl },
++    { "GetDefaultEndpointForCategory", fail_notimpl },
+     { "GetEULAInCurrentUILanguage", fail_notimpl },
+-    { "GetEffectivePackageStatusForUser", fail_not_implemented },
+     { "GetFontOverrides", fail_hresult },
++    { "GetGlyphRunBounds", fail_zero },
+     { "GetInputMethodOverrideForUser", fail_hresult },
+     { "GetPackageContext", fail_not_implemented },
+     { "GetPackagePropertyString", fail_not_implemented },
++    { "GetPointerDeviceFields", fail_zero },
++    { "GetProfileAndHivePathOverride", fail_fail },
+     { "GetRoamingLastObservedChangeTime", fail_zero },
++    { "GetRoutingInfoForWindowHandle", fail_zero },
++    { "GetSessionNameFromNavigationClient", fail_zero },
+     { "GetStateInteractionContext", fail_hresult },
++    { "GetStatusBarVisibility", fail_notimpl },
+     { "GetStringScripts", fail_zero },
+     { "GetStringValueForManifestField", fail_notimpl },
++    { "GetSystemDefaultPackageForFileExtension", fail_notimpl },
++    { "GetSystemDefaultPackageForProtocol", fail_notimpl },
+     { "GetThemeServices", fail_hresult },
+     { "GetUserLanguageInputMethods", fail_hresult },
+     { "GetUserLanguageInputMethodsForUser", fail_hresult },
+     { "GetUserLanguagesForUser", fail_hresult },
+     { "GetVirtualDiskPhysicalPath", fail_error },
+     { "HideVAN", fail_zero },
++    { "InjectInput", fail_zero },
+     { "InternetFreeCookies", fail_zero },
+     { "InternetGetCookieEx2", fail_error },
+     { "InternetSetCookieEx2", fail_error },
++    { "IsAudioPlayerSupported", fail_one },
+     { "IsChildAccount", fail_notimpl },
++    { "IsEndpointDeterminedByCategory", fail_zero },
+     { "IsManagementRegistrationAllowed", fail_hresult },
+     { "KRShowKeyMgr", fail_zero },
++    { "LaunchAudioEffectsSettings", fail_notimpl },
++    { "LaunchModernNfcEventSession", fail_notimpl },
+     { "LoadProfileExtender", fail_notimpl },
+     { "LogonUserExExW", fail_zero },
++    { "MFCreateASFContentInfo", fail_notimpl },
++    { "MFCreateASFMediaSinkActivate", fail_notimpl },
++    { "MFCreateASFMediaSinkActivateFromByteStream", fail_notimpl },
++    { "MFCreateASFMediaSinkActivateNoInit", fail_notimpl },
++    { "MFCreateASFProfile", fail_notimpl },
++    { "MFCreateASFStreamingMediaSinkActivateNoInit", fail_notimpl },
+     { "MFCreateMediaSession", fail_notimpl },
+     { "MFCreateTopologyNode", fail_notimpl },
+     { "MFCreateTranscodeProfile", fail_notimpl },
+     { "MFCreateTranscodeTopologyFromByteStream", fail_notimpl },
++    { "MFIsLegacySystemOSSubtitleEnabled", fail_zero },
++    { "MFIsProxyDisabled", fail_zero },
++    { "MFMCPalAcquireResources", fail_notimpl },
++    { "MFMCPalAcquireVideoEncoderResource", fail_notimpl },
++    { "MFMCPalGetMobileCountryCode", fail_notimpl },
++    { "MFMCPalRegisterForResourceNotifications", fail_notimpl },
++    { "MFMCPalReleaseResources", fail_notimpl },
++    { "MFMCPalReleaseVideoEncoderResource", fail_notimpl },
++    { "MFMCPalUnregisterForResourceNotifications", fail_notimpl },
++    { "MFMEPalBeginAcquireResource", fail_notimpl },
++    { "MFMEPalCreateVideoOTA", fail_notimpl },
++    { "MFMEPalEndAcquireResource", fail_notimpl },
++    { "MFMEPalEventNotify", fail_notimpl },
++    { "MFMEPalRegisterForResourceNotifications", fail_notimpl },
++    { "MFMEPalReleaseResource", fail_notimpl },
++    { "MFMEPalUnRegisterForResourceNotifications", fail_notimpl },
++    { "MFMEPalUpdateCreationInfo", fail_notimpl },
++    { "MFMEPalUpdateTopologyAttributesEx", fail_notimpl },
++    { "MFPalGetDefaultDisplayRotation", fail_notimpl },
++    { "MFPalGetDeviceUniqueID", fail_notimpl },
++    { "MFPalIsAsyncMFTWrapperEnabled", fail_notimpl },
++    { "MFPalLegacyProcess", fail_zero },
++    { "MFPalNeedGPUSyncEvent", fail_zero },
++    { "MFPalShouldCheckFullScreen", fail_one },
++    { "MFPalUpdateDecoderAttributes", fail_notimpl },
++    { "MFPalUseMonitorsForOTA", fail_zero },
++    { "MFSVROutputColorRangeIsLimitedRGB", fail_zero },
++    { "MFSVRPalConstrainedStateChangeNotification", fail_notimpl },
++    { "MFSVRPalRegisterConstrainedStateChangeNotification", fail_notimpl },
++    { "MFSVRPalUnregisterConstrainedStateChangeNotification", fail_notimpl },
++    { "MFSVRTreatFrameServerModeAsProgressive", fail_one },
++    { "MFTEPalBeginAcquireResource", fail_notimpl },
++    { "MFTEPalEndAcquireResource", fail_notimpl },
++    { "MFTEPalRegisterForResourceNotifications", fail_notimpl },
++    { "MFTEPalReleaseResource", fail_notimpl },
++    { "MFTEPalSupportSoftwareTranscoding", fail_one },
++    { "MFTEPalUnRegisterForResourceNotifications", fail_notimpl },
+     { "MappingFreePropertyBag", fail_no_policy },
+     { "MappingGetServices", fail_no_policy },
+     { "MappingRecognizeText", fail_no_policy },
+@@ -169,6 +253,20 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "MprConfigInterfaceTransportGetHandle", fail_error },
+     { "MprConfigInterfaceTransportGetInfo", fail_error },
+     { "MprInfoBlockFind", fail_error },
++    { "MrtCompareQualifiers", fail_zero },
++    { "MrtEvaluate", fail_zero },
++    { "MrtGetBuildConfiguration", fail_zero },
++    { "MrtGetDefaultPlatformVersion", fail_zero },
++    { "MrtGetEnvironmentInfo", fail_zero },
++    { "MrtGetPlatformVersionForVerString", fail_zero },
++    { "MrtGetQualifierInfo", fail_zero },
++    { "MrtGetQualifierValue", fail_zero },
++    { "MrtGetQualifierValueChangeEventName", fail_zero },
++    { "MrtIsSupportedFileMagicNumber", fail_zero },
++    { "MrtIsSupportedPlatformVersion", fail_zero },
++    { "MrtValidateQualifierComparison", fail_zero },
++    { "MrtValidateQualifierValue", fail_zero },
++    { "MsaDevice_UseXTokenBasedSessionKey", fail_zero },
+     { "MsgRelease", fail_zero },
+     { "MsgStringCreateShared", fail_hresult },
+     { "NcaEngineClose", fail_hresult },
+@@ -194,21 +292,26 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "NgcLocalRemoveCredential", fail_hresult },
+     { "NgcQueryEnabled", fail_hresult },
+     { "NotifyApplicationResilencyStateChange", fail_zero },
++    { "OSTerminateOnOutOfMemory", fail_zero },
+     { "OfflineFilesQueryStatus", fail_error },
+     { "OfflineFilesQueryStatusEx", fail_error },
+     { "OfflineFilesStart", fail_error },
++    { "OnXamlSetCoreWindow", fail_notimpl },
++    { "OpenProcessForQuery", fail_notimpl },
++    { "OpenProcessTokenForQuery", fail_notimpl },
++    { "OpenThreadForQuery", fail_notimpl },
+     { "OverrideRoamingDataModificationTimesInRange", fail_zero },
+     { "PcaMonitorProcess", fail_zero },
++    { "PhoneLegacyAppAllowedToReceiveCallback", fail_notimpl },
++    { "PolicyManager_GetCameraPolicy_AllowCamera", fail_hresult },
+     { "PowerApplySettingChanges", fail_error },
+     { "PowerReadACDefaultIndex", fail_error },
+     { "PowerReadDCDefaultIndex", fail_error },
+     { "ProcessPointerFramesInteractionContext", fail_hresult },
+     { "ProtectFileToIdentity", fail_hresult },
+     { "PsmQueryBackgroundActivationType", fail_unsuccessful },
+-    { "QueryActiveSession", fail_zero },
+     { "QueryIdentityProtectors", fail_hresult },
+     { "QueryPhoneInformation", fail_notimpl },
+-    { "QueryUserToken", fail_zero },
+     { "RasDialDlgW", fail_zero },
+     { "RasFreeEntryAdvancedProperties", fail_error },
+     { "RasGetAutoTriggerConnectStatus", fail_error },
+@@ -221,7 +324,11 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "RasIsSharedConnection", fail_error },
+     { "RasSetEntryAdvancedProperties", fail_error },
+     { "RasSrvAddPropPages", fail_error },
++    { "RasterizeGlyphRun", fail_zero },
++    { "RegisterForCategoryEndpointChangeNotification", fail_notimpl },
+     { "RegisterNavigationWindowHandle", fail_hresult },
++    { "RegisterWaitHook", fail_zero },
++    { "ReleaseAppChrome", fail_notimpl },
+     { "RemoveInputsForAllLanguagesInternal", fail_hresult },
+     { "RemovePointerInteractionContext", fail_hresult },
+     { "RepGetFileReputation", fail_hresult },
+@@ -244,9 +351,17 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "SebDeleteEvent", fail_hresult },
+     { "SebRegisterWellKnownEvent", fail_hresult },
+     { "SebSignalOEMPreInstallEvent", fail_hresult },
++    { "SetClassScope", fail_zero },
+     { "SetCrossSlideParametersInteractionContext", fail_hresult },
++    { "SetStatusBarOpacity", fail_notimpl },
++    { "SetStatusBarVisibility", fail_notimpl },
+     { "SetupDiRestartDevices", fail_zero },
+     { "SetupNotificationControllerComServer", fail_hresult },
++    { "Shell_LaunchSessionByUriEx", fail_notimpl },
++    { "Shell_LaunchSessionByUriViewId", fail_notimpl },
++    { "Shell_RegisterButtonPressCallback", fail_notimpl },
++    { "Shell_UnregisterButtonPressCallback", fail_notimpl },
++    { "ShowCustomSelectionUI", fail_zero },
+     { "ShowVAN", fail_hresult },
+     { "ShutdownNotificationControllerComServer", fail_hresult },
+     { "ShutdownVAN", fail_zero },
+@@ -264,6 +379,9 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "SspiMarshalAuthIdentity", fail_status },
+     { "SspiUnmarshalAuthIdentity", fail_status },
+     { "StopInteractionContext", fail_hresult },
++    { "SystemOsGetCurrentMediaEngine", fail_zero },
++    { "SystemOsNotifyMediaEngineInitialized", fail_zero },
++    { "SystemOsNotifyMediaEngineShutdown", fail_zero },
+     { "TF_CreateCicLoadMutex", fail_zero },
+     { "TF_InitSystem", fail_zero },
+     { "TF_PostAllThreadMsg", fail_notimpl },
+@@ -274,10 +392,13 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "TdhGetEventInformation", fail_one },
+     { "TdhGetProperty", fail_one },
+     { "TdhGetPropertySize", fail_one },
++    { "TerminateXapApplication", fail_hresult },
+     { "TryUnsnapToFullScreen", fail_zero },
+     { "UMgrGetConstrainedUserToken", fail_fail },
+     { "UMgrQueryUserContext", fail_fail },
+     { "UnloadProfileExtender", fail_notimpl },
++    { "UnregisterForCategoryEndpointChangeNotification", fail_notimpl },
++    { "UnregisterNavigationWindowHandle", fail_zero },
+     { "UnregisterWebPlatformPermanentSecurityManager", fail_hresult },
+     { "UserContextExtCleanup", fail_zero },
+     { "UserContextExtInitialize", fail_notimpl },
+@@ -324,6 +445,8 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "XamlBehaviorEnabled", fail_zero },
+     { "XamlPalInitialize", fail_zero },
+     { "XamlPalUninitialize", fail_zero },
++    { "XboxLiveTVForceImmediateMode", fail_zero },
++    { "_WMDRMCreateProvider", fail_notimpl },
+     { "pSetupGetIndirectStringsFromDriverInfo", fail_zero },
+ };
+ 
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 223aeb3..bfbc3c3 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -535,7 +535,7 @@
+ @ stdcall GetDurationFormatEx(wstr long ptr int64 wstr ptr long) kernel32.GetDurationFormatEx
+ @ stdcall GetDynamicTimeZoneInformation(ptr)
+ @ stdcall GetDynamicTimeZoneInformationEffectiveYears(ptr ptr ptr)
+-# @ stub GetEffectivePackageStatusForUser
++@ stdcall GetEffectivePackageStatusForUser(ptr wstr ptr)
+ # @ stub GetEightBitStringToUnicodeSizeRoutine
+ # @ stub GetEightBitStringToUnicodeStringRoutine
+ @ stdcall -ret64 -arch=i386,x86_64 GetEnabledXStateFeatures()
+@@ -656,8 +656,8 @@
+ @ stdcall GetPackageResourcesProperty(ptr long ptr ptr)
+ # @ stub GetPackageSecurityContext
+ # @ stub GetPackageSecurityProperty
+-# @ stub GetPackageStatus
+-# @ stub GetPackageStatusForUser
++@ stdcall GetPackageStatus(wstr ptr)
++@ stdcall GetPackageStatusForUser(ptr wstr ptr)
+ # @ stub GetPackageTargetPlatformProperty
+ # @ stub GetPackageVolumeSisPath
+ @ stdcall GetPackagesByPackageFamily(wstr ptr ptr ptr ptr)
+@@ -1223,7 +1223,7 @@
+ @ stdcall PsmEqualApplication(wstr wstr)
+ @ stdcall PsmEqualPackage(wstr wstr)
+ @ stdcall PsmGetApplicationNameFromKey(wstr ptr ptr)
+-# @ stub PsmGetKeyFromProcess
++@ stdcall PsmGetKeyFromProcess(ptr ptr ptr ptr)
+ @ stdcall PsmGetKeyFromToken(ptr ptr ptr ptr)
+ @ stdcall PsmGetPackageFullNameFromKey(wstr ptr ptr)
+ @ stdcall PsmIsChildKey(wstr wstr)
+@@ -1281,9 +1281,9 @@
+ # @ stub QuirkIsEnabled2
+ @ stdcall QuirkIsEnabled3(ptr ptr)
+ @ stdcall QuirkIsEnabledForPackage(wstr int64 long ptr)
+-# @ stub QuirkIsEnabledForPackage2
+-# @ stub QuirkIsEnabledForPackage3
+-# @ stub QuirkIsEnabledForPackage4
++@ stdcall QuirkIsEnabledForPackage2(wstr int64 long ptr ptr)
++@ stdcall QuirkIsEnabledForPackage3(ptr wstr int64 long ptr)
++@ stdcall QuirkIsEnabledForPackage4(ptr wstr int64 ptr long)
+ # @ stub QuirkIsEnabledForProcess
+ @ stdcall RaiseException(long long long ptr)
+ @ stdcall RaiseFailFastException(ptr ptr long)
+@@ -1650,7 +1650,7 @@
+ @ stdcall SwitchToThread()
+ @ stdcall SystemTimeToFileTime(ptr ptr)
+ @ stdcall SystemTimeToTzSpecificLocalTime(ptr ptr ptr)
+-@ stub SystemTimeToTzSpecificLocalTimeEx
++@ stdcall SystemTimeToTzSpecificLocalTimeEx(ptr ptr ptr)
+ @ stdcall TerminateProcess(long long)
+ # @ stub TerminateProcessOnMemoryExhaustion
+ @ stdcall TerminateThread(long long)
+@@ -1668,7 +1668,7 @@
+ @ stdcall TryEnterCriticalSection(ptr) ntdll.RtlTryEnterCriticalSection
+ @ stdcall TrySubmitThreadpoolCallback(ptr ptr ptr)
+ @ stdcall TzSpecificLocalTimeToSystemTime(ptr ptr ptr)
+-@ stub TzSpecificLocalTimeToSystemTimeEx
++@ stdcall TzSpecificLocalTimeToSystemTimeEx(ptr ptr ptr)
+ @ stdcall UnhandledExceptionFilter(ptr)
+ @ stdcall RegisterAppStateChangeNotification(ptr ptr ptr)
+ @ stdcall UnregisterAppStateChangeNotification(ptr)
+@@ -1841,10 +1841,13 @@
+ # @ stub wprintf
+ @ stdcall AppXGetPackageState(wstr ptr ptr)
+ @ stdcall BiChangeApplicationStateForPackageName(ptr long ptr)
++@ stdcall BiChangeApplicationStateForPackageNameForUser(ptr ptr long ptr)
+ @ stdcall BiChangeApplicationStateForPsmKey(ptr long ptr)
+ @ stdcall BiChangeSessionState(long long)
++@ stdcall BiGetCancellationTimeoutInMs(ptr)
+ @ stdcall BiIsApplicationTerminateSensitive(ptr ptr)
+ @ stdcall BiNotifyNewSession()
++@ stdcall BiNotifyNewUser(int64 ptr)
+ @ stdcall BiPtActivateWorkItem(ptr)
+ @ stdcall BiPtAssociateActivationProxy(ptr ptr ptr ptr long long ptr)
+ @ stdcall BiPtCreateEventForPackageName(ptr ptr ptr long ptr long)
+@@ -1858,7 +1861,10 @@
+ @ stdcall BiPtQueryWorkItem(ptr ptr ptr)
+ @ stdcall BiPtSignalEvent(ptr long ptr ptr long)
+ @ stdcall BiResetActiveSessionForPackage(wstr)
++@ stdcall BiResetActiveUserForPackage(wstr)
+ @ stdcall BiSetActiveSessionForPackage(wstr long)
++@ stdcall BiSetActiveUserForPackage(wstr ptr)
++@ stdcall BiTerminateApplicationHostForUser(ptr ptr ptr ptr long ptr)
+ @ stdcall BiUpdateLockScreenApplications(ptr long)
+ @ stdcall GetPackagePath(ptr long ptr ptr)
+ @ stdcall GetPublisherCacheFolder(ptr wstr ptr ptr)
+@@ -1866,19 +1872,29 @@
+ @ stdcall GetStagedPackageOrigin(wstr ptr)
+ @ stdcall GetStagedPackagePathByFullName(wstr ptr ptr)
+ @ stdcall IsDeveloperModeEnabled()
++@ stdcall PsmApplyTaskCompletion(ptr long long)
+ @ stdcall PsmDisconnect()
+ @ stdcall PsmIsProcessInApplication(wstr ptr)
++@ stdcall PsmIsProcessInApplication2(ptr long wstr ptr)
+ @ stdcall PsmQueryApplicationInformation(wstr ptr ptr)
++@ stdcall PsmQueryApplicationInformation2(ptr long wstr ptr ptr)
+ @ stdcall PsmQueryApplicationInterferenceCount(wstr ptr)
+ @ stdcall PsmQueryApplicationList(ptr ptr)
++@ stdcall PsmQueryApplicationList2(ptr long ptr ptr)
+ @ stdcall PsmQueryApplicationResourceUsage(wstr ptr)
++@ stdcall PsmQueryApplicationResourceUsageForTimer(ptr long wstr long ptr ptr)
+ @ stdcall PsmQueryCurrentAppState()
++@ stdcall PsmQueryMemoryUsageByUser(ptr long wstr long ptr ptr)
+ @ stdcall PsmQueryProcessList(wstr ptr ptr)
++@ stdcall PsmQueryProcessList2(ptr long wstr ptr ptr)
++@ stdcall PsmRegisterAppPriorityNotification(ptr long wstr ptr ptr)
+ @ stdcall PsmRegisterAppStateChangeNotification(ptr long long ptr ptr ptr)
+ @ stdcall PsmRegisterApplicationNotification(wstr ptr ptr)
++@ stdcall PsmRegisterApplicationNotification2(ptr long wstr ptr ptr)
+ @ stdcall PsmRegisterKeyNotification(ptr ptr)
+ @ stdcall PsmSetApplicationPriority(wstr long)
+ @ stdcall PsmSetApplicationState(wstr long)
++@ stdcall PsmSetApplicationState2(ptr long wstr long)
+ @ stdcall PsmShutdownApplication()
+ @ stdcall PsmUnregisterAppStateChangeNotification(ptr)
+ @ stdcall SharedLocalIsEnabled()
+diff --git a/dlls/kernelbase/locale.c b/dlls/kernelbase/locale.c
+index b2476d2..c1b3777 100644
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -4852,12 +4852,35 @@ BOOL WINAPI DECLSPEC_HOTPATCH Internal_EnumUILanguages( UILANGUAGE_ENUMPROCW pro
+ 	SetLastError( ERROR_INVALID_PARAMETER );
+ 	return FALSE;
+     }
+-    if (flags & ~(MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME))
++    if (flags & ~(MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME | MUI_LANGUAGE_INSTALLED | MUI_LANGUAGE_LICENSED))
+     {
+ 	SetLastError( ERROR_INVALID_FLAGS );
+ 	return FALSE;
+     }
+ 
++    if (flags & (MUI_LANGUAGE_INSTALLED | MUI_LANGUAGE_LICENSED))
++    {
++        /* only the languages that this Windows has, not all that there are */
++        LANGID langs[2] = { GetSystemDefaultUILanguage(), GetUserDefaultUILanguage() };
++
++        for (i = 0; i < ARRAY_SIZE(langs); i++)
++        {
++            if (i && langs[i] == langs[0]) break;
++            if (!(flags & MUI_LANGUAGE_NAME)) swprintf( nameW, ARRAY_SIZE(nameW), L"%04lx", (DWORD)langs[i] );
++            else if (!LCIDToLocaleName( langs[i], nameW, ARRAY_SIZE(nameW), 0 )) continue;
++            if (unicode)
++            {
++                if (!proc( nameW, param )) break;
++            }
++            else
++            {
++                WideCharToMultiByte( CP_ACP, 0, nameW, -1, nameA, sizeof(nameA), NULL, NULL );
++                if (!((UILANGUAGE_ENUMPROCA)proc)( nameA, param )) break;
++            }
++        }
++        return TRUE;
++    }
++
+     for (i = 0; i < locale_table->nb_lcnames; i++)
+     {
+         if (!lcnames_index[i].name) continue;  /* skip invariant locale */
+@@ -7700,6 +7723,29 @@ BOOL WINAPI DECLSPEC_HOTPATCH SystemTimeToTzSpecificLocalTime( const TIME_ZONE_I
+ }
+ 
+ 
++/***********************************************************************
++ *	SystemTimeToTzSpecificLocalTimeEx   (kernelbase.@)
++ */
++BOOL WINAPI DECLSPEC_HOTPATCH SystemTimeToTzSpecificLocalTimeEx( const DYNAMIC_TIME_ZONE_INFORMATION *info,
++                                                                 const SYSTEMTIME *system,
++                                                                 SYSTEMTIME *local )
++{
++    DYNAMIC_TIME_ZONE_INFORMATION dynamic;
++    TIME_ZONE_INFORMATION tzinfo;
++
++    if (!info)
++    {
++        if (GetDynamicTimeZoneInformation( &dynamic ) == TIME_ZONE_ID_INVALID) return FALSE;
++        info = &dynamic;
++    }
++    /* the rules of the year; a zone without a key has only those of the structure */
++    if (info->DynamicDaylightTimeDisabled || !info->TimeZoneKeyName[0] ||
++        !GetTimeZoneInformationForYear( system->wYear, (DYNAMIC_TIME_ZONE_INFORMATION *)info, &tzinfo ))
++        memcpy( &tzinfo, info, sizeof(tzinfo) );
++    return SystemTimeToTzSpecificLocalTime( &tzinfo, system, local );
++}
++
++
+ /***********************************************************************
+  *	TzSpecificLocalTimeToSystemTime   (kernelbase.@)
+  */
+@@ -7735,6 +7781,29 @@ BOOL WINAPI DECLSPEC_HOTPATCH TzSpecificLocalTimeToSystemTime( const TIME_ZONE_I
+ }
+ 
+ 
++/***********************************************************************
++ *	TzSpecificLocalTimeToSystemTimeEx   (kernelbase.@)
++ */
++BOOL WINAPI DECLSPEC_HOTPATCH TzSpecificLocalTimeToSystemTimeEx( const DYNAMIC_TIME_ZONE_INFORMATION *info,
++                                                                 const SYSTEMTIME *local,
++                                                                 SYSTEMTIME *system )
++{
++    DYNAMIC_TIME_ZONE_INFORMATION dynamic;
++    TIME_ZONE_INFORMATION tzinfo;
++
++    if (!info)
++    {
++        if (GetDynamicTimeZoneInformation( &dynamic ) == TIME_ZONE_ID_INVALID) return FALSE;
++        info = &dynamic;
++    }
++    /* the rules of the year; a zone without a key has only those of the structure */
++    if (info->DynamicDaylightTimeDisabled || !info->TimeZoneKeyName[0] ||
++        !GetTimeZoneInformationForYear( local->wYear, (DYNAMIC_TIME_ZONE_INFORMATION *)info, &tzinfo ))
++        memcpy( &tzinfo, info, sizeof(tzinfo) );
++    return TzSpecificLocalTimeToSystemTime( &tzinfo, local, system );
++}
++
++
+ /***********************************************************************
+  *	VerLanguageNameA   (kernelbase.@)
+  */
+diff --git a/dlls/kernelbase/main.c b/dlls/kernelbase/main.c
+index e84a750..2b2fa04 100644
+--- a/dlls/kernelbase/main.c
++++ b/dlls/kernelbase/main.c
+@@ -769,6 +769,47 @@ HRESULT WINAPI QuirkIsEnabledForPackage( const WCHAR *package, UINT64 version, D
+     return S_OK;
+ }
+ 
++/***********************************************************************
++ *           QuirkIsEnabledForPackage2   (KERNELBASE.@)
++ */
++HRESULT WINAPI QuirkIsEnabledForPackage2( const WCHAR *package, UINT64 version, DWORD quirk, void *unknown,
++                                          BOOL *enabled )
++{
++    TRACE( "%s %s %#lx %p %p\n", debugstr_w(package), wine_dbgstr_longlong(version), quirk, unknown, enabled );
++    *enabled = FALSE;
++    return S_OK;
++}
++
++/***********************************************************************
++ *           QuirkIsEnabledForPackage3   (KERNELBASE.@)
++ */
++HRESULT WINAPI QuirkIsEnabledForPackage3( void *unknown, const WCHAR *package, UINT64 version, DWORD quirk,
++                                          BOOL *enabled )
++{
++    TRACE( "%p %s %s %#lx %p\n", unknown, debugstr_w(package), wine_dbgstr_longlong(version), quirk, enabled );
++    *enabled = FALSE;
++    return S_OK;
++}
++
++struct quirk_query
++{
++    DWORD id;
++    BYTE *enabled;
++};
++
++/***********************************************************************
++ *           QuirkIsEnabledForPackage4   (KERNELBASE.@)
++ */
++HRESULT WINAPI QuirkIsEnabledForPackage4( void *unknown, const WCHAR *package, UINT64 version,
++                                          struct quirk_query *queries, DWORD count )
++{
++    DWORD i;
++
++    TRACE( "%p %s %s %p %lu\n", unknown, debugstr_w(package), wine_dbgstr_longlong(version), queries, count );
++    for (i = 0; i < count; i++) *queries[i].enabled = FALSE;
++    return S_OK;
++}
++
+ /***********************************************************************
+  *          QuirkIsEnabled3 (KERNELBASE.@)
+  */
+diff --git a/dlls/kernelbase/package.c b/dlls/kernelbase/package.c
+index 5a94e45..41c77c0 100644
+--- a/dlls/kernelbase/package.c
++++ b/dlls/kernelbase/package.c
+@@ -22,6 +22,8 @@
+  * Here whoever starts the program puts it into two environment variables, and
+  * other programs read them from there. */
+ 
++#include <limits.h>
++#include <stdlib.h>
+ #include <stdarg.h>
+ 
+ #include "ntstatus.h"
+@@ -47,6 +49,8 @@ static const WCHAR package_var[] = L"WINE_PACKAGE_FULL_NAME";
+ static const WCHAR app_var[] = L"WINE_APP_USER_MODEL_ID";
+ 
+ #define PACKAGE_INFO_MAGIC 0x6b637077
++LONG WINAPI GetStagedPackageOrigin( const WCHAR *name, UINT32 *origin );
++
+ struct open_info
+ {
+     DWORD magic;
+@@ -145,6 +149,17 @@ static BOOL get_package_value( const WCHAR *name, const WCHAR *value, DWORD flag
+     return ret;
+ }
+ 
++/* PATH: a package's full name, and a key below it */
++static void get_app_text( const WCHAR *path, const WCHAR *value, WCHAR *buffer, DWORD size )
++{
++    WCHAR key[3 * MAX_PATH];
++
++    swprintf( key, ARRAY_SIZE(key), L"Software\\Classes\\%s%s", PACKAGES_KEY, path );
++    if (RegGetValueW( HKEY_CURRENT_USER, key, value, RRF_RT_REG_SZ, NULL, buffer, &size ) &&
++        RegGetValueW( HKEY_LOCAL_MACHINE, key, value, RRF_RT_REG_SZ, NULL, buffer, &size ))
++        buffer[0] = 0;
++}
++
+ static BOOL get_package_path( const WCHAR *name, WCHAR *path )
+ {
+     return get_package_value( name, L"PackageRootFolder", RRF_RT_REG_SZ, path, MAX_PATH );
+@@ -365,6 +380,31 @@ LONG WINAPI GetStagedPackagePathByFullName( const WCHAR *name, UINT32 *length, W
+     return ret == APPMODEL_ERROR_NO_PACKAGE ? ERROR_NOT_FOUND : ret;
+ }
+ 
++/* A package is whole as long as its files are there: none of them is ever out of
++ * license, tampered with or being serviced here. */
++LONG WINAPI GetPackageStatusForUser( PSID user, const WCHAR *name, UINT32 *status )
++{
++    UINT32 length = 0;
++    LONG ret;
++
++    TRACE( "%p %s %p\n", user, debugstr_w(name), status );
++
++    if (!name || !status) return ERROR_INVALID_PARAMETER;
++    *status = 0;
++    ret = GetPackagePathByFullName( name, &length, NULL );
++    return ret == ERROR_INSUFFICIENT_BUFFER ? ERROR_SUCCESS : ret;
++}
++
++LONG WINAPI GetEffectivePackageStatusForUser( PSID user, const WCHAR *name, UINT32 *status )
++{
++    return GetPackageStatusForUser( user, name, status );
++}
++
++LONG WINAPI GetPackageStatus( const WCHAR *name, UINT32 *status )
++{
++    return GetPackageStatusForUser( NULL, name, status );
++}
++
+ /***********************************************************************
+  *         GetPackagePath   (kernelbase.@)
+  */
+@@ -478,15 +518,13 @@ LONG WINAPI ClosePackageInfo( void *ptr )
+ 
+ /***********************************************************************
+  *         GetPackageContext   (kernelbase.@)
+- *
+- * What an app's manifest was compiled to, which isn't made here.
+  */
+ LONG WINAPI GetPackageContext( void *ptr, UINT32 index, UINT32 reserved, void **context )
+ {
+     TRACE( "%p %u %#x %p\n", ptr, index, reserved, context );
+     if (!ptr || !context) return ERROR_INVALID_PARAMETER;
+-    *context = NULL;
+-    return ERROR_NOT_FOUND;
++    *context = index ? NULL : ptr;
++    return index ? ERROR_INVALID_INDEX : ERROR_SUCCESS;
+ }
+ 
+ /* The same of this process's own package: it has one context, for all kinds */
+@@ -498,7 +536,7 @@ static LONG get_current_context( UINT32 index, void **context )
+     if (!context) return ERROR_INVALID_PARAMETER;
+     *context = NULL;
+     if (!get_process_package( GetCurrentProcess(), name )) return APPMODEL_ERROR_NO_PACKAGE;
+-    if (index) return ERROR_NOT_FOUND;
++    if (index) return ERROR_INVALID_INDEX;
+     if (!current.magic)
+     {
+         lstrcpyW( current.name, name );
+@@ -556,34 +594,155 @@ LONG WINAPI GetPackageOSMaxVersionTested( void *context, UINT64 *version )
+     return AppXGetOSMaxVersionTested( info->name, version ) ? ERROR_NOT_FOUND : ERROR_SUCCESS;
+ }
+ 
++/* The parts of NAME_VERSION_ARCHITECTURE_RESOURCE_PUBLISHER, each ending with 0 */
++static BOOL split_package_name( WCHAR *name, WCHAR *parts[5] )
++{
++    int i;
++
++    for (i = 0; i < 5; i++)
++    {
++        parts[i] = name;
++        if (i == 4) return !wcschr( name, '_' );
++        if (!(name = wcschr( name, '_' ))) return FALSE;
++        *name++ = 0;
++    }
++    return FALSE;
++}
++
++static LONG return_data( const void *data, UINT32 len, UINT32 *size, void *buffer )
++{
++    UINT32 room = *size;
++
++    *size = len;
++    if (room < len) return ERROR_INSUFFICIENT_BUFFER;
++    memcpy( buffer, data, len );
++    return ERROR_SUCCESS;
++}
++
++static LONG return_text( const WCHAR *str, UINT32 *size, void *buffer )
++{
++    return return_data( str, str[0] ? (lstrlenW( str ) + 1) * sizeof(WCHAR) : 0, size, buffer );
++}
++
++/***********************************************************************
++ *         GetPackageProperty   (kernelbase.@)
++ */
++LONG WINAPI GetPackageProperty( void *context, UINT32 property, UINT32 *size, void *buffer )
++{
++    static const WCHAR *const names[] = { L"DisplayName", L"PublisherDisplayName", L"Description", L"Logo" };
++    struct open_info *info = context;
++    WCHAR name[MAX_PATH], text[1024], *parts[5];
++    WCHAR *end;
++    UINT64 version;
++    int i;
++    UINT32 value;
++
++    TRACE( "%p %u %p %p\n", context, property, size, buffer );
++    if (!info || info->magic != PACKAGE_INFO_MAGIC || !size || (*size && !buffer)) return ERROR_INVALID_PARAMETER;
++    lstrcpyW( name, info->name );
++    if (!split_package_name( name, parts )) return APPMODEL_ERROR_PACKAGE_IDENTITY_CORRUPT;
++    text[0] = 0;
++    switch (property)
++    {
++    case 1:
++        return return_text( parts[0], size, buffer );
++    case 2:
++        for (version = 0, i = 0; i < 4; i++)
++        {
++            version = version << 16 | (WORD)wcstol( parts[1], &end, 10 );
++            parts[1] = *end ? end + 1 : end;
++        }
++        return return_data( &version, sizeof(version), size, buffer );
++    case 3:
++        value = !wcsicmp( parts[2], L"x86" ) ? PROCESSOR_ARCHITECTURE_INTEL :
++                !wcsicmp( parts[2], L"x64" ) ? PROCESSOR_ARCHITECTURE_AMD64 :
++                !wcsicmp( parts[2], L"arm" ) ? PROCESSOR_ARCHITECTURE_ARM : PROCESSOR_ARCHITECTURE_NEUTRAL;
++        return return_data( &value, sizeof(value), size, buffer );
++    case 4:
++        return return_text( parts[3], size, buffer );
++    case 5:
++        get_package_publisher( info->name, text, ARRAY_SIZE(text) );
++        return return_text( text, size, buffer );
++    case 6:
++        return return_text( parts[4], size, buffer );
++    case 7:
++        swprintf( text, ARRAY_SIZE(text), L"%s_%s", parts[0], parts[4] );
++        return return_text( text, size, buffer );
++    case 8:
++        return return_text( info->name, size, buffer );
++    case 9:
++        value = 0;
++        return return_data( &value, sizeof(value), size, buffer );
++    case 10:
++        if (!get_package_path( info->name, text )) return ERROR_NOT_FOUND;
++        return return_text( text, size, buffer );
++    case 11:
++    case 12:
++    case 13:
++    case 14:
++        get_package_value( info->name, names[property - 11], RRF_RT_REG_SZ, text, ARRAY_SIZE(text) );
++        return return_text( text, size, buffer );
++    case 15:
++        return GetStagedPackageOrigin( info->name, &value ) ? ERROR_NOT_FOUND
++                                                            : return_data( &value, sizeof(value), size, buffer );
++    default:
++        return ERROR_INVALID_PARAMETER;
++    }
++}
++
+ /***********************************************************************
+  *         GetPackagePropertyString   (kernelbase.@)
+  */
+ LONG WINAPI GetPackagePropertyString( void *context, UINT32 property, UINT32 *len, WCHAR *buffer )
+ {
++    UINT32 size;
++    LONG ret;
++
+     TRACE( "%p %u %p %p\n", context, property, len, buffer );
+-    if (len) *len = 0;
+-    return ERROR_NOT_FOUND;
++    if (!context || !len || (*len && !buffer) || *len > INT_MAX || property > 14 || !(0x7df2 >> property & 1))
++        return ERROR_INVALID_PARAMETER;
++    size = *len * sizeof(WCHAR);
++    ret = GetPackageProperty( context, property, &size, buffer );
++    *len = size / sizeof(WCHAR);
++    return ret;
+ }
+ 
+ /***********************************************************************
+  *         GetPackageApplicationPropertyString   (kernelbase.@)
++ *
++ * Only this process's own app has a context
+  */
+ LONG WINAPI GetPackageApplicationPropertyString( void *context, UINT32 property, UINT32 *len, WCHAR *buffer )
+ {
++    struct open_info *info = context;
++    WCHAR id[MAX_PATH], path[2 * MAX_PATH], text[1024], *app;
++    UINT32 size;
++    LONG ret;
++
+     TRACE( "%p %u %p %p\n", context, property, len, buffer );
+-    if (len) *len = 0;
+-    return ERROR_NOT_FOUND;
+-}
++    if (!info || info->magic != PACKAGE_INFO_MAGIC || !len || (*len && !buffer) || *len > INT_MAX ||
++        property > 16 || !(0x1557e >> property & 1))
++        return ERROR_INVALID_PARAMETER;
++    text[0] = 0;
++    if (property <= 4)
++    {
++        UINT32 id_len = ARRAY_SIZE(id);
+ 
+-/***********************************************************************
+- *         GetPackageProperty   (kernelbase.@)
+- */
+-LONG WINAPI GetPackageProperty( void *context, UINT32 property, UINT32 *size, void *buffer )
+-{
+-    TRACE( "%p %u %p %p\n", context, property, size, buffer );
+-    if (size) *size = 0;
+-    return ERROR_NOT_FOUND;
++        if (GetCurrentApplicationUserModelId( &id_len, id ) || !(app = wcschr( id, '!' ))) return ERROR_NOT_FOUND;
++        app++;
++        if (property == 1) lstrcpyW( text, id );
++        else if (property == 2) lstrcpyW( text, app );
++        else
++        {
++            swprintf( path, ARRAY_SIZE(path), L"%s\\%s\\Capabilities", info->name, app );
++            size = sizeof(text);
++            get_app_text( path, property == 3 ? L"ApplicationName" : L"ApplicationDescription", text, size );
++        }
++    }
++    size = *len * sizeof(WCHAR);
++    ret = return_text( text, &size, buffer );
++    *len = size / sizeof(WCHAR);
++    return ret;
+ }
+ 
+ /***********************************************************************
+diff --git a/dlls/kernelbase/psm.c b/dlls/kernelbase/psm.c
+index 13eedc8..fe49161 100644
+--- a/dlls/kernelbase/psm.c
++++ b/dlls/kernelbase/psm.c
+@@ -112,21 +112,25 @@ struct app_resource_usage
+     ULONGLONG values[7];
+ };
+ 
+-/* what a callback gets; nothing at all when the application ended */
++/* what a callback gets; Windows 8 gives nothing at all when the application ended */
+ struct app_notification
+ {
+-    DWORD type;        /* 1: another state */
++    DWORD type;        /* 1: another state, 4: the application ended (Windows 10) */
+     DWORD reserved;
+     DWORD state;
+-    DWORD unknown[3];
++    DWORD unknown[7];
++    SID  *user;        /* Windows 10 */
+ };
+ 
++C_ASSERT( offsetof( struct app_notification, user ) == 0x28 );
++
+ /* the same for 8.1: the counts are others */
+ struct app_information_notification
+ {
+     DWORD                        type;  /* 0 */
+     DWORD                        reserved;
+     struct app_information_win81 info;
++    SID                         *user;  /* Windows 10 */
+ };
+ 
+ typedef void (WINAPI *app_callback)( const WCHAR *name, const struct app_notification *info, void *context );
+@@ -288,12 +292,23 @@ static BOOL is_process_of_app( DWORD pid, const WCHAR *name )
+     return FALSE;
+ }
+ 
++/* the user of this process, who is the one of all applications */
++static SID *get_user( void *buffer, DWORD size )
++{
++    TOKEN_USER *user = buffer;
++
++    if (!GetTokenInformation( GetCurrentProcessToken(), TokenUser, buffer, size, &size )) return NULL;
++    return user->User.Sid;
++}
++
+ /* The shell may hold its locks when it changes the active process, so that it is told from another thread,
+  * one change after the other. */
+ static void CALLBACK active_process_changed( TP_CALLBACK_INSTANCE *instance, void *arg )
+ {
+     struct { app_callback callback; void *context; WCHAR name[PSM_KEY_LEN]; BOOL active; } calls[2];
+     struct app *app, *changed[2];
++    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
++    SID *user = get_user( buffer, sizeof(buffer) );
+     unsigned int i, count;
+ 
+     RtlEnterCriticalSection( &psm_cs );
+@@ -322,6 +337,7 @@ static void CALLBACK active_process_changed( TP_CALLBACK_INSTANCE *instance, voi
+ 
+             TRACE( "%s active %d\n", debugstr_w(calls[i].name), calls[i].active );
+             info.info.counts[0] = calls[i].active;
++            info.user = user;
+             calls[i].callback( calls[i].name, (struct app_notification *)&info, calls[i].context );
+         }
+         RtlEnterCriticalSection( &psm_cs );
+@@ -496,7 +512,15 @@ static DWORD WINAPI app_thread( void *arg )
+         else Sleep( 100 );
+     }
+     TRACE( "%s ended\n", debugstr_w(name) );
+-    if (callback) callback( name, NULL, context );
++    if (callback && NtCurrentTeb()->Peb->OSMajorVersion >= 10)
++    {
++        BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
++        struct app_notification info = { 4 };
++
++        info.user = get_user( buffer, sizeof(buffer) );
++        callback( name, &info, context );
++    }
++    else if (callback) callback( name, NULL, context );
+     heap_free( name );
+     return 0;
+ }
+@@ -547,6 +571,7 @@ NTSTATUS WINAPI PsmRegisterApplicationNotification( const WCHAR *name, app_callb
+ /* the change is done: here nothing takes time */
+ static void CALLBACK state_changed( TP_CALLBACK_INSTANCE *instance, void *arg )
+ {
++    BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+     struct app_notification info = { 1 };
+     app_callback callback = NULL;
+     void *context = NULL;
+@@ -562,6 +587,7 @@ static void CALLBACK state_changed( TP_CALLBACK_INSTANCE *instance, void *arg )
+         context = app->context;
+     }
+     RtlLeaveCriticalSection( &psm_cs );
++    info.user = get_user( buffer, sizeof(buffer) );
+     if (callback) callback( name, &info, context );
+     heap_free( name );
+ }
+@@ -853,3 +879,207 @@ void WINAPI UnregisterAppStateChangeNotification( HANDLE registration )
+ {
+     PsmUnregisterAppStateChangeNotification( registration );
+ }
++
++/* Windows 10's lifetime manager names the user and the session of an application with each call. There is
++ * one user with one session here. */
++
++/***********************************************************************
++ *           PsmQueryApplicationList2   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmQueryApplicationList2( PSID user, DWORD session, void *buffer, UINT *count )
++{
++    return PsmQueryApplicationList( buffer, count );
++}
++
++/***********************************************************************
++ *           PsmQueryProcessList2   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmQueryProcessList2( PSID user, DWORD session, const WCHAR *key, DWORD *list, UINT *count )
++{
++    return PsmQueryProcessList( key, list, count );
++}
++
++/***********************************************************************
++ *           PsmIsProcessInApplication2   (kernelbase.@)
++ */
++BOOLEAN WINAPI PsmIsProcessInApplication2( PSID user, DWORD session, const WCHAR *key, HANDLE process )
++{
++    return PsmIsProcessInApplication( key, process );
++}
++
++/***********************************************************************
++ *           PsmQueryApplicationInformation2   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmQueryApplicationInformation2( PSID user, DWORD session, const WCHAR *key, void *buffer, DWORD *state )
++{
++    return PsmQueryApplicationInformation( key, buffer, state );
++}
++
++/***********************************************************************
++ *           PsmRegisterApplicationNotification2   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmRegisterApplicationNotification2( PSID user, DWORD session, const WCHAR *key,
++                                                     app_callback callback, void *context )
++{
++    return PsmRegisterApplicationNotification( key, callback, context );
++}
++
++/***********************************************************************
++ *           PsmSetApplicationState2   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmSetApplicationState2( PSID user, DWORD session, const WCHAR *key, DWORD state )
++{
++    return PsmSetApplicationState( key, state );
++}
++
++/***********************************************************************
++ *           PsmQueryApplicationResourceUsageForTimer   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmQueryApplicationResourceUsageForTimer( PSID user, DWORD session, const WCHAR *key, DWORD unknown1,
++                                                          void *unknown2, struct app_resource_usage *usage )
++{
++    return PsmQueryApplicationResourceUsage( key, usage );
++}
++
++/***********************************************************************
++ *           PsmQueryMemoryUsageByUser   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmQueryMemoryUsageByUser( PSID user, DWORD session, const WCHAR *key, DWORD type,
++                                           ULONGLONG *usage, ULONGLONG *limit )
++{
++    VM_COUNTERS_EX counters;
++    struct process *process;
++    ULONGLONG total = 0;
++    BOOL found = FALSE;
++    HANDLE handle;
++
++    TRACE( "%s, %lu, %p, %p\n", debugstr_w(key), type, usage, limit );
++
++    RtlEnterCriticalSection( &psm_cs );
++    update_apps();
++    LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++    {
++        if (!process->name[0] || wcsicmp( process->name, key )) continue;
++        found = TRUE;
++        if (!(handle = OpenProcess( PROCESS_QUERY_INFORMATION, FALSE, process->pid ))) continue;
++        if (!NtQueryInformationProcess( handle, ProcessVmCounters, &counters, sizeof(counters), NULL ))
++            total += counters.PrivateUsage;
++        CloseHandle( handle );
++    }
++    RtlLeaveCriticalSection( &psm_cs );
++    if (!found) return STATUS_NOT_FOUND;
++    if (usage) *usage = total;
++    if (limit) *limit = 0;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           PsmGetKeyFromProcess   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmGetKeyFromProcess( HANDLE process, WCHAR *key, DWORD *size, DWORD *id )
++{
++    WCHAR name[PSM_KEY_LEN];
++    DWORD needed;
++
++    TRACE( "%p, %p, %p, %p\n", process, key, size, id );
++
++    get_process_app( GetProcessId( process ), name );
++    if (!name[0]) return STATUS_NOT_FOUND;
++    needed = (wcslen( name ) + 1) * sizeof(WCHAR);
++    if (*size < needed)
++    {
++        *size = needed;
++        return STATUS_BUFFER_TOO_SMALL;
++    }
++    *size = needed;
++    memcpy( key, name, needed );
++    if (id) *id = 0;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           PsmApplyTaskCompletion   (kernelbase.@)
++ *
++ * Whether a process may finish its work before it is suspended: it is never stopped here.
++ */
++NTSTATUS WINAPI PsmApplyTaskCompletion( HANDLE process, DWORD type, BOOLEAN apply )
++{
++    TRACE( "%p, %lu, %d\n", process, type, apply );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           PsmRegisterAppPriorityNotification   (kernelbase.@)
++ *
++ * The event tells that the priority of the application changed, which it does not here.
++ */
++NTSTATUS WINAPI PsmRegisterAppPriorityNotification( PSID user, DWORD session, const WCHAR *key, DWORD *priority, HANDLE *event )
++{
++    TRACE( "%s, %p, %p\n", debugstr_w(key), priority, event );
++
++    if (!event) return STATUS_INVALID_PARAMETER_5;
++    if (!(*event = CreateEventW( NULL, FALSE, FALSE, NULL ))) return STATUS_NO_MEMORY;
++    if (priority) *priority = 1;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiGetCancellationTimeoutInMs   (kernelbase.@)
++ */
++LONG WINAPI BiGetCancellationTimeoutInMs( ULONG *timeout )
++{
++    TRACE( "%p\n", timeout );
++    *timeout = 0;  /* there are no tasks to wait for */
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiNotifyNewUser   (kernelbase.@)
++ */
++HRESULT WINAPI BiNotifyNewUser( ULONGLONG context, PSID user )
++{
++    TRACE( "%s, %p\n", wine_dbgstr_longlong(context), user );
++    return S_OK;
++}
++
++/***********************************************************************
++ *           BiSetActiveUserForPackage   (kernelbase.@)
++ */
++LONG WINAPI BiSetActiveUserForPackage( const WCHAR *name, PSID user )
++{
++    TRACE( "%s, %p\n", debugstr_w(name), user );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiResetActiveUserForPackage   (kernelbase.@)
++ */
++LONG WINAPI BiResetActiveUserForPackage( const WCHAR *name )
++{
++    TRACE( "%s\n", debugstr_w(name) );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiChangeApplicationStateForPackageNameForUser   (kernelbase.@)
++ */
++LONG WINAPI BiChangeApplicationStateForPackageNameForUser( PSID user, const UNICODE_STRING *name, ULONG state, BOOLEAN *done )
++{
++    if (!name || !name->Length) return STATUS_INVALID_PARAMETER;
++    return BiChangeApplicationStateForPackageName( name, state, done );
++}
++
++/***********************************************************************
++ *           BiTerminateApplicationHostForUser   (kernelbase.@)
++ *
++ * Ends an application. Windows 10's lifetime manager does it so when the user closed its window.
++ */
++LONG WINAPI BiTerminateApplicationHostForUser( PSID user, const UNICODE_STRING *name, void *unknown1, void *unknown2,
++                                               ULONG reason, BOOLEAN *pending )
++{
++    if (pending) *pending = FALSE;
++    if (!name || !name->Length) return STATUS_INVALID_PARAMETER;
++    TRACE( "%s, reason %lu\n", debugstr_wn( name->Buffer, name->Length / sizeof(WCHAR) ), reason );
++    PsmSetApplicationState( name->Buffer, STATE_TERMINATED );  /* it may have ended already */
++    return STATUS_SUCCESS;
++}
+diff --git a/dlls/systemeventsbrokerclient/main.c b/dlls/systemeventsbrokerclient/main.c
+index 79bc9c3..20c0c48 100644
+--- a/dlls/systemeventsbrokerclient/main.c
++++ b/dlls/systemeventsbrokerclient/main.c
+@@ -57,3 +57,41 @@ HRESULT WINAPI SebDeleteEvent( const GUID *event, DWORD flags )
+     TRACE( "%s, flags %#lx\n", debugstr_guid(event), flags );
+     return S_OK;
+ }
++
++#define CREATE_EVENT(name) \
++HRESULT WINAPI SebCreate##name##Event( GUID *event ) { return create_event( #name, event ); }
++#define CREATE_EVENT_WITH_FLAGS(name) \
++HRESULT WINAPI SebCreate##name##Event( GUID *event, DWORD flags ) { return create_event( #name, event ); }
++#define CREATE_EVENT_OF_TYPE(name) \
++HRESULT WINAPI SebCreate##name##Event( DWORD type, GUID *event ) { return create_event( #name, event ); }
++
++static HRESULT create_event( const char *name, GUID *event )
++{
++    TRACE( "%s, %p\n", name, event );
++    if (!event) return E_INVALIDARG;
++    UuidCreate( event );
++    return S_OK;
++}
++
++CREATE_EVENT(ApplicationTrigger)
++CREATE_EVENT(BackgroundTransferCompletion)
++CREATE_EVENT(CallBlockedNotification)
++CREATE_EVENT(CallOriginDataRequested)
++CREATE_EVENT(CommunicationBlockingAppSetAsActive)
++CREATE_EVENT(ContentPrefetch)
++CREATE_EVENT(DeviceServicing)
++CREATE_EVENT(DeviceUse)
++CREATE_EVENT(MediaProcessingTrigger)
++CREATE_EVENT(MessageInterceptNotification)
++CREATE_EVENT(NetOperatorHotSpotAuth)
++CREATE_EVENT(OEMPreInstall)
++CREATE_EVENT(RcsEndUserMessageNotification)
++CREATE_EVENT_WITH_FLAGS(BackgroundDownload)
++CREATE_EVENT_WITH_FLAGS(CalendarNotification)
++CREATE_EVENT_WITH_FLAGS(ChatNotification)
++CREATE_EVENT_WITH_FLAGS(ContactNotification)
++CREATE_EVENT_WITH_FLAGS(EmailNotification)
++CREATE_EVENT_WITH_FLAGS(KnownFoldersChanged)
++CREATE_EVENT_WITH_FLAGS(UnconstrainedBackgroundDownload)
++CREATE_EVENT_OF_TYPE(MobileBroadband)
++CREATE_EVENT_OF_TYPE(Telephony)
+diff --git a/dlls/systemeventsbrokerclient/systemeventsbrokerclient.spec b/dlls/systemeventsbrokerclient/systemeventsbrokerclient.spec
+index 9388085..281a0e2 100644
+--- a/dlls/systemeventsbrokerclient/systemeventsbrokerclient.spec
++++ b/dlls/systemeventsbrokerclient/systemeventsbrokerclient.spec
+@@ -1,23 +1,48 @@
+-@ stub SebCreateBackgroundDownloadEvent
+-@ stub SebCreateDeviceServicingEvent
+-@ stub SebCreateDeviceUseEvent
++@ stdcall SebCreateApplicationTriggerEvent(ptr)
++@ stdcall SebCreateBackgroundDownloadEvent(ptr long)
++@ stdcall SebCreateBackgroundTransferCompletionEvent(ptr)
++@ stub SebCreateCachedFileUpdatedEvent
++@ stdcall SebCreateCalendarNotificationEvent(ptr long)
++@ stdcall SebCreateCallBlockedNotificationEvent(ptr)
++@ stdcall SebCreateCallOriginDataRequestedEvent(ptr)
++@ stdcall SebCreateChatNotificationEvent(ptr long)
++@ stdcall SebCreateCommunicationBlockingAppSetAsActiveEvent(ptr)
++@ stdcall SebCreateContactNotificationEvent(ptr long)
++@ stdcall SebCreateContentPrefetchEvent(ptr)
++@ stdcall SebCreateDeviceServicingEvent(ptr)
++@ stdcall SebCreateDeviceUseEvent(ptr)
+ @ stdcall SebCreateDisplayOnEvent(ptr ptr)
++@ stdcall SebCreateEmailNotificationEvent(ptr long)
+ @ stub SebCreateInfrastructureConditionEvent
++@ stdcall SebCreateKnownFoldersChangedEvent(ptr long)
+ @ stub SebCreateLocationEvent
+ @ stub SebCreateLockScreenAppAddedEvent
+ @ stub SebCreateLockScreenAppRemovedEvent
+-@ stub SebCreateNetOperatorHotSpotAuthEvent
+-@ stub SebCreateOEMPreInstallEvent
++@ stdcall SebCreateMediaProcessingTriggerEvent(ptr)
++@ stdcall SebCreateMessageInterceptNotificationEvent(ptr)
++@ stdcall SebCreateMobileBroadbandEvent(long ptr)
++@ stdcall SebCreateNetOperatorHotSpotAuthEvent(ptr)
++@ stdcall SebCreateOEMPreInstallEvent(ptr)
++@ stub SebCreatePowerStateChangeEvent
++@ stdcall SebCreateRcsEndUserMessageNotificationEvent(ptr)
+ @ stub SebCreateSessionConnectedEvent
+ @ stub SebCreateSessionStartEvent
+-@ stub SebCreateUnconstrainedBackgroundDownloadEvent
++@ stdcall SebCreateTelephonyEvent(long ptr)
++@ stdcall SebCreateUnconstrainedBackgroundDownloadEvent(ptr long)
+ @ stub SebCreateUserPresentEvent
+ @ stdcall SebDeleteEvent(ptr long)
+ @ stub SebEnumerateEvents
++@ stub SebEnumerateEventsByType
+ @ stub SebQueryEventData
++@ stub SebQueryEventPackage
+ @ stub SebRegisterPrivateEvent
+ @ stdcall SebRegisterWellKnownEvent(long ptr long ptr)
+ @ stub SebRegisterWellKnownFilteredEvent
++@ stub SebSignalApplicationTriggerEvent
+ @ stub SebSignalBackgroundDownloadEvent
++@ stub SebSignalBackgroundTransferCompletionEvent
+ @ stub SebSignalDeviceEvent
++@ stub SebSignalEvent
++@ stub SebSignalLevelEvent
++@ stub SebSignalMediaProcessingTriggerEvent
+ @ stub SebSignalOEMPreInstallEvent
+diff --git a/dlls/twinapi.appcore/twinapi.appcore.spec b/dlls/twinapi.appcore/twinapi.appcore.spec
+index a1f77ee..998e9af 100644
+--- a/dlls/twinapi.appcore/twinapi.appcore.spec
++++ b/dlls/twinapi.appcore/twinapi.appcore.spec
+@@ -13,7 +13,7 @@
+ @ stub ValidateSystemShutdown
+ @ stub BiActivateWorkItemForUser
+ @ stdcall BiChangeApplicationStateForPackageName(ptr long ptr) kernelbase.BiChangeApplicationStateForPackageName
+-@ stub BiChangeApplicationStateForPackageNameForUser
++@ stdcall BiChangeApplicationStateForPackageNameForUser(ptr ptr long ptr) kernelbase.BiChangeApplicationStateForPackageNameForUser
+ @ stdcall BiChangeApplicationStateForPsmKey(ptr long ptr) kernelbase.BiChangeApplicationStateForPsmKey
+ @ stub BiChangeApplicationStateForPsmKeyForUser
+ @ stdcall BiChangeSessionState(long long) kernelbase.BiChangeSessionState
+@@ -21,12 +21,12 @@
+ @ stub BiEnumerateWorkItemsForPackageNameAndUser
+ @ stub BiGetActiveBackgroundTasksEvent
+ @ stub BiGetActiveBackgroundTasksEventForUser
+-@ stub BiGetCancellationTimeoutInMs
++@ stdcall BiGetCancellationTimeoutInMs(ptr) kernelbase.BiGetCancellationTimeoutInMs
+ @ stdcall BiIsApplicationTerminateSensitive(ptr ptr) kernelbase.BiIsApplicationTerminateSensitive
+ @ stub BiIsApplicationTerminateSensitiveForUser
+ @ stdcall BiNotifyNewSession() kernelbase.BiNotifyNewSession
+ @ stub BiNotifyNewSessionComplete
+-@ stub BiNotifyNewUser
++@ stdcall BiNotifyNewUser(int64 ptr) kernelbase.BiNotifyNewUser
+ @ stub BiPlmFreeMemory
+ @ stub BiPtActivateDeferredWorkItem
+ @ stub BiPtActivateInBackground
+@@ -64,30 +64,30 @@
+ @ stub BiPtSignalTriggerEventEx
+ @ stub BiQueryWorkItemForUser
+ @ stdcall BiResetActiveSessionForPackage(wstr) kernelbase.BiResetActiveSessionForPackage
+-@ stub BiResetActiveUserForPackage
++@ stdcall BiResetActiveUserForPackage(wstr) kernelbase.BiResetActiveUserForPackage
+ @ stdcall BiSetActiveSessionForPackage(wstr long) kernelbase.BiSetActiveSessionForPackage
+-@ stub BiSetActiveUserForPackage
++@ stdcall BiSetActiveUserForPackage(wstr ptr) kernelbase.BiSetActiveUserForPackage
+ @ stub BiTerminateApplicationHost
+ @ stub BiTerminateApplicationHost2
+-@ stub BiTerminateApplicationHostForUser
++@ stdcall BiTerminateApplicationHostForUser(ptr ptr ptr ptr long ptr) kernelbase.BiTerminateApplicationHostForUser
+ @ stub BiUpdateBackgroundAccessApplicationsForUser
+ @ stdcall BiUpdateLockScreenApplications(ptr long) kernelbase.BiUpdateLockScreenApplications
+ @ stdcall -private DllCanUnloadNow()
+ @ stdcall -private DllGetActivationFactory(ptr ptr)
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+-@ stub PsmApplyTaskCompletion
++@ stdcall PsmApplyTaskCompletion(ptr long long) kernelbase.PsmApplyTaskCompletion
+ @ stub PsmBlockAppStateChangeCompletion
+ @ stdcall PsmDisconnect() kernelbase.PsmDisconnect
+ @ stub PsmGetSessionInfo
+ @ stub PsmInitializeExtension
+ @ stdcall PsmIsProcessInApplication(wstr ptr) kernelbase.PsmIsProcessInApplication
+-@ stub PsmIsProcessInApplication2
++@ stdcall PsmIsProcessInApplication2(ptr long wstr ptr) kernelbase.PsmIsProcessInApplication2
+ @ stdcall PsmQueryApplicationInformation(wstr ptr ptr) kernelbase.PsmQueryApplicationInformation
+-@ stub PsmQueryApplicationInformation2
++@ stdcall PsmQueryApplicationInformation2(ptr long wstr ptr ptr) kernelbase.PsmQueryApplicationInformation2
+ @ stdcall PsmQueryApplicationInterferenceCount(wstr ptr) kernelbase.PsmQueryApplicationInterferenceCount
+ @ stub PsmQueryApplicationInterferenceCount2
+ @ stdcall PsmQueryApplicationList(ptr ptr) kernelbase.PsmQueryApplicationList
+-@ stub PsmQueryApplicationList2
++@ stdcall PsmQueryApplicationList2(ptr long ptr ptr) kernelbase.PsmQueryApplicationList2
+ @ stub PsmQueryApplicationProperties
+ @ stub PsmQueryApplicationProperties2
+ @ stub PsmQueryApplicationProperties3
+@@ -100,16 +100,16 @@
+ @ stub PsmQueryMaxMemoryUsage2
+ @ stub PsmQueryMemoryUsage
+ @ stub PsmQueryMemoryUsage2
+-@ stub PsmQueryMemoryUsageByUser
++@ stdcall PsmQueryMemoryUsageByUser(ptr long wstr long ptr ptr) kernelbase.PsmQueryMemoryUsageByUser
+ @ stdcall PsmQueryProcessList(wstr ptr ptr) kernelbase.PsmQueryProcessList
+-@ stub PsmQueryProcessList2
++@ stdcall PsmQueryProcessList2(ptr long wstr ptr ptr) kernelbase.PsmQueryProcessList2
+ @ stub PsmQuerySharedCommitByUser
+ @ stub PsmQueryTaskCompletionInformation
+ @ stub PsmQueryTaskCompletionInformation2
+-@ stub PsmRegisterAppPriorityNotification
++@ stdcall PsmRegisterAppPriorityNotification(ptr long wstr ptr ptr) kernelbase.PsmRegisterAppPriorityNotification
+ @ stub PsmRegisterAppStateChangeNotification
+ @ stdcall PsmRegisterApplicationNotification(wstr ptr ptr) kernelbase.PsmRegisterApplicationNotification
+-@ stub PsmRegisterApplicationNotification2
++@ stdcall PsmRegisterApplicationNotification2(ptr long wstr ptr ptr) kernelbase.PsmRegisterApplicationNotification2
+ @ stub PsmRegisterDynamicProcess
+ @ stdcall PsmRegisterKeyNotification(ptr ptr) kernelbase.PsmRegisterKeyNotification
+ @ stub PsmRegisterManagerType
+@@ -123,7 +123,7 @@
+ @ stub PsmSetApplicationProperties3
+ @ stub PsmSetApplicationPropertiesByUser
+ @ stdcall PsmSetApplicationState(wstr long) kernelbase.PsmSetApplicationState
+-@ stub PsmSetApplicationState2
++@ stdcall PsmSetApplicationState2(ptr long wstr long) kernelbase.PsmSetApplicationState2
+ @ stdcall PsmShutdownApplication() kernelbase.PsmShutdownApplication
+ @ stub PsmTimerCleanup
+ @ stub PsmTimerElapsedResourceTimeGet

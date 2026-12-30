@@ -1,0 +1,149 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: TpSetPoolWorkerThreadIdleTimeout, NtCreateWnfStateName, NtDeleteWnfStateName
+
+Purpose: Windows 10's Voice Recorder, whose media library sets how long an idle thread
+stays, and the server of background tasks, which makes notification names of its own
+when a recording is played.
+
+Change: The timeout, a negative relative time, is used by the pool's workers. A new
+notification name has the bits of Windows' names and a number that no other has;
+deleting it takes its state away.
+
+Origin: win4wine.
+---
+ dlls/ntdll/ntdll.spec   |  4 ++++
+ dlls/ntdll/threadpool.c | 22 +++++++++++++++++++++-
+ dlls/ntdll/wnf.c        | 37 +++++++++++++++++++++++++++++++++++++
+ 3 files changed, 62 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index b74bd53..2fd3f3f 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -1020,6 +1020,7 @@
+ @ stub RtlRemoteCall
+ @ stdcall RtlRemoveVectoredContinueHandler(ptr)
+ @ stdcall RtlRemoveVectoredExceptionHandler(ptr)
++@ stdcall RtlReportException(ptr ptr long)
+ @ stdcall RtlResetNtUserPfn()
+ @ stdcall RtlResetRtlTranslations(ptr)
+ @ cdecl RtlRestoreContext(ptr ptr)
+@@ -1230,6 +1231,7 @@
+ @ stdcall TpSetPoolMinThreads(ptr long)
+ @ stdcall TpSetPoolThreadBasePriority(ptr long)
+ @ stdcall TpSetPoolStackInformation(ptr ptr)
++@ stdcall TpSetPoolWorkerThreadIdleTimeout(ptr int64)
+ @ stdcall TpSetTimer(ptr ptr long long)
+ @ stdcall TpSetWait(ptr long ptr)
+ @ stdcall TpSimpleTryPost(ptr ptr ptr)
+@@ -1827,6 +1829,8 @@
+ @ cdecl wine_get_version()
+ @ cdecl wine_get_build_id()
+ @ cdecl wine_get_host_version(ptr ptr)
++@ stdcall NtCreateWnfStateName(ptr long long long ptr long ptr)
++@ stdcall NtDeleteWnfStateName(ptr)
+ @ stdcall NtQueryWnfStateData(ptr ptr ptr ptr ptr ptr)
+ @ stdcall NtUpdateWnfStateData(ptr ptr long ptr ptr long long)
+ @ stdcall RtlQueryWnfStateData(ptr int64 ptr ptr ptr)
+diff --git a/dlls/ntdll/threadpool.c b/dlls/ntdll/threadpool.c
+index 4687e37..84ef20e 100644
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -117,6 +117,7 @@ struct threadpool
+     HANDLE                  compl_port;
+     TP_POOL_STACK_INFORMATION stack_info;
+     LONG                    base_priority;
++    LONGLONG                idle_timeout;   /* negative: from now */
+ };
+ 
+ enum threadpool_objtype
+@@ -1716,6 +1717,7 @@ static NTSTATUS tp_threadpool_alloc( struct threadpool **out )
+     pool->num_workers             = 0;
+     pool->num_busy_workers        = 0;
+     pool->base_priority           = 0;
++    pool->idle_timeout            = (ULONGLONG)THREADPOOL_WORKER_TIMEOUT * -10000;
+     pool->stack_info.StackReserve = nt->OptionalHeader.SizeOfStackReserve;
+     pool->stack_info.StackCommit  = nt->OptionalHeader.SizeOfStackCommit;
+ 
+@@ -2418,7 +2420,7 @@ static void CALLBACK threadpool_worker_proc( void *param )
+          * decreased without violating the min_workers limit. An exception is when
+          * min_workers == 0, then objcount is used to detect if the last thread
+          * can be terminated. */
+-        timeout.QuadPart = (ULONGLONG)THREADPOOL_WORKER_TIMEOUT * -10000;
++        timeout.QuadPart = pool->idle_timeout;
+         if (RtlSleepConditionVariableCS( &pool->update_event, &pool->cs, &timeout ) == STATUS_TIMEOUT &&
+             !threadpool_get_next_item( pool ) && (pool->num_workers > max( pool->min_workers, 1 ) ||
+             (!pool->min_workers && !pool->objcount)))
+@@ -3028,6 +3030,24 @@ NTSTATUS WINAPI TpSetPoolThreadBasePriority( TP_POOL *pool, LONG priority )
+     return STATUS_SUCCESS;
+ }
+ 
++/***********************************************************************
++ *           TpSetPoolWorkerThreadIdleTimeout    (NTDLL.@)
++ *
++ * Not documented: how long a worker waits for work before it ends, as a negative number of 100 ns.
++ */
++NTSTATUS WINAPI TpSetPoolWorkerThreadIdleTimeout( TP_POOL *pool, LONGLONG timeout )
++{
++    struct threadpool *this = impl_from_TP_POOL( pool );
++
++    TRACE( "%p %s\n", pool, wine_dbgstr_longlong( timeout ) );
++
++    if (!pool || timeout >= 0) return STATUS_INVALID_PARAMETER;
++    RtlEnterCriticalSection( &this->cs );
++    this->idle_timeout = timeout; /* from a worker's next wait on */
++    RtlLeaveCriticalSection( &this->cs );
++    return STATUS_SUCCESS;
++}
++
+ /***********************************************************************
+  *           TpSetTimer    (NTDLL.@)
+  */
+diff --git a/dlls/ntdll/wnf.c b/dlls/ntdll/wnf.c
+index 16b6748..96cf205 100644
+--- a/dlls/ntdll/wnf.c
++++ b/dlls/ntdll/wnf.c
+@@ -226,6 +226,43 @@ NTSTATUS WINAPI NtUpdateWnfStateData( const ULONG64 *name, const void *data, ULO
+     return write_state( *name, data, size, check ? &stamp : NULL );
+ }
+ 
++/***********************************************************************
++ *           NtCreateWnfStateName   (NTDLL.@)
++ *
++ * Makes a new name.  The bits of a name are its version (4), lifetime (2), scope (4), whether the data
++ * is kept (1) and a number, all in another order through a constant.
++ */
++NTSTATUS WINAPI NtCreateWnfStateName( ULONG64 *name, ULONG lifetime, ULONG scope, BOOLEAN persist, const void *type,
++                                      ULONG size, const SECURITY_DESCRIPTOR *sd )
++{
++    NTSTATUS status;
++    LUID luid;
++
++    TRACE( "%p, lifetime %lu, scope %lu, persist %d, %lu bytes, %p\n", name, lifetime, scope, persist, size, sd );
++    if (!name) return STATUS_ACCESS_VIOLATION;
++    if (lifetime > 3 || scope > 4 || size > WNF_MAX_DATA) return STATUS_INVALID_PARAMETER;
++    if ((status = NtAllocateLocallyUniqueId( &luid ))) return status;
++    *name = (1 | lifetime << 4 | scope << 6 | (persist ? 1 << 10 : 0) |
++             ((ULONG64)luid.HighPart << 32 | luid.LowPart) << 11) ^ 0x41c64e6da3bc0074;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           NtDeleteWnfStateName   (NTDLL.@)
++ */
++NTSTATUS WINAPI NtDeleteWnfStateName( const ULONG64 *name )
++{
++    WCHAR buffer[17];
++    UNICODE_STRING str;
++
++    TRACE( "%s\n", name ? wine_dbgstr_longlong(*name) : "(null)" );
++    if (!name) return STATUS_ACCESS_VIOLATION;
++    if (!get_wnf_key()) return STATUS_ACCESS_DENIED;
++    get_value_name( *name, buffer, &str );
++    NtDeleteValueKey( wnf_key, &str );  /* there is none before a publication */
++    return STATUS_SUCCESS;
++}
++
+ NTSTATUS WINAPI RtlQueryWnfStateData( ULONG *stamp, ULONG64 name, PWNF_USER_CALLBACK callback, void *context,
+                                       void *type )
+ {

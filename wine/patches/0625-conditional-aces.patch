@@ -1,0 +1,128 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, server, kernelbase: conditional entries of security descriptors, names of app containers
+
+Purpose: Security descriptors that Windows 10's services make, and programs that ask for
+the path of an app container without being in one.
+
+Change: The server takes callback entries (XA, XD, XU). Their conditions are not
+evaluated: one that denies does so, one that allows gives nothing.
+RtlGetAppContainerNamedObjectPath answers a program outside any container with success
+and no path. RtlReportException. An exception that a client raises again is no longer
+read as if it had the server's two parameters.
+
+Origin: win4wine.
+---
+ dlls/kernelbase/appcontainer.c |  5 +++++
+ dlls/kernelbase/debug.c        |  2 ++
+ dlls/ntdll/exception.c         | 15 +++++++++++++++
+ dlls/ntdll/sec.c               |  4 +++-
+ server/token.c                 |  6 ++++++
+ 5 files changed, 31 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/kernelbase/appcontainer.c b/dlls/kernelbase/appcontainer.c
+index 27a1d57..4eca3db 100644
+--- a/dlls/kernelbase/appcontainer.c
++++ b/dlls/kernelbase/appcontainer.c
+@@ -40,6 +40,11 @@ BOOL WINAPI GetAppContainerNamedObjectPath( HANDLE token, PSID sid, ULONG size,
+ 
+     if (ret) *ret = 0;
+     if (!set_ntstatus( RtlGetAppContainerNamedObjectPath( token, sid, TRUE, &str ))) return FALSE;
++    if (!str.Buffer)  /* the caller is no app */
++    {
++        SetLastError( ERROR_NOT_APPCONTAINER );
++        return FALSE;
++    }
+     len = str.Length / sizeof(WCHAR) + 1;
+     if (ret) *ret = len;
+     if (path && size >= len) memcpy( path, str.Buffer, len * sizeof(WCHAR) );
+diff --git a/dlls/kernelbase/debug.c b/dlls/kernelbase/debug.c
+index 12d7d3a..5983b4f 100644
+--- a/dlls/kernelbase/debug.c
++++ b/dlls/kernelbase/debug.c
+@@ -423,6 +423,8 @@ void WINAPI DECLSPEC_HOTPATCH RaiseFailFastException( EXCEPTION_RECORD *record,
+     CONTEXT ctx;
+ 
+     WARN( "(%p, %p, %lx)\n", record, context, flags );
++    if (record && record->NumberParameters)
++        WARN( "code %#lx, first parameter %#Ix\n", record->ExceptionCode, record->ExceptionInformation[0] );
+ 
+     if (flags & FAIL_FAST_NO_HARD_ERROR_DLG)
+         TerminateProcess( GetCurrentProcess(), STATUS_FAIL_FAST_EXCEPTION );
+diff --git a/dlls/ntdll/exception.c b/dlls/ntdll/exception.c
+index 6917810..adabcf6 100644
+--- a/dlls/ntdll/exception.c
++++ b/dlls/ntdll/exception.c
+@@ -197,6 +197,8 @@ NTSTATUS WINAPI dispatch_exception( EXCEPTION_RECORD *rec, CONTEXT *context )
+     switch (rec->ExceptionCode)
+     {
+     case EXCEPTION_WINE_STUB:
++        if (rec->NumberParameters < 2)  /* raised again by a client, whose server has printed it */
++            break;
+         if (rec->ExceptionInformation[1] >> 16)
+             MESSAGE( "wine: Call from %p to unimplemented function %s.%s, aborting\n",
+                      rec->ExceptionAddress,
+@@ -331,6 +333,19 @@ void DECLSPEC_NORETURN WINAPI RtlRaiseStatus( NTSTATUS status )
+ }
+ 
+ 
++/***********************************************************************
++ *            RtlReportException  (NTDLL.@)
++ *
++ * Tells the error reporting about an exception that the program goes on after.
++ */
++NTSTATUS WINAPI RtlReportException( EXCEPTION_RECORD *rec, CONTEXT *context, ULONG flags )
++{
++    WARN( "code %lx flags %lx addr %p, %lx: nothing is reported\n",
++          rec->ExceptionCode, rec->ExceptionFlags, rec->ExceptionAddress, flags );
++    return STATUS_SUCCESS;
++}
++
++
+ /*******************************************************************
+  *		KiRaiseUserExceptionDispatcher  (NTDLL.@)
+  */
+diff --git a/dlls/ntdll/sec.c b/dlls/ntdll/sec.c
+index 1b88124..ac035a4 100644
+--- a/dlls/ntdll/sec.c
++++ b/dlls/ntdll/sec.c
+@@ -2033,13 +2033,15 @@ NTSTATUS WINAPI RtlGetAppContainerNamedObjectPath( HANDLE token, PSID sid, BOOLE
+ 
+     TRACE( "%p %p %u %p\n", token, sid, relative, path );
+ 
++    if (!path) return STATUS_INVALID_PARAMETER;
++    memset( path, 0, sizeof(*path) );
+     if (!sid)
+     {
+         DWORD container = 0, size;
+ 
+         NtQueryInformationToken( token ? token : GetCurrentProcessToken(), TokenIsAppContainer,
+                                  &container, sizeof(container), &size );
+-        if (!container) return STATUS_NOT_APPCONTAINER;
++        if (!container) return STATUS_SUCCESS;  /* and no path */
+     }
+     if (relative) wcscpy( buffer, L"Local" );
+     else swprintf( buffer, ARRAY_SIZE(buffer), L"\\Sessions\\%u\\BaseNamedObjects", NtCurrentTeb()->Peb->SessionId );
+diff --git a/server/token.c b/server/token.c
+index 5ce7298..d85ae04 100644
+--- a/server/token.c
++++ b/server/token.c
+@@ -229,6 +229,10 @@ static int acl_is_valid( const struct acl *acl, data_size_t size )
+         case SYSTEM_AUDIT_ACE_TYPE:
+         case SYSTEM_ALARM_ACE_TYPE:
+         case SYSTEM_MANDATORY_LABEL_ACE_TYPE:
++        /* the condition follows the SID; it isn't evaluated, see token_access_check() */
++        case ACCESS_ALLOWED_CALLBACK_ACE_TYPE:
++        case ACCESS_DENIED_CALLBACK_ACE_TYPE:
++        case SYSTEM_AUDIT_CALLBACK_ACE_TYPE:
+             break;
+         default:
+             return FALSE;
+@@ -1020,6 +1024,8 @@ static unsigned int token_access_check( struct token *token,
+ 
+         switch (ace->type)
+         {
++        /* a condition whose result isn't known denies what a denying entry names, and allows nothing */
++        case ACCESS_DENIED_CALLBACK_ACE_TYPE:
+         case ACCESS_DENIED_ACE_TYPE:
+             if (token_sid_present( token, sid, TRUE ))
+             {

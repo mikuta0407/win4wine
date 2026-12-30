@@ -1,0 +1,241 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: Windows 10's colours and image states
+
+Purpose: Windows 10's taskbar and menus.
+Windows behavior: the shell's colours come from the user's accent colour, by
+functions of uxtheme.dll without names (98, 118 to 125); DrawTextWithGlow is
+126. A state above the number of a part's images is drawn with the first.
+Wine before: only Windows 8's functions; such a state had the last image, which
+made disabled menu items grey boxes.
+Change: these functions ask the user's own uxtheme.dll (uxcolors.dll in the
+prefix), as those of Windows 8 do; DrawTextWithGlow draws; the first image.
+Evidence: uxtheme.dll's code; menus and the taskbar in a nested session.
+Scope: the colours where the prefix has the file; the image always.
+---
+ dlls/uxtheme/draw.c       |  32 ++++++++++++-
+ dlls/uxtheme/immersive.c  | 112 +++++++++++++++++++++++++++++++++++++++++++++-
+ dlls/uxtheme/uxtheme.spec |   9 ++++
+ 3 files changed, 150 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+index 1a8577d..394eb53 100644
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -431,7 +431,8 @@ static HRESULT UXTHEME_LoadImage(HTHEME hTheme, int iPartId, int iStateId, const
+     GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_IMAGELAYOUT, &imagelayout);
+     GetThemeInt(hTheme, iPartId, iStateId, TMT_IMAGECOUNT, &imagecount);
+ 
+-    imagenum = max (min (imagecount, iStateId), 1) - 1;
++    /* a state without an image of its own has the first, as Windows 10's disabled menu items */
++    imagenum = iStateId >= 1 && iStateId <= imagecount ? iStateId - 1 : 0;
+     GetObjectW(*hBmp, sizeof(bmp), &bmp);
+ 
+     if(imagecount < 1) imagecount = 1;
+@@ -2855,3 +2856,32 @@ BOOL WINAPI IsThemeBackgroundPartiallyTransparent(HTHEME hTheme, int iPartId,
+         &transparentcolor, FALSE);
+     return (transparent != ALPHABLEND_NONE);
+ }
++
++/***********************************************************************
++ *      DrawTextWithGlow                                    (UXTHEME.126)
++ */
++HRESULT WINAPI DrawTextWithGlow(HDC hdc, const WCHAR *text, UINT count, RECT *rect, DWORD flags, COLORREF color,
++                                COLORREF glow_color, UINT glow_radius, UINT glow_intensity, BOOL premultiply,
++                                DTT_CALLBACK_PROC callback, LPARAM param)
++{
++    DTTOPTS options = {sizeof(options)};
++    COLORREF old_color;
++    BOOL ret;
++    int mode;
++
++    TRACE("%p, %s, %s, %#lx, %#lx, %#lx, %u, %u, %d, %p\n", hdc, debugstr_wn(text, count), wine_dbgstr_rect(rect),
++          flags, color, glow_color, glow_radius, glow_intensity, premultiply, callback);
++
++    if (callback)
++    {
++        options.dwFlags = DTT_CALLBACK;
++        options.pfnDrawTextCallback = callback;
++        options.lParam = param;
++    }
++    old_color = SetTextColor(hdc, color);
++    mode = SetBkMode(hdc, TRANSPARENT);
++    ret = draw_text_on_glass(hdc, text, count, flags, rect, &options, glow_intensity ? glow_radius : 0);
++    SetBkMode(hdc, mode);
++    SetTextColor(hdc, old_color);
++    return ret ? S_OK : E_FAIL;
++}
+diff --git a/dlls/uxtheme/immersive.c b/dlls/uxtheme/immersive.c
+index ccb1856..33f651b 100644
+--- a/dlls/uxtheme/immersive.c
++++ b/dlls/uxtheme/immersive.c
+@@ -23,11 +23,22 @@ WINE_DEFAULT_DEBUG_CHANNEL(uxtheme);
+ /* one of the 25 pairs of a background and an accent that Windows 8 has */
+ #define DEFAULT_COLOR_SET 8
+ 
++/* what Windows 10 has in place of the sets: the user's two colours */
++struct color_preference
++{
++    COLORREF start;
++    COLORREF accent;
++};
++
+ static LONG current_set = DEFAULT_COLOR_SET;
+ 
+ /* The colours of the sets and the names of their kinds are in Windows 8's own
+  * uxtheme.dll, a copy of which the prefix has as uxcolors.dll. Three of its
+- * functions only read its tables; for them it needs no import and no start. */
++ * functions only read its tables; for them it needs no import and no start.
++ *
++ * Windows 10's works the colours out from the user's accent colour, for which
++ * it reads and writes the registry: it is loaded as a whole, and asked for
++ * everything that its shell asks for with a number of its own. */
+ struct color_name
+ {
+     const WCHAR *name; /* without "Immersive" */
+@@ -36,6 +47,15 @@ struct color_name
+ 
+ static DWORD (WINAPI *read_color)(DWORD set, DWORD type, BOOLEAN ignore_contrast, DWORD cache);
+ static const struct color_name *(WINAPI *read_name)(DWORD index);
++static DWORD (WINAPI *read_set)(BOOLEAN read_registry, BOOLEAN skip_policy);
++static HRESULT (WINAPI *read_set_preference)(struct color_preference *preference, DWORD set);
++static HRESULT (WINAPI *read_default_preference)(struct color_preference *preference);
++static HRESULT (WINAPI *read_preference)(struct color_preference *preference, BOOLEAN reload);
++static DWORD (WINAPI *read_preference_color)(const struct color_preference *preference, DWORD type,
++                                             BOOLEAN ignore_contrast, DWORD cache);
++static HRESULT (WINAPI *write_preference)(const struct color_preference *preference, BOOLEAN force);
++static HRESULT (WINAPI *update_preference)(const struct color_preference *preference);
++static HRESULT (WINAPI *read_policy_preference)(COLORREF *start, COLORREF *accent);
+ 
+ static BOOL WINAPI load_colors(INIT_ONCE *once, void *param, void **context)
+ {
+@@ -45,6 +65,19 @@ static BOOL WINAPI load_colors(INIT_ONCE *once, void *param, void **context)
+ 
+     lstrcpyW(path + len, L"\\uxcolors.dll");
+     if (!(module = LoadLibraryExW(path, 0, DONT_RESOLVE_DLL_REFERENCES))) return TRUE;
++    if (GetProcAddress(module, "GetColorFromPreference"))
++    {
++        FreeLibrary(module);
++        if (!(module = LoadLibraryW(path))) return TRUE;
++        read_set = (void *)GetProcAddress(module, MAKEINTRESOURCEA(98));
++        read_set_preference = (void *)GetProcAddress(module, MAKEINTRESOURCEA(118));
++        read_default_preference = (void *)GetProcAddress(module, MAKEINTRESOURCEA(119));
++        read_preference = (void *)GetProcAddress(module, MAKEINTRESOURCEA(120));
++        read_preference_color = (void *)GetProcAddress(module, MAKEINTRESOURCEA(121));
++        write_preference = (void *)GetProcAddress(module, MAKEINTRESOURCEA(122));
++        update_preference = (void *)GetProcAddress(module, MAKEINTRESOURCEA(123));
++        read_policy_preference = (void *)GetProcAddress(module, MAKEINTRESOURCEA(125));
++    }
+     read_color = (void *)GetProcAddress(module, MAKEINTRESOURCEA(95));
+     read_name = (void *)GetProcAddress(module, MAKEINTRESOURCEA(100));
+     return TRUE;
+@@ -111,7 +144,8 @@ HRESULT WINAPI UpdateImmersiveColorSet(DWORD set, BOOLEAN force)
+  */
+ DWORD WINAPI GetImmersiveUserColorSetPreference(BOOLEAN read_registry, BOOLEAN skip_policy)
+ {
+-    return current_set;
++    init_colors();
++    return read_set ? read_set(read_registry, skip_policy) : current_set;
+ }
+ 
+ /**********************************************************************
+@@ -169,6 +203,80 @@ HRESULT WINAPI UXTHEME_108(DWORD unknown, WCHAR *buffer, DWORD size)
+     return E_NOTIMPL;
+ }
+ 
++/**********************************************************************
++ *      GetColorPreferenceOfSet                           (UXTHEME.118)
++ */
++HRESULT WINAPI GetColorPreferenceOfSet(struct color_preference *preference, DWORD set)
++{
++    init_colors();
++    if (read_set_preference) return read_set_preference(preference, set);
++    preference->start = preference->accent = GetSysColor(COLOR_HOTLIGHT);
++    return S_OK;
++}
++
++/**********************************************************************
++ *      GetDefaultColorPreference                         (UXTHEME.119)
++ */
++HRESULT WINAPI GetDefaultColorPreference(struct color_preference *preference)
++{
++    init_colors();
++    if (read_default_preference) return read_default_preference(preference);
++    return GetColorPreferenceOfSet(preference, 0);
++}
++
++/**********************************************************************
++ *      GetUserColorPreference                            (UXTHEME.120)
++ */
++HRESULT WINAPI GetUserColorPreference(struct color_preference *preference, BOOLEAN reload)
++{
++    TRACE("%p %d\n", preference, reload);
++    init_colors();
++    if (read_preference) return read_preference(preference, reload);
++    return GetColorPreferenceOfSet(preference, 0);
++}
++
++/**********************************************************************
++ *      GetColorFromPreference                            (UXTHEME.121)
++ */
++DWORD WINAPI GetColorFromPreference(const struct color_preference *preference, DWORD type,
++                                    BOOLEAN ignore_contrast, DWORD cache)
++{
++    TRACE("%p %lu %d %lu\n", preference, type, ignore_contrast, cache);
++    init_colors();
++    if (read_preference_color) return read_preference_color(preference, type, TRUE, cache);
++    return GetImmersiveColorFromColorSetEx(current_set, type, ignore_contrast, cache);
++}
++
++/**********************************************************************
++ *      SetUserColorPreference                            (UXTHEME.122)
++ */
++HRESULT WINAPI SetUserColorPreference(const struct color_preference *preference, BOOLEAN force)
++{
++    TRACE("%#lx %#lx %d\n", preference->start, preference->accent, force);
++    init_colors();
++    return write_preference ? write_preference(preference, force) : E_NOTIMPL;
++}
++
++/**********************************************************************
++ *      UpdateUserColorPreference                         (UXTHEME.123)
++ */
++HRESULT WINAPI UpdateUserColorPreference(const struct color_preference *preference)
++{
++    init_colors();
++    return update_preference ? update_preference(preference) : E_NOTIMPL;
++}
++
++/**********************************************************************
++ *      GetPolicyColorPreference                          (UXTHEME.125)
++ */
++HRESULT WINAPI GetPolicyColorPreference(COLORREF *start, COLORREF *accent)
++{
++    init_colors();
++    if (read_policy_preference) return read_policy_preference(start, accent);
++    *start = *accent = 0;
++    return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
++}
++
+ /* The animations that a Windows 8 theme describes: none, for which every
+  * caller goes to the last picture at once. */
+ 
+diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
+index 1cbe443..db49bfe 100644
+--- a/dlls/uxtheme/uxtheme.spec
++++ b/dlls/uxtheme/uxtheme.spec
+@@ -58,6 +58,15 @@
+ 105 stdcall -noname GetCachedImmersiveColorSet()
+ 106 stdcall -noname IsImmersiveColorUsingHighContrast(long)
+ 108 stdcall -noname UXTHEME_108(long ptr long)
++118 stdcall -noname GetColorPreferenceOfSet(ptr long)
++119 stdcall -noname GetDefaultColorPreference(ptr)
++120 stdcall GetUserColorPreference(ptr long)
++121 stdcall GetColorFromPreference(ptr long long long)
++122 stdcall -noname SetUserColorPreference(ptr long)
++123 stdcall -noname UpdateUserColorPreference(ptr)
++125 stdcall -noname GetPolicyColorPreference(ptr ptr)
++126 stdcall -noname DrawTextWithGlow(ptr wstr long ptr long long long long long long ptr long)
++129 stdcall -noname OpenThemeDataOfDpi(ptr wstr long) OpenThemeDataForDpi
+ 132 stdcall -noname ShouldAppsUseDarkMode()
+ 133 stdcall -noname AllowDarkModeForWindow(ptr long)
+ 135 stdcall -noname SetPreferredAppMode(long)

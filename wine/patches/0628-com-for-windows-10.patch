@@ -1,0 +1,1291 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase, ole32: COM between the processes of Windows 10's shell
+
+Purpose: The shell of Windows 10, whose Start menu, panels and apps are COM servers of
+each other.
+
+Change: Windows Runtime classes in a service or in the shell's own list of CLSIDs. The
+security that a server asks for with CoInitializeSecurity, and the server context of a
+call. CoGetCallContext has ICallingProcessInfo outside of a call too, for the process
+itself. IForegroundTransfer on proxies, with CoAllowSetForegroundWindow (combase's
+ordinal 140), and the process of a proxy's server. IRemUnknown2::RemQueryInterface2.
+QueryInterface on a proxy that is no longer connected fails instead of crashing. A
+process takes further references to its own objects without the thread they live on. A
+call made while a message from another thread is handled is refused with
+RPC_E_CANTCALLOUT_ININPUTSYNCCALL as on Windows, and a release is then done later.
+Waiting for a server to start no longer keeps a processor busy.
+
+Origin: win4wine.
+---
+ dlls/combase/activation.c      | 157 +++++++++++++++++++++++++-
+ dlls/combase/combase.c         |  53 ++++++++-
+ dlls/combase/combase.spec      |   6 +-
+ dlls/combase/combase_private.h |   2 +
+ dlls/combase/dcom.idl          |  28 +++++
+ dlls/combase/marshal.c         | 247 ++++++++++++++++++++++++++++++++++++++++-
+ dlls/combase/rpc.c             | 167 ++++++++++++++++++++++++++--
+ dlls/combase/stubmanager.c     | 115 +++++++++++++++----
+ dlls/ole32/compobj.c           |  10 --
+ dlls/ole32/ole32.spec          |   2 +-
+ 10 files changed, 736 insertions(+), 51 deletions(-)
+
+diff --git a/dlls/combase/activation.c b/dlls/combase/activation.c
+index 9da857f..1b6567a 100644
+--- a/dlls/combase/activation.c
++++ b/dlls/combase/activation.c
+@@ -227,7 +227,8 @@ WCHAR *winrt_create_environment( const WCHAR *package, const WCHAR *app, const W
+ }
+ 
+ /* The SID of a package's app container, for ntdll's token information. The packages
+- * in the Windows folder, such as the settings, are part of the system and have none. */
++ * in the Windows folder, such as the settings, are part of the system and have none;
++ * those in SystemApps are apps like others. */
+ static WCHAR *get_container_sid( const WCHAR *package, const WCHAR *folder )
+ {
+     static const HKEY hives[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+@@ -238,7 +239,7 @@ static WCHAR *get_container_sid( const WCHAR *package, const WCHAR *folder )
+     UINT len;
+ 
+     len = GetWindowsDirectoryW( windows, ARRAY_SIZE(windows) );
+-    if (!wcsnicmp( folder, windows, len ) && folder[len] == '\\') return NULL;
++    if (!wcsnicmp( folder, windows, len ) && folder[len] == '\\' && wcsnicmp( folder + len, L"\\SystemApps\\", 12 )) return NULL;
+     swprintf( path, ARRAY_SIZE(path), L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion"
+               "\\AppModel\\Repository\\Packages\\%s", package );
+     for (i = 0; i < ARRAY_SIZE(hives); i++)
+@@ -257,7 +258,7 @@ HRESULT winrt_create_server( REFCLSID clsid, HANDLE *process )
+ {
+     static const HKEY hives[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+     WCHAR path[160], *classid = NULL, *package = NULL, *server = NULL, *exe = NULL, *app = NULL, *command = NULL, *sid = NULL;
+-    WCHAR folder[MAX_PATH], *env = NULL;
++    WCHAR folder[MAX_PATH], *env = NULL, *service = NULL;
+     STARTUPINFOW startup = { sizeof(startup) };
+     PROCESS_INFORMATION pi;
+     struct class_info info = {{ 0 }};
+@@ -270,7 +271,13 @@ HRESULT winrt_create_server( REFCLSID clsid, HANDLE *process )
+     StringFromGUID2( clsid, path + wcslen( path ), CHARS_IN_GUID );
+     for (i = 0; i < ARRAY_SIZE(hives); i++)
+         if (!RegOpenKeyExW( hives[i], path, 0, KEY_READ, &key )) break;
+-    if (i == ARRAY_SIZE(hives)) return hr;
++    if (i == ARRAY_SIZE(hives))
++    {
++        /* a class of Windows itself */
++        wcscpy( path, SYSTEM_ROOT L"\\CLSID\\" );
++        StringFromGUID2( clsid, path + wcslen( path ), CHARS_IN_GUID );
++        if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, path, 0, KEY_READ, &key )) return hr;
++    }
+     classid = get_string( key, L"ActivatableClassId", RRF_RT_REG_SZ );
+     package = get_string( key, L"PackageMoniker", RRF_RT_REG_SZ );
+     RegCloseKey( key );
+@@ -283,11 +290,16 @@ HRESULT winrt_create_server( REFCLSID clsid, HANDLE *process )
+         {
+             exe = get_string( key, L"ExePath", RRF_RT_REG_SZ );
+             app = get_string( key, L"AppUserModelId", RRF_RT_REG_SZ );
++            service = get_string( key, L"ServiceName", RRF_RT_REG_SZ );
+             RegCloseKey( key );
+         }
+     }
+     close_class( &info );
+-    if (!exe) goto done;
++    if (!exe)
++    {
++        if (service && !start_local_service( service, 0, NULL )) hr = S_OK;
++        goto done;
++    }
+ 
+     folder[0] = 0;
+     if (package) GetPackagePathByFullName( package, &len, folder );
+@@ -330,6 +342,7 @@ done:
+     free( command );
+     free( sid );
+     free( env );
++    free( service );
+     return hr;
+ }
+ 
+@@ -552,6 +565,7 @@ static const GUID IID_IActivatableClassRegistration = { 0x9bbcae23, 0x3dd6, 0x49
+ static const GUID IID_IExeServerClassRegistration = { 0x9308c3c5, 0xc2ac, 0x49d1, { 0xa0, 0x24, 0x66, 0x0a, 0x2b, 0xb5, 0xd5, 0xac }};
+ static const GUID IID_IExeServerRegistration = { 0xec734a06, 0x0401, 0x4317, { 0xba, 0xc1, 0x3b, 0x7e, 0x20, 0x72, 0x42, 0xe3 }};
+ static const GUID IID_IExtensionCatalog = { 0x07cee0d8, 0xd555, 0x4d61, { 0x9c, 0x37, 0x01, 0xc1, 0x94, 0xb0, 0xf2, 0x08 }};
++static const GUID IID_IExtensionActivationContext = { 0x45acb0a9, 0xc064, 0x4cf6, { 0x86, 0xcd, 0xc3, 0x85, 0xcb, 0xc6, 0x28, 0xde }};
+ static const GUID IID_IExtensionRegistration = { 0x905754d7, 0x1cc5, 0x404e, { 0xa9, 0xd4, 0xc5, 0x17, 0xbc, 0x35, 0xe8, 0x8d }};
+ static const GUID IID_AttributeMapView = { 0xbb78502a, 0xf79d, 0x54fa, { 0x92, 0xc9, 0x90, 0xc5, 0x03, 0x9f, 0xdf, 0x7e }};
+ 
+@@ -560,12 +574,17 @@ struct class_registration
+     const void *const *vtbl;            /* the registration */
+     const void *const *map_vtbl;        /* its attributes: IMapView<HSTRING, IInspectable *> */
+     const void *const *exe_vtbl;        /* of a class that a program serves: gives the program's registration */
++    const void *const *context_vtbl;    /* what Windows 10's shell adds to an extension before it activates it */
+     LONG refs;
+     struct class_info info;
+     HSTRING classid;
+     HSTRING contract;
+     HKEY attributes;
+     DWORD flags;
++    UINT64 host_id;
++    UINT64 user_context;
++    UINT64 process_id;
++    DWORD token_id;
+ };
+ 
+ static inline struct class_registration *impl_from_map( void *iface )
+@@ -921,6 +940,8 @@ static const void *const map_vtbl[] =
+     map_Lookup, map_get_Size, map_HasKey, map_Split,
+ };
+ 
++static const void *const context_vtbl[];
++
+ static HRESULT create_registration( const void *const *vtbl, HSTRING classid, HSTRING contract, struct class_info *info,
+                                     HKEY attributes, void **out )
+ {
+@@ -935,6 +956,7 @@ static HRESULT create_registration( const void *const *vtbl, HSTRING classid, HS
+     reg->vtbl = vtbl;
+     reg->map_vtbl = map_vtbl;
+     reg->exe_vtbl = exe_vtbl;
++    reg->context_vtbl = context_vtbl;
+     reg->refs = 1;
+     reg->info = *info;
+     reg->attributes = attributes;
+@@ -960,6 +982,88 @@ HRESULT WINAPI RoGetActivatableClassRegistration( HSTRING classid, void **regist
+     return create_registration( registration_vtbl, classid, NULL, &info, attributes, registration );
+ }
+ 
++static HRESULT WINAPI extension_QueryInterface( struct class_registration *reg, REFIID iid, void **out );
++
++/* Windows 10's IExtensionActivationContext */
++static struct class_registration *impl_from_context( const void *const **iface )
++{
++    return CONTAINING_RECORD( iface, struct class_registration, context_vtbl );
++}
++
++static HRESULT WINAPI context_QueryInterface( const void *const **iface, REFIID iid, void **out )
++{
++    return extension_QueryInterface( impl_from_context( iface ), iid, out );
++}
++
++static ULONG WINAPI context_AddRef( const void *const **iface )
++{
++    return registration_AddRef( impl_from_context( iface ));
++}
++
++static ULONG WINAPI context_Release( const void *const **iface )
++{
++    return registration_Release( impl_from_context( iface ));
++}
++
++static HRESULT WINAPI context_get_HostId( const void *const **iface, UINT64 *id )
++{
++    *id = impl_from_context( iface )->host_id;
++    return S_OK;
++}
++
++static HRESULT WINAPI context_put_HostId( const void *const **iface, UINT64 id )
++{
++    TRACE( "%s\n", wine_dbgstr_longlong(id) );
++    impl_from_context( iface )->host_id = id;
++    return S_OK;
++}
++
++static HRESULT WINAPI context_get_UserContext( const void *const **iface, UINT64 *context )
++{
++    *context = impl_from_context( iface )->user_context;
++    return S_OK;
++}
++
++static HRESULT WINAPI context_put_UserContext( const void *const **iface, UINT64 context )
++{
++    TRACE( "%s\n", wine_dbgstr_longlong(context) );
++    impl_from_context( iface )->user_context = context;
++    return S_OK;
++}
++
++static HRESULT WINAPI context_get_ComponentProcessId( const void *const **iface, UINT64 *id )
++{
++    *id = impl_from_context( iface )->process_id;
++    return S_OK;
++}
++
++static HRESULT WINAPI context_put_ComponentProcessId( const void *const **iface, UINT64 id )
++{
++    impl_from_context( iface )->process_id = id;
++    return S_OK;
++}
++
++static HRESULT WINAPI context_get_RacActivationTokenId( const void *const **iface, DWORD *id )
++{
++    *id = impl_from_context( iface )->token_id;
++    return S_OK;
++}
++
++static HRESULT WINAPI context_put_RacActivationTokenId( const void *const **iface, DWORD id )
++{
++    impl_from_context( iface )->token_id = id;
++    return S_OK;
++}
++
++static const void *const context_vtbl[] =
++{
++    context_QueryInterface, context_AddRef, context_Release,
++    inspectable_GetIids, inspectable_GetRuntimeClassName, inspectable_GetTrustLevel,
++    context_get_HostId, context_put_HostId, context_get_UserContext, context_put_UserContext,
++    context_get_ComponentProcessId, context_put_ComponentProcessId,
++    context_get_RacActivationTokenId, context_put_RacActivationTokenId,
++};
++
+ static HRESULT WINAPI extension_QueryInterface( struct class_registration *reg, REFIID iid, void **out )
+ {
+     TRACE( "%s\n", debugstr_guid(iid) );
+@@ -970,6 +1074,12 @@ static HRESULT WINAPI extension_QueryInterface( struct class_registration *reg,
+         registration_AddRef( reg );
+         return S_OK;
+     }
++    if (IsEqualGUID( iid, &IID_IExtensionActivationContext ))
++    {
++        *out = &reg->context_vtbl;
++        registration_AddRef( reg );
++        return S_OK;
++    }
+     WARN( "%s not supported\n", debugstr_guid(iid) );
+     *out = NULL;
+     return E_NOINTERFACE;
+@@ -1361,6 +1471,43 @@ HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **fa
+     return S_OK;
+ }
+ 
++/* The servers that share this process, a service's mostly, count their users each */
++static LONG server_contexts[64];
++static LONG server_context_count;
++
++/***********************************************************************
++ *           (combase.66)
++ */
++HRESULT WINAPI CoRegisterServerContext( DWORD *cookie )
++{
++    LONG index = InterlockedIncrement( &server_context_count );
++
++    TRACE( "%p\n", cookie );
++    if (index > ARRAY_SIZE(server_contexts)) return E_OUTOFMEMORY;
++    *cookie = index;
++    return S_OK;
++}
++
++/***********************************************************************
++ *           (combase.67)
++ */
++ULONG WINAPI CoAddRefServerContext( DWORD cookie )
++{
++    if (!cookie || cookie > ARRAY_SIZE(server_contexts)) return CoAddRefServerProcess();
++    CoAddRefServerProcess();
++    return InterlockedIncrement( &server_contexts[cookie - 1] );
++}
++
++/***********************************************************************
++ *           (combase.68)
++ */
++ULONG WINAPI CoReleaseServerContext( DWORD cookie )
++{
++    if (!cookie || cookie > ARRAY_SIZE(server_contexts)) return CoReleaseServerProcess();
++    CoReleaseServerProcess();
++    return InterlockedDecrement( &server_contexts[cookie - 1] );
++}
++
+ /***********************************************************************
+  *           (combase.69)
+  *
+diff --git a/dlls/combase/combase.c b/dlls/combase/combase.c
+index 1597c13..f3b4d93 100644
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -572,8 +572,34 @@ static const IClassFactoryVtbl global_options_factory_vtbl =
+ 
+ static IClassFactory global_options_factory = { &global_options_factory_vtbl };
+ 
++/* The context switcher: a context to run callbacks in. All of an apartment is one context here,
++ * so that is the one the object is made in. */
++static const CLSID CLSID_ContextSwitcher = { 0x0000034e, 0x0000, 0x0000, { 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46 } };
++
++static HRESULT WINAPI context_switcher_CreateInstance(IClassFactory *iface, IUnknown *outer, REFIID riid, void **ppv)
++{
++    TRACE("%p, %s, %p.\n", outer, debugstr_guid(riid), ppv);
++
++    *ppv = NULL;
++    if (outer) return CLASS_E_NOAGGREGATION;
++    return CoGetObjectContext(riid, ppv);
++}
++
++static const IClassFactoryVtbl context_switcher_factory_vtbl =
++{
++    class_factory_QueryInterface,
++    class_factory_AddRef,
++    class_factory_Release,
++    context_switcher_CreateInstance,
++    class_factory_LockServer
++};
++
++static IClassFactory context_switcher_factory = { &context_switcher_factory_vtbl };
++
+ static HRESULT get_builtin_class_factory(REFCLSID rclsid, REFIID riid, void **obj)
+ {
++    if (IsEqualCLSID(rclsid, &CLSID_ContextSwitcher))
++        return IClassFactory_QueryInterface(&context_switcher_factory, riid, obj);
+     if (IsEqualCLSID(rclsid, &CLSID_GlobalOptions))
+         return IClassFactory_QueryInterface(&global_options_factory, riid, obj);
+     return E_UNEXPECTED;
+@@ -1926,12 +1952,13 @@ static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
+     {
+         if (IsEqualCLSID(rclsid, &CLSID_InProcFreeMarshaler) ||
+                 IsEqualCLSID(rclsid, &CLSID_GlobalOptions) ||
++                IsEqualCLSID(rclsid, &CLSID_ContextSwitcher) ||
+                 (!(clscontext & CLSCTX_APPCONTAINER) && IsEqualCLSID(rclsid, &CLSID_ManualResetEvent)) ||
+                 IsEqualCLSID(rclsid, &CLSID_StdGlobalInterfaceTable))
+         {
+             apartment_release(apt);
+ 
+-            if (IsEqualCLSID(rclsid, &CLSID_GlobalOptions))
++            if (IsEqualCLSID(rclsid, &CLSID_GlobalOptions) || IsEqualCLSID(rclsid, &CLSID_ContextSwitcher))
+                 return get_builtin_class_factory(rclsid, riid, obj);
+             else
+                 return Ole32DllGetClassObject(rclsid, riid, obj);
+@@ -2272,14 +2299,17 @@ HRESULT WINAPI CoGetCallContext(REFIID riid, void **obj)
+     if (FAILED(hr = com_get_tlsdata(&tlsdata)))
+         return hr;
+ 
+-    if (tlsdata->incoming_call != CALL_NONE && IsEqualGUID(riid, &IID_ICallingProcessInfo))
++    /* Outside of a call the caller is this process: BackgroundExecutionManager of
++     * Windows 10's execmodelclient.dll uses the object in that case as well,
++     * without a look at whether it has one. */
++    if (IsEqualGUID(riid, &IID_ICallingProcessInfo))
+     {
+         struct calling_process_info *info;
+ 
+         if (!(info = malloc(sizeof(*info)))) return E_OUTOFMEMORY;
+         info->vtbl = &calling_process_info_vtbl;
+         info->refcount = 1;
+-        info->pid = tlsdata->caller_pid;
++        info->pid = tlsdata->incoming_call != CALL_NONE ? tlsdata->caller_pid : GetCurrentProcessId();
+         *obj = info;
+         return S_OK;
+     }
+@@ -3879,6 +3909,23 @@ HRESULT WINAPI CombaseInitializeASTA134(void)
+     return apartment_initialize_asta();
+ }
+ 
++/***********************************************************************
++ *           CoAllowSetForegroundWindow    (combase.@)
++ */
++HRESULT WINAPI CoAllowSetForegroundWindow(IUnknown *unk, void *reserved)
++{
++    IForegroundTransfer *transfer;
++    HRESULT hr;
++
++    TRACE("%p, %p\n", unk, reserved);
++
++    if (!unk || reserved) return E_INVALIDARG;
++    if (FAILED(IUnknown_QueryInterface(unk, &IID_IForegroundTransfer, (void **)&transfer))) return E_NOINTERFACE;
++    hr = IForegroundTransfer_AllowForegroundTransfer(transfer, NULL);
++    IForegroundTransfer_Release(transfer);
++    return hr;
++}
++
+ /* Registrations of the packaged applications' classes: there are no such applications. */
+ HRESULT WINAPI combase_not_implemented(void)
+ {
+diff --git a/dlls/combase/combase.spec b/dlls/combase/combase.spec
+index 03fcbb3..781180b 100644
+--- a/dlls/combase/combase.spec
++++ b/dlls/combase/combase.spec
+@@ -1,5 +1,8 @@
+ # The shells of Windows 8 and later take these by number
+ 65 stdcall -noname RoGetExtensionRegistration(ptr ptr ptr ptr)
++66 stdcall -noname CoRegisterServerContext(ptr)
++67 stdcall -noname CoAddRefServerContext(long)
++68 stdcall -noname CoReleaseServerContext(long)
+ 69 stdcall -noname CoSetServerIdleEvent(ptr long)
+ 79 stdcall -noname -arch=win64 CombasePackage79(ptr ptr ptr) combase_not_implemented
+ 80 stdcall -noname -arch=win64 CombasePackage80(ptr ptr ptr) combase_not_implemented
+@@ -18,7 +21,7 @@
+ 134 stdcall -noname CombaseInitializeASTA134()
+ 135 stdcall -noname -arch=win64 Combase135(ptr ptr ptr) combase_not_implemented
+ 139 stdcall -noname -arch=win64 Combase139(ptr) combase_not_implemented
+-140 stdcall -noname -arch=win64 Combase140(ptr ptr) combase_not_implemented
++140 stdcall -noname CombaseForeground140(ptr ptr) CoAllowSetForegroundWindow
+ 148 stdcall -noname -arch=win64 Combase148(ptr ptr ptr ptr) combase_not_implemented
+ 
+ 2 cdecl ObjectStublessClient3() rpcrt4.ObjectStublessClient3
+@@ -97,6 +100,7 @@
+ @ stdcall CleanupTlsOleState(ptr)
+ @ stub ClearCleanupFlag
+ @ stdcall CoAddRefServerProcess()
++@ stdcall CoAllowSetForegroundWindow(ptr ptr)
+ @ stub CoAllowUnmarshalerCLSID
+ @ stdcall CoCancelCall(long long)
+ @ stdcall CoCopyProxy(ptr ptr)
+diff --git a/dlls/combase/combase_private.h b/dlls/combase/combase_private.h
+index d8b708e..6ab7af2 100644
+--- a/dlls/combase/combase_private.h
++++ b/dlls/combase/combase_private.h
+@@ -295,6 +295,7 @@ void apartment_release_dead_stubs(struct apartment *apt);
+ struct stub_manager * get_stub_manager_from_object(struct apartment *apt, IUnknown *object, BOOL alloc);
+ void stub_manager_disconnect(struct stub_manager *m);
+ ULONG stub_manager_ext_addref(struct stub_manager *m, ULONG refs, BOOL tableweak);
++HRESULT ipid_to_stub_manager(const IPID *ipid, struct apartment **stub_apt, struct stub_manager **stub);
+ ULONG stub_manager_ext_release(struct stub_manager *m, ULONG refs, BOOL tableweak, BOOL last_unlock_releases);
+ struct stub_manager * get_stub_manager(struct apartment *apt, OID oid);
+ void stub_manager_release_marshal_data(struct stub_manager *m, ULONG refs, const IPID *ipid, BOOL tableweak);
+@@ -315,4 +316,5 @@ HRESULT apartment_remove_shutdown_callback(void *cookie);
+ /* activation.c */
+ HRESULT winrt_get_class_location(const WCHAR *classid, WCHAR **dll, CLSID *clsid, BOOL *mta_only);
+ HRESULT winrt_create_server(REFCLSID clsid, HANDLE *process);
++DWORD start_local_service(const WCHAR *name, DWORD num, const WCHAR **params);
+ WCHAR *winrt_create_environment(const WCHAR *package, const WCHAR *app, const WCHAR *sid);
+diff --git a/dlls/combase/dcom.idl b/dlls/combase/dcom.idl
+index 56e3152..2f41317 100644
+--- a/dlls/combase/dcom.idl
++++ b/dlls/combase/dcom.idl
+@@ -60,3 +60,31 @@ interface IRemUnknown : IUnknown
+         [in] unsigned short cInterfaceRefs,
+         [in, size_is(cInterfaceRefs)] REMINTERFACEREF *InterfaceRefs);
+ }
++
++[
++    object,
++    uuid(00000142-0000-0000-c000-000000000046)
++]
++interface IRemUnknown2 : IRemUnknown
++{
++    typedef [unique] IRemUnknown2 *LPREMUNKNOWN2;
++
++    HRESULT RemQueryInterface2(
++        [in] REFIPID ripid,
++        [in] unsigned short cIids,
++        [in, size_is(cIids)] IID *iids,
++        [out, size_is(cIids)] HRESULT *phr,
++        [out, size_is(cIids)] MInterfacePointer **ppMIF);
++}
++
++/* of every proxy; the name is not known */
++[
++    object,
++    local,
++    uuid(5524fe34-8da7-40a8-8165-e8b37a8b4a4b)
++]
++interface IServerProcess : IUnknown
++{
++    HRESULT GetProcessId([out] DWORD *pid);
++    HRESULT OpenProcess([in] DWORD access, [in] BOOL inherit, [out] HANDLE *process);
++}
+diff --git a/dlls/combase/marshal.c b/dlls/combase/marshal.c
+index 820adb4..eba4495 100644
+--- a/dlls/combase/marshal.c
++++ b/dlls/combase/marshal.c
+@@ -75,6 +75,8 @@ struct proxy_manager
+     IMultiQI IMultiQI_iface;
+     IMarshal IMarshal_iface;
+     IClientSecurity IClientSecurity_iface;
++    IServerProcess IServerProcess_iface;
++    IForegroundTransfer IForegroundTransfer_iface;
+     struct apartment *parent; /* owning apartment (RO) */
+     struct list entry;        /* entry in apartment (CS parent->cs) */
+     OXID oxid;                /* object exported ID (RO) */
+@@ -107,6 +109,16 @@ static inline struct proxy_manager *impl_from_IClientSecurity(IClientSecurity *i
+     return CONTAINING_RECORD(iface, struct proxy_manager, IClientSecurity_iface);
+ }
+ 
++static inline struct proxy_manager *impl_from_IForegroundTransfer(IForegroundTransfer *iface)
++{
++    return CONTAINING_RECORD(iface, struct proxy_manager, IForegroundTransfer_iface);
++}
++
++static inline struct proxy_manager *impl_from_IServerProcess(IServerProcess *iface)
++{
++    return CONTAINING_RECORD(iface, struct proxy_manager, IServerProcess_iface);
++}
++
+ /* An object with IStdMarshalInfo names a class that stands for it where it is unmarshaled:
+  * that class gets the proxies as an inner object, and may answer calls itself.
+  * The common header's flags are OBJREF_HANDLER then. */
+@@ -1107,6 +1119,42 @@ static HRESULT WINAPI ClientIdentity_QueryMultipleInterfaces(IMultiQI *iface, UL
+     return count == cMQIs ? S_OK : count ? S_FALSE : E_NOINTERFACE;
+ }
+ 
++/* A handler gets all that the object marshals for it, as when it was unmarshaled first:
++ * its own data may have changed since. */
++static HRESULT proxy_manager_query_handler_interface(struct proxy_manager *This, IRemUnknown *remunk,
++    const IPID *ipid, const IID *riid, void **ppv)
++{
++    LARGE_INTEGER zero = {0};
++    MInterfacePointer *ptr = NULL;
++    IMarshal *marshal;
++    IStream *stream;
++    HRESULT hr, hrobj = E_NOINTERFACE;
++    IID iid = *riid;
++
++    *ppv = NULL;
++    if (FAILED(hr = IUnknown_QueryInterface(This->handler, &IID_IMarshal, (void **)&marshal))) return hr;
++
++    /* proxies of IRemUnknown are made for IRemUnknown2, see proxy_manager_get_remunknown() */
++    hr = IRemUnknown2_RemQueryInterface2((IRemUnknown2 *)remunk, ipid, 1, &iid, &hrobj, &ptr);
++    if (SUCCEEDED(hr)) hr = hrobj;
++    if (SUCCEEDED(hr) && !ptr) hr = E_NOINTERFACE;
++    if (SUCCEEDED(hr) && SUCCEEDED(hr = CreateStreamOnHGlobal(NULL, TRUE, &stream)))
++    {
++        if (SUCCEEDED(hr = IStream_Write(stream, ptr->abData, ptr->ulCntData, NULL)) &&
++            SUCCEEDED(hr = IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL)))
++        {
++            if (ptr->ulCntData >= HANDLER_OBJREF_SIZE && (((OBJREF *)ptr->abData)->flags & OBJREF_HANDLER))
++                hr = IMarshal_UnmarshalInterface(marshal, stream, &iid, ppv);
++            else
++                hr = CoUnmarshalInterface(stream, &iid, ppv);
++        }
++        IStream_Release(stream);
++    }
++    CoTaskMemFree(ptr);
++    IMarshal_Release(marshal);
++    return hr;
++}
++
+ /* what the proxy manager itself and the remote object have */
+ static HRESULT proxy_manager_query_interfaces(struct proxy_manager *This, ULONG cMQIs, MULTI_QI *pMQIs)
+ {
+@@ -1164,9 +1212,22 @@ static HRESULT proxy_manager_query_interfaces(struct proxy_manager *This, ULONG
+ 
+         /* get IRemUnknown proxy so we can communicate with the remote object */
+         hr = proxy_manager_get_remunknown(This, &remunk);
++        if (hr == S_FALSE) hr = RPC_E_DISCONNECTED;  /* there is none: another thread may have disconnected us */
+ 
+         if (SUCCEEDED(hr))
+         {
++            if (This->handler)
++            {
++                for (i = 0; i < nonlocal_mqis; i++)
++                {
++                    ULONG index = mapping[i];
++                    pMQIs[index].hr = proxy_manager_query_handler_interface(This, remunk, ipid, &iids[i],
++                                                                            (void **)&pMQIs[index].pItf);
++                    if (pMQIs[index].hr == S_OK) successful_mqis++;
++                }
++                IRemUnknown_Release(remunk);
++                goto done;
++            }
+             hr = IRemUnknown_RemQueryInterface(remunk, ipid, NORMALEXTREFS,
+                                                nonlocal_mqis, iids, &qiresults);
+             IRemUnknown_Release(remunk);
+@@ -1206,6 +1267,7 @@ static HRESULT proxy_manager_query_interfaces(struct proxy_manager *This, ULONG
+         CoTaskMemFree(qiresults);
+     }
+ 
++done:
+     TRACE("%ld/%ld successfully queried\n", successful_mqis, cMQIs);
+ 
+     free(iids);
+@@ -1557,6 +1619,97 @@ static const IClientSecurityVtbl ProxyCliSec_Vtbl =
+     ProxyCliSec_CopyProxy
+ };
+ 
++/* The process in which the object lives: Windows 10's shell waits for the end
++ * of its helpers with it. An apartment's ID holds it (see apartment_construct). */
++static DWORD get_server_pid(const struct proxy_manager *This)
++{
++    return This->oxid_info.dwPid ? This->oxid_info.dwPid : This->oxid >> 32;
++}
++
++static HRESULT WINAPI ProxyServerProcess_QueryInterface(IServerProcess *iface, REFIID riid, void **obj)
++{
++    struct proxy_manager *This = impl_from_IServerProcess( iface );
++    return IMultiQI_QueryInterface(&This->IMultiQI_iface, riid, obj);
++}
++
++static ULONG WINAPI ProxyServerProcess_AddRef(IServerProcess *iface)
++{
++    struct proxy_manager *This = impl_from_IServerProcess( iface );
++    return IMultiQI_AddRef(&This->IMultiQI_iface);
++}
++
++static ULONG WINAPI ProxyServerProcess_Release(IServerProcess *iface)
++{
++    struct proxy_manager *This = impl_from_IServerProcess( iface );
++    return IMultiQI_Release(&This->IMultiQI_iface);
++}
++
++static HRESULT WINAPI ProxyServerProcess_GetProcessId(IServerProcess *iface, DWORD *pid)
++{
++    struct proxy_manager *This = impl_from_IServerProcess( iface );
++
++    TRACE("%p, %p\n", iface, pid);
++
++    *pid = get_server_pid(This);
++    return S_OK;
++}
++
++static HRESULT WINAPI ProxyServerProcess_OpenProcess(IServerProcess *iface, DWORD access, BOOL inherit, HANDLE *process)
++{
++    struct proxy_manager *This = impl_from_IServerProcess( iface );
++
++    TRACE("%p, %#lx, %d, %p\n", iface, access, inherit, process);
++
++    if (!(*process = OpenProcess(access, inherit, get_server_pid(This)))) return HRESULT_FROM_WIN32(GetLastError());
++    return S_OK;
++}
++
++static const IServerProcessVtbl ProxyServerProcess_Vtbl =
++{
++    ProxyServerProcess_QueryInterface,
++    ProxyServerProcess_AddRef,
++    ProxyServerProcess_Release,
++    ProxyServerProcess_GetProcessId,
++    ProxyServerProcess_OpenProcess
++};
++
++static HRESULT WINAPI ProxyForegroundTransfer_QueryInterface(IForegroundTransfer *iface, REFIID riid, void **obj)
++{
++    struct proxy_manager *This = impl_from_IForegroundTransfer( iface );
++    return IMultiQI_QueryInterface(&This->IMultiQI_iface, riid, obj);
++}
++
++static ULONG WINAPI ProxyForegroundTransfer_AddRef(IForegroundTransfer *iface)
++{
++    struct proxy_manager *This = impl_from_IForegroundTransfer( iface );
++    return IMultiQI_AddRef(&This->IMultiQI_iface);
++}
++
++static ULONG WINAPI ProxyForegroundTransfer_Release(IForegroundTransfer *iface)
++{
++    struct proxy_manager *This = impl_from_IForegroundTransfer( iface );
++    return IMultiQI_Release(&This->IMultiQI_iface);
++}
++
++/* CoAllowSetForegroundWindow: the object's process may take the foreground */
++static HRESULT WINAPI ProxyForegroundTransfer_AllowForegroundTransfer(IForegroundTransfer *iface, void *reserved)
++{
++    struct proxy_manager *This = impl_from_IForegroundTransfer( iface );
++
++    TRACE("%p, %p\n", iface, reserved);
++
++    if (!AllowSetForegroundWindow(get_server_pid(This))) return HRESULT_FROM_WIN32(GetLastError());
++    return S_OK;
++}
++
++static const IForegroundTransferVtbl ProxyForegroundTransfer_Vtbl =
++{
++    ProxyForegroundTransfer_QueryInterface,
++    ProxyForegroundTransfer_AddRef,
++    ProxyForegroundTransfer_Release,
++    ProxyForegroundTransfer_AllowForegroundTransfer
++};
++
+ static HRESULT ifproxy_get_public_ref(struct ifproxy * This)
+ {
+     HRESULT hr = S_OK;
+@@ -1570,9 +1723,28 @@ static HRESULT ifproxy_get_public_ref(struct ifproxy * This)
+     if (This->refs == 0)
+     {
+         IRemUnknown *remunk = NULL;
++        struct stub_manager *stubmgr;
++        struct apartment *apt;
+ 
+         TRACE("getting public ref for ifproxy %p\n", This);
+ 
++        /* The references of an object of this process are only a number: its
++         * apartment is not asked, it may be waiting for this thread */
++        if (ipid_to_stub_manager(&This->stdobjref.ipid, &apt, &stubmgr) == S_OK)
++        {
++            if (apt->oxid == This->parent->oxid && !stubmgr->extern_conn)
++            {
++                stub_manager_ext_addref(stubmgr, NORMALEXTREFS, FALSE);
++                InterlockedExchangeAdd((LONG *)&This->refs, NORMALEXTREFS);
++                stub_manager_int_release(stubmgr);
++                apartment_release(apt);
++                ReleaseMutex(This->parent->remoting_mutex);
++                return S_OK;
++            }
++            stub_manager_int_release(stubmgr);
++            apartment_release(apt);
++        }
++
+         hr = proxy_manager_get_remunknown(This->parent, &remunk);
+         if (hr == S_OK)
+         {
+@@ -1594,6 +1766,64 @@ static HRESULT ifproxy_get_public_ref(struct ifproxy * This)
+     return hr;
+ }
+ 
++/* References that this thread cannot give back now, as it handles a sent message */
++struct late_release
++{
++    STDOBJREF stdobjref; /* of the object's IRemUnknown */
++    OXID_INFO oxid_info;
++    MSHCTX dest_context;
++    REMINTERFACEREF rif;
++};
++
++static DWORD WINAPI late_release_proc(void *arg)
++{
++    struct late_release *late = arg;
++    struct apartment *apt;
++    IRemUnknown *remunk;
++    HRESULT hr;
++
++    if (SUCCEEDED(hr = CoInitializeEx(NULL, COINIT_MULTITHREADED)))
++    {
++        if ((apt = apartment_get_current_or_mta()))
++        {
++            hr = unmarshal_object(&late->stdobjref, apt, late->dest_context, NULL, &IID_IRemUnknown2,
++                                  &late->oxid_info, (void **)&remunk);
++            if (hr == S_OK)
++            {
++                hr = IRemUnknown_RemRelease(remunk, 1, &late->rif);
++                IRemUnknown_Release(remunk);
++            }
++            apartment_release(apt);
++        }
++        CoUninitialize();
++    }
++    if (hr != S_OK) WARN("releasing %s failed, hr %#lx\n", debugstr_guid(&late->rif.ipid), hr);
++    free(late);
++    return 0;
++}
++
++static HRESULT release_public_refs_later(struct ifproxy *This, const REMINTERFACEREF *rif)
++{
++    struct late_release *late;
++
++    if (!(late = calloc(1, sizeof(*late)))) return E_OUTOFMEMORY;
++    late->stdobjref.flags = SORFP_NOLIFETIMEMGMT | SORF_NOPING;
++    late->stdobjref.cPublicRefs = 1;
++    late->stdobjref.oxid = This->parent->oxid;
++    late->stdobjref.oid = (OID)-1;
++    late->stdobjref.ipid = This->parent->oxid_info.ipidRemUnknown;
++    late->oxid_info = This->parent->oxid_info;
++    late->oxid_info.psa = NULL;
++    late->dest_context = This->parent->dest_context;
++    late->rif = *rif;
++    if (!QueueUserWorkItem(late_release_proc, late, WT_EXECUTELONGFUNCTION))
++    {
++        free(late);
++        return HRESULT_FROM_WIN32(GetLastError());
++    }
++    return S_OK;
++}
++
+ static HRESULT ifproxy_release_public_refs(struct ifproxy * This)
+ {
+     struct tlsdata *tlsdata = NtCurrentTeb()->ReservedForOle;
+@@ -1640,6 +1870,7 @@ static HRESULT ifproxy_release_public_refs(struct ifproxy * This)
+             rif.cPrivateRefs = 0;
+             hr = IRemUnknown_RemRelease(remunk, 1, &rif);
+             IRemUnknown_Release(remunk);
++            if (hr == RPC_E_CANTCALLOUT_ININPUTSYNCCALL) hr = release_public_refs_later(This, &rif);
+             if (hr == S_OK)
+                 InterlockedExchangeAdd((LONG *)&This->refs, -public_refs);
+             else if (hr == RPC_E_DISCONNECTED)
+@@ -1724,6 +1955,8 @@ static HRESULT proxy_manager_construct(
+     This->IMultiQI_iface.lpVtbl = &ClientIdentity_Vtbl;
+     This->IMarshal_iface.lpVtbl = &ProxyMarshal_Vtbl;
+     This->IClientSecurity_iface.lpVtbl = &ProxyCliSec_Vtbl;
++    This->IServerProcess_iface.lpVtbl = &ProxyServerProcess_Vtbl;
++    This->IForegroundTransfer_iface.lpVtbl = &ProxyForegroundTransfer_Vtbl;
+ 
+     This->handler = NULL;
+     memset(&This->handler_clsid, 0, sizeof(This->handler_clsid));
+@@ -1856,6 +2089,18 @@ static HRESULT proxy_manager_query_local_interface(struct proxy_manager * This,
+         IClientSecurity_AddRef(&This->IClientSecurity_iface);
+         return S_OK;
+     }
++    if (IsEqualIID(riid, &IID_IServerProcess))
++    {
++        *ppv = &This->IServerProcess_iface;
++        IServerProcess_AddRef(&This->IServerProcess_iface);
++        return S_OK;
++    }
++    if (IsEqualIID(riid, &IID_IForegroundTransfer))
++    {
++        *ppv = &This->IForegroundTransfer_iface;
++        IForegroundTransfer_AddRef(&This->IForegroundTransfer_iface);
++        return S_OK;
++    }
+ 
+     hr = proxy_manager_find_ifproxy(This, riid, &ifproxy);
+     if (hr == S_OK)
+@@ -2029,7 +2274,7 @@ static HRESULT proxy_manager_get_remunknown(struct proxy_manager * This, IRemUnk
+ 
+         /* do the unmarshal */
+         hr = unmarshal_object(&stdobjref, apt, This->dest_context,
+-                              This->dest_context_data, &IID_IRemUnknown,
++                              This->dest_context_data, &IID_IRemUnknown2,
+                               &This->oxid_info, (void**)remunk);
+         if (hr == S_OK && called_in_original_apt)
+         {
+diff --git a/dlls/combase/rpc.c b/dlls/combase/rpc.c
+index 983947a..bd9c706 100644
+--- a/dlls/combase/rpc.c
++++ b/dlls/combase/rpc.c
+@@ -385,7 +385,7 @@ static HRESULT rpcss_get_class_object(REFCLSID rclsid, PMInterfacePointer *objre
+     RPCSS_CALL_END
+ }
+ 
+-static DWORD start_local_service(const WCHAR *name, DWORD num, LPCWSTR *params)
++DWORD start_local_service(const WCHAR *name, DWORD num, LPCWSTR *params)
+ {
+     SC_HANDLE handle, hsvc;
+     DWORD r = ERROR_FUNCTION_FAILED;
+@@ -747,7 +747,12 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, DWORD clscontext, REFIID rii
+         start_ticks = GetTickCount();
+         do
+         {
+-            if (SUCCEEDED(CoWaitForMultipleHandles(0, 1000, (process != 0), &process, &index)) && process && !index)
++            /* without a process there is nothing that the multi-threaded apartment could wait for */
++            if (FAILED(hr = CoWaitForMultipleHandles(0, 1000, (process != 0), &process, &index)))
++            {
++                if (hr != RPC_S_CALLPENDING) Sleep(50);
++            }
++            else if (process && !index)
+             {
+                 CloseHandle(process);
+                 process = 0;
+@@ -1487,14 +1492,14 @@ static HRESULT WINAPI ClientRpcChannelBuffer_SendReceive(LPRPCCHANNELBUFFER ifac
+ 
+     /* This situation should be impossible in multi-threaded apartments,
+      * because the calling thread isn't re-enterable.
+-     * Note: doing a COM call during the processing of a sent message is
+-     * only disallowed if a client call is already being waited for
+-     * completion, and if the sender waits: it doesn't for a notification */
++     * The sender waits for this thread: the call would never return if it is
++     * the sender that has to answer it. Notifications have no sender that
++     * waits, and neither asynchronous nor input-synchronous calls are refused. */
+     if (!apt->multi_threaded &&
+-        tlsdata->pending_call_count_client &&
++        !(msg->RpcFlags & (RPCFLG_ASYNCHRONOUS | RPCFLG_INPUT_SYNCHRONOUS)) &&
+         (InSendMessageEx( NULL ) & (ISMEX_SEND | ISMEX_REPLIED)) == ISMEX_SEND)
+     {
+-        ERR("can't make an outgoing COM call in response to a sent message\n");
++        WARN("can't make an outgoing COM call (%s) in response to a sent message\n", debugstr_guid(&This->iid));
+         apartment_release(apt);
+         return RPC_E_CANTCALLOUT_ININPUTSYNCCALL;
+     }
+@@ -1995,6 +2000,147 @@ void rpc_fail_call(struct dispatch_params *params, HRESULT hr)
+     if (params->handle) SetEvent(params->handle);
+ }
+ 
++/* what CoGetCallContext gives a server while it handles a call: who the client is */
++struct call_security
++{
++    IServerSecurity IServerSecurity_iface;
++    LONG refcount;
++    BOOL complete;              /* the call is over */
++    BOOL impersonating;
++    RPC_BINDING_HANDLE binding; /* NULL for a client in this process */
++};
++
++static inline struct call_security *impl_from_IServerSecurity(IServerSecurity *iface)
++{
++    return CONTAINING_RECORD(iface, struct call_security, IServerSecurity_iface);
++}
++
++static HRESULT WINAPI call_security_QueryInterface(IServerSecurity *iface, REFIID riid, void **obj)
++{
++    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_IServerSecurity))
++    {
++        *obj = iface;
++        IServerSecurity_AddRef(iface);
++        return S_OK;
++    }
++    WARN("No interface for %s.\n", debugstr_guid(riid));
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI call_security_AddRef(IServerSecurity *iface)
++{
++    struct call_security *security = impl_from_IServerSecurity(iface);
++    return InterlockedIncrement(&security->refcount);
++}
++
++static ULONG WINAPI call_security_Release(IServerSecurity *iface)
++{
++    struct call_security *security = impl_from_IServerSecurity(iface);
++    ULONG refcount = InterlockedDecrement(&security->refcount);
++
++    if (!refcount) free(security);
++    return refcount;
++}
++
++static HRESULT WINAPI call_security_QueryBlanket(IServerSecurity *iface, DWORD *authn_service, DWORD *authz_service,
++        OLECHAR **server_name, DWORD *authn_level, DWORD *imp_level, void **privs, DWORD *capabilities)
++{
++    struct call_security *security = impl_from_IServerSecurity(iface);
++
++    TRACE("%p.\n", iface);
++
++    if (security->complete) return RPC_E_CALL_COMPLETE;
++    if (server_name)
++    {
++        if (!(*server_name = CoTaskMemAlloc(sizeof(WCHAR)))) return E_OUTOFMEMORY;
++        **server_name = 0;
++    }
++    /* local calls: nobody else can read or change them */
++    if (authn_service) *authn_service = RPC_C_AUTHN_WINNT;
++    if (authz_service) *authz_service = RPC_C_AUTHZ_NONE;
++    if (authn_level) *authn_level = RPC_C_AUTHN_LEVEL_PKT_PRIVACY;
++    if (imp_level) *imp_level = RPC_C_IMP_LEVEL_IMPERSONATE;
++    if (privs) *privs = NULL;
++    if (capabilities) *capabilities = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI call_security_ImpersonateClient(IServerSecurity *iface)
++{
++    struct call_security *security = impl_from_IServerSecurity(iface);
++    RPC_STATUS status;
++
++    TRACE("%p.\n", iface);
++
++    if (security->complete) return RPC_E_CALL_COMPLETE;
++    if (!security->binding)
++    {
++        if (!ImpersonateSelf(SecurityImpersonation)) return HRESULT_FROM_WIN32(GetLastError());
++    }
++    else if ((status = RpcImpersonateClient(security->binding)))
++    {
++        WARN("status %ld.\n", status);
++        return HRESULT_FROM_WIN32(status);
++    }
++    security->impersonating = TRUE;
++    return S_OK;
++}
++
++static HRESULT WINAPI call_security_RevertToSelf(IServerSecurity *iface)
++{
++    struct call_security *security = impl_from_IServerSecurity(iface);
++
++    TRACE("%p.\n", iface);
++
++    if (security->complete) return RPC_E_CALL_COMPLETE;
++    if (security->impersonating)
++    {
++        security->impersonating = FALSE;
++        if (!security->binding) RevertToSelf();
++        else RpcRevertToSelfEx(security->binding);
++    }
++    return S_OK;
++}
++
++static BOOL WINAPI call_security_IsImpersonating(IServerSecurity *iface)
++{
++    struct call_security *security = impl_from_IServerSecurity(iface);
++    return security->impersonating;
++}
++
++static const IServerSecurityVtbl call_security_vtbl =
++{
++    call_security_QueryInterface,
++    call_security_AddRef,
++    call_security_Release,
++    call_security_QueryBlanket,
++    call_security_ImpersonateClient,
++    call_security_RevertToSelf,
++    call_security_IsImpersonating,
++};
++
++static struct call_security *begin_call_security(RPC_BINDING_HANDLE binding)
++{
++    struct call_security *security;
++
++    if (!(security = calloc(1, sizeof(*security)))) return NULL;
++    security->IServerSecurity_iface.lpVtbl = &call_security_vtbl;
++    security->refcount = 1;
++    security->binding = binding;
++    return security;
++}
++
++static void end_call_security(struct call_security *security)
++{
++    if (!security) return;
++    /* a server that forgot to stop impersonating doesn't stay the client */
++    IServerSecurity_RevertToSelf(&security->IServerSecurity_iface);
++    security->complete = TRUE;
++    security->binding = NULL;
++    IServerSecurity_Release(&security->IServerSecurity_iface);
++}
++
+ void rpc_execute_call(struct dispatch_params *params)
+ {
+     struct message_state *message_state = NULL;
+@@ -2005,6 +2151,8 @@ void rpc_execute_call(struct dispatch_params *params)
+     WIRE_ORPC_EXTENT *first_wire_orpc_extent;
+     GUID old_causality_id;
+     DWORD old_caller_tid, old_caller_pid;
++    struct call_security *security;
++    IUnknown *old_call_state;
+     int old_incoming_call;
+     struct tlsdata *tlsdata;
+     struct apartment *apt;
+@@ -2107,7 +2255,12 @@ void rpc_execute_call(struct dispatch_params *params)
+     tlsdata->caller_tid = params->caller_tid;
+     old_caller_pid = tlsdata->caller_pid;
+     tlsdata->caller_pid = params->caller_pid;
++    security = begin_call_security(params->bypass_rpcrt ? NULL : message_state->binding_handle);
++    old_call_state = tlsdata->call_state;
++    tlsdata->call_state = security ? (IUnknown *)&security->IServerSecurity_iface : NULL;
+     params->hr = IRpcStubBuffer_Invoke(params->stub, params->msg, params->chan);
++    tlsdata->call_state = old_call_state;
++    end_call_security(security);
+     tlsdata->incoming_call = old_incoming_call;
+     tlsdata->caller_tid = old_caller_tid;
+     tlsdata->caller_pid = old_caller_pid;
+diff --git a/dlls/combase/stubmanager.c b/dlls/combase/stubmanager.c
+index 86b3307..70f80b8 100644
+--- a/dlls/combase/stubmanager.c
++++ b/dlls/combase/stubmanager.c
+@@ -541,7 +541,7 @@ static HRESULT ipid_to_ifstub(const IPID *ipid, struct apartment **stub_apt,
+     return S_OK;
+ }
+ 
+-static HRESULT ipid_to_stub_manager(const IPID *ipid, struct apartment **stub_apt, struct stub_manager **stub)
++HRESULT ipid_to_stub_manager(const IPID *ipid, struct apartment **stub_apt, struct stub_manager **stub)
+ {
+     struct ifstub *ifstub;
+     return ipid_to_ifstub(ipid, stub_apt, stub, &ifstub);
+@@ -670,41 +670,42 @@ BOOL stub_manager_is_table_marshaled(struct stub_manager *m, const IPID *ipid)
+ 
+ typedef struct rem_unknown
+ {
+-    IRemUnknown IRemUnknown_iface;
++    IRemUnknown2 IRemUnknown2_iface;
+     LONG refs;
+ } RemUnknown;
+ 
+-static const IRemUnknownVtbl RemUnknown_Vtbl;
++static const IRemUnknown2Vtbl RemUnknown_Vtbl;
+ 
+-static inline RemUnknown *impl_from_IRemUnknown(IRemUnknown *iface)
++static inline RemUnknown *impl_from_IRemUnknown2(IRemUnknown2 *iface)
+ {
+-    return CONTAINING_RECORD(iface, RemUnknown, IRemUnknown_iface);
++    return CONTAINING_RECORD(iface, RemUnknown, IRemUnknown2_iface);
+ }
+ 
+ /* construct an IRemUnknown object with one outstanding reference */
+-static HRESULT RemUnknown_Construct(IRemUnknown **ppRemUnknown)
++static HRESULT RemUnknown_Construct(IRemUnknown2 **ppRemUnknown)
+ {
+     RemUnknown *object = malloc(sizeof(*object));
+ 
+     if (!object)
+         return E_OUTOFMEMORY;
+ 
+-    object->IRemUnknown_iface.lpVtbl = &RemUnknown_Vtbl;
++    object->IRemUnknown2_iface.lpVtbl = &RemUnknown_Vtbl;
+     object->refs = 1;
+ 
+-    *ppRemUnknown = &object->IRemUnknown_iface;
++    *ppRemUnknown = &object->IRemUnknown2_iface;
+     return S_OK;
+ }
+ 
+-static HRESULT WINAPI RemUnknown_QueryInterface(IRemUnknown *iface, REFIID riid, void **ppv)
++static HRESULT WINAPI RemUnknown_QueryInterface(IRemUnknown2 *iface, REFIID riid, void **ppv)
+ {
+     TRACE("%p, %s, %p\n", iface, debugstr_guid(riid), ppv);
+ 
+     if (IsEqualIID(riid, &IID_IUnknown) ||
+-        IsEqualIID(riid, &IID_IRemUnknown))
++        IsEqualIID(riid, &IID_IRemUnknown) ||
++        IsEqualIID(riid, &IID_IRemUnknown2))
+     {
+         *ppv = iface;
+-        IRemUnknown_AddRef(iface);
++        IRemUnknown2_AddRef(iface);
+         return S_OK;
+     }
+ 
+@@ -715,10 +716,10 @@ static HRESULT WINAPI RemUnknown_QueryInterface(IRemUnknown *iface, REFIID riid,
+     return E_NOINTERFACE;
+ }
+ 
+-static ULONG WINAPI RemUnknown_AddRef(IRemUnknown *iface)
++static ULONG WINAPI RemUnknown_AddRef(IRemUnknown2 *iface)
+ {
+     ULONG refs;
+-    RemUnknown *remunk = impl_from_IRemUnknown(iface);
++    RemUnknown *remunk = impl_from_IRemUnknown2(iface);
+ 
+     refs = InterlockedIncrement(&remunk->refs);
+ 
+@@ -726,10 +727,10 @@ static ULONG WINAPI RemUnknown_AddRef(IRemUnknown *iface)
+     return refs;
+ }
+ 
+-static ULONG WINAPI RemUnknown_Release(IRemUnknown *iface)
++static ULONG WINAPI RemUnknown_Release(IRemUnknown2 *iface)
+ {
+     ULONG refs;
+-    RemUnknown *remunk = impl_from_IRemUnknown(iface);
++    RemUnknown *remunk = impl_from_IRemUnknown2(iface);
+ 
+     refs = InterlockedDecrement(&remunk->refs);
+     if (!refs)
+@@ -739,7 +740,7 @@ static ULONG WINAPI RemUnknown_Release(IRemUnknown *iface)
+     return refs;
+ }
+ 
+-static HRESULT WINAPI RemUnknown_RemQueryInterface(IRemUnknown *iface,
++static HRESULT WINAPI RemUnknown_RemQueryInterface(IRemUnknown2 *iface,
+     REFIPID ripid, ULONG cRefs, USHORT cIids, IID *iids /* [size_is(cIids)] */,
+     REMQIRESULT **ppQIResults /* [size_is(,cIids)] */)
+ {
+@@ -781,7 +782,7 @@ static HRESULT WINAPI RemUnknown_RemQueryInterface(IRemUnknown *iface,
+         return S_FALSE; /* we got some interfaces */
+ }
+ 
+-static HRESULT WINAPI RemUnknown_RemAddRef(IRemUnknown *iface,
++static HRESULT WINAPI RemUnknown_RemAddRef(IRemUnknown2 *iface,
+     USHORT cInterfaceRefs,
+     REMINTERFACEREF* InterfaceRefs /* [size_is(cInterfaceRefs)] */,
+     HRESULT *pResults /* [size_is(cInterfaceRefs)] */)
+@@ -814,7 +815,7 @@ static HRESULT WINAPI RemUnknown_RemAddRef(IRemUnknown *iface,
+     return hr;
+ }
+ 
+-static HRESULT WINAPI RemUnknown_RemRelease(IRemUnknown *iface,
++static HRESULT WINAPI RemUnknown_RemRelease(IRemUnknown2 *iface,
+     USHORT cInterfaceRefs,
+     REMINTERFACEREF* InterfaceRefs /* [size_is(cInterfaceRefs)] */)
+ {
+@@ -847,20 +848,88 @@ static HRESULT WINAPI RemUnknown_RemRelease(IRemUnknown *iface,
+     return hr;
+ }
+ 
+-static const IRemUnknownVtbl RemUnknown_Vtbl =
++static HRESULT marshal_to_pointer(IUnknown *object, REFIID riid, DWORD dest_context, void *dest_context_data,
++    MInterfacePointer **ret)
++{
++    LARGE_INTEGER zero = {0};
++    MInterfacePointer *ptr;
++    IStream *stream;
++    STATSTG stat;
++    HRESULT hr;
++
++    *ret = NULL;
++    if (FAILED(hr = CreateStreamOnHGlobal(NULL, TRUE, &stream))) return hr;
++    if (SUCCEEDED(hr = CoMarshalInterface(stream, riid, object, dest_context, dest_context_data, MSHLFLAGS_NORMAL)))
++    {
++        hr = IStream_Stat(stream, &stat, STATFLAG_NONAME);
++        if (SUCCEEDED(hr)) hr = IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL);
++        if (SUCCEEDED(hr) && !(ptr = CoTaskMemAlloc(FIELD_OFFSET(MInterfacePointer, abData[stat.cbSize.LowPart]))))
++            hr = E_OUTOFMEMORY;
++        if (SUCCEEDED(hr))
++        {
++            ptr->ulCntData = stat.cbSize.LowPart;
++            if (SUCCEEDED(hr = IStream_Read(stream, ptr->abData, ptr->ulCntData, NULL))) *ret = ptr;
++            else CoTaskMemFree(ptr);
++        }
++        if (FAILED(hr) && SUCCEEDED(IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL))) CoReleaseMarshalData(stream);
++    }
++    IStream_Release(stream);
++    return hr;
++}
++
++/* unlike RemQueryInterface() this gives everything that the object's own marshaling writes */
++static HRESULT WINAPI RemUnknown_RemQueryInterface2(IRemUnknown2 *iface, REFIPID ripid, USHORT cIids,
++    IID *iids /* [size_is(cIids)] */, HRESULT *phr /* [size_is(cIids)] */,
++    MInterfacePointer **ppMIF /* [size_is(cIids)] */)
++{
++    struct stub_manager *stubmgr;
++    USHORT i, successful_qis = 0;
++    void *dest_context_data;
++    struct apartment *apt;
++    struct ifstub *ifstub;
++    DWORD dest_context;
++    HRESULT hr;
++
++    TRACE("%p, %s, %d, %p, %p, %p.\n", iface, debugstr_guid(ripid), cIids, iids, phr, ppMIF);
++
++    for (i = 0; i < cIids; i++)
++    {
++        phr[i] = E_NOINTERFACE;
++        ppMIF[i] = NULL;
++    }
++
++    if ((hr = ipid_to_ifstub(ripid, &apt, &stubmgr, &ifstub)) != S_OK) return hr;
++
++    IRpcChannelBuffer_GetDestCtx(ifstub->chan, &dest_context, &dest_context_data);
++
++    for (i = 0; i < cIids; i++)
++    {
++        phr[i] = marshal_to_pointer(stubmgr->object, &iids[i], dest_context, dest_context_data, &ppMIF[i]);
++        if (phr[i] == S_OK) successful_qis++;
++    }
++
++    stub_manager_int_release(stubmgr);
++    apartment_release(apt);
++
++    if (successful_qis == cIids) return S_OK;
++    return successful_qis ? S_FALSE : E_NOINTERFACE;
++}
++
++static const IRemUnknown2Vtbl RemUnknown_Vtbl =
+ {
+     RemUnknown_QueryInterface,
+     RemUnknown_AddRef,
+     RemUnknown_Release,
+     RemUnknown_RemQueryInterface,
+     RemUnknown_RemAddRef,
+-    RemUnknown_RemRelease
++    RemUnknown_RemRelease,
++    RemUnknown_RemQueryInterface2
+ };
+ 
+ /* starts the IRemUnknown listener for the current apartment */
+ HRESULT start_apartment_remote_unknown(struct apartment *apt)
+ {
+-    IRemUnknown *pRemUnknown;
++    IRemUnknown2 *pRemUnknown;
+     HRESULT hr = S_OK;
+ 
+     EnterCriticalSection(&apt->cs);
+@@ -872,10 +941,10 @@ HRESULT start_apartment_remote_unknown(struct apartment *apt)
+         {
+             STDOBJREF stdobjref; /* dummy - not used */
+             /* register it with the stub manager */
+-            hr = marshal_object(apt, &stdobjref, &IID_IRemUnknown, (IUnknown *)pRemUnknown,
++            hr = marshal_object(apt, &stdobjref, &IID_IRemUnknown2, (IUnknown *)pRemUnknown,
+                     MSHCTX_DIFFERENTMACHINE, NULL, MSHLFLAGS_NORMAL|MSHLFLAGSP_REMUNKNOWN);
+             /* release our reference to the object as the stub manager will manage the life cycle for us */
+-            IRemUnknown_Release(pRemUnknown);
++            IRemUnknown2_Release(pRemUnknown);
+             if (hr == S_OK)
+                 apt->remunk_exported = TRUE;
+         }
+diff --git a/dlls/ole32/compobj.c b/dlls/ole32/compobj.c
+index 1a07321..8a36c48 100644
+--- a/dlls/ole32/compobj.c
++++ b/dlls/ole32/compobj.c
+@@ -700,16 +700,6 @@ BOOL WINAPI IsEqualGUID(
+     return !memcmp(rguid1,rguid2,sizeof(GUID));
+ }
+ 
+-/***********************************************************************
+- *           CoAllowSetForegroundWindow [OLE32.@]
+- *
+- */
+-HRESULT WINAPI CoAllowSetForegroundWindow(IUnknown *pUnk, void *pvReserved)
+-{
+-    FIXME("(%p, %p): stub\n", pUnk, pvReserved);
+-    return S_OK;
+-}
+-
+ /***********************************************************************
+  *           CoGetObject [OLE32.@]
+  *
+diff --git a/dlls/ole32/ole32.spec b/dlls/ole32/ole32.spec
+index 70a7871..47ae46c 100644
+--- a/dlls/ole32/ole32.spec
++++ b/dlls/ole32/ole32.spec
+@@ -7,7 +7,7 @@
+ @ stdcall CLSIDFromProgIDEx(wstr ptr) combase.CLSIDFromProgIDEx
+ @ stdcall CLSIDFromString(wstr ptr) combase.CLSIDFromString
+ @ stdcall CoAddRefServerProcess() combase.CoAddRefServerProcess
+-@ stdcall CoAllowSetForegroundWindow(ptr ptr)
++@ stdcall CoAllowSetForegroundWindow(ptr ptr) combase.CoAllowSetForegroundWindow
+ @ stdcall CoBuildVersion()
+ @ stdcall CoCopyProxy(ptr ptr) combase.CoCopyProxy
+ @ stdcall CoCreateFreeThreadedMarshaler(ptr ptr) combase.CoCreateFreeThreadedMarshaler

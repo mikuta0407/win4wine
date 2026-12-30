@@ -1,0 +1,166 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: do not wait for the loader with the list of MUI files locked
+
+Purpose: Programs that hung at their start.
+
+Change: The name of a module and its MUI file are looked up without the list's lock. One
+thread held it and waited for the loader's section, another loaded a DLL and waited for
+the list.
+
+Origin: win4wine.
+---
+ dlls/ntdll/resource.c | 121 +++++++++++++++++++++++++++++++-------------------
+ 1 file changed, 76 insertions(+), 45 deletions(-)
+
+diff --git a/dlls/ntdll/resource.c b/dlls/ntdll/resource.c
+index 42dbf54..f18a90b 100644
+--- a/dlls/ntdll/resource.c
++++ b/dlls/ntdll/resource.c
+@@ -418,71 +418,102 @@ void WINAPI __wine_forget_module( const void *base )
+     if (handle) NtUnmapViewOfSection( NtCurrentProcess(), (void *)((ULONG_PTR)handle & ~3) );
+ }
+ 
+-/* HMOD is language neutral */
++/* The entry of the module at BASE; an outdated one goes. The section is held.
++ * A module unloaded and another loaded at its base (a DLL loaded as a data
++ * file for an icon or a string, then DeviceCenter.dll) without
++ * __wine_forget_module: the entry is the other module's. */
++static struct mui_file *find_mui_entry( const void *base, const struct module_id *id, const UNICODE_STRING *name )
++{
++    unsigned int i;
++
++    for (i = 0; i < mui_count; i++)
++        if (mui_files[i].module == base) break;
++    if (i == mui_count) return NULL;
++    if (id && !memcmp( &mui_files[i].id, id, sizeof(*id) )) return &mui_files[i];
++    if (!name) return NULL;
++    if (!name->Length) return &mui_files[i];
++    if (mui_files[i].name && !wcsnicmp( mui_files[i].name, name->Buffer, name->Length / sizeof(WCHAR) ) &&
++        !mui_files[i].name[name->Length / sizeof(WCHAR)])
++        return &mui_files[i];
++
++    TRACE( "%p is now %s\n", base, debugstr_us( name ));
++    RtlFreeHeap( GetProcessHeap(), 0, mui_files[i].name );
++    mui_files[i] = mui_files[--mui_count];
++    return NULL;
++}
++
++/* HMOD is language neutral. The loader's section is taken in here, by a thread
++ * that may load a module at the same time as another does: never within ours. */
+ static HMODULE find_mui_file( HMODULE hmod )
+ {
+     const void *base = (const void *)((ULONG_PTR)hmod & ~3);
+     BYTE buffer[sizeof(MEMORY_SECTION_NAME) + MAX_PATH * 2 * sizeof(WCHAR)];
+     struct module_id id;
++    struct mui_file *entry;
+     UNICODE_STRING name;
+     HMODULE handle = 0;
++    WCHAR *copy = NULL;
+     SIZE_T size = 0;
+-    unsigned int i;
+     BOOL has_id = get_module_id( hmod, &id );
+ 
+     RtlEnterCriticalSection( &mui_section );
+-    for (i = 0; i < mui_count; i++)
+-        if (mui_files[i].module == base) break;
+-    if (i < mui_count && has_id && !memcmp( &mui_files[i].id, &id, sizeof(id) ))
++    if ((entry = find_mui_entry( base, has_id ? &id : NULL, NULL ))) handle = entry->handle;
++    RtlLeaveCriticalSection( &mui_section );
++    if (entry) return handle;
++
++    if (!get_module_file_name( hmod, &name, buffer, sizeof(buffer) )) name.Length = 0;
++    RtlEnterCriticalSection( &mui_section );
++    if ((entry = find_mui_entry( base, has_id ? &id : NULL, &name ))) handle = entry->handle;
++    RtlLeaveCriticalSection( &mui_section );
++    if (entry) return handle;
++
++    if (name.Length)
+     {
+-        handle = mui_files[i].handle;
+-        RtlLeaveCriticalSection( &mui_section );
+-        return handle;
++        handle = open_mui_file( &name, &size );
++        if ((copy = RtlAllocateHeap( GetProcessHeap(), 0, name.Length + sizeof(WCHAR) )))
++        {
++            memcpy( copy, name.Buffer, name.Length );
++            copy[name.Length / sizeof(WCHAR)] = 0;
++        }
+     }
+-    if (!get_module_file_name( hmod, &name, buffer, sizeof(buffer) )) name.Length = 0;
+-    /* A module unloaded and another loaded at its base (a DLL loaded as a data
+-     * file for an icon or a string, then DeviceCenter.dll) without
+-     * __wine_forget_module: the entry is the other module's. */
+-    if (i < mui_count && name.Length && (!mui_files[i].name ||
+-        wcsnicmp( mui_files[i].name, name.Buffer, name.Length / sizeof(WCHAR) ) ||
+-        mui_files[i].name[name.Length / sizeof(WCHAR)]))
++
++    RtlEnterCriticalSection( &mui_section );
++    if ((entry = find_mui_entry( base, has_id ? &id : NULL, &name )))
+     {
+-        TRACE( "%p is now %s\n", base, debugstr_us( &name ));
+-        RtlFreeHeap( GetProcessHeap(), 0, mui_files[i].name );
+-        mui_files[i] = mui_files[--mui_count];
+-        i = mui_count;
++        /* another thread was faster */
++        HMODULE ours = handle;
++
++        handle = entry->handle;
++        RtlLeaveCriticalSection( &mui_section );
++        if (ours) NtUnmapViewOfSection( NtCurrentProcess(), (void *)((ULONG_PTR)ours & ~3) );
++        RtlFreeHeap( GetProcessHeap(), 0, copy );
++        return handle;
+     }
+-    if (i < mui_count) handle = mui_files[i].handle;
+-    else
++    if (mui_count == mui_capacity)
+     {
+-        if (name.Length) handle = open_mui_file( &name, &size );
+-        if (mui_count == mui_capacity)
++        unsigned int capacity = max( 16, mui_capacity * 2 );
++        struct mui_file *files;
++
++        if (mui_files) files = RtlReAllocateHeap( GetProcessHeap(), 0, mui_files, capacity * sizeof(*files) );
++        else files = RtlAllocateHeap( GetProcessHeap(), 0, capacity * sizeof(*files) );
++        if (files)
+         {
+-            unsigned int capacity = max( 16, mui_capacity * 2 );
+-            struct mui_file *files = RtlReAllocateHeap( GetProcessHeap(), 0, mui_files, capacity * sizeof(*files) );
+-            if (!mui_files) files = RtlAllocateHeap( GetProcessHeap(), 0, capacity * sizeof(*files) );
+-            if (files)
+-            {
+-                mui_files = files;
+-                mui_capacity = capacity;
+-            }
+-        }
+-        if (mui_count < mui_capacity)
+-        {
+-            mui_files[mui_count].module = base;
+-            mui_files[mui_count].handle = handle;
+-            mui_files[mui_count].size = size;
+-            mui_files[mui_count].name = NULL;
+-            mui_files[mui_count].id = id;
+-            if (name.Length && (mui_files[mui_count].name = RtlAllocateHeap( GetProcessHeap(), 0, name.Length + sizeof(WCHAR) )))
+-            {
+-                memcpy( mui_files[mui_count].name, name.Buffer, name.Length );
+-                mui_files[mui_count].name[name.Length / sizeof(WCHAR)] = 0;
+-            }
+-            mui_count++;
++            mui_files = files;
++            mui_capacity = capacity;
+         }
+     }
++    if (mui_count < mui_capacity)
++    {
++        entry = &mui_files[mui_count++];
++        entry->module = base;
++        entry->handle = handle;
++        entry->size = size;
++        entry->name = copy;
++        entry->id = id;
++        copy = NULL;
++    }
+     RtlLeaveCriticalSection( &mui_section );
++    RtlFreeHeap( GetProcessHeap(), 0, copy );
+     return handle;
+ }
+ 

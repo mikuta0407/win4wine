@@ -1,0 +1,27 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dcomp: Windows 10's search box opens the Start menu to type
+
+Purpose: a click on Windows 10's search box in the taskbar.
+Windows behavior: it opens the search with the insertion point in it.
+Wine before: it opened and closed the Start menu like the Start button.
+Change: the message to win4wine's Start menu tells a click there from one on
+the button.
+Evidence: both clicks on Windows 10 and here.
+Scope: Windows 10's shell in win4wine.
+---
+ dlls/dcomp/startbutton.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dlls/dcomp/startbutton.c b/dlls/dcomp/startbutton.c
+index 428d8e3..28b05fa 100644
+--- a/dlls/dcomp/startbutton.c
++++ b/dlls/dcomp/startbutton.c
+@@ -198,7 +198,7 @@
+ 
+         GetWindowThreadProcessId( screen, &pid );
+         AllowSetForegroundWindow( pid );
+-        PostMessageW( screen, RegisterWindowMessageW( L"Win4WineStart" ), message == WM_CONTEXTMENU, 0 );
++        PostMessageW( screen, RegisterWindowMessageW( L"Win4WineStart" ), message == WM_CONTEXTMENU, data );
+     }
+     return ret;
+ }

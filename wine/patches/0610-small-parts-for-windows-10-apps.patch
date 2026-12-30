@@ -1,0 +1,304 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase, kernelbase, user32, apisetschema: small parts for the apps of Windows 10
+
+Purpose: functions that the libraries of Windows 10's apps import.
+Change: combase passes on the stubs' functions of rpcrt4, as Windows 10's does;
+kernelbase and user32 have a few more functions; three API sets have their library.
+Evidence: Calculator of Windows 10.
+Scope: programs that call them.
+---
+ dlls/apisetschema/apisetschema.spec |  3 +++
+ dlls/combase/combase.spec           | 12 +++++++++
+ dlls/kernelbase/appstate.c          | 28 +++++++++++++++++++++
+ dlls/kernelbase/delayload.c         |  1 -
+ dlls/kernelbase/kernelbase.spec     |  8 +++---
+ dlls/kernelbase/main.c              | 13 ++++++++++
+ dlls/kernelbase/security.c          | 17 +++++++++++++
+ dlls/user32/user32.spec             |  8 +++---
+ dlls/user32/win.c                   | 50 +++++++++++++++++++++++++++++++++++++
+ 9 files changed, 131 insertions(+), 9 deletions(-)
+
+diff --git a/dlls/apisetschema/apisetschema.spec b/dlls/apisetschema/apisetschema.spec
+index 7ad898e..2a62d20 100644
+--- a/dlls/apisetschema/apisetschema.spec
++++ b/dlls/apisetschema/apisetschema.spec
+@@ -433,6 +433,7 @@ apiset ext-ms-win-dx-dinput8-l1-1-0 = dinput8.dll
+ apiset ext-ms-win-dxcore-internal-l1-1-0 = dxcore.dll
+ apiset ext-ms-win-dxcore-l1-1-0 = dxcore.dll
+ apiset ext-ms-win-edputil-policy-l1-1-0 = edputil.dll
++apiset ext-ms-win-els-elscore-l1-1-0 = elscore.dll
+ apiset ext-ms-win-eventing-pdh-l1-1-2 = pdh.dll
+ apiset ext-ms-win-eventing-tdh-ext-l1-1-0 = tdh.dll
+ apiset ext-ms-win-eventing-tdh-priv-l1-1-0 = tdh.dll
+@@ -497,6 +498,7 @@ apiset ext-ms-win-mininput-extensions-l1-1-0 =
+ apiset ext-ms-win-mm-msacm-l1-1-0 = msacm32.dll
+ apiset ext-ms-win-mm-pehelper-l1-1-0 = mf.dll
+ apiset ext-ms-win-mm-wmvcore-l1-1-0 = wmvcore.dll
++apiset ext-ms-win-mrmcorer-resmanager-l1-1-0 = mrmcorer.dll
+ apiset ext-ms-win-msa-device-l1-1-0 =
+ apiset ext-ms-win-msi-misc-l1-1-0 = msi.dll
+ apiset ext-ms-win-msimg-draw-l1-1-0 = msimg32.dll
+@@ -680,6 +682,7 @@ apiset ext-ms-win-winrt-storage-l1-2-3 = windows.storage.dll
+ apiset ext-ms-win-wlan-scard-l1-1-0 = winscard.dll
+ apiset ext-ms-win-wpn-phoneext-l1-1-0 =
+ apiset ext-ms-win-wrp-sfc-l1-1-0 = sfc.dll
++apiset ext-ms-win-xaml-controls-l1-1-0 = windows.ui.xaml.phone.dll
+ apiset ext-ms-win-xaml-pal-l1-1-0 =
+ apiset ext-ms-win-xaudio-platform-l1-1-0 =
+ apiset ext-ms-win-xblauth-console-l1-1-0 =
+diff --git a/dlls/combase/combase.spec b/dlls/combase/combase.spec
+index bbe9051..03fcbb3 100644
+--- a/dlls/combase/combase.spec
++++ b/dlls/combase/combase.spec
+@@ -418,3 +418,15 @@
+ @ stdcall WindowsSubstringWithSpecifiedLength(ptr long long ptr)
+ @ stdcall WindowsTrimStringEnd(ptr ptr ptr)
+ @ stdcall WindowsTrimStringStart(ptr ptr ptr)
++# Windows 10 has these here
++@ stdcall CStdStubBuffer_AddRef(ptr) rpcrt4.CStdStubBuffer_AddRef
++@ stdcall CStdStubBuffer_Connect(ptr ptr) rpcrt4.CStdStubBuffer_Connect
++@ stdcall CStdStubBuffer_CountRefs(ptr) rpcrt4.CStdStubBuffer_CountRefs
++@ stdcall CStdStubBuffer_DebugServerQueryInterface(ptr ptr) rpcrt4.CStdStubBuffer_DebugServerQueryInterface
++@ stdcall CStdStubBuffer_DebugServerRelease(ptr ptr) rpcrt4.CStdStubBuffer_DebugServerRelease
++@ stdcall CStdStubBuffer_Disconnect(ptr) rpcrt4.CStdStubBuffer_Disconnect
++@ stdcall CStdStubBuffer_Invoke(ptr ptr ptr) rpcrt4.CStdStubBuffer_Invoke
++@ stdcall CStdStubBuffer_IsIIDSupported(ptr ptr) rpcrt4.CStdStubBuffer_IsIIDSupported
++@ stdcall CStdStubBuffer_QueryInterface(ptr ptr ptr) rpcrt4.CStdStubBuffer_QueryInterface
++@ stdcall NdrCStdStubBuffer2_Release(ptr ptr) rpcrt4.NdrCStdStubBuffer2_Release
++@ stdcall NdrCStdStubBuffer_Release(ptr ptr) rpcrt4.NdrCStdStubBuffer_Release
+diff --git a/dlls/kernelbase/appstate.c b/dlls/kernelbase/appstate.c
+index a91fcb0..e4be515 100644
+--- a/dlls/kernelbase/appstate.c
++++ b/dlls/kernelbase/appstate.c
+@@ -171,6 +171,18 @@ HANDLE WINAPI OpenStateExplicit( HANDLE user, const WCHAR *family )
+     return state;
+ }
+ 
++/* There is one user here, whose name is of no interest */
++HANDLE WINAPI OpenStateExplicitForUserSidString( const WCHAR *sid, const WCHAR *family )
++{
++    TRACE( "%s %s\n", debugstr_w(sid), debugstr_w(family) );
++    if (!sid)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return NULL;
++    }
++    return OpenStateExplicit( NULL, family );
++}
++
+ HANDLE WINAPI OpenState(void)
+ {
+     WCHAR family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
+@@ -753,6 +765,22 @@ BOOL WINAPI CommitStateAtom( struct state_container *container, const WCHAR *pat
+     return set_result( ret );
+ }
+ 
++BOOL WINAPI GetSerializedAtomBytes( struct state_atom *atom, void *buffer, DWORD *size )
++{
++    DWORD room, err = ERROR_SUCCESS;
++
++    TRACE( "%p %p %p\n", atom, buffer, size );
++    if (!atom) return set_result( ERROR_INVALID_HANDLE );
++    if (!size || !*size != !buffer) return set_result( ERROR_INVALID_PARAMETER );
++    room = *size;
++    RtlEnterCriticalSection( &atom->cs );
++    *size = atom->size;
++    if (room < atom->size) err = ERROR_INSUFFICIENT_BUFFER;
++    else if (atom->size) memcpy( buffer, atom->data, atom->size );
++    RtlLeaveCriticalSection( &atom->cs );
++    return set_result( err );
++}
++
+ BOOL WINAPI ReadStateAtomValue( struct state_atom *atom, const WCHAR *name, DWORD *type, void *buffer, DWORD *size )
+ {
+     struct atom_value *value;
+diff --git a/dlls/kernelbase/delayload.c b/dlls/kernelbase/delayload.c
+index cb84bd3..4a742cf 100644
+--- a/dlls/kernelbase/delayload.c
++++ b/dlls/kernelbase/delayload.c
+@@ -135,7 +135,6 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "GetPackageContext", fail_not_implemented },
+     { "GetPackagePropertyString", fail_not_implemented },
+     { "GetRoamingLastObservedChangeTime", fail_zero },
+-    { "GetSerializedAtomBytes", fail_zero },
+     { "GetStateInteractionContext", fail_hresult },
+     { "GetStringScripts", fail_zero },
+     { "GetStringValueForManifestField", fail_notimpl },
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 328d9bf..223aeb3 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -133,7 +133,7 @@
+ @ stdcall CheckRemoteDebuggerPresent(long ptr)
+ @ stdcall CheckTokenCapability(long ptr ptr)
+ @ stdcall CheckTokenMembership(long ptr ptr)
+-# @ stub CheckTokenMembershipEx
++@ stdcall CheckTokenMembershipEx(long ptr long ptr)
+ @ stdcall ChrCmpIA(long long)
+ @ stdcall ChrCmpIW(long long)
+ @ stdcall ClearCommBreak(long)
+@@ -581,7 +581,7 @@
+ @ stdcall GetGeoInfoEx(ptr long ptr long)
+ @ stdcall GetHandleInformation(long ptr)
+ # @ stub GetHivePath
+-# @ stub GetIntegratedDisplaySize
++@ stdcall GetIntegratedDisplaySize(ptr)
+ # @ stub GetIsEdpEnabled
+ @ stdcall GetKernelObjectSecurity(long long ptr long ptr)
+ @ stdcall GetLargePageMinimum()
+@@ -702,7 +702,7 @@
+ @ stdcall GetSecurityDescriptorOwner(ptr ptr ptr)
+ @ stub GetSecurityDescriptorRMControl
+ @ stdcall GetSecurityDescriptorSacl(ptr ptr ptr ptr)
+-# @ stub GetSerializedAtomBytes
++@ stdcall GetSerializedAtomBytes(ptr ptr ptr)
+ @ stdcall GetShortPathNameW(wstr ptr long)
+ @ stdcall GetSidIdentifierAuthority(ptr)
+ @ stdcall GetSidLengthRequired(long)
+@@ -1050,7 +1050,7 @@
+ @ stdcall OpenStateAtom(ptr wstr)
+ @ stdcall OpenStateExplicit(ptr wstr)
+ # @ stub OpenStateExplicitForUserSid
+-# @ stub OpenStateExplicitForUserSidString
++@ stdcall OpenStateExplicitForUserSidString(wstr wstr)
+ @ stdcall OpenThread(long long long)
+ @ stdcall OpenThreadToken(long long long ptr)
+ @ stdcall OpenWaitableTimerW(long long wstr)
+diff --git a/dlls/kernelbase/main.c b/dlls/kernelbase/main.c
+index a1d7b38..e84a750 100644
+--- a/dlls/kernelbase/main.c
++++ b/dlls/kernelbase/main.c
+@@ -946,3 +946,16 @@ BOOL WINAPI CeipIsOptedIn(void)
+     TRACE( "\n" );
+     return FALSE;
+ }
++
++
++/***********************************************************************
++ *           GetIntegratedDisplaySize   (kernelbase.@)
++ */
++HRESULT WINAPI GetIntegratedDisplaySize( double *inches )
++{
++    TRACE( "%p\n", inches );
++
++    if (!inches) return E_INVALIDARG;
++    /* what Windows answers when the firmware told it no size */
++    return E_NOINTERFACE;
++}
+diff --git a/dlls/kernelbase/security.c b/dlls/kernelbase/security.c
+index 080be6b..d686092 100644
+--- a/dlls/kernelbase/security.c
++++ b/dlls/kernelbase/security.c
+@@ -618,6 +618,23 @@ exit:
+     return ret;
+ }
+ 
++#define CTMF_INCLUDE_APPCONTAINER 0x1
++#define CTMF_INCLUDE_LPAC         0x2
++
++/******************************************************************************
++ * CheckTokenMembershipEx    (kernelbase.@)
++ */
++BOOL WINAPI CheckTokenMembershipEx( HANDLE token, PSID sid_to_check, DWORD flags, PBOOL is_member )
++{
++    if (flags & ~(CTMF_INCLUDE_APPCONTAINER | CTMF_INCLUDE_LPAC))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    /* CheckTokenMembership() doesn't leave app containers' tokens out */
++    return CheckTokenMembership( token, sid_to_check, is_member );
++}
++
+ /*************************************************************************
+  * CreateRestrictedToken    (kernelbase.@)
+  */
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index ee764fd..c028dde 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -62,7 +62,7 @@
+ 
+ 2548 stdcall -noname GetPrecisionTouchPadConfiguration(ptr)  # NtUserGetPrecisionTouchPadConfiguration
+ 2549 stdcall -noname SetPrecisionTouchPadConfiguration(ptr)  # NtUserSetPrecisionTouchPadConfiguration
+-2550 stub -noname CompositionInputSinkLuidFromPoint  # NtUserCompositionInputSinkLuidFromPoint
++2550 stdcall -noname CompositionInputSinkLuidFromPoint(ptr ptr)
+ # 2551 stub ReportInertia
+ 2552 stub @
+ 2553 stub @
+@@ -83,14 +83,14 @@
+ 2568 stub -noname SetModernAppWindow  # NtUserSetModernAppWindow
+ 2569 stdcall -noname GetModernAppWindow(long)
+ 2570 stub @
+-2571 stub SetCoreWindow  # NtUserSetCoreWindow
++2571 stdcall SetCoreWindow(long long)
+ 2572 stub @
+ 2573 stdcall -noname IsShellFrameWindow(long)
+ 2574 stdcall -noname IsShellManagedWindow(long)
+ 2575 stdcall -noname user32_2575(long)
+-2576 stub -noname SetCoreWindowPartner  # NtUserSetCoreWindowPartner
++2576 stdcall -noname SetCoreWindowPartner(long long)
+ 2577 stdcall -noname EnablePerMonitorDialogScaling()
+-2578 stub -noname NavigateFocus  # NtUserNavigateFocus
++2578 stdcall -noname NavigateFocus(long long)
+ 2579 stub -noname SetWindowShowState  # NtUserSetWindowShowState
+ 
+ 2581 stub -noname GetWindowTrackInfoAsync  # NtUserGetWindowTrackInfoAsync
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+index f19dbb7..193ff04 100644
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -1927,3 +1927,53 @@ HWND WINAPI GetModernAppWindow( HWND hwnd )
+     TRACE( "%p\n", hwnd );
+     return 0;
+ }
++
++
++/***********************************************************************
++ *           SetCoreWindow   (USER32.2571)
++ *
++ * Tells Windows which windows are apps' core windows; here they are known by their class
++ */
++BOOL WINAPI SetCoreWindow( HWND hwnd, DWORD type )
++{
++    TRACE( "%p, %lu\n", hwnd, type );
++    if (IsWindow( hwnd )) return TRUE;
++    SetLastError( ERROR_INVALID_WINDOW_HANDLE );
++    return FALSE;
++}
++
++
++/***********************************************************************
++ *           SetCoreWindowPartner   (USER32.2576)
++ */
++BOOL WINAPI SetCoreWindowPartner( HWND hwnd, DWORD type )
++{
++    TRACE( "%p, %lu\n", hwnd, type );
++    if (IsWindow( hwnd )) return TRUE;
++    SetLastError( ERROR_INVALID_WINDOW_HANDLE );
++    return FALSE;
++}
++
++
++/***********************************************************************
++ *           CompositionInputSinkLuidFromPoint   (USER32.2550)
++ *
++ * The part of a composition at a point that takes input of its own: there are none here
++ */
++BOOL WINAPI CompositionInputSinkLuidFromPoint( const POINT *point, LUID *luid )
++{
++    TRACE( "%s, %p\n", wine_dbgstr_point( point ), luid );
++    luid->LowPart = luid->HighPart = 0;
++    return FALSE;
++}
++
++
++/***********************************************************************
++ *           NavigateFocus   (USER32.2578)
++ */
++HWND WINAPI NavigateFocus( HWND hwnd, DWORD reason )
++{
++    FIXME( "%p, %lu: stub\n", hwnd, reason );
++    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
++    return 0;
++}

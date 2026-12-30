@@ -1,0 +1,744 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] sechost: security strings, LsaLookup policy functions, identity providers
+
+Purpose: Services of Windows 10 that translate names of accounts and read conditional
+entries.
+
+Change: Conditional entries (XA, XD, XU) in security strings, whose conditions may hold
+colons and parentheses. LsaLookupOpenLocalPolicy and the functions that go with it. The
+list of identity providers from the registry.
+
+Origin: win4wine.
+---
+ dlls/sechost/Makefile.in  |   2 +-
+ dlls/sechost/sechost.spec |  14 +-
+ dlls/sechost/security.c   | 569 ++++++++++++++++++++++++++++++++++++++++++++--
+ 3 files changed, 558 insertions(+), 27 deletions(-)
+
+diff --git a/dlls/sechost/Makefile.in b/dlls/sechost/Makefile.in
+index ec1eb10..0d1b6a6 100644
+--- a/dlls/sechost/Makefile.in
++++ b/dlls/sechost/Makefile.in
+@@ -1,7 +1,7 @@
+ MODULE    = sechost.dll
+ IMPORTLIB = sechost
+ IMPORTS   = kernelbase
+-DELAYIMPORTS = rpcrt4
++DELAYIMPORTS = rpcrt4 advapi32
+ 
+ SOURCES = \
+ 	plugplay.idl \
+diff --git a/dlls/sechost/sechost.spec b/dlls/sechost/sechost.spec
+index 82b6b3a..de9c0aa 100644
+--- a/dlls/sechost/sechost.spec
++++ b/dlls/sechost/sechost.spec
+@@ -15,7 +15,7 @@
+ @ stub AuditSetPerUserPolicy
+ @ stub AuditSetSecurity
+ @ stub AuditSetSystemPolicy
+-@ stub BuildSecurityDescriptorForSharingAccess
++@ stdcall BuildSecurityDescriptorForSharingAccess(long long long ptr)
+ @ stub BuildSecurityDescriptorForSharingAccessEx
+ @ stdcall CapabilityCheck(long wstr ptr)
+ @ stub CapabilityCheckForSingleSessionSku
+@@ -137,16 +137,16 @@
+ @ stub LsaICLookupNamesWithCreds
+ @ stub LsaICLookupSids
+ @ stub LsaICLookupSidsWithCreds
+-@ stub LsaLookupClose
+-@ stub LsaLookupFreeMemory
+-@ stub LsaLookupGetDomainInfo
++@ stdcall LsaLookupClose(ptr) advapi32.LsaClose
++@ stdcall LsaLookupFreeMemory(ptr) advapi32.LsaFreeMemory
++@ stdcall LsaLookupGetDomainInfo(ptr long ptr) advapi32.LsaQueryInformationPolicy
+ @ stub LsaLookupManageSidNameMapping
+ @ stdcall LsaLookupNames2(ptr long long ptr ptr ptr) advapi32.LsaLookupNames2
+-@ stub LsaLookupOpenLocalPolicy
++@ stdcall LsaLookupOpenLocalPolicy(ptr long ptr)
+ @ stdcall LsaLookupSids(ptr long ptr ptr ptr) advapi32.LsaLookupSids
+ @ stub LsaLookupSids2
+-@ stub LsaLookupTranslateNames
+-@ stub LsaLookupTranslateSids
++@ stdcall LsaLookupTranslateNames(ptr long long ptr ptr ptr) advapi32.LsaLookupNames2
++@ stdcall LsaLookupTranslateSids(ptr long ptr ptr ptr) advapi32.LsaLookupSids
+ @ stdcall LsaLookupUserAccountType(ptr ptr)
+ @ stdcall LsaOpenPolicy(long ptr long long) advapi32.LsaOpenPolicy
+ @ stub LsaOpenSecret
+diff --git a/dlls/sechost/security.c b/dlls/sechost/security.c
+index 7d2b002..a11351e 100644
+--- a/dlls/sechost/security.c
++++ b/dlls/sechost/security.c
+@@ -24,6 +24,8 @@
+ #define WINADVAPI
+ #include "windef.h"
+ #include "winbase.h"
++#include "winternl.h"
++#include "ntsecapi.h"
+ #include "sddl.h"
+ #include "iads.h"
+ 
+@@ -842,6 +844,9 @@ static BYTE parse_ace_type( const WCHAR **string_ptr )
+         { L"A",  ACCESS_ALLOWED_ACE_TYPE },
+         { L"D",  ACCESS_DENIED_ACE_TYPE },
+         { L"ML", SYSTEM_MANDATORY_LABEL_ACE_TYPE },
++        { L"XA", ACCESS_ALLOWED_CALLBACK_ACE_TYPE },
++        { L"XD", ACCESS_DENIED_CALLBACK_ACE_TYPE },
++        { L"XU", SYSTEM_AUDIT_CALLBACK_ACE_TYPE },
+         /*
+         { ACCESS_ALLOWED_OBJECT_ACE_TYPE },
+         { ACCESS_DENIED_OBJECT_ACE_TYPE },
+@@ -954,9 +959,334 @@ static DWORD parse_ace_rights( const WCHAR **string_ptr )
+     return rights;
+ }
+ 
++static BOOL is_conditional_ace( BYTE type )
++{
++    return type == ACCESS_ALLOWED_CALLBACK_ACE_TYPE || type == ACCESS_DENIED_CALLBACK_ACE_TYPE ||
++           type == SYSTEM_AUDIT_CALLBACK_ACE_TYPE;
++}
++
++/* The condition of a conditional ACE, stored in postfix order as [MS-DTYP] 2.4.4.17 describes */
++
++struct condition
++{
++    const WCHAR *str;    /* what is left to parse */
++    BYTE        *data;   /* NULL when only the size is wanted */
++    DWORD        size;
++    unsigned int depth;
++};
++
++static void put_condition_bytes( struct condition *cond, const void *data, DWORD size )
++{
++    if (cond->data) memcpy( cond->data + cond->size, data, size );
++    cond->size += size;
++}
++
++static void put_condition_byte( struct condition *cond, BYTE byte )
++{
++    put_condition_bytes( cond, &byte, 1 );
++}
++
++static void put_condition_dword( struct condition *cond, DWORD value )
++{
++    put_condition_bytes( cond, &value, sizeof(value) );
++}
++
++static void skip_condition_spaces( struct condition *cond )
++{
++    while (iswspace( *cond->str )) cond->str++;
++}
++
++static BOOL is_condition_name_char( WCHAR ch )
++{
++    return ch > ' ' && !wcschr( L"()=!<>&|{},;\"", ch );
++}
++
++/* the next word is this operator name */
++static BOOL match_condition_word( struct condition *cond, const WCHAR *word )
++{
++    size_t len = wcslen( word );
++
++    if (wcsnicmp( cond->str, word, len ) || is_condition_name_char( cond->str[len] )) return FALSE;
++    cond->str += len;
++    return TRUE;
++}
++
++static BOOL parse_condition_attribute( struct condition *cond )
++{
++    static const struct { const WCHAR *prefix; BYTE token; } prefixes[] =
++    {
++        { L"@User.", 0xf9 }, { L"@Resource.", 0xfa }, { L"@Device.", 0xfb },
++    };
++    BYTE token = 0xf8;
++    DWORD start, len;
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(prefixes); i++)
++    {
++        if (wcsnicmp( cond->str, prefixes[i].prefix, wcslen( prefixes[i].prefix ) )) continue;
++        token = prefixes[i].token;
++        cond->str += wcslen( prefixes[i].prefix );
++        break;
++    }
++    if (!is_condition_name_char( *cond->str )) return FALSE;
++
++    put_condition_byte( cond, token );
++    start = cond->size;
++    put_condition_dword( cond, 0 );
++    while (is_condition_name_char( *cond->str ))
++    {
++        WCHAR ch = *cond->str++;
++
++        if (ch == '%')  /* four hexadecimal digits */
++        {
++            for (i = 0, ch = 0; i < 4; i++)
++            {
++                WCHAR digit = *cond->str;
++
++                if (digit >= '0' && digit <= '9') digit -= '0';
++                else if (digit >= 'a' && digit <= 'f') digit -= 'a' - 10;
++                else if (digit >= 'A' && digit <= 'F') digit -= 'A' - 10;
++                else return FALSE;
++                ch = (ch << 4) | digit;
++                cond->str++;
++            }
++        }
++        put_condition_bytes( cond, &ch, sizeof(ch) );
++    }
++    len = cond->size - start - sizeof(DWORD);
++    if (cond->data) memcpy( cond->data + start, &len, sizeof(len) );
++    return TRUE;
++}
++
++static BOOL parse_condition_value( struct condition *cond )
++{
++    DWORD start, len;
++
++    skip_condition_spaces( cond );
++    if (*cond->str == '{')
++    {
++        if (++cond->depth > 32) return FALSE;
++        cond->str++;
++        put_condition_byte( cond, 0x50 );
++        start = cond->size;
++        put_condition_dword( cond, 0 );
++        skip_condition_spaces( cond );
++        while (*cond->str != '}')
++        {
++            if (!parse_condition_value( cond )) return FALSE;
++            skip_condition_spaces( cond );
++            if (*cond->str == ',') cond->str++;
++            else if (*cond->str != '}') return FALSE;
++        }
++        cond->str++;
++        cond->depth--;
++        len = cond->size - start - sizeof(DWORD);
++        if (cond->data) memcpy( cond->data + start, &len, sizeof(len) );
++        return TRUE;
++    }
++    if (*cond->str == '"')
++    {
++        const WCHAR *end = wcschr( ++cond->str, '"' );
++
++        if (!end) return FALSE;
++        put_condition_byte( cond, 0x10 );
++        put_condition_dword( cond, (end - cond->str) * sizeof(WCHAR) );
++        put_condition_bytes( cond, cond->str, (end - cond->str) * sizeof(WCHAR) );
++        cond->str = end + 1;
++        return TRUE;
++    }
++    if (*cond->str == '#')
++    {
++        BYTE value = 0;
++
++        cond->str++;
++        put_condition_byte( cond, 0x18 );
++        start = cond->size;
++        put_condition_dword( cond, 0 );
++        for (len = 0; iswxdigit( *cond->str ); len++, cond->str++)
++        {
++            WCHAR digit[2] = { *cond->str, 0 };
++
++            value = (value << 4) | wcstoul( digit, NULL, 16 );
++            if (len & 1) put_condition_byte( cond, value );
++        }
++        if (len & 1) return FALSE;
++        len /= 2;
++        if (cond->data) memcpy( cond->data + start, &len, sizeof(len) );
++        return TRUE;
++    }
++    if (!wcsnicmp( cond->str, L"SID(", 4 ))
++    {
++        const WCHAR *end;
++        DWORD size;
++
++        cond->str += 4;
++        skip_condition_spaces( cond );
++        put_condition_byte( cond, 0x51 );
++        len = get_sid_size( cond->str, NULL );
++        put_condition_dword( cond, len );
++        if (!parse_sid( cond->str, &end, cond->data ? (SID *)(cond->data + cond->size) : NULL, &size )
++            || size != len) return FALSE;
++        cond->size += len;
++        cond->str = end;
++        skip_condition_spaces( cond );
++        if (*cond->str++ != ')') return FALSE;
++        return TRUE;
++    }
++    if (iswdigit( *cond->str ) || *cond->str == '+' || *cond->str == '-')
++    {
++        BYTE sign = *cond->str == '+' ? 1 : *cond->str == '-' ? 2 : 3, base = 2;
++        const WCHAR *digits = cond->str + (sign != 3);
++        WCHAR *end;
++        INT64 value;
++
++        if (!iswdigit( *digits )) return FALSE;
++        if (*digits == '0' && (digits[1] == 'x' || digits[1] == 'X')) base = 3;
++        else if (*digits == '0' && iswdigit( digits[1] )) base = 1;
++        value = _wcstoui64( digits, &end, 0 );
++        if (sign == 2) value = -value;
++        cond->str = end;
++        put_condition_byte( cond, 4 );
++        put_condition_bytes( cond, &value, sizeof(value) );
++        put_condition_byte( cond, sign );
++        put_condition_byte( cond, base );
++        return TRUE;
++    }
++    if (*cond->str == '@') return parse_condition_attribute( cond );
++    return FALSE;
++}
++
++static BOOL parse_condition_or( struct condition *cond );
++
++static BOOL parse_condition_term( struct condition *cond )
++{
++    static const struct { const WCHAR *name; BYTE token; } member_ops[] =
++    {
++        { L"Member_of", 0x89 }, { L"Device_Member_of", 0x8a },
++        { L"Member_of_Any", 0x8b }, { L"Device_Member_of_Any", 0x8c },
++        { L"Not_Member_of", 0x90 }, { L"Not_Device_Member_of", 0x91 },
++        { L"Not_Member_of_Any", 0x92 }, { L"Not_Device_Member_of_Any", 0x93 },
++    },
++    exists_ops[] = { { L"Exists", 0x87 }, { L"Not_Exists", 0x8d } },
++    set_ops[] =
++    {
++        { L"Contains", 0x86 }, { L"Any_of", 0x88 }, { L"Not_Contains", 0x8e }, { L"Not_Any_of", 0x8f },
++    },
++    relational_ops[] =
++    {
++        { L"==", 0x80 }, { L"!=", 0x81 }, { L"<=", 0x83 }, { L"<", 0x82 }, { L">=", 0x85 }, { L">", 0x84 },
++    };
++    unsigned int i;
++    BOOL ret;
++
++    skip_condition_spaces( cond );
++    if (*cond->str == '!')
++    {
++        if (++cond->depth > 32) return FALSE;
++        cond->str++;
++        ret = parse_condition_term( cond );
++        cond->depth--;
++        put_condition_byte( cond, 0xa2 );
++        return ret;
++    }
++    if (*cond->str == '(')
++    {
++        if (++cond->depth > 32) return FALSE;
++        cond->str++;
++        if (!parse_condition_or( cond )) return FALSE;
++        cond->depth--;
++        skip_condition_spaces( cond );
++        if (*cond->str != ')') return FALSE;
++        cond->str++;
++        return TRUE;
++    }
++    for (i = 0; i < ARRAY_SIZE(member_ops); i++)
++    {
++        size_t len = wcslen( member_ops[i].name );
++
++        /* the operand may follow without a space */
++        if (wcsnicmp( cond->str, member_ops[i].name, len ) || is_condition_name_char( cond->str[len] )) continue;
++        cond->str += len;
++        ret = parse_condition_value( cond );
++        put_condition_byte( cond, member_ops[i].token );
++        return ret;
++    }
++    for (i = 0; i < ARRAY_SIZE(exists_ops); i++)
++    {
++        if (!match_condition_word( cond, exists_ops[i].name )) continue;
++        skip_condition_spaces( cond );
++        ret = parse_condition_attribute( cond );
++        put_condition_byte( cond, exists_ops[i].token );
++        return ret;
++    }
++
++    if (!parse_condition_attribute( cond )) return FALSE;
++    skip_condition_spaces( cond );
++    for (i = 0; i < ARRAY_SIZE(relational_ops); i++)
++    {
++        size_t len = wcslen( relational_ops[i].name );
++
++        if (wcsncmp( cond->str, relational_ops[i].name, len )) continue;
++        cond->str += len;
++        ret = parse_condition_value( cond );
++        put_condition_byte( cond, relational_ops[i].token );
++        return ret;
++    }
++    for (i = 0; i < ARRAY_SIZE(set_ops); i++)
++    {
++        if (!match_condition_word( cond, set_ops[i].name )) continue;
++        ret = parse_condition_value( cond );
++        put_condition_byte( cond, set_ops[i].token );
++        return ret;
++    }
++    return TRUE;  /* the attribute alone: whether it is set to something */
++}
++
++static BOOL parse_condition_and( struct condition *cond )
++{
++    if (!parse_condition_term( cond )) return FALSE;
++    for (;;)
++    {
++        skip_condition_spaces( cond );
++        if (cond->str[0] != '&' || cond->str[1] != '&') return TRUE;
++        cond->str += 2;
++        if (!parse_condition_term( cond )) return FALSE;
++        put_condition_byte( cond, 0xa0 );
++    }
++}
++
++static BOOL parse_condition_or( struct condition *cond )
++{
++    if (!parse_condition_and( cond )) return FALSE;
++    for (;;)
++    {
++        skip_condition_spaces( cond );
++        if (cond->str[0] != '|' || cond->str[1] != '|') return TRUE;
++        cond->str += 2;
++        if (!parse_condition_and( cond )) return FALSE;
++        put_condition_byte( cond, 0xa1 );
++    }
++}
++
++/* parses "(condition)"; data is NULL when only the size is wanted */
++static BOOL parse_condition( const WCHAR **string, BYTE *data, DWORD *size )
++{
++    struct condition cond = { *string, data };
++
++    skip_condition_spaces( &cond );
++    if (*cond.str != '(') return FALSE;
++    put_condition_bytes( &cond, "artx", 4 );
++    if (!parse_condition_term( &cond )) return FALSE;
++    while (cond.size % sizeof(DWORD)) put_condition_byte( &cond, 0 );
++    *string = cond.str;
++    *size = cond.size;
++    return TRUE;
++}
++
+ static BOOL parse_acl( const WCHAR *string, DWORD *flags, ACL *acl, DWORD *ret_size )
+ {
+-    DWORD val;
++    DWORD val, condlen;
++    BYTE type;
+     DWORD sidlen;
+     DWORD length = sizeof(ACL);
+     DWORD acesize = 0;
+@@ -977,9 +1307,9 @@ static BOOL parse_acl( const WCHAR *string, DWORD *flags, ACL *acl, DWORD *ret_s
+         string++;
+ 
+         /* Parse ACE type */
+-        val = parse_ace_type( &string );
++        type = parse_ace_type( &string );
+         if (ace)
+-            ace->Header.AceType = val;
++            ace->Header.AceType = type;
+         if (*string != ';')
+         {
+             SetLastError( RPC_S_INVALID_STRING_UUID );
+@@ -1030,11 +1360,23 @@ static BOOL parse_acl( const WCHAR *string, DWORD *flags, ACL *acl, DWORD *ret_s
+         while (*string == ' ')
+             string++;
+ 
++        condlen = 0;
++        if (is_conditional_ace( type ))
++        {
++            if (*string != ';')
++                goto err;
++            string++;
++            if (!parse_condition( &string, ace ? (BYTE *)&ace->SidStart + sidlen : NULL, &condlen ))
++                goto err;
++            while (*string == ' ')
++                string++;
++        }
++
+         if (*string != ')')
+             goto err;
+         string++;
+ 
+-        acesize = sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + sidlen;
++        acesize = sizeof(ACCESS_ALLOWED_ACE) - sizeof(DWORD) + sidlen + condlen;
+         length += acesize;
+         if (ace)
+         {
+@@ -1075,6 +1417,8 @@ static BOOL parse_sd( const WCHAR *string, SECURITY_DESCRIPTOR_RELATIVE *sd, DWO
+     WCHAR *tok;
+     const WCHAR *lptoken;
+     BYTE *next = NULL;
++    unsigned int depth;
++    BOOL quoted;
+     DWORD len;
+ 
+     *size = sizeof(SECURITY_DESCRIPTOR_RELATIVE);
+@@ -1107,8 +1451,13 @@ static BOOL parse_sd( const WCHAR *string, SECURITY_DESCRIPTOR_RELATIVE *sd, DWO
+ 
+         /* Extract token */
+         lptoken = string;
+-        while (*lptoken && *lptoken != ':')
+-            lptoken++;
++        for (depth = 0, quoted = FALSE; *lptoken && (*lptoken != ':' || depth); lptoken++)
++        {
++            /* the names in a condition may contain colons */
++            if (*lptoken == '"') quoted = !quoted;
++            else if (!quoted && *lptoken == '(') depth++;
++            else if (!quoted && *lptoken == ')' && depth) depth--;
++        }
+ 
+         if (*lptoken)
+             lptoken--;
+@@ -1262,25 +1611,133 @@ BOOL WINAPI DECLSPEC_HOTPATCH ConvertStringSecurityDescriptorToSecurityDescripto
+     return TRUE;
+ }
+ 
+-/* win4wine: the identity providers of Windows 8 are its online accounts
+- * (Microsoft accounts). There are none. */
++/* win4wine: the identity providers of Windows 8, kinds of accounts besides the
++ * local one, such as Microsoft accounts. Windows registers them. */
++static const WCHAR identity_providers_key[] = L"Software\\Microsoft\\IdentityStore\\Providers";
++
++#define IDENTITY_PROVIDER_CONNECTED 1
++#define IDENTITY_PROVIDER_LOGON     2   /* all have this one */
++
++struct identity_provider_info
++{
++    DWORD        size;     /* of this structure, without the name behind it */
++    const WCHAR *name;
++    GUID         guid;
++    DWORD        flags;
++};
++
++struct identity_provider
++{
++    GUID  guid;
++    DWORD flags;
++    WCHAR name[128];
++};
++
++struct identity_provider_enum
++{
++    DWORD index;
++    DWORD flags;
++};
++
++/* the provider with an index among those that can be read */
++static DWORD get_identity_provider( DWORD index, struct identity_provider *provider )
++{
++    HKEY key, subkey;
++    WCHAR name[64];
++    DWORD i, size, connected;
++    LSTATUS ret;
++
++    if ((ret = RegOpenKeyExW( HKEY_LOCAL_MACHINE, identity_providers_key, 0, KEY_READ, &key )))
++        return ret == ERROR_FILE_NOT_FOUND || ret == ERROR_PATH_NOT_FOUND ? ERROR_NO_MORE_ITEMS : ret;
++
++    for (i = 0; ; i++)
++    {
++        UNICODE_STRING str;
++
++        size = ARRAY_SIZE(name);
++        if ((ret = RegEnumKeyExW( key, i, name, &size, NULL, NULL, NULL, NULL )) == ERROR_MORE_DATA) continue;
++        if (ret) break;
++        RtlInitUnicodeString( &str, name );
++        if (RtlGUIDFromString( &str, &provider->guid )) continue;
++        if (RegOpenKeyExW( key, name, 0, KEY_READ, &subkey )) continue;
++        size = sizeof(provider->name);
++        ret = RegGetValueW( subkey, NULL, L"Name", RRF_RT_REG_SZ, NULL, provider->name, &size );
++        size = sizeof(connected);
++        if (RegGetValueW( subkey, NULL, L"Connected", RRF_RT_REG_DWORD, NULL, &connected, &size )) connected = 0;
++        RegCloseKey( subkey );
++        if (ret || index--) continue;
++        provider->flags = IDENTITY_PROVIDER_LOGON;
++        if (connected) provider->flags |= IDENTITY_PROVIDER_CONNECTED;
++        break;
++    }
++    RegCloseKey( key );
++    return ret;
++}
++
++static DWORD get_identity_provider_info( const struct identity_provider *provider,
++                                         struct identity_provider_info *info, DWORD *size )
++{
++    DWORD len = (wcslen( provider->name ) + 1) * sizeof(WCHAR);
++    DWORD needed = (sizeof(*info) + len + 7) & ~7;
++
++    if (*size < needed)
++    {
++        *size = needed;
++        return ERROR_INSUFFICIENT_BUFFER;
++    }
++    info->size  = sizeof(*info);
++    info->name  = (const WCHAR *)(info + 1);
++    info->guid  = provider->guid;
++    info->flags = provider->flags;
++    memcpy( info + 1, provider->name, len );
++    return ERROR_SUCCESS;
++}
+ 
+ /******************************************************************************
+  * GetDefaultIdentityProvider   (sechost.@)
+  */
+-DWORD WINAPI GetDefaultIdentityProvider( GUID *provider )
++DWORD WINAPI GetDefaultIdentityProvider( GUID *guid )
+ {
+-    TRACE( "%p\n", provider );
+-    return ERROR_NOT_FOUND;
++    struct identity_provider provider;
++    UNICODE_STRING str;
++    WCHAR name[64];
++    DWORD i, size = sizeof(name);
++    GUID wanted = {0};
++
++    TRACE( "%p\n", guid );
++
++    if (!RegGetValueW( HKEY_LOCAL_MACHINE, identity_providers_key, L"DefaultProvider", RRF_RT_REG_SZ,
++                       NULL, name, &size ))
++    {
++        RtlInitUnicodeString( &str, name );
++        if (RtlGUIDFromString( &str, &wanted )) memset( &wanted, 0, sizeof(wanted) );
++    }
++    for (i = 0; !get_identity_provider( i, &provider ); i++)
++    {
++        if (!(provider.flags & IDENTITY_PROVIDER_CONNECTED) || !IsEqualGUID( &provider.guid, &wanted )) continue;
++        *guid = wanted;
++        return ERROR_SUCCESS;
++    }
++    /* the first when none is named */
++    if (get_identity_provider( 0, &provider )) return ERROR_NOT_FOUND;
++    *guid = provider.guid;
++    return ERROR_SUCCESS;
+ }
+ 
+ /******************************************************************************
+  * GetIdentityProviderInfoByGUID   (sechost.@)
+  */
+-DWORD WINAPI GetIdentityProviderInfoByGUID( const GUID *provider, void *info, DWORD *size )
++DWORD WINAPI GetIdentityProviderInfoByGUID( const GUID *guid, void *info, DWORD *size )
+ {
+-    TRACE( "%s %p %p\n", debugstr_guid(provider), info, size );
+-    return ERROR_NOT_FOUND;
++    struct identity_provider provider;
++    DWORD i;
++
++    TRACE( "%s %p %p\n", debugstr_guid(guid), info, size );
++
++    if (!size || (!info && *size)) return ERROR_INVALID_PARAMETER;
++    for (i = 0; !get_identity_provider( i, &provider ); i++)
++        if (IsEqualGUID( &provider.guid, guid )) return get_identity_provider_info( &provider, info, size );
++    return ERROR_NO_MATCH;
+ }
+ 
+ /******************************************************************************
+@@ -1288,31 +1745,76 @@ DWORD WINAPI GetIdentityProviderInfoByGUID( const GUID *provider, void *info, DW
+  */
+ DWORD WINAPI GetIdentityProviderInfoByName( const WCHAR *name, void *info, DWORD *size )
+ {
++    struct identity_provider provider;
++    DWORD i;
++
+     TRACE( "%s %p %p\n", debugstr_w(name), info, size );
+-    return ERROR_NOT_FOUND;
++
++    if (!name || !size || wcslen( name ) > 127 || (!info && *size)) return ERROR_INVALID_PARAMETER;
++    for (i = 0; !get_identity_provider( i, &provider ); i++)
++        if (!wcsicmp( provider.name, name )) return get_identity_provider_info( &provider, info, size );
++    return ERROR_NO_MATCH;
+ }
+ 
+ /******************************************************************************
+  * EnumerateIdentityProviders   (sechost.@)
++ *
++ * The next provider that has all of FLAGS. The context starts with NULL.
+  */
+-DWORD WINAPI EnumerateIdentityProviders( void **context, DWORD count, GUID *providers )
++DWORD WINAPI EnumerateIdentityProviders( void **context, DWORD flags, GUID *guid )
+ {
+-    TRACE( "%p %lu %p\n", context, count, providers );
++    struct identity_provider_enum *state;
++    struct identity_provider provider;
++
++    TRACE( "%p %#lx %p\n", context, flags, guid );
++
++    if (!context || !guid || (flags & ~(IDENTITY_PROVIDER_CONNECTED | IDENTITY_PROVIDER_LOGON)))
++        return ERROR_INVALID_PARAMETER;
++
++    if ((state = *context))
++    {
++        if (state->flags != flags) return ERROR_INVALID_PARAMETER;
++    }
++    else
++    {
++        if (!(state = LocalAlloc( LMEM_ZEROINIT, sizeof(*state) ))) return ERROR_NOT_ENOUGH_MEMORY;
++        state->flags = flags;
++    }
++    while (!get_identity_provider( state->index, &provider ))
++    {
++        state->index++;
++        if ((provider.flags & flags) != flags) continue;
++        *context = state;
++        *guid = provider.guid;
++        return ERROR_SUCCESS;
++    }
++    if (!*context) LocalFree( state );
+     return ERROR_NO_MORE_ITEMS;
+ }
+ 
+ /******************************************************************************
+  * ReleaseIdentityProviderEnumContext   (sechost.@)
+  */
+-DWORD WINAPI ReleaseIdentityProviderEnumContext( void *context )
++void WINAPI ReleaseIdentityProviderEnumContext( void *context )
+ {
+     TRACE( "%p\n", context );
+-    return ERROR_SUCCESS;
++    LocalFree( context );
+ }
+ 
+ /* LSA_USER_ACCOUNT_TYPE */
+ #define LocalUserAccountType 1
+ 
++/******************************************************************************
++ *     LsaLookupOpenLocalPolicy   (sechost.@)
++ */
++NTSTATUS WINAPI LsaLookupOpenLocalPolicy( LSA_OBJECT_ATTRIBUTES *attr, ACCESS_MASK access, LSA_HANDLE *policy )
++{
++    LSA_OBJECT_ATTRIBUTES none = { sizeof(none) };
++
++    TRACE( "%p, %#lx, %p\n", attr, access, policy );
++    return LsaOpenPolicy( NULL, attr ? attr : &none, access, policy );
++}
++
+ /******************************************************************************
+  *     LsaLookupUserAccountType   (sechost.@)
+  *
+@@ -1364,3 +1866,32 @@ void WINAPI FreeTransientObjectSecurityDescriptor( PSECURITY_DESCRIPTOR sd )
+     TRACE( "%p\n", sd );
+     LocalFree( sd );
+ }
++
++/******************************************************************************
++ * BuildSecurityDescriptorForSharingAccess   (sechost.@)
++ *
++ * The access rules of an object that the programs of TOKEN's user share with the
++ * system, and with the apps if they get any access.
++ */
++LONG WINAPI BuildSecurityDescriptorForSharingAccess( HANDLE token, DWORD app_access, DWORD user_access,
++                                                     PSECURITY_DESCRIPTOR *sd )
++{
++    WCHAR text[256], app[48], *sid;
++    char buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
++    TOKEN_USER *user = (TOKEN_USER *)buffer;
++    DWORD size = sizeof(buffer);
++
++    TRACE( "%p, %#lx, %#lx, %p\n", token, app_access, user_access, sd );
++
++    if (!sd) return 0xc000000d; /* STATUS_INVALID_PARAMETER */
++    *sd = NULL;
++    if (!GetTokenInformation( token, TokenUser, user, size, &size ) || !ConvertSidToStringSidW( user->User.Sid, &sid ))
++        return 0xc0000022; /* STATUS_ACCESS_DENIED */
++    app[0] = 0;
++    if (app_access) swprintf( app, ARRAY_SIZE(app), L"(A;;%#x;;;S-1-15-2-1)", app_access );
++    swprintf( text, ARRAY_SIZE(text), L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;%#x;;;%s)%s", user_access, sid, app );
++    LocalFree( sid );
++    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW( text, SDDL_REVISION_1, sd, NULL ))
++        return 0xc0000017; /* STATUS_NO_MEMORY */
++    return 0;
++}

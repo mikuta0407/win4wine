@@ -1,0 +1,2444 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] usermgrcli, rmclient, usermgr, van: the clients of Windows 10's user and resource managers, and the network panel
+
+Purpose: What sihost.exe, the program that runs the apps' lifetime on Windows 10, needs
+of the rest of the system.
+
+Change: usermgrcli answers for the one user that is logged in. rmclient has the sets of
+resources of an app, whose limits are read from the registry and not enforced. usermgr
+has Windows.System.User and UserManager. van.dll has the entry points of the network
+panel and tells win4wine's own panel to open: Windows' lists networks with a service
+that Wine does not have.
+
+Origin: win4wine.
+---
+ configure                           |   8 +
+ configure.ac                        |   4 +
+ dlls/apisetschema/apisetschema.spec |   5 +-
+ dlls/rmclient/Makefile.in           |   6 +
+ dlls/rmclient/main.c                | 481 +++++++++++++++++++
+ dlls/rmclient/resourcepolicy.idl    |  55 +++
+ dlls/rmclient/rmclient.spec         |  12 +
+ dlls/usermgr/Makefile.in            |  12 +
+ dlls/usermgr/user.c                 | 892 ++++++++++++++++++++++++++++++++++++
+ dlls/usermgr/usermgr.spec           |   3 +
+ dlls/usermgr/usermgr_classes.idl    |  36 ++
+ dlls/usermgr/usermgr_private.idl    |  81 ++++
+ dlls/usermgrcli/Makefile.in         |   5 +
+ dlls/usermgrcli/main.c              | 297 ++++++++++++
+ dlls/usermgrcli/usermgrcli.spec     |  29 ++
+ dlls/van/Makefile.in                |   6 +
+ dlls/van/main.c                     |  73 +++
+ dlls/van/van.spec                   |   5 +
+ dlls/wtsapi32/wtsapi32.c            |  19 +
+ dlls/wtsapi32/wtsapi32.spec         |   2 +
+ include/windows.system.idl          | 120 ++++-
+ 21 files changed, 2148 insertions(+), 3 deletions(-)
+
+diff --git a/configure b/configure
+index 234bc85..a3eaf2b 100755
+--- a/configure
++++ b/configure
+@@ -1414,6 +1414,7 @@ enable_resampledmo
+ enable_resutils
+ enable_riched20
+ enable_riched32
++enable_rmclient
+ enable_rometadata
+ enable_rpcrt4
+ enable_rsabase
+@@ -1491,10 +1492,13 @@ enable_urlmon
+ enable_usbd_sys
+ enable_user32
+ enable_userenv
++enable_usermgr
++enable_usermgrcli
+ enable_usp10
+ enable_utildll
+ enable_uxtheme
+ enable_vaultcli
++enable_van
+ enable_vbscript
+ enable_vccorlib140
+ enable_vcomp
+@@ -23013,6 +23017,7 @@ wine_fn_config_makefile dlls/riched20 enable_riched20
+ wine_fn_config_makefile dlls/riched20/tests enable_tests
+ wine_fn_config_makefile dlls/riched32 enable_riched32
+ wine_fn_config_makefile dlls/riched32/tests enable_tests
++wine_fn_config_makefile dlls/rmclient enable_rmclient
+ wine_fn_config_makefile dlls/rometadata enable_rometadata
+ wine_fn_config_makefile dlls/rometadata/tests enable_tests
+ wine_fn_config_makefile dlls/rpcrt4 enable_rpcrt4
+@@ -23134,12 +23139,15 @@ wine_fn_config_makefile dlls/user32 enable_user32
+ wine_fn_config_makefile dlls/user32/tests enable_tests
+ wine_fn_config_makefile dlls/userenv enable_userenv
+ wine_fn_config_makefile dlls/userenv/tests enable_tests
++wine_fn_config_makefile dlls/usermgr enable_usermgr
++wine_fn_config_makefile dlls/usermgrcli enable_usermgrcli
+ wine_fn_config_makefile dlls/usp10 enable_usp10
+ wine_fn_config_makefile dlls/usp10/tests enable_tests
+ wine_fn_config_makefile dlls/utildll enable_utildll
+ wine_fn_config_makefile dlls/uxtheme enable_uxtheme
+ wine_fn_config_makefile dlls/uxtheme/tests enable_tests
+ wine_fn_config_makefile dlls/vaultcli enable_vaultcli
++wine_fn_config_makefile dlls/van enable_van
+ wine_fn_config_makefile dlls/vbscript enable_vbscript
+ wine_fn_config_makefile dlls/vbscript/tests enable_tests
+ wine_fn_config_makefile dlls/vccorlib140 enable_vccorlib140
+diff --git a/configure.ac b/configure.ac
+index 869bc8b..ec9166d 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -3132,6 +3132,7 @@ WINE_CONFIG_MAKEFILE(dlls/riched20)
+ WINE_CONFIG_MAKEFILE(dlls/riched20/tests)
+ WINE_CONFIG_MAKEFILE(dlls/riched32)
+ WINE_CONFIG_MAKEFILE(dlls/riched32/tests)
++WINE_CONFIG_MAKEFILE(dlls/rmclient)
+ WINE_CONFIG_MAKEFILE(dlls/rometadata)
+ WINE_CONFIG_MAKEFILE(dlls/rometadata/tests)
+ WINE_CONFIG_MAKEFILE(dlls/rpcrt4)
+@@ -3253,12 +3254,15 @@ WINE_CONFIG_MAKEFILE(dlls/user32)
+ WINE_CONFIG_MAKEFILE(dlls/user32/tests)
+ WINE_CONFIG_MAKEFILE(dlls/userenv)
+ WINE_CONFIG_MAKEFILE(dlls/userenv/tests)
++WINE_CONFIG_MAKEFILE(dlls/usermgr)
++WINE_CONFIG_MAKEFILE(dlls/usermgrcli)
+ WINE_CONFIG_MAKEFILE(dlls/usp10)
+ WINE_CONFIG_MAKEFILE(dlls/usp10/tests)
+ WINE_CONFIG_MAKEFILE(dlls/utildll)
+ WINE_CONFIG_MAKEFILE(dlls/uxtheme)
+ WINE_CONFIG_MAKEFILE(dlls/uxtheme/tests)
+ WINE_CONFIG_MAKEFILE(dlls/vaultcli)
++WINE_CONFIG_MAKEFILE(dlls/van)
+ WINE_CONFIG_MAKEFILE(dlls/vbscript)
+ WINE_CONFIG_MAKEFILE(dlls/vbscript/tests)
+ WINE_CONFIG_MAKEFILE(dlls/vccorlib140)
+diff --git a/dlls/apisetschema/apisetschema.spec b/dlls/apisetschema/apisetschema.spec
+index 2a62d20..14d4589 100644
+--- a/dlls/apisetschema/apisetschema.spec
++++ b/dlls/apisetschema/apisetschema.spec
+@@ -119,8 +119,8 @@ apiset api-ms-win-core-psm-key-l1-1-1 = kernelbase.dll
+ apiset api-ms-win-core-psm-plm-l1-1-3 = kernelbase.dll
+ apiset api-ms-win-core-psm-plm-l1-2-0 = kernelbase.dll
+ apiset api-ms-win-core-psm-plm-l1-3-0 = kernelbase.dll
+-apiset api-ms-win-core-psm-rtimer-l1-1-1 = twinapi.appcore.dll
+-apiset api-ms-win-core-psm-tc-l1-1-1 = twinapi.appcore.dll
++apiset api-ms-win-core-psm-rtimer-l1-1-1 = kernelbase.dll
++apiset api-ms-win-core-psm-tc-l1-1-1 = kernelbase.dll
+ apiset api-ms-win-core-quirks-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-core-realtime-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-core-registry-l1-1-0 = kernelbase.dll
+@@ -631,6 +631,7 @@ apiset ext-ms-win-security-deviceid-l1-1-0 =
+ apiset ext-ms-win-security-kerberos-l1-1-0 = kerberos.dll
+ apiset ext-ms-win-security-slc-l1-1-0 = slc.dll
+ apiset ext-ms-win-security-winscard-l1-1-1 = winscard.dll
++apiset ext-ms-win-session-usermgr-l1-1-0 = usermgrcli.dll
+ apiset ext-ms-win-session-usertoken-l1-1-0 = wtsapi32.dll
+ apiset ext-ms-win-session-winlogon-notify-l1-1-0 =
+ apiset ext-ms-win-session-winsta-l1-1-4 = winsta.dll
+diff --git a/dlls/rmclient/Makefile.in b/dlls/rmclient/Makefile.in
+new file mode 100644
+index 0000000..1f1d9de
+--- /dev/null
++++ b/dlls/rmclient/Makefile.in
+@@ -0,0 +1,6 @@
++MODULE  = rmclient.dll
++IMPORTS = rpcrt4 advapi32
++
++SOURCES = \
++	main.c \
++	resourcepolicy.idl
+diff --git a/dlls/rmclient/main.c b/dlls/rmclient/main.c
+new file mode 100644
+index 0000000..058b679
+--- /dev/null
++++ b/dlls/rmclient/main.c
+@@ -0,0 +1,481 @@
++/*
++ * Client of the resource manager (Windows 10)
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* On Windows a service shares processor, memory and network among the applications: whoever starts or shows
++ * one asks for a set of resources of a certain type first, which may be refused or taken back. Here each set
++ * is granted and never taken back. */
++
++#include <stdarg.h>
++#include <stdlib.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "winerror.h"
++#include "objbase.h"
++#include "rpcdce.h"
++#include "resourcepolicy.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(rmclient);
++
++static const WCHAR *const type_names[] =
++{
++    L"UiForeground", L"HighPriorityAgent", L"HighPriorityBackgroundTransfer", L"BackgroundWorker",
++    L"BackgroundAudioPlayer", L"VoipActiveCallLegacy", L"VoipActiveCallForeground", L"VoipActiveCallBackground",
++    L"VoipForegroundWorker", L"VoipWorker", L"ContinuousBackgroundExecution", L"UiPausing", L"UiPaused",
++    L"UiFrozen", L"OemBackgroundAgent", L"EmCreateProcess", L"EmCreateProcessNormalPriority",
++    L"PushTriggerTask", L"GeofenceTask", L"BackgroundTask", L"FileProviderTarget", L"ShareDataPackageHost",
++    L"LongRunningBluetooth", L"LongRunningControlChannel", L"SMSNABSync", L"VideoTranscoding",
++    L"WebAuthSignIn", L"BackgroundTransfer", L"OemTask", L"ResourceIntensive", L"ForegroundAgent",
++    L"DefaultPPLE", L"UiLockScreen", L"UiOverlay", L"UiForegroundDNK", L"UiPausedDNK", L"UiFrozenDNK",
++    L"PendingDefaultPPLE", L"CalendarProviderAsChild", L"UiPausedHighPriority", L"UiFrozenHighPriority",
++    L"UiModernForeground", L"BackgroundTaskDebug", L"Vpn", L"ForegroundCachedFileUpdater",
++    L"BackgroundCachedFileUpdater", L"PreinstallTask", L"ShortRunningBluetooth", L"LongRunningSensor",
++    L"DefaultModernBackgroundTask", L"ForegroundTaskCompletion", L"BackgroundTaskCompletion",
++    L"JumboForegroundAgent", L"VoipSuspendedBackground", L"ApplicationService", L"UiPausingLowPriority",
++    L"GenericExtendedExecution",
++};
++
++#define TYPE_NONE ARRAY_SIZE(type_names)
++
++C_ASSERT( TYPE_NONE == 0x39 );
++
++/* and the ones that came after the numbers were given out; the value between means none */
++static const WCHAR * const more_type_names[] =
++{
++    L"AppToAppTarget", L"AudioRecording", L"BackgroundTransferNetworkState", L"CallingEvent",
++    L"CallRecording", L"ChatMessageNotification", L"ContentDeliveryManager", L"CortanaEntityExtraction",
++    L"CortanaGrammar", L"CortanaReminders", L"CortanaSpeechBackground", L"CortanaSpeechForeground",
++    L"DeferredTaskLarge", L"DeferredTaskSmall", L"EmptyHost", L"Frozen", L"HighPriorityBackgroundAgent",
++    L"HighPriorityBackgroundDemoted", L"IoTStartupTask", L"LmaBackgroundTaskCompletion",
++    L"LmaDefaultModernBackgroundTask", L"LmaPrelaunchForeground", L"LmaUiFrozen", L"LmaUiFrozenDNK",
++    L"LmaUiFrozenHighPriority", L"LmaUiModernForeground", L"LmaUiPaused", L"LmaUiPausedDNK",
++    L"LmaUiPausedHighPriority", L"LmaUiPausing", L"LumiaCameraBackground", L"MediaProcessing",
++    L"OneDriveSyncFull", L"OneDriveSyncPartial", L"PrelaunchForeground", L"PrintJobManager",
++    L"SocketActivity", L"UiModernForegroundExtended", L"VoipActiveCallBackgroundPriority",
++};
++
++/* the resources of one application or task */
++struct resource_set
++{
++    const void *vtbl;
++    LONG        refcount;
++    DWORD       type;
++};
++
++/* the objects of both clients have nothing but methods */
++struct client
++{
++    const void *vtbl;
++    LONG        refcount;
++};
++
++static HRESULT WINAPI set_QueryInterface( struct resource_set *set, REFIID iid, void **out )
++{
++    TRACE( "%p, %s\n", set, debugstr_guid(iid) );
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI set_AddRef( struct resource_set *set )
++{
++    return InterlockedIncrement( &set->refcount );
++}
++
++static ULONG WINAPI set_Release( struct resource_set *set )
++{
++    ULONG refcount = InterlockedDecrement( &set->refcount );
++    if (!refcount) free( set );
++    return refcount;
++}
++
++static HRESULT WINAPI set_Acquire( struct resource_set *set )
++{
++    TRACE( "%p\n", set );
++    return S_OK;
++}
++
++static HRESULT WINAPI set_AcquireAsync( struct resource_set *set )
++{
++    TRACE( "%p\n", set );
++    return S_OK;
++}
++
++static HRESULT WINAPI set_unknown5( struct resource_set *set )
++{
++    FIXME( "%p\n", set );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI set_Clone( struct resource_set *set, struct resource_set **out )
++{
++    struct resource_set *copy;
++
++    TRACE( "%p, %p\n", set, out );
++    *out = NULL;
++    if (!(copy = calloc( 1, sizeof(*copy) ))) return E_OUTOFMEMORY;
++    copy->vtbl = set->vtbl;
++    copy->refcount = 1;
++    copy->type = set->type;
++    *out = copy;
++    return S_OK;
++}
++
++static HRESULT WINAPI set_GetInfo( struct resource_set *set, DWORD **info )
++{
++    TRACE( "%p, %p\n", set, info );
++    /* the type and what was granted, which nobody looks at; the caller frees it */
++    if (!(*info = calloc( 1, 0x200 ))) return E_OUTOFMEMORY;
++    **info = set->type;
++    return S_OK;
++}
++
++static DWORD WINAPI set_GetCount( struct resource_set *set )
++{
++    return 0;
++}
++
++static BOOLEAN WINAPI set_IsActive( struct resource_set *set )
++{
++    return TRUE;
++}
++
++static BOOLEAN WINAPI set_IsFalse( struct resource_set *set )
++{
++    return FALSE;
++}
++
++static HRESULT WINAPI set_Update( struct resource_set *set )
++{
++    TRACE( "%p\n", set );
++    return S_OK;
++}
++
++static HRESULT WINAPI set_unknown14( struct resource_set *set )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI set_Free( struct resource_set *set )
++{
++    TRACE( "%p\n", set );
++    return S_OK;
++}
++
++/* the set of an application goes along with how it is shown: new properties, importance or type */
++static HRESULT WINAPI set_Apply( struct resource_set *set )
++{
++    TRACE( "%p\n", set );
++    return S_OK;
++}
++
++static HRESULT WINAPI set_ApplyImportance( struct resource_set *set, const DWORD *importance, void *unknown )
++{
++    TRACE( "%p, %#lx, %p\n", set, importance ? *importance : 0, unknown );
++    return unknown ? E_NOTIMPL : S_OK;
++}
++
++static HRESULT WINAPI set_ChangeType( struct resource_set *set, DWORD type )
++{
++    TRACE( "%p, %lu\n", set, type );
++    if (type == TYPE_NONE || type > TYPE_NONE + ARRAY_SIZE(more_type_names)) return E_INVALIDARG;
++    set->type = type;
++    return S_OK;
++}
++
++static HRESULT WINAPI set_unknown20( struct resource_set *set )
++{
++    TRACE( "%p\n", set );
++    return S_OK;
++}
++
++static struct resource_set * WINAPI set_destructor( struct resource_set *set, unsigned int flags )
++{
++    if (flags & 1) free( set );
++    return set;
++}
++
++static const void *const set_vtbl[] =
++{
++    set_QueryInterface, set_AddRef, set_Release, set_Acquire, set_AcquireAsync, set_unknown5, set_Clone,
++    set_GetInfo, set_GetCount, set_IsActive, set_IsFalse, set_IsFalse, set_Update, set_Update,
++    set_unknown14, set_Free, set_Apply, set_ApplyImportance, set_unknown14, set_ChangeType, set_unknown20,
++    set_destructor,
++};
++
++static HRESULT create_set( DWORD type, struct resource_set **out )
++{
++    struct resource_set *set;
++
++    *out = NULL;
++    if (type == TYPE_NONE || type > TYPE_NONE + ARRAY_SIZE(more_type_names)) return E_INVALIDARG;
++    if (!(set = calloc( 1, sizeof(*set) ))) return E_OUTOFMEMORY;
++    set->vtbl = set_vtbl;
++    set->refcount = 1;
++    set->type = type;
++    TRACE( "%s -> %p\n", debugstr_w(type < TYPE_NONE ? type_names[type] : more_type_names[type - TYPE_NONE - 1]), set );
++    *out = set;
++    return S_OK;
++}
++
++static HRESULT WINAPI client_QueryInterface( struct client *client, REFIID iid, void **out )
++{
++    TRACE( "%p, %s\n", client, debugstr_guid(iid) );
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI client_AddRef( struct client *client )
++{
++    return InterlockedIncrement( &client->refcount );
++}
++
++static ULONG WINAPI client_Release( struct client *client )
++{
++    ULONG refcount = InterlockedDecrement( &client->refcount );
++    if (!refcount) free( client );
++    return refcount;
++}
++
++static HRESULT WINAPI store_GetTypeByName( struct client *client, const WCHAR *name, const WCHAR *package, DWORD *type )
++{
++    DWORD i;
++
++    TRACE( "%s, %s, %p\n", debugstr_w(name), debugstr_w(package), type );
++    if (!type) return E_INVALIDARG;
++    *type = TYPE_NONE;
++    if (!name) return E_INVALIDARG;
++    for (i = 0; i < TYPE_NONE; i++) if (!wcsicmp( name, type_names[i] )) break;
++    if (i == TYPE_NONE)
++    {
++        for (i = 0; i < ARRAY_SIZE(more_type_names); i++) if (!wcsicmp( name, more_type_names[i] )) break;
++        if (i == ARRAY_SIZE(more_type_names)) return HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
++        i += TYPE_NONE + 1;
++    }
++    *type = i;
++    return S_OK;
++}
++
++static HRESULT WINAPI store_GetTypePolicy( struct client *client, DWORD type, void *policy )
++{
++    TRACE( "%lu, %p\n", type, policy );
++    if (!policy) return E_INVALIDARG;
++    memset( policy, 0, 0x70 );
++    return S_OK;
++}
++
++static HRESULT WINAPI store_GetTypeForKey( struct client *client, const WCHAR *name, const WCHAR *package,
++                                           const WCHAR *key, DWORD *type )
++{
++    TRACE( "%s, %s, %s, %p\n", debugstr_w(name), debugstr_w(package), debugstr_w(key), type );
++    if (!key) return E_INVALIDARG;
++    return store_GetTypeByName( client, name, package, type );
++}
++
++static const void *const store_vtbl[] =
++{
++    client_QueryInterface, client_AddRef, client_Release, store_GetTypeByName, store_GetTypePolicy, store_GetTypeForKey,
++};
++
++static HRESULT WINAPI engine_unknown3( struct client *client, void **out )
++{
++    *out = NULL;
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI engine_CreateResourceSet( struct client *client, DWORD type, void *importance, const GUID *id,
++                                                void *context, PSID user, DWORD session, const void *host,
++                                                DWORD *flags, struct resource_set **out )
++{
++    HRESULT hr = create_set( type, out );
++    if (flags) *flags = 0;  /* granted at once */
++    return hr;
++}
++
++static HRESULT WINAPI engine_CreateResourceSetEx( struct client *client, DWORD type, void *importance, const GUID *id,
++                                                  void *context, PSID user, DWORD session, const void *host,
++                                                  DWORD unknown, DWORD *flags, void *properties, struct resource_set **out )
++{
++    HRESULT hr = create_set( type, out );
++    if (flags) *flags = 0;
++    return hr;
++}
++
++static HRESULT WINAPI engine_unknown6( struct client *client )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI engine_CreateResourceSetFrom( struct client *client, DWORD type, void *importance, const GUID *id,
++                                                    void *context, PSID user, DWORD session, const void *host,
++                                                    DWORD *flags, struct resource_set *from, struct resource_set **out )
++{
++    HRESULT hr;
++    if (!from) return E_INVALIDARG;
++    hr = create_set( type, out );
++    if (flags) *flags = 0;
++    return hr;
++}
++
++static HRESULT WINAPI engine_unknown( struct client *client )
++{
++    FIXME( "%p\n", client );
++    return E_NOTIMPL;
++}
++
++static const void *const engine_vtbl[] =
++{
++    client_QueryInterface, client_AddRef, client_Release, engine_unknown3, engine_CreateResourceSet,
++    engine_CreateResourceSetEx, engine_unknown6, engine_CreateResourceSetFrom, engine_unknown, engine_unknown,
++    engine_unknown, engine_unknown, engine_unknown, engine_unknown, engine_unknown, engine_unknown,
++};
++
++static HRESULT create_client( const void *vtbl, struct client **out )
++{
++    struct client *client;
++
++    *out = NULL;
++    if (!(client = calloc( 1, sizeof(*client) ))) return E_OUTOFMEMORY;
++    client->vtbl = vtbl;
++    client->refcount = 1;
++    *out = client;
++    return S_OK;
++}
++
++/***********************************************************************
++ *           CreateResourcePolicyStoreClient   (rmclient.@)
++ */
++HRESULT WINAPI CreateResourcePolicyStoreClient( struct client **store )
++{
++    TRACE( "%p\n", store );
++    return create_client( store_vtbl, store );
++}
++
++/***********************************************************************
++ *           FreeResourcePolicyStoreClient   (rmclient.@)
++ */
++void WINAPI FreeResourcePolicyStoreClient( struct client *store )
++{
++    if (store) client_Release( store );
++}
++
++/* The engine's calls that others make on their own. Its service is not there, the first client answers them. */
++
++#define UNUSED(n) HRESULT __cdecl engine_unused##n( handle_t handle ) { FIXME( "call %d\n", n ); return E_NOTIMPL; }
++UNUSED(0) UNUSED(1) UNUSED(2) UNUSED(3) UNUSED(4) UNUSED(5) UNUSED(6)
++UNUSED(7) UNUSED(8) UNUSED(9) UNUSED(10) UNUSED(11) UNUSED(12)
++#undef UNUSED
++
++/* the state that changes when an application is allowed or forbidden to run in the background: it never does */
++HRESULT __cdecl engine_GetBackgroundPolicyStateName( handle_t handle, STATE_NAME *name )
++{
++    TRACE( "\n" );
++    name->data[0] = 0x57345752;
++    name->data[1] = 0x41c61629;
++    return S_OK;
++}
++
++HRESULT __cdecl engine_IsAllowedInBackground( handle_t handle, const WCHAR *package, LONG *allowed )
++{
++    TRACE( "%s\n", debugstr_w(package) );
++    *allowed = 1;
++    return S_OK;
++}
++
++void * __RPC_USER MIDL_user_allocate( SIZE_T size )
++{
++    return malloc( size );
++}
++
++void __RPC_USER MIDL_user_free( void *ptr )
++{
++    free( ptr );
++}
++
++static BOOL WINAPI start_server( INIT_ONCE *once, void *param, void **context )
++{
++    static WCHAR protseq[] = L"ncalrpc";
++    RPC_BINDING_VECTOR *bindings;
++    RPC_STATUS status;
++
++    if ((status = RpcServerUseProtseqW( protseq, RPC_C_PROTSEQ_MAX_REQS_DEFAULT, NULL )) &&
++        status != RPC_S_DUPLICATE_ENDPOINT)
++        WARN( "no endpoint, error %ld\n", status );
++    else if ((status = RpcServerRegisterIfEx( ResourcePolicyEngine_v1_0_s_ifspec, NULL, NULL, RPC_IF_AUTOLISTEN,
++                                              RPC_C_LISTEN_MAX_CALLS_DEFAULT, NULL )))
++        WARN( "interface not registered, error %ld\n", status );
++    else if (!(status = RpcServerInqBindings( &bindings )))
++    {
++        if ((status = RpcEpRegisterW( ResourcePolicyEngine_v1_0_s_ifspec, bindings, NULL, NULL )))
++            WARN( "endpoint not registered, error %ld\n", status );
++        RpcBindingVectorFree( &bindings );
++    }
++    return TRUE;
++}
++
++/***********************************************************************
++ *           CreateResourcePolicyEngineClient   (rmclient.@)
++ *
++ * The callback would hear that resources are taken back.
++ */
++HRESULT WINAPI CreateResourcePolicyEngineClient( void *callback, struct client **engine )
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++
++    TRACE( "%p, %p\n", callback, engine );
++    if (!engine) return E_INVALIDARG;
++    InitOnceExecuteOnce( &once, start_server, NULL, NULL );
++    return create_client( engine_vtbl, engine );
++}
++
++/***********************************************************************
++ *           RmAccessCheck   (rmclient.@)
++ */
++HRESULT WINAPI RmAccessCheck( DWORD resource, DWORD access )
++{
++    TRACE( "%lu, %#lx\n", resource, access );
++    return S_OK;
++}
++
++/***********************************************************************
++ *           RmActivityImportanceInitialize   (rmclient.@)
++ */
++void WINAPI RmActivityImportanceInitialize( DWORD *importance )
++{
++    *importance = 0;
++}
++
++/***********************************************************************
++ *           RmActivityImportanceTakeMostImportant   (rmclient.@)
++ *
++ * Bit 0 says that there is a value; then come two numbers of 3 and 2 bits, three flags and, in the
++ * upper half, a level (the high byte) with an order within it.
++ */
++HRESULT WINAPI RmActivityImportanceTakeMostImportant( DWORD first, DWORD second, DWORD *result )
++{
++    TRACE( "%#lx, %#lx, %p\n", first, second, result );
++
++    if (!(first & 1)) *result = second;
++    else if (!(second & 1)) *result = first;
++    else *result = 1 | max( first & 0x000e, second & 0x000e ) | max( first & 0x0030, second & 0x0030 ) |
++                   ((first | second) & 0x01c0) | max( first & 0xffff0000, second & 0xffff0000 );
++    return S_OK;
++}
+diff --git a/dlls/rmclient/resourcepolicy.idl b/dlls/rmclient/resourcepolicy.idl
+new file mode 100644
+index 0000000..bffce6e
+--- /dev/null
++++ b/dlls/rmclient/resourcepolicy.idl
+@@ -0,0 +1,55 @@
++/*
++ * Calls of the resource policy engine
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep header
++#pragma makedep server
++
++import "wtypes.idl";
++
++/* only the last two are called by anything but the client library, which has no use for them here */
++[
++    uuid(55e6b932-1979-45d6-90c5-7f6270724112),
++    version(1.0),
++    pointer_default(unique)
++]
++interface ResourcePolicyEngine
++{
++    HRESULT engine_unused0( [in] handle_t handle );
++    HRESULT engine_unused1( [in] handle_t handle );
++    HRESULT engine_unused2( [in] handle_t handle );
++    HRESULT engine_unused3( [in] handle_t handle );
++    HRESULT engine_unused4( [in] handle_t handle );
++    HRESULT engine_unused5( [in] handle_t handle );
++    HRESULT engine_unused6( [in] handle_t handle );
++    HRESULT engine_unused7( [in] handle_t handle );
++    HRESULT engine_unused8( [in] handle_t handle );
++    HRESULT engine_unused9( [in] handle_t handle );
++    HRESULT engine_unused10( [in] handle_t handle );
++    HRESULT engine_unused11( [in] handle_t handle );
++    HRESULT engine_unused12( [in] handle_t handle );
++
++    typedef struct
++    {
++        LONG data[2];
++    } STATE_NAME;
++
++    HRESULT engine_GetBackgroundPolicyStateName( [in] handle_t handle, [out] STATE_NAME *name );
++    HRESULT engine_IsAllowedInBackground( [in] handle_t handle, [in, string] const WCHAR *package, [out] LONG *allowed );
++}
+diff --git a/dlls/rmclient/rmclient.spec b/dlls/rmclient/rmclient.spec
+new file mode 100644
+index 0000000..eda1657
+--- /dev/null
++++ b/dlls/rmclient/rmclient.spec
+@@ -0,0 +1,12 @@
++@ stub CreateGameConfigStoreClient
++@ stdcall CreateResourcePolicyEngineClient(ptr ptr)
++@ stdcall CreateResourcePolicyStoreClient(ptr)
++@ stub CreateModernResourceManagerProxy
++@ stub CreateResourceManagerClientProxy
++@ stub DeleteResourceManagerClientProxy
++@ stub FreeGameConfigStoreClient
++@ stdcall FreeResourcePolicyStoreClient(ptr)
++@ stub GetResourceManagerProxy
++@ stdcall RmAccessCheck(long long)
++@ stdcall RmActivityImportanceInitialize(ptr)
++@ stdcall RmActivityImportanceTakeMostImportant(long long ptr)
+diff --git a/dlls/usermgr/Makefile.in b/dlls/usermgr/Makefile.in
+new file mode 100644
+index 0000000..80d08b2
+--- /dev/null
++++ b/dlls/usermgr/Makefile.in
+@@ -0,0 +1,12 @@
++MODULE    = usermgr.dll
++IMPORTS   = combase uuid advapi32 secur32
++PARENTSRC = ../windows.devices.enumeration
++
++SOURCES = \
++	async.c \
++	async_private.idl \
++	event_handlers.c \
++	user.c \
++	usermgr_classes.idl \
++	usermgr_private.idl \
++	vector.c
+diff --git a/dlls/usermgr/user.c b/dlls/usermgr/user.c
+new file mode 100644
+index 0000000..2c9e3ad
+--- /dev/null
++++ b/dlls/usermgr/user.c
+@@ -0,0 +1,892 @@
++/*
++ * Windows.System.User and the user manager behind it
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* On Windows these are the objects of a service that knows who is signed in. Here one user is: the one
++ * that runs the program. */
++
++#include "initguid.h"
++#include "private.h"
++
++#define SECURITY_WIN32
++#include "security.h"
++#include "roapi.h"
++#define WIDL_using_Windows_System
++#include "windows.system.h"
++#define WIDL_using_Windows_System_Internal
++#include "usermgr_private.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(usermgr);
++
++#define THE_USER    1   /* the user context, as in usermgrcli */
++#define THE_USER_ID L"0"
++
++struct user
++{
++    IUser IUser_iface;
++    IAgileObject IAgileObject_iface;
++    LONG ref;
++};
++
++static inline struct user *impl_from_IUser( IUser *iface )
++{
++    return CONTAINING_RECORD( iface, struct user, IUser_iface );
++}
++
++static HRESULT WINAPI user_QueryInterface( IUser *iface, REFIID iid, void **out )
++{
++    struct user *impl = impl_from_IUser( iface );
++
++    TRACE( "iface %p, iid %s, out %p\n", iface, debugstr_guid(iid), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IUser ))
++        *out = &impl->IUser_iface;
++    else if (IsEqualGUID( iid, &IID_IAgileObject ))
++        *out = &impl->IAgileObject_iface;
++    else
++    {
++        WARN( "%s not implemented\n", debugstr_guid(iid) );
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    IUnknown_AddRef( (IUnknown *)*out );
++    return S_OK;
++}
++
++static ULONG WINAPI user_AddRef( IUser *iface )
++{
++    return InterlockedIncrement( &impl_from_IUser( iface )->ref );
++}
++
++static ULONG WINAPI user_Release( IUser *iface )
++{
++    struct user *impl = impl_from_IUser( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref) free( impl );
++    return ref;
++}
++
++static HRESULT WINAPI user_GetIids( IUser *iface, ULONG *count, IID **iids )
++{
++    FIXME( "iface %p, count %p, iids %p stub\n", iface, count, iids );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI user_GetRuntimeClassName( IUser *iface, HSTRING *name )
++{
++    return WindowsCreateString( RuntimeClass_Windows_System_User, wcslen( RuntimeClass_Windows_System_User ), name );
++}
++
++static HRESULT WINAPI user_GetTrustLevel( IUser *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI user_get_NonRoamableId( IUser *iface, HSTRING *value )
++{
++    TRACE( "iface %p, value %p\n", iface, value );
++    return WindowsCreateString( THE_USER_ID, wcslen( THE_USER_ID ), value );
++}
++
++static HRESULT WINAPI user_get_AuthenticationStatus( IUser *iface, UserAuthenticationStatus *value )
++{
++    TRACE( "iface %p, value %p\n", iface, value );
++    *value = UserAuthenticationStatus_LocallyAuthenticated;
++    return S_OK;
++}
++
++static HRESULT WINAPI user_get_Type( IUser *iface, UserType *value )
++{
++    TRACE( "iface %p, value %p\n", iface, value );
++    *value = UserType_LocalUser;
++    return S_OK;
++}
++
++/* the result is there already: it is the parameter */
++static HRESULT return_param( IUnknown *invoker, IUnknown *param, PROPVARIANT *result, BOOL called_async )
++{
++    if (!called_async) return STATUS_PENDING;
++    result->vt = param ? VT_UNKNOWN : VT_EMPTY;
++    if ((result->punkVal = param)) IUnknown_AddRef( param );
++    return S_OK;
++}
++
++static HRESULT create_string_value( const WCHAR *str, IInspectable **value )
++{
++    static const WCHAR *name = RuntimeClass_Windows_Foundation_PropertyValue;
++    IPropertyValueStatics *statics;
++    HSTRING hstr = NULL;
++    HRESULT hr;
++
++    if (FAILED(hr = WindowsCreateString( name, wcslen( name ), &hstr ))) return hr;
++    hr = RoGetActivationFactory( hstr, &IID_IPropertyValueStatics, (void **)&statics );
++    WindowsDeleteString( hstr );
++    if (FAILED(hr)) return hr;
++    if (SUCCEEDED(hr = WindowsCreateString( str, wcslen( str ), &hstr )))
++        hr = IPropertyValueStatics_CreateString( statics, hstr, value );
++    WindowsDeleteString( hstr );
++    IPropertyValueStatics_Release( statics );
++    return hr;
++}
++
++/* what is not known is an empty string, as on Windows */
++static void get_user_property( const WCHAR *name, WCHAR *buffer, ULONG size )
++{
++    WCHAR *space;
++    ULONG len = size;
++
++    buffer[0] = 0;
++    if (!wcsicmp( name, L"AccountName" ))
++    {
++        if (!GetUserNameW( buffer, &len )) buffer[0] = 0;
++        return;
++    }
++    if (wcsicmp( name, L"DisplayName" ) && wcsicmp( name, L"FirstName" ) && wcsicmp( name, L"LastName" )) return;
++    if (!GetUserNameExW( NameDisplay, buffer, &len ) || !buffer[0])
++    {
++        len = size;
++        if (!GetUserNameW( buffer, &len )) buffer[0] = 0;
++    }
++    space = wcschr( buffer, ' ' );
++    if (!wcsicmp( name, L"FirstName" ) && space) *space = 0;
++    if (!wcsicmp( name, L"LastName" )) memmove( buffer, space ? space + 1 : L"", space ? (wcslen( space + 1 ) + 1) * sizeof(WCHAR) : sizeof(WCHAR) );
++}
++
++static HRESULT WINAPI user_GetPropertyAsync( IUser *iface, HSTRING name, IAsyncOperation_IInspectable **operation )
++{
++    WCHAR buffer[256];
++    IInspectable *value;
++    HRESULT hr;
++
++    TRACE( "iface %p, name %s, operation %p\n", iface, debugstr_hstring(name), operation );
++
++    get_user_property( WindowsGetStringRawBuffer( name, NULL ), buffer, ARRAY_SIZE(buffer) );
++    if (FAILED(hr = create_string_value( buffer, &value ))) return hr;
++    hr = async_operation_inspectable_create( &IID_IAsyncOperation_IInspectable, (IUnknown *)iface, (IUnknown *)value,
++                                             return_param, operation );
++    IInspectable_Release( value );
++    return hr;
++}
++
++static HRESULT WINAPI user_GetPropertiesAsync( IUser *iface, IVectorView_HSTRING *names, IAsyncOperation_IPropertySet **operation )
++{
++    static const WCHAR *class_name = RuntimeClass_Windows_Foundation_Collections_PropertySet;
++    IMap_HSTRING_IInspectable *map;
++    IInspectable *set, *value;
++    WCHAR buffer[256];
++    boolean replaced;
++    UINT32 i, count;
++    HSTRING str;
++    HRESULT hr;
++
++    TRACE( "iface %p, names %p, operation %p\n", iface, names, operation );
++
++    if (!names) return E_INVALIDARG;
++    if (FAILED(hr = WindowsCreateString( class_name, wcslen( class_name ), &str ))) return hr;
++    hr = RoActivateInstance( str, &set );
++    WindowsDeleteString( str );
++    if (FAILED(hr)) return hr;
++    if (SUCCEEDED(hr = IInspectable_QueryInterface( set, &IID_IMap_HSTRING_IInspectable, (void **)&map )))
++    {
++        if (FAILED(hr = IVectorView_HSTRING_get_Size( names, &count ))) count = 0;
++        for (i = 0; i < count && SUCCEEDED(hr); i++)
++        {
++            if (FAILED(hr = IVectorView_HSTRING_GetAt( names, i, &str ))) break;
++            get_user_property( WindowsGetStringRawBuffer( str, NULL ), buffer, ARRAY_SIZE(buffer) );
++            if (SUCCEEDED(hr = create_string_value( buffer, &value )))
++            {
++                hr = IMap_HSTRING_IInspectable_Insert( map, str, value, &replaced );
++                IInspectable_Release( value );
++            }
++            WindowsDeleteString( str );
++        }
++        IMap_HSTRING_IInspectable_Release( map );
++    }
++    if (SUCCEEDED(hr)) hr = async_operation_inspectable_create( &IID_IAsyncOperation_IPropertySet, (IUnknown *)iface, (IUnknown *)set,
++                                                                return_param, (IAsyncOperation_IInspectable **)operation );
++    IInspectable_Release( set );
++    return hr;
++}
++
++static HRESULT WINAPI user_GetPictureAsync( IUser *iface, UserPictureSize size,
++                                            IAsyncOperation_IRandomAccessStreamReference **operation )
++{
++    TRACE( "iface %p, size %d, operation %p\n", iface, size, operation );
++    /* an account without a picture */
++    return async_operation_inspectable_create( &IID_IAsyncOperation_IRandomAccessStreamReference, (IUnknown *)iface, NULL,
++                                               return_param, (IAsyncOperation_IInspectable **)operation );
++}
++
++static const IUserVtbl user_vtbl =
++{
++    user_QueryInterface,
++    user_AddRef,
++    user_Release,
++    user_GetIids,
++    user_GetRuntimeClassName,
++    user_GetTrustLevel,
++    user_get_NonRoamableId,
++    user_get_AuthenticationStatus,
++    user_get_Type,
++    user_GetPropertyAsync,
++    user_GetPropertiesAsync,
++    user_GetPictureAsync,
++};
++
++static HRESULT WINAPI agile_QueryInterface( IAgileObject *iface, REFIID iid, void **out )
++{
++    return IUser_QueryInterface( &CONTAINING_RECORD( iface, struct user, IAgileObject_iface )->IUser_iface, iid, out );
++}
++
++static ULONG WINAPI agile_AddRef( IAgileObject *iface )
++{
++    return IUser_AddRef( &CONTAINING_RECORD( iface, struct user, IAgileObject_iface )->IUser_iface );
++}
++
++static ULONG WINAPI agile_Release( IAgileObject *iface )
++{
++    return IUser_Release( &CONTAINING_RECORD( iface, struct user, IAgileObject_iface )->IUser_iface );
++}
++
++static const IAgileObjectVtbl agile_vtbl =
++{
++    agile_QueryInterface,
++    agile_AddRef,
++    agile_Release,
++};
++
++static HRESULT user_create( IUser **out )
++{
++    struct user *impl;
++
++    *out = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    impl->IUser_iface.lpVtbl = &user_vtbl;
++    impl->IAgileObject_iface.lpVtbl = &agile_vtbl;
++    impl->ref = 1;
++    *out = &impl->IUser_iface;
++    return S_OK;
++}
++
++struct user_event
++{
++    IUserChangedEventArgs IUserChangedEventArgs_iface;
++    IUser *user;
++    LONG ref;
++};
++
++static inline struct user_event *impl_from_IUserChangedEventArgs( IUserChangedEventArgs *iface )
++{
++    return CONTAINING_RECORD( iface, struct user_event, IUserChangedEventArgs_iface );
++}
++
++static HRESULT WINAPI event_QueryInterface( IUserChangedEventArgs *iface, REFIID iid, void **out )
++{
++    TRACE( "iface %p, iid %s, out %p\n", iface, debugstr_guid(iid), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IUserChangedEventArgs ))
++    {
++        *out = iface;
++        IUserChangedEventArgs_AddRef( iface );
++        return S_OK;
++    }
++    WARN( "%s not implemented\n", debugstr_guid(iid) );
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI event_AddRef( IUserChangedEventArgs *iface )
++{
++    return InterlockedIncrement( &impl_from_IUserChangedEventArgs( iface )->ref );
++}
++
++static ULONG WINAPI event_Release( IUserChangedEventArgs *iface )
++{
++    struct user_event *impl = impl_from_IUserChangedEventArgs( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        IUser_Release( impl->user );
++        free( impl );
++    }
++    return ref;
++}
++
++static HRESULT WINAPI event_GetIids( IUserChangedEventArgs *iface, ULONG *count, IID **iids )
++{
++    FIXME( "iface %p, count %p, iids %p stub\n", iface, count, iids );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI event_GetRuntimeClassName( IUserChangedEventArgs *iface, HSTRING *name )
++{
++    return WindowsCreateString( RuntimeClass_Windows_System_UserChangedEventArgs,
++                                wcslen( RuntimeClass_Windows_System_UserChangedEventArgs ), name );
++}
++
++static HRESULT WINAPI event_GetTrustLevel( IUserChangedEventArgs *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI event_get_User( IUserChangedEventArgs *iface, IUser **value )
++{
++    TRACE( "iface %p, value %p\n", iface, value );
++    IUser_AddRef( (*value = impl_from_IUserChangedEventArgs( iface )->user) );
++    return S_OK;
++}
++
++static const IUserChangedEventArgsVtbl event_vtbl =
++{
++    event_QueryInterface,
++    event_AddRef,
++    event_Release,
++    event_GetIids,
++    event_GetRuntimeClassName,
++    event_GetTrustLevel,
++    event_get_User,
++};
++
++struct watcher
++{
++    IUserWatcher IUserWatcher_iface;
++    LONG ref;
++    LONG status;
++    struct list added, completed, stopped, others;
++};
++
++static inline struct watcher *impl_from_IUserWatcher( IUserWatcher *iface )
++{
++    return CONTAINING_RECORD( iface, struct watcher, IUserWatcher_iface );
++}
++
++static HRESULT WINAPI watcher_QueryInterface( IUserWatcher *iface, REFIID iid, void **out )
++{
++    TRACE( "iface %p, iid %s, out %p\n", iface, debugstr_guid(iid), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IUserWatcher ))
++    {
++        *out = iface;
++        IUserWatcher_AddRef( iface );
++        return S_OK;
++    }
++    WARN( "%s not implemented\n", debugstr_guid(iid) );
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI watcher_AddRef( IUserWatcher *iface )
++{
++    return InterlockedIncrement( &impl_from_IUserWatcher( iface )->ref );
++}
++
++static ULONG WINAPI watcher_Release( IUserWatcher *iface )
++{
++    struct watcher *impl = impl_from_IUserWatcher( iface );
++    ULONG ref = InterlockedDecrement( &impl->ref );
++
++    if (!ref)
++    {
++        typed_event_handlers_clear( &impl->added );
++        typed_event_handlers_clear( &impl->completed );
++        typed_event_handlers_clear( &impl->stopped );
++        typed_event_handlers_clear( &impl->others );
++        free( impl );
++    }
++    return ref;
++}
++
++static HRESULT WINAPI watcher_GetIids( IUserWatcher *iface, ULONG *count, IID **iids )
++{
++    FIXME( "iface %p, count %p, iids %p stub\n", iface, count, iids );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI watcher_GetRuntimeClassName( IUserWatcher *iface, HSTRING *name )
++{
++    return WindowsCreateString( RuntimeClass_Windows_System_UserWatcher,
++                                wcslen( RuntimeClass_Windows_System_UserWatcher ), name );
++}
++
++static HRESULT WINAPI watcher_GetTrustLevel( IUserWatcher *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI watcher_get_Status( IUserWatcher *iface, UserWatcherStatus *value )
++{
++    TRACE( "iface %p, value %p\n", iface, value );
++    *value = ReadNoFence( &impl_from_IUserWatcher( iface )->status );
++    return S_OK;
++}
++
++static void CALLBACK watcher_started( TP_CALLBACK_INSTANCE *instance, void *arg )
++{
++    struct watcher *impl = arg;
++    struct user_event *event;
++    HRESULT hr = RoInitialize( RO_INIT_MULTITHREADED );
++
++    if ((event = calloc( 1, sizeof(*event) )))
++    {
++        event->IUserChangedEventArgs_iface.lpVtbl = &event_vtbl;
++        event->ref = 1;
++        if (FAILED(user_create( &event->user ))) free( event );
++        else
++        {
++            typed_event_handlers_notify( &impl->added, (IInspectable *)&impl->IUserWatcher_iface,
++                                         (IInspectable *)&event->IUserChangedEventArgs_iface );
++            IUserChangedEventArgs_Release( &event->IUserChangedEventArgs_iface );
++        }
++    }
++    if (InterlockedCompareExchange( &impl->status, UserWatcherStatus_EnumerationCompleted, UserWatcherStatus_Started ) ==
++        UserWatcherStatus_Started)
++        typed_event_handlers_notify( &impl->completed, (IInspectable *)&impl->IUserWatcher_iface, NULL );
++    IUserWatcher_Release( &impl->IUserWatcher_iface );
++    if (SUCCEEDED(hr)) RoUninitialize();
++}
++
++static void CALLBACK watcher_stopped( TP_CALLBACK_INSTANCE *instance, void *arg )
++{
++    struct watcher *impl = arg;
++    HRESULT hr = RoInitialize( RO_INIT_MULTITHREADED );
++
++    InterlockedExchange( &impl->status, UserWatcherStatus_Stopped );
++    typed_event_handlers_notify( &impl->stopped, (IInspectable *)&impl->IUserWatcher_iface, NULL );
++    IUserWatcher_Release( &impl->IUserWatcher_iface );
++    if (SUCCEEDED(hr)) RoUninitialize();
++}
++
++static HRESULT WINAPI watcher_Start( IUserWatcher *iface )
++{
++    struct watcher *impl = impl_from_IUserWatcher( iface );
++    LONG status = ReadNoFence( &impl->status );
++
++    TRACE( "iface %p\n", iface );
++
++    if (status != UserWatcherStatus_Created && status != UserWatcherStatus_Stopped && status != UserWatcherStatus_Aborted)
++        return E_ILLEGAL_METHOD_CALL;
++    if (InterlockedCompareExchange( &impl->status, UserWatcherStatus_Started, status ) != status) return E_ILLEGAL_METHOD_CALL;
++    IUserWatcher_AddRef( iface );
++    if (TrySubmitThreadpoolCallback( watcher_started, impl, NULL )) return S_OK;
++    InterlockedExchange( &impl->status, status );
++    IUserWatcher_Release( iface );
++    return E_OUTOFMEMORY;
++}
++
++static HRESULT WINAPI watcher_Stop( IUserWatcher *iface )
++{
++    struct watcher *impl = impl_from_IUserWatcher( iface );
++    LONG status = ReadNoFence( &impl->status );
++
++    TRACE( "iface %p\n", iface );
++
++    if (status != UserWatcherStatus_Started && status != UserWatcherStatus_EnumerationCompleted) return E_ILLEGAL_METHOD_CALL;
++    InterlockedExchange( &impl->status, UserWatcherStatus_Stopping );
++    IUserWatcher_AddRef( iface );
++    if (TrySubmitThreadpoolCallback( watcher_stopped, impl, NULL )) return S_OK;
++    IUserWatcher_Release( iface );
++    return E_OUTOFMEMORY;
++}
++
++static HRESULT add_handler( struct list *list, void *handler, EventRegistrationToken *token )
++{
++    if (!handler) return E_INVALIDARG;
++    return typed_event_handlers_append( list, handler, token );
++}
++
++#define DEFINE_EVENT( name, args, list )                                                                       \
++static HRESULT WINAPI watcher_add_##name( IUserWatcher *iface, ITypedEventHandler_UserWatcher_##args *handler, \
++                                          EventRegistrationToken *token )                                      \
++{                                                                                                              \
++    TRACE( "iface %p, handler %p, token %p\n", iface, handler, token );                                        \
++    return add_handler( &impl_from_IUserWatcher( iface )->list, handler, token );                              \
++}                                                                                                              \
++static HRESULT WINAPI watcher_remove_##name( IUserWatcher *iface, EventRegistrationToken token )               \
++{                                                                                                              \
++    TRACE( "iface %p, token %#I64x\n", iface, token.value );                                                   \
++    return typed_event_handlers_remove( &impl_from_IUserWatcher( iface )->list, &token );                      \
++}
++
++/* users do not come and go here */
++DEFINE_EVENT( Added, UserChangedEventArgs, added )
++DEFINE_EVENT( Removed, UserChangedEventArgs, others )
++DEFINE_EVENT( Updated, UserChangedEventArgs, others )
++DEFINE_EVENT( AuthenticationStatusChanged, UserChangedEventArgs, others )
++DEFINE_EVENT( AuthenticationStatusChanging, UserAuthenticationStatusChangingEventArgs, others )
++DEFINE_EVENT( EnumerationCompleted, IInspectable, completed )
++DEFINE_EVENT( Stopped, IInspectable, stopped )
++
++static const IUserWatcherVtbl watcher_vtbl =
++{
++    watcher_QueryInterface,
++    watcher_AddRef,
++    watcher_Release,
++    watcher_GetIids,
++    watcher_GetRuntimeClassName,
++    watcher_GetTrustLevel,
++    watcher_get_Status,
++    watcher_Start,
++    watcher_Stop,
++    watcher_add_Added,
++    watcher_remove_Added,
++    watcher_add_Removed,
++    watcher_remove_Removed,
++    watcher_add_Updated,
++    watcher_remove_Updated,
++    watcher_add_AuthenticationStatusChanged,
++    watcher_remove_AuthenticationStatusChanged,
++    watcher_add_AuthenticationStatusChanging,
++    watcher_remove_AuthenticationStatusChanging,
++    watcher_add_EnumerationCompleted,
++    watcher_remove_EnumerationCompleted,
++    watcher_add_Stopped,
++    watcher_remove_Stopped,
++};
++
++struct factory
++{
++    IActivationFactory IActivationFactory_iface;
++    IUserStatics IUserStatics_iface;
++    IUserManagerStatics IUserManagerStatics_iface;
++    ISignInStateManager ISignInStateManager_iface;
++    const WCHAR *name;
++    LONG ref;
++};
++
++static inline struct factory *impl_from_IActivationFactory( IActivationFactory *iface )
++{
++    return CONTAINING_RECORD( iface, struct factory, IActivationFactory_iface );
++}
++
++static struct factory user_factory, manager_factory;
++
++static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID iid, void **out )
++{
++    struct factory *impl = impl_from_IActivationFactory( iface );
++
++    TRACE( "iface %p, iid %s, out %p\n", iface, debugstr_guid(iid), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IActivationFactory ))
++        *out = &impl->IActivationFactory_iface;
++    else if (impl == &user_factory && IsEqualGUID( iid, &IID_IUserStatics ))
++        *out = &impl->IUserStatics_iface;
++    else if (impl == &manager_factory && IsEqualGUID( iid, &IID_IUserManagerStatics ))
++        *out = &impl->IUserManagerStatics_iface;
++    else if (impl == &manager_factory && IsEqualGUID( iid, &IID_ISignInStateManager ))
++        *out = &impl->ISignInStateManager_iface;
++    else
++    {
++        WARN( "%s not implemented\n", debugstr_guid(iid) );
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    IUnknown_AddRef( (IUnknown *)*out );
++    return S_OK;
++}
++
++static ULONG WINAPI factory_AddRef( IActivationFactory *iface )
++{
++    return InterlockedIncrement( &impl_from_IActivationFactory( iface )->ref );
++}
++
++static ULONG WINAPI factory_Release( IActivationFactory *iface )
++{
++    return InterlockedDecrement( &impl_from_IActivationFactory( iface )->ref );
++}
++
++static HRESULT WINAPI factory_GetIids( IActivationFactory *iface, ULONG *count, IID **iids )
++{
++    FIXME( "iface %p, count %p, iids %p stub\n", iface, count, iids );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI factory_GetRuntimeClassName( IActivationFactory *iface, HSTRING *name )
++{
++    struct factory *impl = impl_from_IActivationFactory( iface );
++    return WindowsCreateString( impl->name, wcslen( impl->name ), name );
++}
++
++static HRESULT WINAPI factory_GetTrustLevel( IActivationFactory *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI factory_ActivateInstance( IActivationFactory *iface, IInspectable **instance )
++{
++    TRACE( "iface %p, instance %p\n", iface, instance );
++    *instance = NULL;
++    return E_NOTIMPL;  /* neither can be created */
++}
++
++static const IActivationFactoryVtbl factory_vtbl =
++{
++    factory_QueryInterface,
++    factory_AddRef,
++    factory_Release,
++    factory_GetIids,
++    factory_GetRuntimeClassName,
++    factory_GetTrustLevel,
++    factory_ActivateInstance,
++};
++
++DEFINE_IINSPECTABLE( statics, IUserStatics, struct factory, IActivationFactory_iface )
++
++static HRESULT WINAPI statics_CreateWatcher( IUserStatics *iface, IUserWatcher **result )
++{
++    struct watcher *impl;
++
++    TRACE( "iface %p, result %p\n", iface, result );
++
++    *result = NULL;
++    if (!(impl = calloc( 1, sizeof(*impl) ))) return E_OUTOFMEMORY;
++    impl->IUserWatcher_iface.lpVtbl = &watcher_vtbl;
++    impl->ref = 1;
++    impl->status = UserWatcherStatus_Created;
++    list_init( &impl->added );
++    list_init( &impl->completed );
++    list_init( &impl->stopped );
++    list_init( &impl->others );
++    *result = &impl->IUserWatcher_iface;
++    return S_OK;
++}
++
++static HRESULT find_users( BOOL found, IAsyncOperation_IVectorView_User **operation )
++{
++    static const struct vector_iids iids =
++    {
++        .vector = &IID_IVector_IInspectable,
++        .view = &IID_IVectorView_User,
++        .iterable = &IID_IIterable_User,
++        .iterator = &IID_IIterator_User,
++    };
++    IVectorView_IInspectable *view;
++    IVector_IInspectable *vector;
++    IUser *user;
++    HRESULT hr;
++
++    if (FAILED(hr = vector_create( &iids, (void **)&vector ))) return hr;
++    if (found && SUCCEEDED(hr = user_create( &user )))
++    {
++        hr = IVector_IInspectable_Append( vector, (IInspectable *)user );
++        IUser_Release( user );
++    }
++    if (SUCCEEDED(hr)) hr = IVector_IInspectable_GetView( vector, &view );
++    IVector_IInspectable_Release( vector );
++    if (FAILED(hr)) return hr;
++    hr = async_operation_inspectable_create( &IID_IAsyncOperation_IVectorView_User, NULL, (IUnknown *)view, return_param,
++                                             (IAsyncOperation_IInspectable **)operation );
++    IVectorView_IInspectable_Release( view );
++    return hr;
++}
++
++static HRESULT WINAPI statics_FindAllAsync( IUserStatics *iface, IAsyncOperation_IVectorView_User **operation )
++{
++    TRACE( "iface %p, operation %p\n", iface, operation );
++    return find_users( TRUE, operation );
++}
++
++static HRESULT WINAPI statics_FindAllAsyncByType( IUserStatics *iface, UserType type, IAsyncOperation_IVectorView_User **operation )
++{
++    TRACE( "iface %p, type %d, operation %p\n", iface, type, operation );
++    return find_users( type == UserType_LocalUser, operation );
++}
++
++static HRESULT WINAPI statics_FindAllAsyncByTypeAndStatus( IUserStatics *iface, UserType type, UserAuthenticationStatus status,
++                                                           IAsyncOperation_IVectorView_User **operation )
++{
++    TRACE( "iface %p, type %d, status %d, operation %p\n", iface, type, status, operation );
++    return find_users( type == UserType_LocalUser && status == UserAuthenticationStatus_LocallyAuthenticated, operation );
++}
++
++static HRESULT WINAPI statics_GetFromId( IUserStatics *iface, HSTRING id, IUser **result )
++{
++    TRACE( "iface %p, id %s, result %p\n", iface, debugstr_hstring(id), result );
++    *result = NULL;
++    if (wcscmp( WindowsGetStringRawBuffer( id, NULL ), THE_USER_ID )) return E_INVALIDARG;
++    return user_create( result );
++}
++
++static const IUserStaticsVtbl statics_vtbl =
++{
++    statics_QueryInterface,
++    statics_AddRef,
++    statics_Release,
++    statics_GetIids,
++    statics_GetRuntimeClassName,
++    statics_GetTrustLevel,
++    statics_CreateWatcher,
++    statics_FindAllAsync,
++    statics_FindAllAsyncByType,
++    statics_FindAllAsyncByTypeAndStatus,
++    statics_GetFromId,
++};
++
++DEFINE_IINSPECTABLE( manager, IUserManagerStatics, struct factory, IActivationFactory_iface )
++
++static HRESULT WINAPI manager_GetCurrentUserId( IUserManagerStatics *iface, UINT32 *id )
++{
++    TRACE( "iface %p, id %p\n", iface, id );
++    if (!id) return E_POINTER;
++    *id = 0;
++    return S_OK;
++}
++
++static const IUserManagerStaticsVtbl manager_vtbl =
++{
++    manager_QueryInterface,
++    manager_AddRef,
++    manager_Release,
++    manager_GetIids,
++    manager_GetRuntimeClassName,
++    manager_GetTrustLevel,
++    manager_GetCurrentUserId,
++};
++
++DEFINE_IINSPECTABLE( signin, ISignInStateManager, struct factory, IActivationFactory_iface )
++
++static HRESULT WINAPI signin_unknown6( ISignInStateManager *iface, INT32 id, INT32 state, IInspectable **operation )
++{
++    FIXME( "iface %p, id %d, state %d, operation %p stub\n", iface, id, state, operation );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI signin_unknown7( ISignInStateManager *iface, IUser *user, IInspectable **operation )
++{
++    FIXME( "iface %p, user %p, operation %p stub\n", iface, user, operation );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI signin_unknown8( ISignInStateManager *iface, INT32 id, IInspectable **result )
++{
++    FIXME( "iface %p, id %d, result %p stub\n", iface, id, result );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI signin_unknown9( ISignInStateManager *iface, IUser *user, IInspectable **result )
++{
++    FIXME( "iface %p, user %p, result %p stub\n", iface, user, result );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI signin_unknown10( ISignInStateManager *iface, INT32 id, IInspectable **result )
++{
++    FIXME( "iface %p, id %d, result %p stub\n", iface, id, result );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI signin_unknown11( ISignInStateManager *iface, HSTRING id, IInspectable **result )
++{
++    FIXME( "iface %p, id %s, result %p stub\n", iface, debugstr_hstring(id), result );
++    return E_NOTIMPL;
++}
++
++/* nobody signs in or out while programs run */
++static HRESULT WINAPI signin_add_event( ISignInStateManager *iface, IUnknown *handler, EventRegistrationToken *token )
++{
++    TRACE( "iface %p, handler %p, token %p\n", iface, handler, token );
++    token->value = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI signin_remove_event( ISignInStateManager *iface, EventRegistrationToken token )
++{
++    TRACE( "iface %p, token %#I64x\n", iface, token.value );
++    return S_OK;
++}
++
++static HRESULT WINAPI signin_unknown16( ISignInStateManager *iface, INT32 id )
++{
++    FIXME( "iface %p, id %d stub\n", iface, id );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI signin_GetContextFromUser( ISignInStateManager *iface, IUser *user, UINT64 *context )
++{
++    TRACE( "iface %p, user %p, context %p\n", iface, user, context );
++    if (!user || !context) return E_POINTER;
++    *context = THE_USER;
++    return S_OK;
++}
++
++static const ISignInStateManagerVtbl signin_vtbl =
++{
++    signin_QueryInterface,
++    signin_AddRef,
++    signin_Release,
++    signin_GetIids,
++    signin_GetRuntimeClassName,
++    signin_GetTrustLevel,
++    signin_unknown6,
++    signin_unknown7,
++    signin_unknown8,
++    signin_unknown9,
++    signin_unknown10,
++    signin_unknown11,
++    signin_add_event,
++    signin_remove_event,
++    signin_add_event,
++    signin_remove_event,
++    signin_unknown16,
++    signin_GetContextFromUser,
++};
++
++static struct factory user_factory =
++{
++    {&factory_vtbl}, {&statics_vtbl}, {&manager_vtbl}, {&signin_vtbl}, RuntimeClass_Windows_System_User, 1
++};
++static struct factory manager_factory =
++{
++    {&factory_vtbl}, {&statics_vtbl}, {&manager_vtbl}, {&signin_vtbl}, RuntimeClass_Windows_System_Internal_UserManager, 1
++};
++
++HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID riid, void **out )
++{
++    FIXME( "clsid %s, riid %s, out %p stub!\n", debugstr_guid(clsid), debugstr_guid(riid), out );
++    return CLASS_E_CLASSNOTAVAILABLE;
++}
++
++HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **factory )
++{
++    const WCHAR *name = WindowsGetStringRawBuffer( classid, NULL );
++
++    TRACE( "classid %s, factory %p\n", debugstr_hstring(classid), factory );
++
++    *factory = NULL;
++    if (!wcscmp( name, user_factory.name )) *factory = &user_factory.IActivationFactory_iface;
++    else if (!wcscmp( name, manager_factory.name )) *factory = &manager_factory.IActivationFactory_iface;
++    else return CLASS_E_CLASSNOTAVAILABLE;
++    IActivationFactory_AddRef( *factory );
++    return S_OK;
++}
++
++HRESULT WINAPI DllCanUnloadNow(void)
++{
++    return S_FALSE;
++}
+diff --git a/dlls/usermgr/usermgr.spec b/dlls/usermgr/usermgr.spec
+new file mode 100644
+index 0000000..20a8bfa
+--- /dev/null
++++ b/dlls/usermgr/usermgr.spec
+@@ -0,0 +1,3 @@
++@ stdcall -private DllCanUnloadNow()
++@ stdcall -private DllGetActivationFactory(ptr ptr)
++@ stdcall -private DllGetClassObject(ptr ptr ptr)
+diff --git a/dlls/usermgr/usermgr_classes.idl b/dlls/usermgr/usermgr_classes.idl
+new file mode 100644
+index 0000000..6428f91
+--- /dev/null
++++ b/dlls/usermgr/usermgr_classes.idl
+@@ -0,0 +1,36 @@
++/*
++ * Runtime classes of the user manager
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep register
++
++#ifdef __WIDL__
++#pragma winrt ns_prefix
++#endif
++
++import "windows.system.idl";
++import "usermgr_private.idl";
++
++namespace Windows.System {
++    runtimeclass User;
++}
++
++namespace Windows.System.Internal {
++    runtimeclass UserManager;
++}
+diff --git a/dlls/usermgr/usermgr_private.idl b/dlls/usermgr/usermgr_private.idl
+new file mode 100644
+index 0000000..7e4230e
+--- /dev/null
++++ b/dlls/usermgr/usermgr_private.idl
+@@ -0,0 +1,81 @@
++/*
++ * Internal interfaces of the user manager
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep header
++
++#ifdef __WIDL__
++#pragma winrt ns_prefix
++#endif
++
++import "inspectable.idl";
++import "asyncinfo.idl";
++import "eventtoken.idl";
++import "windowscontracts.idl";
++import "windows.foundation.idl";
++import "windows.system.idl";
++
++namespace Windows.System.Internal {
++    interface IUserManagerStatics;
++    interface ISignInStateManager;
++    runtimeclass UserManager;
++
++    /* the names are not known, only the shape and who asks for what */
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        exclusiveto(Windows.System.Internal.UserManager),
++        uuid(252e7f79-acfa-4ea2-9a7e-fa27a8a4d3d9)
++    ]
++    interface IUserManagerStatics : IInspectable
++    {
++        HRESULT GetCurrentUserId([out] UINT32 *id);
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        exclusiveto(Windows.System.Internal.UserManager),
++        uuid(100eb64b-b24c-4c38-8964-720d926d05a4)
++    ]
++    interface ISignInStateManager : IInspectable
++    {
++        HRESULT unknown6([in] INT32 id, [in] INT32 state, [out] IInspectable **operation);
++        HRESULT unknown7([in] Windows.System.User *user, [out] IInspectable **operation);
++        HRESULT unknown8([in] INT32 id, [out] IInspectable **result);
++        HRESULT unknown9([in] Windows.System.User *user, [out] IInspectable **result);
++        HRESULT unknown10([in] INT32 id, [out] IInspectable **result);
++        HRESULT unknown11([in] HSTRING id, [out] IInspectable **result);
++        HRESULT add_event12([in] IUnknown *handler, [out] EventRegistrationToken *token);
++        HRESULT remove_event12([in] EventRegistrationToken token);
++        HRESULT add_event14([in] IUnknown *handler, [out] EventRegistrationToken *token);
++        HRESULT remove_event14([in] EventRegistrationToken token);
++        HRESULT unknown16([in] INT32 id);
++        HRESULT GetContextFromUser([in] Windows.System.User *user, [out] UINT64 *context);
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        static(Windows.System.Internal.IUserManagerStatics, Windows.Foundation.UniversalApiContract, 1.0),
++        static(Windows.System.Internal.ISignInStateManager, Windows.Foundation.UniversalApiContract, 1.0),
++        marshaling_behavior(agile),
++        threading(both)
++    ]
++    runtimeclass UserManager
++    {
++    }
++}
+diff --git a/dlls/usermgrcli/Makefile.in b/dlls/usermgrcli/Makefile.in
+new file mode 100644
+index 0000000..5919286
+--- /dev/null
++++ b/dlls/usermgrcli/Makefile.in
+@@ -0,0 +1,5 @@
++MODULE    = usermgrcli.dll
++IMPORTS   = advapi32
++
++SOURCES = \
++	main.c
+diff --git a/dlls/usermgrcli/main.c b/dlls/usermgrcli/main.c
+new file mode 100644
+index 0000000..17feba3
+--- /dev/null
++++ b/dlls/usermgrcli/main.c
+@@ -0,0 +1,297 @@
++/*
++ * Client of the user manager service (Windows 10)
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* On Windows a service knows who is signed in, and gives each of them a number, the user context. Here one
++ * user is signed in: the one that runs the programs. */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winerror.h"
++#include "winreg.h"
++#include "tlhelp32.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(usermgr);
++
++#define THE_USER 1
++
++typedef struct
++{
++    ULONGLONG context;
++    DWORD     session;
++    DWORD     type;
++} SESSION_USER_CONTEXT;
++
++static HRESULT open_user_token( HANDLE *token )
++{
++    if (!token) return E_INVALIDARG;
++    *token = NULL;
++    if (!OpenProcessToken( GetCurrentProcess(), TOKEN_QUERY | TOKEN_DUPLICATE | TOKEN_IMPERSONATE, token ))
++        return HRESULT_FROM_WIN32( GetLastError() );
++    return S_OK;
++}
++
++static DWORD current_session(void)
++{
++    DWORD session = 0;
++    ProcessIdToSessionId( GetCurrentProcessId(), &session );
++    return session;
++}
++
++/***********************************************************************
++ *           QueryActiveSession   (usermgrcli.@)
++ */
++BOOL WINAPI QueryActiveSession( DWORD *session )
++{
++    TRACE( "%p\n", session );
++    *session = current_session();
++    return TRUE;
++}
++
++/***********************************************************************
++ *           QueryUserToken   (usermgrcli.@)
++ */
++BOOL WINAPI QueryUserToken( DWORD session, HANDLE *token )
++{
++    TRACE( "%lu, %p\n", session, token );
++    return SUCCEEDED( open_user_token( token ));
++}
++
++/***********************************************************************
++ *           IsInteractiveUserSession   (usermgrcli.@)
++ */
++BOOLEAN WINAPI IsInteractiveUserSession( DWORD session )
++{
++    return session == current_session();
++}
++
++/***********************************************************************
++ *           UMgrQueryUserContext   (usermgrcli.@)
++ */
++HRESULT WINAPI UMgrQueryUserContext( HANDLE token, ULONGLONG *context )
++{
++    TRACE( "%p, %p\n", token, context );
++    if (!context) return E_INVALIDARG;
++    *context = THE_USER;
++    return S_OK;
++}
++
++/***********************************************************************
++ *           UMgrQueryUserContextFromSid   (usermgrcli.@)
++ */
++HRESULT WINAPI UMgrQueryUserContextFromSid( const WCHAR *sid, ULONGLONG *context )
++{
++    TRACE( "%s, %p\n", debugstr_w(sid), context );
++    if (!sid || !context) return E_INVALIDARG;
++    *context = THE_USER;
++    return S_OK;
++}
++
++/***********************************************************************
++ *           UMgrQueryUserContextFromName   (usermgrcli.@)
++ */
++HRESULT WINAPI UMgrQueryUserContextFromName( const WCHAR *name, ULONGLONG *context )
++{
++    TRACE( "%s, %p\n", debugstr_w(name), context );
++    if (!name || !context) return E_INVALIDARG;
++    *context = THE_USER;
++    return S_OK;
++}
++
++/***********************************************************************
++ *           UMgrQueryUserToken   (usermgrcli.@)
++ */
++HRESULT WINAPI UMgrQueryUserToken( ULONGLONG context, HANDLE *token )
++{
++    TRACE( "%s, %p\n", wine_dbgstr_longlong(context), token );
++    return open_user_token( token );
++}
++
++/***********************************************************************
++ *           UMgrQueryUserTokenFromSid   (usermgrcli.@)
++ */
++HRESULT WINAPI UMgrQueryUserTokenFromSid( const WCHAR *sid, HANDLE *token )
++{
++    TRACE( "%s, %p\n", debugstr_w(sid), token );
++    return open_user_token( token );
++}
++
++/***********************************************************************
++ *           UMgrQueryUserTokenFromName   (usermgrcli.@)
++ */
++HRESULT WINAPI UMgrQueryUserTokenFromName( const WCHAR *name, HANDLE *token )
++{
++    TRACE( "%s, %p\n", debugstr_w(name), token );
++    return open_user_token( token );
++}
++
++/***********************************************************************
++ *           UMgrQuerySessionUserToken   (usermgrcli.@)
++ */
++HRESULT WINAPI UMgrQuerySessionUserToken( DWORD session, HANDLE *token )
++{
++    TRACE( "%lu, %p\n", session, token );
++    return open_user_token( token );
++}
++
++/***********************************************************************
++ *           UMgrQueryDefaultAccountToken   (usermgrcli.@)
++ *
++ * The account that apps for several users run as.
++ */
++HRESULT WINAPI UMgrQueryDefaultAccountToken( HANDLE *token )
++{
++    TRACE( "%p\n", token );
++    if (token) *token = NULL;
++    return HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
++}
++
++/***********************************************************************
++ *           UMgrGetConstrainedUserToken   (usermgrcli.@)
++ *
++ * The token for an app of the user. Apps have no sandbox here.
++ */
++HRESULT WINAPI UMgrGetConstrainedUserToken( HANDLE token, ULONGLONG context, void *capabilities, HANDLE *constrained )
++{
++    TRACE( "%p, %s, %p, %p\n", token, wine_dbgstr_longlong(context), capabilities, constrained );
++    if (!constrained) return E_INVALIDARG;
++    if (!token) return open_user_token( constrained );
++    if (!DuplicateHandle( GetCurrentProcess(), token, GetCurrentProcess(), constrained, 0, FALSE, DUPLICATE_SAME_ACCESS ))
++        return HRESULT_FROM_WIN32( GetLastError() );
++    return S_OK;
++}
++
++/***********************************************************************
++ *           UMgrOpenProcessHandleForAccess   (usermgrcli.@)
++ */
++HRESULT WINAPI UMgrOpenProcessHandleForAccess( DWORD access, DWORD pid, HANDLE *process )
++{
++    TRACE( "%#lx, %04lx, %p\n", access, pid, process );
++    if (!(*process = OpenProcess( access, FALSE, pid ))) return HRESULT_FROM_WIN32( GetLastError() );
++    return S_OK;
++}
++
++/***********************************************************************
++ *           UMgrOpenProcessTokenForQuery   (usermgrcli.@)
++ */
++HRESULT WINAPI UMgrOpenProcessTokenForQuery( DWORD pid, HANDLE *token )
++{
++    HRESULT hr = S_OK;
++    HANDLE process;
++
++    TRACE( "%04lx, %p\n", pid, token );
++    *token = NULL;
++    if (!(process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid ))) return HRESULT_FROM_WIN32( GetLastError() );
++    if (!OpenProcessToken( process, TOKEN_QUERY, token )) hr = HRESULT_FROM_WIN32( GetLastError() );
++    CloseHandle( process );
++    return hr;
++}
++
++/***********************************************************************
++ *           UMgrIsAllowedToActivateAsUser   (usermgrcli.@)
++ */
++HRESULT WINAPI UMgrIsAllowedToActivateAsUser( HANDLE token, ULONGLONG context )
++{
++    TRACE( "%p, %s\n", token, wine_dbgstr_longlong(context) );
++    return S_OK;
++}
++
++/***********************************************************************
++ *           UMgrEnumerateSessionUsers   (usermgrcli.@)
++ */
++HRESULT WINAPI UMgrEnumerateSessionUsers( DWORD *count, SESSION_USER_CONTEXT **users )
++{
++    TRACE( "%p, %p\n", count, users );
++    if (!count || !users) return E_INVALIDARG;
++    *count = 0;
++    if (!(*users = LocalAlloc( LMEM_ZEROINIT, sizeof(**users) ))) return E_OUTOFMEMORY;
++    (*users)->context = THE_USER;
++    (*users)->session = current_session();
++    *count = 1;
++    return S_OK;
++}
++
++/***********************************************************************
++ *           UMgrFreeSessionUsers   (usermgrcli.@)
++ */
++void WINAPI UMgrFreeSessionUsers( SESSION_USER_CONTEXT *users )
++{
++    LocalFree( users );
++}
++
++static HANDLE open_shell( const WCHAR *name )
++{
++    PROCESSENTRY32W entry = { .dwSize = sizeof(entry) };
++    HANDLE snapshot, process = NULL;
++    DWORD session, other;
++    BOOL ret;
++
++    ProcessIdToSessionId( GetCurrentProcessId(), &session );
++    if ((snapshot = CreateToolhelp32Snapshot( TH32CS_SNAPPROCESS, 0 )) == INVALID_HANDLE_VALUE) return NULL;
++    for (ret = Process32FirstW( snapshot, &entry ); ret && !process; ret = Process32NextW( snapshot, &entry ))
++        if (!wcsicmp( entry.szExeFile, name ) && ProcessIdToSessionId( entry.th32ProcessID, &other ) && other == session)
++            process = OpenProcess( SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, entry.th32ProcessID );
++    CloseHandle( snapshot );
++    return process;
++}
++
++/***********************************************************************
++ *           UMgrLaunchShell   (usermgrcli.@)
++ *
++ * Starts the user's shell, or waits for whoever else does it (UserMgrLaunchShell is 0).
++ */
++HRESULT WINAPI UMgrLaunchShell( HANDLE *process )
++{
++    static const WCHAR winlogon[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon";
++    STARTUPINFOW startup = { .cb = sizeof(startup) };
++    WCHAR shell[MAX_PATH], *name;
++    DWORD launch, size, i;
++    PROCESS_INFORMATION info;
++
++    TRACE( "%p\n", process );
++    if (!process) return E_INVALIDARG;
++    *process = NULL;
++
++    size = sizeof(shell);
++    if (RegGetValueW( HKEY_LOCAL_MACHINE, winlogon, L"Shell", RRF_RT_REG_SZ, NULL, shell, &size ) || !shell[0])
++        wcscpy( shell, L"explorer.exe" );
++    size = sizeof(launch);
++    if (RegGetValueW( HKEY_LOCAL_MACHINE, winlogon, L"UserMgrLaunchShell", RRF_RT_REG_DWORD, NULL, &launch, &size ))
++        launch = 1;
++
++    if (launch)
++    {
++        if (!CreateProcessW( NULL, shell, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &info ))
++            return HRESULT_FROM_WIN32( GetLastError() );
++        CloseHandle( info.hThread );
++        *process = info.hProcess;
++        return S_OK;
++    }
++
++    name = (name = wcsrchr( shell, '\\' )) ? name + 1 : shell;
++    for (i = 0; i < 6000; i++)
++    {
++        if ((*process = open_shell( name ))) return S_OK;
++        Sleep( 100 );
++    }
++    return HRESULT_FROM_WIN32( ERROR_TIMEOUT );
++}
+diff --git a/dlls/usermgrcli/usermgrcli.spec b/dlls/usermgrcli/usermgrcli.spec
+new file mode 100644
+index 0000000..fd32308
+--- /dev/null
++++ b/dlls/usermgrcli/usermgrcli.spec
+@@ -0,0 +1,29 @@
++@ stdcall IsInteractiveUserSession(long)
++@ stdcall QueryActiveSession(ptr)
++@ stdcall QueryUserToken(long ptr)
++@ stub RegisterUsertokenForNoWinlogon
++@ stdcall UMgrEnumerateSessionUsers(ptr ptr)
++@ stdcall UMgrFreeSessionUsers(ptr)
++@ stub UMgrFreeUserCredentials
++@ stub UMgrGetCachedCredentials
++@ stdcall UMgrGetConstrainedUserToken(ptr int64 ptr ptr)
++@ stub UMgrInformUserLogoff
++@ stub UMgrInformUserLogon
++@ stdcall UMgrIsAllowedToActivateAsUser(ptr int64)
++@ stdcall UMgrLaunchShell(ptr)
++@ stub UMgrLaunchShellInfrastructureHost
++@ stub UMgrLogonUser
++@ stdcall UMgrOpenProcessHandleForAccess(long long ptr)
++@ stdcall UMgrOpenProcessTokenForQuery(long ptr)
++@ stdcall UMgrQueryDefaultAccountToken(ptr)
++@ stdcall UMgrQuerySessionUserToken(long ptr)
++@ stub UMgrQuerySessionVirtualAccountToken
++@ stdcall UMgrQueryUserContext(ptr ptr)
++@ stdcall UMgrQueryUserContextFromName(wstr ptr)
++@ stdcall UMgrQueryUserContextFromSid(wstr ptr)
++@ stdcall UMgrQueryUserToken(int64 ptr)
++@ stdcall UMgrQueryUserTokenFromName(wstr ptr)
++@ stdcall UMgrQueryUserTokenFromSid(wstr ptr)
++@ stub UMgrSetCachedCredentials
++@ stub UMgrSetShellInformation
++@ stub UMgrpGetRegistryLocation
+diff --git a/dlls/van/Makefile.in b/dlls/van/Makefile.in
+new file mode 100644
+index 0000000..d5b17fa
+--- /dev/null
++++ b/dlls/van/Makefile.in
+@@ -0,0 +1,6 @@
++MODULE    = van.dll
++IMPORTS   = user32
++
++SOURCES = \
++	main.c \
++	van.spec
+diff --git a/dlls/van/main.c b/dlls/van/main.c
+new file mode 100644
+index 0000000..6417be2
+--- /dev/null
++++ b/dlls/van/main.c
+@@ -0,0 +1,73 @@
++/*
++ * View Available Networks
++ *
++ * The network icon of Windows 7's and later taskbars opens its panel with this
++ * library. Windows' own panels are native; Windows 10's, which lists what the
++ * services of its Wi-Fi know, stays empty. win4wine has a panel for it
++ * (xp-explorer/helpers/flyouts10.c), whose program this tells to show it.
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winuser.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(van);
++
++static HRESULT tell( BOOL show )
++{
++    HWND window = FindWindowW( L"Win4WineStartScreen", NULL );
++    DWORD process;
++
++    if (!window) return E_FAIL;
++    GetWindowThreadProcessId( window, &process );
++    AllowSetForegroundWindow( process );
++    /* the network's is the third panel */
++    PostMessageW( window, RegisterWindowMessageW( L"Win4WineFlyout" ), 3, show );
++    return S_OK;
++}
++
++/***********************************************************************
++ *		HideVAN (van.1)
++ */
++HRESULT WINAPI HideVAN(void)
++{
++    TRACE( "\n" );
++    return tell( FALSE );
++}
++
++/***********************************************************************
++ *		ShowVAN (van.2)
++ */
++HRESULT WINAPI ShowVAN( void *arg1, void *arg2, void *arg3 )
++{
++    TRACE( "%p %p %p\n", arg1, arg2, arg3 );
++    return tell( TRUE );
++}
++
++/***********************************************************************
++ *		ShutdownVAN (van.3)
++ */
++HRESULT WINAPI ShutdownVAN(void)
++{
++    TRACE( "\n" );
++    return S_OK;
++}
+diff --git a/dlls/van/van.spec b/dlls/van/van.spec
+new file mode 100644
+index 0000000..708e68b
+--- /dev/null
++++ b/dlls/van/van.spec
+@@ -0,0 +1,5 @@
++1 stdcall HideVAN()
++2 stdcall ShowVAN(ptr ptr ptr)
++3 stdcall ShutdownVAN()
++@ stub RunVANW
++@ stub VanUIManager_CreateInstance
+diff --git a/dlls/wtsapi32/wtsapi32.c b/dlls/wtsapi32/wtsapi32.c
+index 49bf93a..fd80e09 100644
+--- a/dlls/wtsapi32/wtsapi32.c
++++ b/dlls/wtsapi32/wtsapi32.c
+@@ -748,6 +748,25 @@ BOOL WINAPI WTSQueryUserToken(ULONG session_id, PHANDLE token)
+                            0, FALSE, DUPLICATE_SAME_ACCESS);
+ }
+ 
++/************************************************************
++ *                QueryUserToken (WTSAPI32.@)
++ */
++BOOL WINAPI QueryUserToken(ULONG session_id, HANDLE *token)
++{
++    return WTSQueryUserToken(session_id, token);
++}
++
++/************************************************************
++ *                QueryActiveSession (WTSAPI32.@)
++ */
++BOOL WINAPI QueryActiveSession(ULONG *session_id)
++{
++    TRACE("%p\n", session_id);
++
++    *session_id = WTSGetActiveConsoleSessionId();
++    return *session_id != ~0u;
++}
++
+ /************************************************************
+  *                WTSQueryUserConfigA (WTSAPI32.@)
+  */
+diff --git a/dlls/wtsapi32/wtsapi32.spec b/dlls/wtsapi32/wtsapi32.spec
+index 37838d5..ad1a865 100644
+--- a/dlls/wtsapi32/wtsapi32.spec
++++ b/dlls/wtsapi32/wtsapi32.spec
+@@ -1,3 +1,5 @@
++@ stdcall QueryActiveSession(ptr)
++@ stdcall QueryUserToken(long ptr)
+ @ stdcall WTSCloseServer(long)
+ @ stdcall WTSConnectSessionA(long long ptr long)
+ @ stdcall WTSConnectSessionW(long long ptr long)
+diff --git a/include/windows.system.idl b/include/windows.system.idl
+index 1ae89f8..158fd1c 100644
+--- a/include/windows.system.idl
++++ b/include/windows.system.idl
+@@ -44,6 +44,7 @@ namespace Windows.System
+     typedef enum UserAuthenticationStatus UserAuthenticationStatus;
+     typedef enum UserPictureSize UserPictureSize;
+     typedef enum UserType UserType;
++    typedef enum UserWatcherStatus UserWatcherStatus;
+     typedef enum VirtualKey VirtualKey;
+     typedef enum VirtualKeyModifiers VirtualKeyModifiers;
+ 
+@@ -56,18 +57,32 @@ namespace Windows.System
+     interface IDispatcherQueueTimer;
+     interface IUser;
+     interface IUserStatics;
++    interface IUserAuthenticationStatusChangeDeferral;
++    interface IUserAuthenticationStatusChangingEventArgs;
+     interface IUserChangedEventArgs;
+     interface IUserChangedEventArgs2;
++    interface IUserWatcher;
+ 
+     runtimeclass DispatcherQueue;
+     runtimeclass DispatcherQueueController;
+     runtimeclass DispatcherQueueShutdownStartingEventArgs;
+     runtimeclass DispatcherQueueTimer;
+     runtimeclass User;
++    runtimeclass UserAuthenticationStatusChangeDeferral;
++    runtimeclass UserAuthenticationStatusChangingEventArgs;
+     runtimeclass UserChangedEventArgs;
++    runtimeclass UserWatcher;
+ 
+     declare
+     {
++        interface Windows.Foundation.Collections.IIterable<Windows.System.User *>;
++        interface Windows.Foundation.Collections.IIterator<Windows.System.User *>;
++        interface Windows.Foundation.Collections.IVectorView<Windows.System.User *>;
++        interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Foundation.Collections.IVectorView<Windows.System.User *> *>;
++        interface Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.System.User *> *>;
++        interface Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, IInspectable *>;
++        interface Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserAuthenticationStatusChangingEventArgs *>;
++        interface Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserChangedEventArgs *>;
+         interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Foundation.Collections.IPropertySet *>;
+         interface Windows.Foundation.AsyncOperationCompletedHandler<Windows.Storage.Streams.IRandomAccessStreamReference *>;
+         interface Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IPropertySet *>;
+@@ -137,6 +152,19 @@ namespace Windows.System
+         SystemManaged = 4,
+     };
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0)
++    ]
++    enum UserWatcherStatus
++    {
++        Created              = 0,
++        Started              = 1,
++        EnumerationCompleted = 2,
++        Stopping             = 3,
++        Stopped              = 4,
++        Aborted              = 5,
++    };
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 1.0)
+     ]
+@@ -488,6 +516,69 @@ namespace Windows.System
+         [propget] HRESULT User([out, retval] Windows.System.User **value);
+     }
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        exclusiveto(Windows.System.User),
++        uuid(155eb23b-242a-45e0-a2e9-3171fc6a7fdd)
++    ]
++    interface IUserStatics : IInspectable
++    {
++        HRESULT CreateWatcher([out, retval] Windows.System.UserWatcher **result);
++        [overload("FindAllAsync")] HRESULT FindAllAsync([out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.System.User *> *> **operation);
++        [overload("FindAllAsync")] HRESULT FindAllAsyncByType([in] Windows.System.UserType type, [out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.System.User *> *> **operation);
++        [overload("FindAllAsync")] HRESULT FindAllAsyncByTypeAndStatus([in] Windows.System.UserType type, [in] Windows.System.UserAuthenticationStatus status, [out, retval] Windows.Foundation.IAsyncOperation<Windows.Foundation.Collections.IVectorView<Windows.System.User *> *> **operation);
++        HRESULT GetFromId([in] HSTRING id, [out, retval] Windows.System.User **result);
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        exclusiveto(Windows.System.UserAuthenticationStatusChangeDeferral),
++        uuid(88b59568-bb30-42fb-a270-e9902e40efa7)
++    ]
++    interface IUserAuthenticationStatusChangeDeferral : IInspectable
++    {
++        HRESULT Complete();
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        exclusiveto(Windows.System.UserAuthenticationStatusChangingEventArgs),
++        uuid(8c030f28-a711-4c1e-ab48-04179c15938f)
++    ]
++    interface IUserAuthenticationStatusChangingEventArgs : IInspectable
++    {
++        HRESULT GetDeferral([out, retval] Windows.System.UserAuthenticationStatusChangeDeferral **result);
++        [propget] HRESULT User([out, retval] Windows.System.User **value);
++        [propget] HRESULT NewStatus([out, retval] Windows.System.UserAuthenticationStatus *value);
++        [propget] HRESULT CurrentStatus([out, retval] Windows.System.UserAuthenticationStatus *value);
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        exclusiveto(Windows.System.UserWatcher),
++        uuid(155eb23b-242a-45e0-a2e9-3171fc6a7fbb)
++    ]
++    interface IUserWatcher : IInspectable
++    {
++        [propget] HRESULT Status([out, retval] Windows.System.UserWatcherStatus *value);
++        HRESULT Start();
++        HRESULT Stop();
++        [eventadd] HRESULT Added([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserChangedEventArgs *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT Added([in] EventRegistrationToken token);
++        [eventadd] HRESULT Removed([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserChangedEventArgs *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT Removed([in] EventRegistrationToken token);
++        [eventadd] HRESULT Updated([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserChangedEventArgs *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT Updated([in] EventRegistrationToken token);
++        [eventadd] HRESULT AuthenticationStatusChanged([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserChangedEventArgs *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT AuthenticationStatusChanged([in] EventRegistrationToken token);
++        [eventadd] HRESULT AuthenticationStatusChanging([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, Windows.System.UserAuthenticationStatusChangingEventArgs *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT AuthenticationStatusChanging([in] EventRegistrationToken token);
++        [eventadd] HRESULT EnumerationCompleted([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT EnumerationCompleted([in] EventRegistrationToken token);
++        [eventadd] HRESULT Stopped([in] Windows.Foundation.TypedEventHandler<Windows.System.UserWatcher *, IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT Stopped([in] EventRegistrationToken token);
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 5.0),
+         marshaling_behavior(agile),
+@@ -532,7 +623,7 @@ namespace Windows.System
+     [
+         contract(Windows.Foundation.UniversalApiContract, 1.0),
+         marshaling_behavior(agile),
+-        /* static(Windows.System.IUserStatics, Windows.Foundation.UniversalApiContract, 1.0), */
++        static(Windows.System.IUserStatics, Windows.Foundation.UniversalApiContract, 1.0),
+         threading(both),
+     ]
+     runtimeclass User
+@@ -540,6 +631,24 @@ namespace Windows.System
+         [default] interface Windows.System.IUser;
+     }
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        marshaling_behavior(agile)
++    ]
++    runtimeclass UserAuthenticationStatusChangeDeferral
++    {
++        [default] interface Windows.System.IUserAuthenticationStatusChangeDeferral;
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        marshaling_behavior(agile)
++    ]
++    runtimeclass UserAuthenticationStatusChangingEventArgs
++    {
++        [default] interface Windows.System.IUserAuthenticationStatusChangingEventArgs;
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 1.0),
+         marshaling_behavior(agile)
+@@ -549,4 +658,13 @@ namespace Windows.System
+         [default] interface Windows.System.IUserChangedEventArgs;
+         /* [contract(Windows.Foundation.UniversalApiContract, 10.0)] interface Windows.System.IUserChangedEventArgs2; */
+     }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        marshaling_behavior(agile)
++    ]
++    runtimeclass UserWatcher
++    {
++        [default] interface Windows.System.IUserWatcher;
++    }
+ }

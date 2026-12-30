@@ -1,0 +1,76 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dcomp: Windows 10's Start button and search box
+
+Purpose: Windows 10's taskbar.
+Windows behavior: Explorer makes the Start button and the search box; the
+immersive shell opens the Start menu and Cortana for them.
+Wine before: there is no immersive shell, and they did nothing.
+Change: StartButtonHook, a hook that win4wine's Start screen
+(xp-explorer/helpers/startscreen.c) sets on Explorer's thread, sends their
+clicks to it.
+Evidence: both open the Start screen, and close it again.
+Scope: only where the hook is set, in w4w win10's sessions; 64-bit only.
+---
+ dlls/dcomp/dcomp.spec    |  3 +++
+ dlls/dcomp/startbutton.c | 23 +++++++++++++++++++++++
+ 2 files changed, 26 insertions(+)
+
+diff --git a/dlls/dcomp/dcomp.spec b/dlls/dcomp/dcomp.spec
+index a1a9c97..e90694e 100644
+--- a/dlls/dcomp/dcomp.spec
++++ b/dlls/dcomp/dcomp.spec
+@@ -25,3 +25,6 @@
+ @ stub DwmFlush
+ @ stub DwmpEnableDDASupport
+ @ stub SerializeEffectDescription
++
++# win4wine's Start screen (xp-explorer/helpers/startscreen.c) installs this hook
++@ stdcall -private StartButtonHook(long long long)
+diff --git a/dlls/dcomp/startbutton.c b/dlls/dcomp/startbutton.c
+index b74f8f4..428d8e3 100644
+--- a/dlls/dcomp/startbutton.c
++++ b/dlls/dcomp/startbutton.c
+@@ -189,6 +189,7 @@ static LRESULT CALLBACK button_proc( HWND window, UINT message, WPARAM wparam, L
+         GetClientRect( window, &rect );
+         if (!PtInRect( &rect, pt )) return ret;
+     }
++    else if (data && message == WM_CONTEXTMENU) return ret; /* the search box */
+     else if (message != WM_CONTEXTMENU && (message != WM_KEYDOWN || (wparam != VK_RETURN && wparam != VK_SPACE)))
+         return ret;
+     if ((screen = FindWindowW( L"Win4WineStartScreen", NULL )))
+@@ -202,6 +203,23 @@ static LRESULT CALLBACK button_proc( HWND window, UINT message, WPARAM wparam, L
+     return ret;
+ }
+ 
++/* Windows 10's Explorer draws its Start button itself, and asks the immersive
++ * shell to open the menu. The Start screen's program sends the button, and the
++ * search box, this message through a hook (WH_CALLWNDPROC) of their thread. */
++LRESULT CALLBACK StartButtonHook( int code, WPARAM wparam, LPARAM lparam )
++{
++    const CWPSTRUCT *msg = (const CWPSTRUCT *)lparam;
++    static UINT attach;
++    HMODULE module;
++
++    if (!attach) attach = RegisterWindowMessageW( L"Win4WineStartAttach" );
++    if (code == HC_ACTION && msg->message == attach &&
++        GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_PIN | GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
++                            (const WCHAR *)StartButtonHook, &module ))
++        SetWindowSubclass( msg->hwnd, button_proc, 1, msg->wParam );
++    return CallNextHookEx( 0, code, wparam, lparam );
++}
++
+ static HRESULT WINAPI picture_Initialize( struct object *picture, DWORD kind, void *device, struct object *visual )
+ {
+     TRACE( "%#lx %p %p\n", kind, device, visual );
+@@ -415,6 +433,11 @@ HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID iid, void **out )
+ 
+ #else
+ 
++LRESULT CALLBACK StartButtonHook( int code, WPARAM wparam, LPARAM lparam )
++{
++    return CallNextHookEx( 0, code, wparam, lparam );
++}
++
+ HRESULT WINAPI DCompositionCreateDevice1017( void *dxgi_device, REFIID iid, void **device )
+ {
+     return DCompositionCreateDevice( dxgi_device, iid, device );

@@ -1,0 +1,410 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dcomp: the clock, volume and network panels of Windows 10
+
+Purpose: Windows 10's panels for the clock, the volume and the network.
+Windows behavior: Explorer asks the immersive shell
+({C2F03A33-21F5-47FA-B4BB-156362A2F239}) for a manager by name and calls its
+ShowFlyout; the panels are XAML in processes of their own. For the clock it has
+the older class {A323554A-0FE1-4E49-AEE1-6722465D799F} (timedate.cpl) too.
+Wine before: no immersive shell: the panels of Windows 7, or none.
+Change: both classes. They tell win4wine's Start screen program (the window class
+Win4WineStartScreen, the message Win4WineFlyout) what to show and where; the
+clock's label stays with timedate.cpl.
+Evidence: the calls of Windows 10 LTSB 2015 x64's Explorer, pnidui.dll and
+SndVolSSO.dll; the panels opened from Explorer.
+Scope: prefixes that name dcomp.dll for these classes (Windows 10).
+---
+ dlls/dcomp/Makefile.in   |   3 +-
+ dlls/dcomp/startbutton.c |   5 +-
+ dlls/dcomp/trayflyouts.c | 337 +++++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 342 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/dcomp/Makefile.in b/dlls/dcomp/Makefile.in
+index e169e40..115d9c1 100644
+--- a/dlls/dcomp/Makefile.in
++++ b/dlls/dcomp/Makefile.in
+@@ -1,9 +1,10 @@
+ MODULE    = dcomp.dll
+-IMPORTS   = uuid comctl32 ole32 user32 gdi32 advapi32
++IMPORTS   = uuid combase comctl32 ole32 user32 gdi32 advapi32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+ SOURCES = \
+ 	device.c \
+ 	startbutton.c \
++	trayflyouts.c \
+ 	version.rc
+diff --git a/dlls/dcomp/startbutton.c b/dlls/dcomp/startbutton.c
+index 28b05fa..8c53792 100644
+--- a/dlls/dcomp/startbutton.c
++++ b/dlls/dcomp/startbutton.c
+@@ -29,6 +29,7 @@
+ WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
+ 
+ HRESULT WINAPI DCompositionCreateDevice( void *dxgi_device, REFIID iid, void **device );
++HRESULT immersive_shell_get_class( REFCLSID clsid, REFIID iid, void **out ); /* trayflyouts.c */
+ 
+ /* Explorer is a 64-bit program; the tables' calls below take any arguments only there */
+ #ifdef __x86_64__
+@@ -428,7 +429,7 @@ HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID iid, void **out )
+     TRACE( "%s %s\n", debugstr_guid( clsid ), debugstr_guid( iid ) );
+     *out = NULL;
+     if (IsEqualGUID( clsid, &CLSID_StartPicture )) return IClassFactory_QueryInterface( &factory, iid, out );
+-    return CLASS_E_CLASSNOTAVAILABLE;
++    return immersive_shell_get_class( clsid, iid, out );
+ }
+ 
+ #else
+@@ -446,7 +447,7 @@ HRESULT WINAPI DCompositionCreateDevice1017( void *dxgi_device, REFIID iid, void
+ HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID iid, void **out )
+ {
+     *out = NULL;
+-    return CLASS_E_CLASSNOTAVAILABLE;
++    return immersive_shell_get_class( clsid, iid, out );
+ }
+ 
+ #endif
+diff --git a/dlls/dcomp/trayflyouts.c b/dlls/dcomp/trayflyouts.c
+new file mode 100644
+index 0000000..546ae43
+--- /dev/null
++++ b/dlls/dcomp/trayflyouts.c
+@@ -0,0 +1,337 @@
++/*
++ * The immersive shell, as Windows 10's taskbar asks for it.
++ *
++ * The panels of the clock, the volume icon and the network icon are of
++ * ShellExperienceHost.exe, a program of the Windows Runtime. Explorer and its
++ * notification icons ask the immersive shell, a class of twinui.dll in another
++ * process, for the panel's manager and tell that one to show it. win4wine has
++ * panels of its own, in its Start screen's program
++ * (xp-explorer/helpers/flyouts10.c); this class passes the request on to there.
++ *
++ * For the clock's, Explorer waits for the immersive shell's start, which there
++ * is not. With UseWin32TrayClockExperience it asks a class of timedate.cpl
++ * instead, as Windows 7's does; that one is here too, for the same panel. The
++ * clock's tooltip remains timedate.cpl's.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include <stdarg.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "winuser.h"
++#include "objbase.h"
++#include "servprov.h"
++#include "inspectable.h"
++#include "winstring.h"
++#include "initguid.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
++
++DEFINE_GUID(IID_Inspectable, 0xaf86e2e0, 0xb12d, 0x4c6a, 0x9c, 0x5a, 0xd7, 0xaa, 0x65, 0x10, 0x1e, 0x90);
++DEFINE_GUID(CLSID_ImmersiveShell, 0xc2f03a33, 0x21f5, 0x47fa, 0xb4, 0xbb, 0x15, 0x63, 0x62, 0xa2, 0xf2, 0x39);
++DEFINE_GUID(CLSID_ClockFlyout, 0xa323554a, 0x0fe1, 0x4e49, 0xae, 0xe1, 0x67, 0x22, 0x46, 0x5d, 0x79, 0x9f);
++DEFINE_GUID(IID_ClockFlyout, 0x7a5fca8a, 0x76b1, 0x44c8, 0xa9, 0x7c, 0xe7, 0x17, 0x3c, 0xca, 0x5f, 0x4f);
++DEFINE_GUID(IID_IShellExperienceManagerFactory, 0x2e8fcb18, 0xa0ee, 0x41ad, 0x8e, 0xf8, 0x77, 0xfb, 0x3a, 0x37, 0x0c, 0xa5);
++DEFINE_GUID(IID_ITrayClockFlyoutExperienceManager, 0xb1604325, 0x6b59, 0x427b, 0xbf, 0x1b, 0x80, 0xa2, 0xdb, 0x02, 0xd3, 0xd8);
++DEFINE_GUID(IID_ITrayMtcUvcFlyoutExperienceManager, 0x7154c95d, 0xc519, 0x49bd, 0xa9, 0x7e, 0x64, 0x5b, 0xbf, 0xab, 0xe1, 0x11);
++DEFINE_GUID(IID_ITrayNetworkFlyoutExperienceManager, 0xe44f17e6, 0xab85, 0x409c, 0x8d, 0x01, 0x17, 0xd7, 0x4b, 0xec, 0x15, 0x0e);
++
++/* A panel's manager. The three interfaces begin alike: ShowFlyout and HideFlyout. */
++struct manager
++{
++    void *const *vtbl;
++    const WCHAR *name;
++    const IID *iid;
++};
++
++/* None of these objects has a state, so that they are never freed, and any thread may call them. */
++static ULONG WINAPI object_AddRef( void *iface )
++{
++    return 2;
++}
++
++static ULONG WINAPI object_Release( void *iface )
++{
++    return 1;
++}
++
++static HRESULT WINAPI inspectable_GetIids( void *iface, ULONG *count, IID **iids )
++{
++    *count = 0;
++    *iids = NULL;
++    return S_OK;
++}
++
++static HRESULT WINAPI inspectable_GetRuntimeClassName( void *iface, HSTRING *name )
++{
++    *name = NULL;
++    return S_OK;
++}
++
++static HRESULT WINAPI inspectable_GetTrustLevel( void *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT query( void *iface, REFIID iid, const IID *own, void **out )
++{
++    *out = NULL;
++    if (!IsEqualGUID( iid, &IID_IUnknown ) && !IsEqualGUID( iid, own ) &&
++        (!IsEqualGUID( iid, &IID_Inspectable ) || IsEqualGUID( own, &IID_IServiceProvider ) || IsEqualGUID( own, &IID_ClockFlyout )))
++    {
++        WARN( "%s not supported\n", debugstr_guid( iid ) );
++        return E_NOINTERFACE;
++    }
++    *out = iface;
++    return S_OK;
++}
++
++static HRESULT WINAPI manager_QueryInterface( struct manager *manager, REFIID iid, void **out )
++{
++    return query( manager, iid, manager->iid, out );
++}
++
++static HRESULT tell( struct manager *manager, BOOL show );
++
++/* RECT is a Windows.Foundation.Rect, the corner of the screen where the icon is;
++ * the panel finds it itself */
++static HRESULT WINAPI manager_ShowFlyout( struct manager *manager, const float *rect )
++{
++    return tell( manager, TRUE );
++}
++
++static HRESULT WINAPI manager_HideFlyout( struct manager *manager )
++{
++    return tell( manager, FALSE );
++}
++
++static void *const manager_vtbl[] =
++{
++    manager_QueryInterface, object_AddRef, object_Release,
++    inspectable_GetIids, inspectable_GetRuntimeClassName, inspectable_GetTrustLevel,
++    manager_ShowFlyout,
++    manager_HideFlyout,
++};
++
++/* flyouts10.c counts them from 1, in this order */
++static struct manager managers[] =
++{
++    { manager_vtbl, L"Windows.Internal.ShellExperience.TrayClockFlyout", &IID_ITrayClockFlyoutExperienceManager },
++    { manager_vtbl, L"Windows.Internal.ShellExperience.MtcUvc", &IID_ITrayMtcUvcFlyoutExperienceManager },
++    { manager_vtbl, L"Windows.Internal.ShellExperience.NetworkFlyout", &IID_ITrayNetworkFlyoutExperienceManager },
++};
++
++static HRESULT tell( struct manager *manager, BOOL show )
++{
++    static UINT message;
++    HWND window = FindWindowW( L"Win4WineStartScreen", NULL );
++    DWORD process;
++
++    TRACE( "%s %d\n", debugstr_w( manager->name ), show );
++    if (!window) return E_FAIL;
++    if (!message) message = RegisterWindowMessageW( L"Win4WineFlyout" );
++    GetWindowThreadProcessId( window, &process );
++    AllowSetForegroundWindow( process );
++    PostMessageW( window, message, manager - managers + 1, show );
++    return S_OK;
++}
++
++static HRESULT WINAPI factory_QueryInterface( void *iface, REFIID iid, void **out )
++{
++    return query( iface, iid, &IID_IShellExperienceManagerFactory, out );
++}
++
++static HRESULT WINAPI factory_GetExperienceManager( void *iface, HSTRING name, IUnknown **out )
++{
++    const WCHAR *string = WindowsGetStringRawBuffer( name, NULL );
++    unsigned int i;
++
++    TRACE( "%s\n", debugstr_w( string ) );
++    *out = NULL;
++    for (i = 0; i < ARRAY_SIZE(managers); i++)
++    {
++        if (wcscmp( string, managers[i].name )) continue;
++        *out = (IUnknown *)&managers[i];
++        return S_OK;
++    }
++    FIXME( "no panel for %s\n", debugstr_w( string ) );
++    return E_NOTIMPL;
++}
++
++static void *const factory_vtbl[] =
++{
++    factory_QueryInterface, object_AddRef, object_Release,
++    inspectable_GetIids, inspectable_GetRuntimeClassName, inspectable_GetTrustLevel,
++    factory_GetExperienceManager,
++};
++
++static void *const *factory = factory_vtbl;
++
++static HRESULT WINAPI shell_QueryInterface( void *iface, REFIID iid, void **out )
++{
++    return query( iface, iid, &IID_IServiceProvider, out );
++}
++
++static HRESULT WINAPI shell_QueryService( void *iface, REFGUID service, REFIID iid, void **out )
++{
++    *out = NULL;
++    if (IsEqualGUID( service, &IID_IShellExperienceManagerFactory )) return factory_QueryInterface( &factory, iid, out );
++    TRACE( "service %s, %s not supported\n", debugstr_guid( service ), debugstr_guid( iid ) );
++    return E_NOINTERFACE;
++}
++
++static void *const shell_vtbl[] =
++{
++    shell_QueryInterface, object_AddRef, object_Release,
++    shell_QueryService,
++};
++
++static void *const *shell = shell_vtbl;
++
++static HRESULT WINAPI class_QueryInterface( IClassFactory *iface, REFIID iid, void **out )
++{
++    *out = NULL;
++    if (!IsEqualGUID( iid, &IID_IUnknown ) && !IsEqualGUID( iid, &IID_IClassFactory )) return E_NOINTERFACE;
++    *out = iface;
++    return S_OK;
++}
++
++/* timedate.cpl's clock panel, and its tooltip. Explorer's taskbar thread has the only one. */
++struct clock
++{
++    void *const *vtbl;
++};
++
++struct clock_methods
++{
++    HRESULT (WINAPI *QueryInterface)( struct clock *clock, REFIID iid, void **out );
++    ULONG (WINAPI *AddRef)( struct clock *clock );
++    ULONG (WINAPI *Release)( struct clock *clock );
++    HRESULT (WINAPI *Show)( struct clock *clock, HWND owner, const RECT *rect );
++    HRESULT (WINAPI *Hide)( struct clock *clock );
++    HRESULT (WINAPI *ShowTip)( struct clock *clock, HWND owner, const RECT *rect );
++    HRESULT (WINAPI *HideTip)( struct clock *clock );
++};
++
++static struct clock *original_clock(void)
++{
++    static struct clock *clock;
++    HRESULT (WINAPI *get_class)( REFCLSID, REFIID, void ** );
++    IClassFactory *factory;
++    HMODULE module;
++
++    if (clock) return clock;
++    if (!(module = LoadLibraryW( L"timedate.cpl" ))) return NULL;
++    if (!(get_class = (void *)GetProcAddress( module, "DllGetClassObject" ))) return NULL;
++    if (FAILED(get_class( &CLSID_ClockFlyout, &IID_IClassFactory, (void **)&factory ))) return NULL;
++    if (FAILED(IClassFactory_CreateInstance( factory, NULL, &IID_ClockFlyout, (void **)&clock ))) clock = NULL;
++    IClassFactory_Release( factory );
++    return clock;
++}
++
++static HRESULT WINAPI clock_QueryInterface( void *iface, REFIID iid, void **out )
++{
++    return query( iface, iid, &IID_ClockFlyout, out );
++}
++
++static HRESULT WINAPI clock_Show( void *iface, HWND owner, const RECT *rect )
++{
++    return tell( &managers[0], TRUE );
++}
++
++static HRESULT WINAPI clock_Hide( void *iface )
++{
++    return tell( &managers[0], FALSE );
++}
++
++static HRESULT WINAPI clock_ShowTip( void *iface, HWND owner, const RECT *rect )
++{
++    struct clock *clock = original_clock();
++
++    TRACE( "%p %p %s\n", clock, owner, wine_dbgstr_rect( rect ) );
++    return clock ? ((const struct clock_methods *)clock->vtbl)->ShowTip( clock, owner, rect ) : E_FAIL;
++}
++
++static HRESULT WINAPI clock_HideTip( void *iface )
++{
++    struct clock *clock = original_clock();
++
++    TRACE( "%p\n", clock );
++    return clock ? ((const struct clock_methods *)clock->vtbl)->HideTip( clock ) : E_FAIL;
++}
++
++static void *const clock_vtbl[] =
++{
++    clock_QueryInterface, object_AddRef, object_Release,
++    clock_Show,
++    clock_Hide,
++    clock_ShowTip,
++    clock_HideTip,
++};
++
++static void *const *clock = clock_vtbl;
++
++static ULONG WINAPI class_AddRef( IClassFactory *iface )
++{
++    return 2;
++}
++
++static ULONG WINAPI class_Release( IClassFactory *iface )
++{
++    return 1;
++}
++
++static HRESULT WINAPI class_CreateInstance( IClassFactory *iface, IUnknown *outer, REFIID iid, void **out )
++{
++    *out = NULL;
++    if (outer) return CLASS_E_NOAGGREGATION;
++    return shell_QueryInterface( &shell, iid, out );
++}
++
++static HRESULT WINAPI clock_class_CreateInstance( IClassFactory *iface, IUnknown *outer, REFIID iid, void **out )
++{
++    *out = NULL;
++    if (outer) return CLASS_E_NOAGGREGATION;
++    return clock_QueryInterface( &clock, iid, out );
++}
++
++static HRESULT WINAPI class_LockServer( IClassFactory *iface, BOOL lock )
++{
++    return S_OK;
++}
++
++static const IClassFactoryVtbl class_vtbl =
++{
++    class_QueryInterface,
++    class_AddRef,
++    class_Release,
++    class_CreateInstance,
++    class_LockServer,
++};
++
++static const IClassFactoryVtbl clock_class_vtbl =
++{
++    class_QueryInterface,
++    class_AddRef,
++    class_Release,
++    clock_class_CreateInstance,
++    class_LockServer,
++};
++
++static IClassFactory immersive_shell_class = { &class_vtbl };
++static IClassFactory clock_class = { &clock_class_vtbl };
++
++HRESULT immersive_shell_get_class( REFCLSID clsid, REFIID iid, void **out )
++{
++    if (IsEqualGUID( clsid, &CLSID_ImmersiveShell )) return IClassFactory_QueryInterface( &immersive_shell_class, iid, out );
++    if (IsEqualGUID( clsid, &CLSID_ClockFlyout )) return IClassFactory_QueryInterface( &clock_class, iid, out );
++    return CLASS_E_CLASSNOTAVAILABLE;
++}

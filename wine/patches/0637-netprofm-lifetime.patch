@@ -1,0 +1,173 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] netprofm: keep the list of networks alive for its enumerators and connections
+
+Purpose: A crash in the network panel's service.
+
+Change: Networks, connections and their enumerators hold references to what they point
+to.
+
+Origin: win4wine.
+---
+ dlls/netprofm/list.c | 62 ++++++++++++++++++++++++++++++++++++----------------
+ 1 file changed, 43 insertions(+), 19 deletions(-)
+
+diff --git a/dlls/netprofm/list.c b/dlls/netprofm/list.c
+index d22c42e..b7e145d 100644
+--- a/dlls/netprofm/list.c
++++ b/dlls/netprofm/list.c
+@@ -333,12 +333,27 @@ static HRESULT WINAPI network_QueryInterface(
+     }
+ }
+ 
++/* The references of the list and of the network's connections; those of a
++ * program keep the list manager as well, whose lists the network is in */
++static LONG network_unref( struct network *network )
++{
++    LONG refs = InterlockedDecrement( &network->refs );
++
++    if (!refs)
++    {
++        list_remove( &network->entry );
++        free( network );
++    }
++    return refs;
++}
++
+ static ULONG WINAPI network_AddRef(
+     INetwork *iface )
+ {
+     struct network *network = impl_from_INetwork( iface );
+ 
+     TRACE( "%p\n", network );
++    INetworkListManager_AddRef( network->mgr );
+     return InterlockedIncrement( &network->refs );
+ }
+ 
+@@ -346,16 +361,13 @@ static ULONG WINAPI network_Release(
+     INetwork *iface )
+ {
+     struct network *network = impl_from_INetwork( iface );
++    INetworkListManager *mgr = network->mgr;
+     LONG refs;
+ 
+     TRACE( "%p\n", network );
+ 
+-    if (!(refs = InterlockedDecrement( &network->refs )))
+-    {
+-        list_remove( &network->entry );
+-        INetworkListManager_Release( network->mgr );
+-        free( network );
+-    }
++    refs = network_unref( network );
++    INetworkListManager_Release( mgr );
+     return refs;
+ }
+ 
+@@ -1237,6 +1249,8 @@ static ULONG WINAPI list_manager_AddRef(
+     return InterlockedIncrement( &mgr->refs );
+ }
+ 
++static LONG connection_unref( struct connection *connection );
++
+ static ULONG WINAPI list_manager_Release(
+     INetworkListManager *iface )
+ {
+@@ -1256,11 +1270,11 @@ static ULONG WINAPI list_manager_Release(
+         stop_events( mgr );
+         LIST_FOR_EACH_ENTRY_SAFE( connection, next_connection, &mgr->connections, struct connection, entry )
+         {
+-            INetworkConnection_Release( &connection->INetworkConnection_iface );
++            connection_unref( connection );
+         }
+         LIST_FOR_EACH_ENTRY_SAFE( network, next_network, &mgr->networks, struct network, entry )
+         {
+-            INetwork_Release( &network->INetwork_iface );
++            network_unref( network );
+         }
+         mgr->cs.DebugInfo->Spare[0] = 0;
+         DeleteCriticalSection( &mgr->cs );
+@@ -1628,12 +1642,26 @@ static HRESULT WINAPI connection_QueryInterface(
+     return S_OK;
+ }
+ 
++static LONG connection_unref( struct connection *connection )
++{
++    LONG refs = InterlockedDecrement( &connection->refs );
++
++    if (!refs)
++    {
++        list_remove( &connection->entry );
++        network_unref( impl_from_INetwork( connection->network ) );
++        free( connection );
++    }
++    return refs;
++}
++
+ static ULONG WINAPI connection_AddRef(
+     INetworkConnection  *iface )
+ {
+     struct connection *connection = impl_from_INetworkConnection( iface );
+ 
+     TRACE( "%p\n", connection );
++    INetworkListManager_AddRef( impl_from_INetwork( connection->network )->mgr );
+     return InterlockedIncrement( &connection->refs );
+ }
+ 
+@@ -1641,16 +1669,13 @@ static ULONG WINAPI connection_Release(
+     INetworkConnection  *iface )
+ {
+     struct connection *connection = impl_from_INetworkConnection( iface );
++    INetworkListManager *mgr = impl_from_INetwork( connection->network )->mgr;
+     LONG refs;
+ 
+     TRACE( "%p\n", connection );
+ 
+-    if (!(refs = InterlockedDecrement( &connection->refs )))
+-    {
+-        list_remove( &connection->entry );
+-        INetwork_Release( connection->network );
+-        free( connection );
+-    }
++    refs = connection_unref( connection );
++    INetworkListManager_Release( mgr );
+     return refs;
+ }
+ 
+@@ -1772,7 +1797,7 @@ static HRESULT WINAPI connection_GetAdapterId(
+ {
+     struct connection *connection = impl_from_INetworkConnection( iface );
+ 
+-    FIXME( "%p, %p\n", iface, pgdAdapterId );
++    TRACE( "%p, %p\n", iface, pgdAdapterId );
+ 
+     *pgdAdapterId = connection->id;
+     return S_OK;
+@@ -1993,7 +2018,7 @@ static void update_connections( struct list_manager *mgr, struct network *networ
+             connection->connected = known->connected ? VARIANT_TRUE : VARIANT_FALSE;
+             connection->connected_to_internet = internet ? VARIANT_TRUE : VARIANT_FALSE;
+             connection->network = &network->INetwork_iface;
+-            INetwork_AddRef( connection->network );
++            InterlockedIncrement( &impl_from_INetwork( connection->network )->refs );
+             connection->known = TRUE;
+             list_add_tail( &mgr->connections, &connection->entry );
+         }
+@@ -2273,7 +2298,7 @@ static void init_networks( struct list_manager *mgr )
+         if (!(network = create_network( &id ))) goto done;
+         if (!(connection = create_connection( &id )))
+         {
+-            INetwork_Release( &network->INetwork_iface );
++            network_unref( network );
+             goto done;
+         }
+ 
+@@ -2289,9 +2314,8 @@ static void init_networks( struct list_manager *mgr )
+         }
+ 
+         network->mgr = &mgr->INetworkListManager_iface;
+-        INetworkListManager_AddRef( network->mgr );
+         connection->network = &network->INetwork_iface;
+-        INetwork_AddRef( connection->network );
++        InterlockedIncrement( &impl_from_INetwork( connection->network )->refs );
+ 
+         list_add_tail( &mgr->networks, &network->entry );
+         list_add_tail( &mgr->connections, &connection->entry );

@@ -1,0 +1,47 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase: resolve agile references without the lock
+
+Purpose: Windows 10's taskbar.
+Windows behavior: an agile reference can be resolved by several threads at
+once.
+Wine before: the object was unmarshaled with the reference's lock held. This
+calls into the object's apartment, whose thread could be waiting for the same
+lock: both stood still.
+Change: each caller reads a clone of the stream, without the lock.
+Evidence: the taskbar starts each time.
+Scope: always.
+---
+ dlls/combase/roapi.c | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/combase/roapi.c b/dlls/combase/roapi.c
+index e5058a3..f4d3795 100644
+--- a/dlls/combase/roapi.c
++++ b/dlls/combase/roapi.c
+@@ -328,6 +328,7 @@ static HRESULT WINAPI agile_ref_Resolve(IAgileReference *iface, REFIID riid, voi
+ {
+     struct agile_reference *impl = impl_from_IAgileReference(iface);
+     LARGE_INTEGER zero = {0};
++    IStream *stream;
+     HRESULT hr;
+ 
+     TRACE("(%p, %s, %p)\n", iface, debugstr_guid(riid), obj);
+@@ -348,10 +349,15 @@ static HRESULT WINAPI agile_ref_Resolve(IAgileReference *iface, REFIID riid, voi
+         impl->obj = NULL;
+     }
+ 
+-    if (SUCCEEDED(hr = IStream_Seek(impl->marshal_stream, zero, STREAM_SEEK_SET, NULL)))
+-        hr = CoUnmarshalInterface(impl->marshal_stream, riid, obj);
+-
++    hr = IStream_Clone(impl->marshal_stream, &stream);
+     LeaveCriticalSection(&impl->cs);
++    if (FAILED(hr)) return hr;
++
++    /* This calls into the object's apartment, whose thread may be waiting for
++     * the lock: every caller reads a stream of its own, without it. */
++    if (SUCCEEDED(hr = IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL)))
++        hr = CoUnmarshalInterface(stream, riid, obj);
++    IStream_Release(stream);
+     return hr;
+ }
+ 

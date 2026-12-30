@@ -1,0 +1,360 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: stand-ins for delay-loaded functions
+
+Purpose: File Explorer's ribbon and others of Windows 10.
+Windows behavior: when a system DLL's delay-loaded DLL or function is missing,
+KernelBase gives it a function that only fails, from a table by name; the
+callers go on.
+Wine before: an exception for each, which ended Explorer.
+Change: such a table for the functions Windows 10's shell delay-loads. A
+function that is not in it raises the exception as before.
+Evidence: windows with a ribbon open.
+Scope: DLLs that use DelayLoadFailureHook.
+---
+ dlls/kernelbase/Makefile.in  |   1 +
+ dlls/kernelbase/delayload.c  | 293 +++++++++++++++++++++++++++++++++++++++++++
+ dlls/kernelbase/kernelbase.h |   2 +
+ dlls/kernelbase/loader.c     |   6 +
+ 4 files changed, 302 insertions(+)
+ create mode 100644 dlls/kernelbase/delayload.c
+
+diff --git a/dlls/kernelbase/Makefile.in b/dlls/kernelbase/Makefile.in
+index 0a1c898..09eb8f2 100644
+--- a/dlls/kernelbase/Makefile.in
++++ b/dlls/kernelbase/Makefile.in
+@@ -11,6 +11,7 @@ SOURCES = \
+ 	appcontainer.c \
+ 	console.c \
+ 	debug.c \
++	delayload.c \
+ 	file.c \
+ 	kernelbase.rc \
+ 	loader.c \
+diff --git a/dlls/kernelbase/delayload.c b/dlls/kernelbase/delayload.c
+new file mode 100644
+index 0000000..ba64b27
+--- /dev/null
++++ b/dlls/kernelbase/delayload.c
+@@ -0,0 +1,293 @@
++/*
++ * What stands in for functions of DLLs that are not there
++ *
++ * Windows' kernelbase.dll has a table of the functions that its programs load
++ * with a delay, with a function for each that fails as its callers expect it.
++ * These are the ones that the shell of Windows 10 asks for and neither Wine nor
++ * a win4wine prefix has.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include <stdarg.h>
++#include <string.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "winerror.h"
++
++#include "kernelbase.h"
++
++/* A function of any arguments: only where the caller removes them */
++#ifndef __i386__
++
++#define FAIL(name,value) static ULONG_PTR WINAPI name(void) { SetLastError( ERROR_PROC_NOT_FOUND ); return (ULONG)(value); }
++
++FAIL( fail_zero, 0 )
++FAIL( fail_one, TRUE )
++FAIL( fail_not_supported, ERROR_NOT_SUPPORTED )
++FAIL( fail_not_implemented, ERROR_CALL_NOT_IMPLEMENTED )
++FAIL( fail_error, ERROR_PROC_NOT_FOUND )
++FAIL( fail_notimpl, E_NOTIMPL )
++FAIL( fail_fail, E_FAIL )
++FAIL( fail_hresult, HRESULT_FROM_WIN32( ERROR_PROC_NOT_FOUND ) )
++FAIL( fail_no_policy, 0x80070505 )
++FAIL( fail_unsuccessful, STATUS_UNSUCCESSFUL )
++FAIL( fail_status, STATUS_PROCEDURE_NOT_FOUND )
++FAIL( fail_minus_one, ~0u )
++
++static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failures[] =
++{
++    { "AddPointerInteractionContext", fail_hresult },
++    { "AttachVirtualDisk", fail_error },
++    { "BiChangeApplicationStateForPackageName", fail_unsuccessful },
++    { "BiPtAssociateActivationProxy", fail_unsuccessful },
++    { "BiPtAssociateApplicationEntryPoint", fail_unsuccessful },
++    { "BiPtAssociateApplicationExtensionClass", fail_unsuccessful },
++    { "BiPtDisassociateWorkItem", fail_unsuccessful },
++    { "BiPtEnumerateWorkItemsForPackageName", fail_unsuccessful },
++    { "BiPtFreeMemory", fail_zero },
++    { "BiPtQuerySystemStateBroadcastChannels", fail_unsuccessful },
++    { "BiPtQueryWorkItem", fail_unsuccessful },
++    { "BrandingLoadImage", fail_zero },
++    { "BrandingLoadString", fail_zero },
++    { "CoreUICreate", fail_hresult },
++    { "CoreUICreateDuplicateWindowFactory", fail_hresult },
++    { "CoreUIFactoryCreate", fail_hresult },
++    { "CreateGameConfigStoreClient", fail_hresult },
++    { "CredIsProtectedW", fail_zero },
++    { "CredProtectW", fail_zero },
++    { "CredUIPromptForWindowsCredentialsWorker", fail_error },
++    { "CryptUIDlgViewSignerInfoW", fail_zero },
++    { "CvCloseDataSource", fail_hresult },
++    { "CvCreateDataSource", fail_hresult },
++    { "CvGetData", fail_hresult },
++    { "CvInitialize", fail_hresult },
++    { "CvSetData", fail_hresult },
++    { "CvUninitialize", fail_hresult },
++    { "DRMIsWindowProtected", fail_hresult },
++    { "DSCreateSharedFileToken", fail_hresult },
++    { "DSFreeString", fail_zero },
++    { "DSGetSharedFileName", fail_hresult },
++    { "DSGetSharingTokenInformation", fail_hresult },
++    { "DSRemoveSharingToken", fail_hresult },
++    { "DafChallengeDevicePresence", fail_notimpl },
++    { "DafCloseChallengeContext", fail_notimpl },
++    { "DafCreateDeviceInterfaceChallengeContext", fail_notimpl },
++    { "DavFlushFile", fail_error },
++    { "DavGetHTTPFromUNCPath", fail_error },
++    { "DavGetUNCFromHTTPPath", fail_error },
++    { "DeleteAppContainerProfile", fail_hresult },
++    { "DeriveAppContainerSidFromAppContainerName", fail_hresult },
++    { "DoesLinkTrackingExist", fail_zero },
++    { "DriveIsMounted", fail_zero },
++    { "DsAddressToSiteNamesExW", fail_error },
++    { "DsFreeNameResultW", fail_zero },
++    { "DsUnBindW", fail_error },
++    { "DuplicateEncryptionInfoFile", fail_error },
++    { "DwmRenderGesture", fail_hresult },
++    { "DwmTetherContact", fail_hresult },
++    { "EdpPlatform_ShowUI", fail_notimpl },
++    { "EfsClientDecryptFile", fail_not_supported },
++    { "EfsDetail", fail_zero },
++    { "EfsUIUtilPromptForPinDialog", fail_hresult },
++    { "EfsUIUtilSelectCard", fail_hresult },
++    { "EfsUtilGetCurrentKey", fail_error },
++    { "EncryptedFileKeyInfo", fail_error },
++    { "EnrollEngineInitialize", fail_fail },
++    { "EnterpriseDataGetStatus", fail_hresult },
++    { "FreeEncryptedFileKeyInfo", fail_zero },
++    { "FreeGameConfigStoreClient", fail_hresult },
++    { "FveCloseVolume", fail_hresult },
++    { "FveGetStatusW", fail_hresult },
++    { "FveIsDeviceLockable", fail_hresult },
++    { "FveOpenVolumeW", fail_hresult },
++    { "GetAppModelVersion", fail_not_implemented },
++    { "GetApplicationLanguages", fail_hresult },
++    { "GetApplicationURL", fail_fail },
++    { "GetEULAInCurrentUILanguage", fail_notimpl },
++    { "GetEffectivePackageStatusForUser", fail_not_implemented },
++    { "GetInputMethodOverrideForUser", fail_hresult },
++    { "GetPackageContext", fail_not_implemented },
++    { "GetPackagePropertyString", fail_not_implemented },
++    { "GetStringValueForManifestField", fail_notimpl },
++    { "GetUserLanguageInputMethods", fail_hresult },
++    { "GetUserLanguageInputMethodsForUser", fail_hresult },
++    { "GetUserLanguagesForUser", fail_hresult },
++    { "GetVirtualDiskPhysicalPath", fail_error },
++    { "HideVAN", fail_zero },
++    { "InternetFreeCookies", fail_zero },
++    { "InternetGetCookieEx2", fail_error },
++    { "InternetSetCookieEx2", fail_error },
++    { "IsChildAccount", fail_notimpl },
++    { "KRShowKeyMgr", fail_zero },
++    { "LoadProfileExtender", fail_notimpl },
++    { "LogonUserExExW", fail_zero },
++    { "MFCreateMediaSession", fail_notimpl },
++    { "MFCreateTopologyNode", fail_notimpl },
++    { "MFCreateTranscodeProfile", fail_notimpl },
++    { "MFCreateTranscodeTopologyFromByteStream", fail_notimpl },
++    { "MappingFreePropertyBag", fail_no_policy },
++    { "MappingGetServices", fail_no_policy },
++    { "MappingRecognizeText", fail_no_policy },
++    { "MergeResourcePackPri", fail_error },
++    { "MprAdminBufferFree", fail_error },
++    { "MprAdminConnectionGetInfo", fail_error },
++    { "MprAdminConnectionGetInfoEx", fail_error },
++    { "MprAdminPortEnum", fail_error },
++    { "MprAdminPortGetInfo", fail_error },
++    { "MprConfigInterfaceEnum", fail_error },
++    { "MprConfigInterfaceTransportGetHandle", fail_error },
++    { "MprConfigInterfaceTransportGetInfo", fail_error },
++    { "MprInfoBlockFind", fail_error },
++    { "MsgRelease", fail_zero },
++    { "MsgStringCreateShared", fail_hresult },
++    { "NdfCreateWebIncident", fail_hresult },
++    { "NetUserSetInfo", fail_error },
++    { "NetpDomainJoinLicensingCheck", fail_not_supported },
++    { "NetworkIsolationDiagnoseConnectFailureAndGetInfo", fail_error },
++    { "NgcCreateContainer", fail_hresult },
++    { "NgcCreateUserIdKey", fail_hresult },
++    { "NgcDeleteContainer", fail_hresult },
++    { "NgcDeleteSymmetricPopKeyTransportKey", fail_hresult },
++    { "NgcDeleteUserIdKey", fail_hresult },
++    { "NgcEnumUserIdKeys", fail_hresult },
++    { "NgcGetSymmetricPopKeyTransportKey", fail_hresult },
++    { "NgcGetUserIdKeyPublicKey", fail_hresult },
++    { "NgcLocalRemoveCredential", fail_hresult },
++    { "NgcQueryEnabled", fail_hresult },
++    { "NotifyApplicationResilencyStateChange", fail_zero },
++    { "OfflineFilesQueryStatus", fail_error },
++    { "OfflineFilesQueryStatusEx", fail_error },
++    { "OfflineFilesStart", fail_error },
++    { "PcaMonitorProcess", fail_zero },
++    { "PowerApplySettingChanges", fail_error },
++    { "ProcessPointerFramesInteractionContext", fail_hresult },
++    { "ProtectFileToIdentity", fail_hresult },
++    { "PsmQueryBackgroundActivationType", fail_unsuccessful },
++    { "QueryActiveSession", fail_zero },
++    { "QueryIdentityProtectors", fail_hresult },
++    { "QueryPhoneInformation", fail_notimpl },
++    { "QueryUserToken", fail_zero },
++    { "RasDialDlgW", fail_zero },
++    { "RasGetAutoTriggerConnectStatus", fail_error },
++    { "RasGetProjectionInfoEx", fail_error },
++    { "RasGetSubEntryHandleW", fail_error },
++    { "RasGetSubEntryPropertiesW", fail_error },
++    { "RasIsSharedConnection", fail_error },
++    { "RasSrvAddPropPages", fail_error },
++    { "RemoveInputsForAllLanguagesInternal", fail_hresult },
++    { "RemovePointerInteractionContext", fail_hresult },
++    { "RepGetFileReputation", fail_hresult },
++    { "RepInformUserAction", fail_hresult },
++    { "ResetInteractionContext", fail_hresult },
++    { "ResourceManagerQueueGetString", fail_error },
++    { "ResourceManagerQueueIsResourceReference", fail_error },
++    { "RmActivityImportanceInitialize", fail_unsuccessful },
++    { "SHGetKnownFolderPath_Extension", fail_hresult },
++    { "SHKnownFolderFromCSIDL_Extension", fail_hresult },
++    { "SdbApphelpNotify", fail_zero },
++    { "SdbGetDatabaseMatch", fail_zero },
++    { "SdbGetStandardDatabaseGUID", fail_zero },
++    { "SdbQueryData", fail_error },
++    { "SdbReleaseDatabase", fail_zero },
++    { "SdbTagRefToTagID", fail_zero },
++    { "SebCreateDisplayOnEvent", fail_hresult },
++    { "SebCreateKnownFoldersChangedEvent", fail_hresult },
++    { "SebCreateOEMPreInstallEvent", fail_hresult },
++    { "SebDeleteEvent", fail_hresult },
++    { "SebRegisterWellKnownEvent", fail_hresult },
++    { "SebSignalOEMPreInstallEvent", fail_hresult },
++    { "SetCrossSlideParametersInteractionContext", fail_hresult },
++    { "SetupDiRestartDevices", fail_zero },
++    { "SetupNotificationControllerComServer", fail_hresult },
++    { "ShowVAN", fail_hresult },
++    { "ShutdownNotificationControllerComServer", fail_hresult },
++    { "ShutdownVAN", fail_zero },
++    { "SrpGetAllowedEnterprises", fail_hresult },
++    { "SrpGetEnterpriseIdForUIEnforcement", fail_status },
++    { "SrpGetEnterpriseIdForUIEnforcementFromProcess", fail_status },
++    { "SrpGetProcessFQBNAttributeValue", fail_hresult },
++    { "SrpGetProcessPathAttributeValue", fail_hresult },
++    { "SrpGetProcessSha256AttributeValue", fail_hresult },
++    { "SrpInheritEnterpriseContext", fail_error },
++    { "SrpRestoreEnterpriseContext", fail_error },
++    { "SspiCopyAuthIdentity", fail_status },
++    { "SspiDecryptAuthIdentityEx", fail_status },
++    { "SspiEncryptAuthIdentityEx", fail_status },
++    { "SspiMarshalAuthIdentity", fail_status },
++    { "SspiUnmarshalAuthIdentity", fail_status },
++    { "StopInteractionContext", fail_hresult },
++    { "TF_CreateCicLoadMutex", fail_zero },
++    { "TF_InitSystem", fail_zero },
++    { "TF_PostAllThreadMsg", fail_notimpl },
++    { "TF_UninitSystem", fail_zero },
++    { "TF_WaitForInitialized", fail_zero },
++    { "TbCreateEvent", fail_hresult },
++    { "TbDeleteEvent", fail_hresult },
++    { "TdhGetEventInformation", fail_one },
++    { "TdhGetProperty", fail_one },
++    { "TdhGetPropertySize", fail_one },
++    { "TryUnsnapToFullScreen", fail_zero },
++    { "UMgrGetConstrainedUserToken", fail_fail },
++    { "UMgrQueryUserContext", fail_fail },
++    { "UnloadProfileExtender", fail_notimpl },
++    { "UserContextExtCleanup", fail_zero },
++    { "UserContextExtInitialize", fail_notimpl },
++    { "UserContextExtSetToken", fail_zero },
++    { "VaultRemoveItem", fail_error },
++    { "WGIEnsureLanguageProfileExists", fail_zero },
++    { "WGIGetCompatibleInputMethodsForLanguage", fail_zero },
++    { "WGIGetCurrentInputLanguage", fail_zero },
++    { "WGIGetDefaultInputMethodForLanguage", fail_zero },
++    { "WGIGetInputMethodDescription", fail_zero },
++    { "WGIGetInputMethodProperties", fail_zero },
++    { "WGIGetInputMethodTileName", fail_zero },
++    { "WGIIsImeInputMethod", fail_zero },
++    { "WGIIsImeScript", fail_zero },
++    { "WGIIsImmersiveInputMethod", fail_zero },
++    { "WGIIsTouchEnabledInputMethod", fail_zero },
++    { "WGITransformInputMethodsForLanguage", fail_zero },
++    { "WGITransformInputMethodsForLanguageId", fail_zero },
++    { "WGIUpdateGlobalSpellerKey", fail_zero },
++    { "WNetRestoreSingleConnectionW", fail_error },
++    { "WPDeveloperAppAllowed", fail_hresult },
++    { "WSCInstallNameSpace32", fail_minus_one },
++    { "WSCUnInstallNameSpace32", fail_minus_one },
++    { "WinStationConnectAndLockDesktop", fail_zero },
++    { "WinStationFreePropertyValue", fail_zero },
++    { "WinStationGetChildSessionId", fail_zero },
++    { "WinStationGetConnectionProperty", fail_zero },
++    { "WinStationGetTermSrvCountersValue", fail_zero },
++    { "WlanConnect", fail_error },
++    { "WlanDisconnect", fail_error },
++    { "WlanQueryVirtualInterfaceType", fail_error },
++    { "WlanSignalValueToBar", fail_error },
++    { "WlanUtf8SsidToDisplayName", fail_error },
++    { "pSetupGetIndirectStringsFromDriverInfo", fail_zero },
++};
++
++FARPROC find_delayload_failure( const char *function )
++{
++    unsigned int i;
++
++    if (!((ULONG_PTR)function >> 16)) return NULL;
++    for (i = 0; i < ARRAY_SIZE( failures ); i++)
++        if (!strcmp( failures[i].name, function )) return (FARPROC)failures[i].func;
++    return NULL;
++}
++
++#else
++
++FARPROC find_delayload_failure( const char *function )
++{
++    return NULL;
++}
++
++#endif
+diff --git a/dlls/kernelbase/kernelbase.h b/dlls/kernelbase/kernelbase.h
+index 72cc039..18d860c 100644
+--- a/dlls/kernelbase/kernelbase.h
++++ b/dlls/kernelbase/kernelbase.h
+@@ -57,4 +57,6 @@ static inline BOOL set_ntstatus( NTSTATUS status )
+ #define HeapReAlloc(heap, flags, ptr, size) RtlReAllocateHeap(heap, flags, ptr, size)
+ #define HeapFree(heap, flags, ptr) RtlFreeHeap(heap, flags, ptr)
+ 
++extern FARPROC find_delayload_failure( const char *function );
++
+ #endif /* __WINE_KERNELBASE_H */
+diff --git a/dlls/kernelbase/loader.c b/dlls/kernelbase/loader.c
+index 903d0ae..bb9ea6e 100644
+--- a/dlls/kernelbase/loader.c
++++ b/dlls/kernelbase/loader.c
+@@ -203,7 +203,13 @@ DLL_DIRECTORY_COOKIE WINAPI DECLSPEC_HOTPATCH AddDllDirectory( const WCHAR *dir
+ FARPROC WINAPI DECLSPEC_HOTPATCH DelayLoadFailureHook( LPCSTR name, LPCSTR function )
+ {
+     ULONG_PTR args[2];
++    FARPROC ret;
+ 
++    if ((ret = find_delayload_failure( function )))
++    {
++        WARN( "failed to delay load %s.%s, which fails now\n", name, function );
++        return ret;
++    }
+     if ((ULONG_PTR)function >> 16)
+         ERR( "failed to delay load %s.%s\n", name, function );
+     else

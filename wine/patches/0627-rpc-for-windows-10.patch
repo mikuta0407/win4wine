@@ -1,0 +1,550 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rpcrt4, rpcss: attributes of a call, endpoints of objects
+
+Purpose: The RPC servers of Windows 10's user and resource managers and of its tiles.
+
+Change: RpcServerInqCallAttributes, I_RpcOpenClientProcess, and object IDs in the
+endpoint mapper: an endpoint registered for some objects is found by a client that asks
+for one of them.
+
+Origin: win4wine.
+---
+ dlls/rpcrt4/rpc_binding.c | 149 +++++++++++++++++++++++++++++++++++++++++
+ dlls/rpcrt4/rpc_binding.h |   3 +-
+ dlls/rpcrt4/rpc_epmap.c   |   6 +-
+ dlls/rpcrt4/rpc_server.c  |   4 +-
+ dlls/rpcrt4/rpcrt4.spec   |   5 +-
+ dlls/rpcrt4/rpcrt4_main.c |  11 ++-
+ include/rpcasync.h        | 167 ++++++++++++++++++++++++++++++++++++++++++++++
+ programs/rpcss/epmp.c     |  29 ++++++--
+ 8 files changed, 359 insertions(+), 15 deletions(-)
+
+diff --git a/dlls/rpcrt4/rpc_binding.c b/dlls/rpcrt4/rpc_binding.c
+index 9a79c7b..aee67be 100644
+--- a/dlls/rpcrt4/rpc_binding.c
++++ b/dlls/rpcrt4/rpc_binding.c
+@@ -35,6 +35,7 @@
+ 
+ #include "rpc.h"
+ #include "rpcndr.h"
++#include "rpcasync.h"
+ 
+ #include "wine/debug.h"
+ 
+@@ -2032,3 +2033,151 @@ RPC_STATUS WINAPI I_RpcBindingInqLocalClientPID(RPC_BINDING_HANDLE ClientBinding
+ 
+     return connection->ops->inquire_client_pid(connection, ClientPID);
+ }
++
++/***********************************************************************
++ *             I_RpcOpenClientProcess (RPCRT4.@)
++ */
++RPC_STATUS WINAPI I_RpcOpenClientProcess(RPC_BINDING_HANDLE binding, ULONG access, HANDLE *process)
++{
++    RPC_STATUS status;
++    ULONG pid;
++
++    TRACE("%p %#lx %p\n", binding, access, process);
++
++    *process = NULL;
++    if ((status = I_RpcBindingInqLocalClientPID(binding, &pid))) return status;
++    if (!(*process = OpenProcess(access, FALSE, pid))) return GetLastError();
++    return RPC_S_OK;
++}
++
++/* DOMAIN\\user of the program that made the call */
++static WCHAR *get_client_name(ULONG pid)
++{
++    WCHAR user[256], domain[256], *ret = NULL;
++    DWORD user_len = ARRAY_SIZE(user), domain_len = ARRAY_SIZE(domain), len;
++    char buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
++    HANDLE process, token;
++    SID_NAME_USE use;
++
++    if (!(process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))) return NULL;
++    if (OpenProcessToken(process, TOKEN_QUERY, &token))
++    {
++        if (GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &len) &&
++            LookupAccountSidW(NULL, ((TOKEN_USER *)buffer)->User.Sid, user, &user_len, domain, &domain_len, &use) &&
++            (ret = malloc((user_len + domain_len + 2) * sizeof(WCHAR))))
++        {
++            wcscpy(ret, domain);
++            if (*domain) wcscat(ret, L"\\");
++            wcscat(ret, user);
++        }
++        CloseHandle(token);
++    }
++    CloseHandle(process);
++    return ret;
++}
++
++/* lengths are in bytes and include the terminating zero */
++static RPC_STATUS return_name(const WCHAR *name, unsigned short *buffer, ULONG *length, BOOL ansi)
++{
++    ULONG size;
++
++    if (!name) name = L"";
++    if (ansi) size = WideCharToMultiByte(CP_ACP, 0, name, -1, NULL, 0, NULL, NULL);
++    else size = (wcslen(name) + 1) * sizeof(WCHAR);
++    if (*length < size || !buffer)
++    {
++        *length = size;
++        return ERROR_MORE_DATA;
++    }
++    if (ansi) WideCharToMultiByte(CP_ACP, 0, name, -1, (char *)buffer, size, NULL, NULL);
++    else memcpy(buffer, name, size);
++    *length = size;
++    return RPC_S_OK;
++}
++
++static RPC_STATUS inquire_call_attributes(RPC_BINDING_HANDLE handle, void *attributes, BOOL ansi)
++{
++    RPC_CALL_ATTRIBUTES_V3_W *attrs = attributes; /* the others are its beginning; only the names differ */
++    RpcBinding *binding = handle ? handle : RPCRT4_GetThreadCurrentCallHandle();
++    ULONG pid = 0, level = 0, service = 0;
++    RPC_STATUS status, ret = RPC_S_OK;
++    RPC_WSTR server_name = NULL;
++    RpcConnection *connection;
++    BOOL local, want_server;
++
++    if (!attrs || attrs->Version < 1 || attrs->Version > 3) return ERROR_INVALID_PARAMETER;
++    if (!binding) return RPC_S_NO_CALL_ACTIVE;
++    if (!binding->server || !(connection = binding->FromConn)) return RPC_S_INVALID_BINDING;
++
++    TRACE("%s version %u flags %#lx\n", debugstr_a(binding->Protseq), attrs->Version, attrs->Flags);
++
++    local = connection->ops->inquire_client_pid && !connection->ops->inquire_client_pid(connection, &pid);
++    want_server = (attrs->Flags & RPC_QUERY_SERVER_PRINCIPAL_NAME) != 0;
++    status = rpcrt4_conn_inquire_auth_client(connection, NULL, want_server ? &server_name : NULL,
++                                             &level, &service, NULL, 0);
++    if (status)
++    {
++        if (attrs->Version < 2 || !(attrs->Flags & RPC_QUERY_NO_AUTH_REQUIRED)) return status;
++        level = RPC_C_AUTHN_LEVEL_NONE;
++        service = RPC_C_AUTHN_NONE;
++    }
++    attrs->AuthenticationLevel = level;
++    attrs->AuthenticationService = service;
++    attrs->NullSession = FALSE;
++
++    if (want_server)
++    {
++        ret = return_name(server_name, attrs->ServerPrincipalName, &attrs->ServerPrincipalNameBufferLength, ansi);
++        RpcStringFreeW(&server_name);
++    }
++    if (attrs->Flags & RPC_QUERY_CLIENT_PRINCIPAL_NAME)
++    {
++        WCHAR *name = local ? get_client_name(pid) : NULL;
++
++        if (!name) FIXME("the client's name isn't known\n");
++        status = return_name(name, attrs->ClientPrincipalName, &attrs->ClientPrincipalNameBufferLength, ansi);
++        if (status) ret = status;
++        free(name);
++    }
++    if (attrs->Version < 2) return ret;
++
++    attrs->KernelModeCaller = FALSE;
++    if (!strcmp(binding->Protseq, "ncalrpc")) attrs->ProtocolSequence = RPC_PROTSEQ_LRPC;
++    else if (!strcmp(binding->Protseq, "ncacn_np")) attrs->ProtocolSequence = RPC_PROTSEQ_NMP;
++    else if (!strcmp(binding->Protseq, "ncacn_http")) attrs->ProtocolSequence = RPC_PROTSEQ_HTTP;
++    else attrs->ProtocolSequence = RPC_PROTSEQ_TCP;
++    attrs->IsClientLocal = local ? rcclLocal : rcclClientUnknownLocality;
++    attrs->ClientPID = local ? ULongToHandle(pid) : NULL;
++    attrs->CallStatus = 0;
++    attrs->CallType = rctNormal;
++    attrs->OpNum = RPCRT4_GetThreadCurrentProcNum();
++    attrs->InterfaceUuid = connection->ActiveInterface.SyntaxGUID;
++    if (attrs->Flags & RPC_QUERY_CALL_LOCAL_ADDRESS) FIXME("the local address isn't returned\n");
++    if ((attrs->Flags & RPC_QUERY_CLIENT_PID) && !local && !ret) ret = RPC_S_INVALID_BINDING;
++    if (attrs->Version < 3) return ret;
++
++    if (attrs->Flags & RPC_QUERY_CLIENT_ID)
++    {
++        FIXME("the client's identifier isn't returned\n");
++        attrs->ClientIdentifierBufferLength = 0;
++    }
++    return ret;
++}
++
++/***********************************************************************
++ *             RpcServerInqCallAttributesA (RPCRT4.@)
++ */
++RPC_STATUS WINAPI RpcServerInqCallAttributesA(RPC_BINDING_HANDLE binding, void *attributes)
++{
++    TRACE("%p %p\n", binding, attributes);
++    return inquire_call_attributes(binding, attributes, TRUE);
++}
++
++/***********************************************************************
++ *             RpcServerInqCallAttributesW (RPCRT4.@)
++ */
++RPC_STATUS WINAPI RpcServerInqCallAttributesW(RPC_BINDING_HANDLE binding, void *attributes)
++{
++    TRACE("%p %p\n", binding, attributes);
++    return inquire_call_attributes(binding, attributes, FALSE);
++}
+diff --git a/dlls/rpcrt4/rpc_binding.h b/dlls/rpcrt4/rpc_binding.h
+index a80433d..7bcd0c8 100644
+--- a/dlls/rpcrt4/rpc_binding.h
++++ b/dlls/rpcrt4/rpc_binding.h
+@@ -258,7 +258,8 @@ RPC_STATUS RpcTransport_GetTopOfTower(unsigned char *tower_data, size_t *tower_s
+ RPC_STATUS RpcTransport_ParseTopOfTower(const unsigned char *tower_data, size_t tower_size, char **protseq, char **networkaddr, char **endpoint);
+ 
+ void RPCRT4_SetThreadCurrentConnection(RpcConnection *Connection);
+-void RPCRT4_SetThreadCurrentCallHandle(RpcBinding *Binding);
++void RPCRT4_SetThreadCurrentCallHandle(RpcBinding *Binding, unsigned int proc_num);
++unsigned int RPCRT4_GetThreadCurrentProcNum(void);
+ RpcBinding *RPCRT4_GetThreadCurrentCallHandle(void);
+ void RPCRT4_PushThreadContextHandle(NDR_SCONTEXT SContext);
+ void RPCRT4_RemoveThreadContextHandle(NDR_SCONTEXT SContext);
+diff --git a/dlls/rpcrt4/rpc_epmap.c b/dlls/rpcrt4/rpc_epmap.c
+index 1c1fa84..1ef2f12 100644
+--- a/dlls/rpcrt4/rpc_epmap.c
++++ b/dlls/rpcrt4/rpc_epmap.c
+@@ -240,7 +240,7 @@ static RPC_STATUS epm_register( RPC_IF_HANDLE IfSpec, RPC_BINDING_VECTOR *Bindin
+           if (status != RPC_S_OK) break;
+ 
+           if (UuidVector)
+-              memcpy(&entries[i * UuidVector->Count].object, &UuidVector->Uuid[j], sizeof(GUID));
++              memcpy(&entries[i * UuidVector->Count + j].object, UuidVector->Uuid[j], sizeof(GUID));
+           else
+               memset(&entries[i].object, 0, sizeof(entries[i].object));
+           if (Annotation)
+@@ -386,7 +386,7 @@ RPC_STATUS WINAPI RpcEpUnregister( RPC_IF_HANDLE IfSpec, RPC_BINDING_VECTOR *Bin
+           if (status != RPC_S_OK) break;
+ 
+           if (UuidVector)
+-              memcpy(&entries[i * UuidVector->Count + j].object, &UuidVector->Uuid[j], sizeof(GUID));
++              memcpy(&entries[i * UuidVector->Count + j].object, UuidVector->Uuid[j], sizeof(GUID));
+           else
+               memset(&entries[i].object, 0, sizeof(entries[i].object));
+       }
+@@ -438,7 +438,7 @@ RPC_STATUS WINAPI RpcEpResolveBinding( RPC_BINDING_HANDLE Binding, RPC_IF_HANDLE
+   twr_t *tower;
+   twr_t *towers[4] = { NULL };
+   unsigned32 num_towers, i;
+-  GUID uuid = GUID_NULL;
++  GUID uuid = bind->ObjectUuid;
+   char *resolved_endpoint = NULL;
+ 
+   TRACE("(%p,%p)\n", Binding, IfSpec);
+diff --git a/dlls/rpcrt4/rpc_server.c b/dlls/rpcrt4/rpc_server.c
+index 252c525..9cf7629 100644
+--- a/dlls/rpcrt4/rpc_server.c
++++ b/dlls/rpcrt4/rpc_server.c
+@@ -431,7 +431,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
+   exception = FALSE;
+ 
+   /* dispatch */
+-  RPCRT4_SetThreadCurrentCallHandle(msg->Handle);
++  RPCRT4_SetThreadCurrentCallHandle(msg->Handle, msg->ProcNum & ~RPC_FLAGS_VALID_BIT);
+   __TRY {
+     if (func) func(msg);
+   } __EXCEPT_ALL {
+@@ -444,7 +444,7 @@ static RPC_STATUS process_request_packet(RpcConnection *conn, RpcPktRequestHdr *
+     response = RPCRT4_BuildFaultHeader(msg->DataRepresentation,
+                                        RPC2NCA_STATUS(status));
+   } __ENDTRY
+-    RPCRT4_SetThreadCurrentCallHandle(NULL);
++    RPCRT4_SetThreadCurrentCallHandle(NULL, 0);
+ 
+   /* release any unmarshalled context handles */
+   while ((context_handle = RPCRT4_PopThreadContextHandle()) != NULL)
+diff --git a/dlls/rpcrt4/rpcrt4.spec b/dlls/rpcrt4/rpcrt4.spec
+index d80abf9..2065ca8 100644
+--- a/dlls/rpcrt4/rpcrt4.spec
++++ b/dlls/rpcrt4/rpcrt4.spec
+@@ -58,6 +58,7 @@
+ @ stub I_RpcNsBindingSetEntryNameW
+ @ stub I_RpcNsInterfaceExported
+ @ stub I_RpcNsInterfaceUnexported
++@ stdcall I_RpcOpenClientProcess(ptr long ptr)
+ @ stub I_RpcParseSecurity
+ @ stub I_RpcPauseExecution
+ @ stub I_RpcProxyNewConnection
+@@ -432,8 +433,8 @@
+ @ stdcall RpcRevertToSelf()
+ @ stdcall RpcRevertToSelfEx(ptr)
+ @ stdcall RpcServerInqBindings(ptr)
+-@ stub RpcServerInqCallAttributesA
+-@ stub RpcServerInqCallAttributesW
++@ stdcall RpcServerInqCallAttributesA(ptr ptr)
++@ stdcall RpcServerInqCallAttributesW(ptr ptr)
+ @ stdcall RpcServerInqDefaultPrincNameA(long ptr)
+ @ stdcall RpcServerInqDefaultPrincNameW(long ptr)
+ @ stub RpcServerInqIf
+diff --git a/dlls/rpcrt4/rpcrt4_main.c b/dlls/rpcrt4/rpcrt4_main.c
+index 37d82f3..cc129ca 100644
+--- a/dlls/rpcrt4/rpcrt4_main.c
++++ b/dlls/rpcrt4/rpcrt4_main.c
+@@ -92,6 +92,7 @@ struct threaddata
+     DWORD thread_id;
+     RpcConnection *connection;
+     RpcBinding *server_binding;
++    unsigned int proc_num;
+     struct context_handle_list *context_handle_list;
+ };
+ 
+@@ -974,12 +975,20 @@ void RPCRT4_SetThreadCurrentConnection(RpcConnection *Connection)
+     LeaveCriticalSection(&tdata->cs);
+ }
+ 
+-void RPCRT4_SetThreadCurrentCallHandle(RpcBinding *Binding)
++void RPCRT4_SetThreadCurrentCallHandle(RpcBinding *Binding, unsigned int proc_num)
+ {
+     struct threaddata *tdata = get_or_create_threaddata();
+     if (!tdata) return;
+ 
+     tdata->server_binding = Binding;
++    tdata->proc_num = proc_num;
++}
++
++unsigned int RPCRT4_GetThreadCurrentProcNum(void)
++{
++    struct threaddata *tdata = get_or_create_threaddata();
++
++    return tdata ? tdata->proc_num : 0;
+ }
+ 
+ RpcBinding *RPCRT4_GetThreadCurrentCallHandle(void)
+diff --git a/include/rpcasync.h b/include/rpcasync.h
+index e51177c..69b7285 100644
+--- a/include/rpcasync.h
++++ b/include/rpcasync.h
+@@ -161,6 +161,170 @@ typedef struct _RPC_ASYNC_STATE
+ 
+ #define RpcAsyncGetCallHandle(async) (((PRPC_ASYNC_STATE)async)->RuntimeInfo)
+ 
++#define RPC_QUERY_SERVER_PRINCIPAL_NAME 0x02
++#define RPC_QUERY_CLIENT_PRINCIPAL_NAME 0x04
++#define RPC_QUERY_CALL_LOCAL_ADDRESS    0x08
++#define RPC_QUERY_CLIENT_PID            0x10
++#define RPC_QUERY_IS_CLIENT_LOCAL       0x20
++#define RPC_QUERY_NO_AUTH_REQUIRED      0x40
++#define RPC_QUERY_CLIENT_ID             0x80
++
++#define RPC_CALL_STATUS_CANCELLED       0x01
++#define RPC_CALL_STATUS_DISCONNECTED    0x02
++
++#define RPC_PROTSEQ_TCP                 0x1
++#define RPC_PROTSEQ_NMP                 0x2
++#define RPC_PROTSEQ_LRPC                0x3
++#define RPC_PROTSEQ_HTTP                0x4
++
++typedef enum tagRpcCallType
++{
++    rctInvalid = 0,
++    rctNormal,
++    rctTraining,
++    rctGuaranteed
++} RpcCallType;
++
++typedef enum tagRpcCallClientLocality
++{
++    rcclInvalid = 0,
++    rcclLocal,
++    rcclRemote,
++    rcclClientUnknownLocality
++} RpcCallClientLocality;
++
++typedef struct _RPC_CALL_LOCAL_ADDRESS_V1
++{
++    unsigned int Version;
++    void *Buffer;
++    ULONG BufferSize;
++    int AddressFormat;
++} RPC_CALL_LOCAL_ADDRESS_V1, *PRPC_CALL_LOCAL_ADDRESS_V1;
++
++typedef struct tagRPC_CALL_ATTRIBUTES_V1_A
++{
++    unsigned int Version;
++    ULONG Flags;
++    ULONG ServerPrincipalNameBufferLength;
++    unsigned char *ServerPrincipalName;
++    ULONG ClientPrincipalNameBufferLength;
++    unsigned char *ClientPrincipalName;
++    ULONG AuthenticationLevel;
++    ULONG AuthenticationService;
++    BOOL NullSession;
++} RPC_CALL_ATTRIBUTES_V1_A;
++
++typedef struct tagRPC_CALL_ATTRIBUTES_V2_A
++{
++    unsigned int Version;
++    ULONG Flags;
++    ULONG ServerPrincipalNameBufferLength;
++    unsigned char *ServerPrincipalName;
++    ULONG ClientPrincipalNameBufferLength;
++    unsigned char *ClientPrincipalName;
++    ULONG AuthenticationLevel;
++    ULONG AuthenticationService;
++    BOOL NullSession;
++    BOOL KernelModeCaller;
++    ULONG ProtocolSequence;
++    RpcCallClientLocality IsClientLocal;
++    HANDLE ClientPID;
++    ULONG CallStatus;
++    RpcCallType CallType;
++    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
++    unsigned short OpNum;
++    UUID InterfaceUuid;
++} RPC_CALL_ATTRIBUTES_V2_A;
++
++typedef struct tagRPC_CALL_ATTRIBUTES_V3_A
++{
++    unsigned int Version;
++    ULONG Flags;
++    ULONG ServerPrincipalNameBufferLength;
++    unsigned char *ServerPrincipalName;
++    ULONG ClientPrincipalNameBufferLength;
++    unsigned char *ClientPrincipalName;
++    ULONG AuthenticationLevel;
++    ULONG AuthenticationService;
++    BOOL NullSession;
++    BOOL KernelModeCaller;
++    ULONG ProtocolSequence;
++    RpcCallClientLocality IsClientLocal;
++    HANDLE ClientPID;
++    ULONG CallStatus;
++    RpcCallType CallType;
++    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
++    unsigned short OpNum;
++    UUID InterfaceUuid;
++    ULONG ClientIdentifierBufferLength;
++    unsigned char *ClientIdentifier;
++} RPC_CALL_ATTRIBUTES_V3_A;
++
++typedef struct tagRPC_CALL_ATTRIBUTES_V1_W
++{
++    unsigned int Version;
++    ULONG Flags;
++    ULONG ServerPrincipalNameBufferLength;
++    unsigned short *ServerPrincipalName;
++    ULONG ClientPrincipalNameBufferLength;
++    unsigned short *ClientPrincipalName;
++    ULONG AuthenticationLevel;
++    ULONG AuthenticationService;
++    BOOL NullSession;
++} RPC_CALL_ATTRIBUTES_V1_W;
++
++typedef struct tagRPC_CALL_ATTRIBUTES_V2_W
++{
++    unsigned int Version;
++    ULONG Flags;
++    ULONG ServerPrincipalNameBufferLength;
++    unsigned short *ServerPrincipalName;
++    ULONG ClientPrincipalNameBufferLength;
++    unsigned short *ClientPrincipalName;
++    ULONG AuthenticationLevel;
++    ULONG AuthenticationService;
++    BOOL NullSession;
++    BOOL KernelModeCaller;
++    ULONG ProtocolSequence;
++    RpcCallClientLocality IsClientLocal;
++    HANDLE ClientPID;
++    ULONG CallStatus;
++    RpcCallType CallType;
++    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
++    unsigned short OpNum;
++    UUID InterfaceUuid;
++} RPC_CALL_ATTRIBUTES_V2_W;
++
++typedef struct tagRPC_CALL_ATTRIBUTES_V3_W
++{
++    unsigned int Version;
++    ULONG Flags;
++    ULONG ServerPrincipalNameBufferLength;
++    unsigned short *ServerPrincipalName;
++    ULONG ClientPrincipalNameBufferLength;
++    unsigned short *ClientPrincipalName;
++    ULONG AuthenticationLevel;
++    ULONG AuthenticationService;
++    BOOL NullSession;
++    BOOL KernelModeCaller;
++    ULONG ProtocolSequence;
++    RpcCallClientLocality IsClientLocal;
++    HANDLE ClientPID;
++    ULONG CallStatus;
++    RpcCallType CallType;
++    RPC_CALL_LOCAL_ADDRESS_V1 *CallLocalAddress;
++    unsigned short OpNum;
++    UUID InterfaceUuid;
++    ULONG ClientIdentifierBufferLength;
++    unsigned char *ClientIdentifier;
++} RPC_CALL_ATTRIBUTES_V3_W;
++
++#define RPC_CALL_ATTRIBUTES_V1 WINELIB_NAME_AW(RPC_CALL_ATTRIBUTES_V1_)
++#define RPC_CALL_ATTRIBUTES_V2 WINELIB_NAME_AW(RPC_CALL_ATTRIBUTES_V2_)
++#define RPC_CALL_ATTRIBUTES_V3 WINELIB_NAME_AW(RPC_CALL_ATTRIBUTES_V3_)
++#define RPC_CALL_ATTRIBUTES_VERSION (2)
++#define RPC_CALL_ATTRIBUTES RPC_CALL_ATTRIBUTES_V2
++
+ #ifdef __RPC_WIN64__
+ # pragma pack(pop)
+ #endif
+@@ -189,6 +353,9 @@ RPCRTAPI RPC_STATUS RPC_ENTRY RpcGetAuthorizationContextForClient(RPC_BINDING_HA
+ RPCRTAPI RPC_STATUS RPC_ENTRY RpcFreeAuthorizationContext(PVOID*);
+ RPCRTAPI RPC_STATUS RPC_ENTRY RpcSsContextLockExclusive(RPC_BINDING_HANDLE,PVOID);
+ RPCRTAPI RPC_STATUS RPC_ENTRY RpcSsContextLockShared(RPC_BINDING_HANDLE,PVOID);
++RPCRTAPI RPC_STATUS RPC_ENTRY RpcServerInqCallAttributesA(RPC_BINDING_HANDLE,void*);
++RPCRTAPI RPC_STATUS RPC_ENTRY RpcServerInqCallAttributesW(RPC_BINDING_HANDLE,void*);
++#define RpcServerInqCallAttributes WINELIB_NAME_AW(RpcServerInqCallAttributes)
+ 
+ RPCRTAPI RPC_STATUS RPC_ENTRY I_RpcAsyncSetHandle(PRPC_MESSAGE,PRPC_ASYNC_STATE);
+ RPCRTAPI RPC_STATUS RPC_ENTRY I_RpcAsyncAbortCall(PRPC_ASYNC_STATE,ULONG);
+diff --git a/programs/rpcss/epmp.c b/programs/rpcss/epmp.c
+index 0d4cb9a..7204f02 100644
+--- a/programs/rpcss/epmp.c
++++ b/programs/rpcss/epmp.c
+@@ -198,6 +198,17 @@ void __cdecl ept_lookup(handle_t h,
+     *status = EPT_S_CANT_PERFORM_OP;
+ }
+ 
++static BOOL matches_ept_entry(const struct registered_ept_entry *entry, const RPC_SYNTAX_IDENTIFIER *iface,
++                              const RPC_SYNTAX_IDENTIFIER *syntax, const char *protseq, const UUID *object)
++{
++    return IsEqualGUID(&entry->iface.SyntaxGUID, &iface->SyntaxGUID) &&
++           entry->iface.SyntaxVersion.MajorVersion == iface->SyntaxVersion.MajorVersion &&
++           entry->iface.SyntaxVersion.MinorVersion >= iface->SyntaxVersion.MinorVersion &&
++           !memcmp(&entry->syntax, syntax, sizeof(*syntax)) &&
++           !strcmp(entry->protseq, protseq) &&
++           IsEqualGUID(object, &entry->object);
++}
++
+ void __cdecl ept_map(handle_t h,
+                      uuid_p_t object,
+                      twr_p_t map_tower,
+@@ -211,6 +222,7 @@ void __cdecl ept_map(handle_t h,
+     RPC_SYNTAX_IDENTIFIER iface, syntax;
+     char *protseq;
+     struct registered_ept_entry *entry;
++    BOOL found = FALSE;
+ 
+     *status = RPC_S_OK;
+     *num_towers = 0;
+@@ -228,14 +240,19 @@ void __cdecl ept_map(handle_t h,
+ 
+     EnterCriticalSection(&csEpm);
+ 
++    /* an interface that wasn't registered for the object serves it when it was registered for none */
++    if (object && !IsEqualGUID(object, &nil_object))
++    {
++        LIST_FOR_EACH_ENTRY(entry, &registered_ept_entry_list, struct registered_ept_entry, entry)
++        {
++            if ((found = matches_ept_entry(entry, &iface, &syntax, protseq, object))) break;
++        }
++    }
++    if (!found) object = (uuid_p_t)&nil_object;
++
+     LIST_FOR_EACH_ENTRY(entry, &registered_ept_entry_list, struct registered_ept_entry, entry)
+     {
+-        if (IsEqualGUID(&entry->iface.SyntaxGUID, &iface.SyntaxGUID) &&
+-            (entry->iface.SyntaxVersion.MajorVersion == iface.SyntaxVersion.MajorVersion) &&
+-            (entry->iface.SyntaxVersion.MinorVersion >= iface.SyntaxVersion.MinorVersion) &&
+-            !memcmp(&entry->syntax, &syntax, sizeof(syntax)) &&
+-            !strcmp(entry->protseq, protseq) &&
+-            ((!object && IsEqualGUID(&entry->object, &nil_object)) || IsEqualGUID(object, &entry->object)))
++        if (matches_ept_entry(entry, &iface, &syntax, protseq, object))
+         {
+             if (*num_towers < max_towers)
+             {

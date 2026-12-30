@@ -1,0 +1,34 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server: creating a key without a name opens it
+
+Purpose: Windows 10's Explorer.
+Windows behavior: RegCreateKeyEx with an empty name gives the key itself, as an
+existing one, and nobody who watches the key is notified.
+Wine before: the server reported a new key, and notified; Explorer, which does
+this from such a notification, went round without end.
+Change: STATUS_OBJECT_NAME_EXISTS, as for any key that is there.
+Evidence: Explorer is idle after its start.
+Scope: always.
+---
+ server/registry.c | 8 +++++++-
+ 1 file changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/server/registry.c b/server/registry.c
+index 5dd507c..ed3bc23 100644
+--- a/server/registry.c
++++ b/server/registry.c
+@@ -694,7 +694,13 @@ static struct key *create_key_object( struct object *parent, const struct unicod
+ {
+     struct key *key;
+ 
+-    if (!name->len) return open_named_object( parent, &key_ops, name, attributes );
++    if (!name->len)
++    {
++        /* the parent itself: nothing is created, and nobody notified */
++        if ((key = open_named_object( parent, &key_ops, name, attributes )) && !get_error())
++            set_error( STATUS_OBJECT_NAME_EXISTS );
++        return key;
++    }
+ 
+     if ((key = create_named_object( parent, &key_ops, name, attributes, sd )))
+     {

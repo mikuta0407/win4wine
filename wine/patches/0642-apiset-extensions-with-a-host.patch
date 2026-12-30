@@ -1,0 +1,75 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: an API set extension is present when its host DLL is
+
+Purpose: The apps of Windows 8.1, which ended as they started: their XAML asked for
+an extension that only Windows 10 has, and was told that it is there (0610 names its
+host).
+
+Change: Each version of Windows has an API set schema of its own, and Wine has one for
+all. ApiSetQueryApiSetPresence and ApiSetQueryApiSetPresenceEx (IsApiSetImplemented)
+look for the host of an ext- set in the system directory.
+
+Origin: win4wine.
+---
+ dlls/ntdll/loader.c | 25 +++++++++++++++++++++----
+ 1 file changed, 21 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index 1d8af8f..139efdc 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -5206,6 +5206,25 @@ void WINAPI RtlReleasePath( PWSTR path )
+ }
+ 
+ 
++/* Each version of Windows has a schema of its own, in which an extension that it
++ * does not have has no host. This one schema names the hosts of all versions: an
++ * extension is there when its host is. */
++static BOOL is_apiset_host_present( const API_SET_NAMESPACE *map, const API_SET_NAMESPACE_ENTRY *entry )
++{
++    WCHAR path[MAX_PATH];
++    UNICODE_STRING str;
++    ULONG len = wcslen( system_dir );
++
++    if (get_apiset_target( map, entry, NULL, &str )) return FALSE;
++    if (wcsnicmp( (WCHAR *)((char *)map + entry->NameOffset), L"ext-", 4 )) return TRUE;
++    if (len + str.Length / sizeof(WCHAR) >= ARRAY_SIZE(path)) return TRUE;
++    wcscpy( path, system_dir );
++    memcpy( path + len, str.Buffer, str.Length );
++    path[len + str.Length / sizeof(WCHAR)] = 0;
++    return RtlDoesFileExists_U( path );
++}
++
++
+ /*********************************************************************
+  *           ApiSetQueryApiSetPresence   (NTDLL.@)
+  */
+@@ -5213,10 +5232,9 @@ NTSTATUS WINAPI ApiSetQueryApiSetPresence( const UNICODE_STRING *name, BOOLEAN *
+ {
+     const API_SET_NAMESPACE *map = NtCurrentTeb()->Peb->ApiSetMap;
+     const API_SET_NAMESPACE_ENTRY *entry;
+-    UNICODE_STRING str;
+ 
+     *present = (!get_apiset_entry( map, name->Buffer, name->Length / sizeof(WCHAR), &entry ) &&
+-                !get_apiset_target( map, entry, NULL, &str ));
++                is_apiset_host_present( map, entry ));
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -5229,7 +5247,6 @@ NTSTATUS WINAPI ApiSetQueryApiSetPresenceEx( const UNICODE_STRING *name, BOOLEAN
+     const API_SET_NAMESPACE *map = NtCurrentTeb()->Peb->ApiSetMap;
+     const API_SET_NAMESPACE_ENTRY *entry;
+     NTSTATUS status;
+-    UNICODE_STRING str;
+     ULONG i, len = name->Length / sizeof(WCHAR);
+ 
+     /* extension not allowed */
+@@ -5246,7 +5263,7 @@ NTSTATUS WINAPI ApiSetQueryApiSetPresenceEx( const UNICODE_STRING *name, BOOLEAN
+     /* the name must match exactly */
+     *in_schema = (entry->NameLength == name->Length &&
+                   !wcsnicmp( (WCHAR *)((char *)map + entry->NameOffset), name->Buffer, len ));
+-    *present = *in_schema && !get_apiset_target( map, entry, NULL, &str );
++    *present = *in_schema && is_apiset_host_present( map, entry );
+     return STATUS_SUCCESS;
+ }
+ 

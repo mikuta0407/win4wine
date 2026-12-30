@@ -1,0 +1,75 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: the first notification of the display's power
+
+Purpose: the clock of Windows 10's taskbar.
+Windows behavior: after RegisterPowerSettingNotification a window is told the
+setting's present value (WM_POWERBROADCAST) by itself.
+Wine before: a stub; the clock waits to hear that the screen is on, and stayed
+empty.
+Change: for the three settings about the display the window is told that it is
+on. There are no later notifications.
+Evidence: the clock shows the time.
+Scope: always; windows that ask for these settings.
+---
+ dlls/user32/misc.c | 43 ++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/user32/misc.c b/dlls/user32/misc.c
+index df8ff12..6b3cfc8 100644
+--- a/dlls/user32/misc.c
++++ b/dlls/user32/misc.c
+@@ -456,12 +456,53 @@ BOOL WINAPI UserHandleGrantAccess(HANDLE handle, HANDLE job, BOOL grant)
+     return TRUE;
+ }
+ 
++/* The first notification of a power setting, with its present value, comes by
++ * itself soon after the registration. */
++#define PBT_POWERSETTINGCHANGE 0x8013
++
++struct power_setting
++{
++    HWND hwnd;
++    struct /* POWERBROADCAST_SETTING */
++    {
++        GUID guid;
++        DWORD len;
++        DWORD data;
++    } setting;
++};
++
++static DWORD CALLBACK send_power_setting( void *arg )
++{
++    struct power_setting *power = arg;
++
++    SendMessageW( power->hwnd, WM_POWERBROADCAST, PBT_POWERSETTINGCHANGE, (LPARAM)&power->setting );
++    free( power );
++    return 0;
++}
++
+ /**********************************************************************
+  * RegisterPowerSettingNotification [USER32.@]
+  */
+ HPOWERNOTIFY WINAPI RegisterPowerSettingNotification(HANDLE recipient, const GUID *guid, DWORD flags)
+ {
+-    FIXME("(%p,%s,%lx): stub\n", recipient, debugstr_guid(guid), flags);
++    static const GUID monitor_on = {0x02731015,0x4510,0x4526,{0x99,0xe6,0xe5,0xa1,0x7e,0xbd,0x1a,0xea}};
++    static const GUID console_display = {0x6fe69556,0x704a,0x47a0,{0x8f,0x24,0xc2,0x8d,0x93,0x6f,0xda,0x47}};
++    static const GUID session_display = {0x2b84c20e,0xad23,0x4ddf,{0x93,0xdb,0x05,0xff,0xbd,0x7e,0xfc,0xa5}};
++    struct power_setting *power;
++
++    FIXME("(%p,%s,%lx): only the first notification\n", recipient, debugstr_guid(guid), flags);
++
++    /* the screen is on; the clock of Windows 10's taskbar shows nothing before it knows */
++    if (flags == DEVICE_NOTIFY_WINDOW_HANDLE &&
++        (IsEqualGUID( guid, &monitor_on ) || IsEqualGUID( guid, &console_display ) || IsEqualGUID( guid, &session_display )) &&
++        (power = malloc( sizeof(*power) )))
++    {
++        power->hwnd = recipient;
++        power->setting.guid = *guid;
++        power->setting.len = sizeof(DWORD);
++        power->setting.data = 1;
++        if (!QueueUserWorkItem( send_power_setting, power, WT_EXECUTELONGFUNCTION )) free( power );
++    }
+     return (HPOWERNOTIFY)0xdeadbeef;
+ }
+ 

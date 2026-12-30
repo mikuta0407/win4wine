@@ -1,0 +1,63 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: a menu keeps its background brush
+
+Purpose: Windows 10's context menus.
+Windows behavior: a brush given to SetMenuInfo can be deleted by the program;
+the menu goes on with it.
+Wine before: the menu had a dead handle, and its background was not painted.
+Change: the menu holds a reference to the brush until it gets another or is
+destroyed.
+Evidence: context menus of the desktop, icons and the taskbar.
+Scope: always.
+---
+ dlls/win32u/menu.c | 12 +++++++++++-
+ 1 file changed, 11 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 5b37ab6..b2f5f1a 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -75,6 +75,7 @@ struct menu
+     UINT        dwStyle;        /* extended menu style */
+     UINT        cyMax;          /* max height of the whole menu, 0 is screen height */
+     HBRUSH      hbrBack;        /* brush for menu background */
++    HBRUSH      held_brush;     /* the same, when it is a brush that the menu holds */
+     DWORD       dwContextHelpID;
+     ULONG_PTR   dwMenuData;     /* application defined value */
+     HMENU       hSysMenuOwner;  /* handle to the dummy sys menu holder */
+@@ -672,6 +673,7 @@ BOOL WINAPI NtUserDestroyMenu( HMENU handle )
+         free( menu->items );
+     }
+ 
++    if (menu->held_brush) GDI_dec_ref_count( menu->held_brush );
+     free( menu );
+     return TRUE;
+ }
+@@ -859,11 +861,18 @@ BOOL WINAPI NtUserGetMenuItemRect( HWND hwnd, HMENU handle, UINT item, RECT *rec
+ 
+ static BOOL set_menu_info( HMENU handle, const MENUINFO *info )
+ {
++    HBRUSH old_brush = 0;
+     struct menu *menu;
+ 
+     if (!(menu = grab_menu_ptr( handle ))) return FALSE;
+ 
+-    if (info->fMask & MIM_BACKGROUND) menu->hbrBack = info->hbrBack;
++    if (info->fMask & MIM_BACKGROUND)
++    {
++        /* the menu keeps its brush: Windows 10's shell deletes it right after this */
++        old_brush = menu->held_brush;
++        menu->hbrBack = info->hbrBack;
++        menu->held_brush = info->hbrBack ? GDI_inc_ref_count( info->hbrBack ) : 0;
++    }
+     if (info->fMask & MIM_HELPID)     menu->dwContextHelpID = info->dwContextHelpID;
+     if (info->fMask & MIM_MAXHEIGHT)  menu->cyMax = info->cyMax;
+     if (info->fMask & MIM_MENUDATA)   menu->dwMenuData = info->dwMenuData;
+@@ -879,6 +888,7 @@ static BOOL set_menu_info( HMENU handle, const MENUINFO *info )
+     }
+ 
+     release_menu_ptr( menu );
++    if (old_brush) GDI_dec_ref_count( old_brush );
+     return TRUE;
+ }
+ 

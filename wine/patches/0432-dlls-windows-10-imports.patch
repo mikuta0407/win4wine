@@ -1,0 +1,1047 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dlls: the functions that Windows 10's shell imports
+
+Purpose: Windows 10's shell (w4w win10).
+Windows behavior: explorer.exe, shell32.dll, windows.storage.dll and the DLLs
+with them import these functions, some by number only, and API sets of theirs.
+Wine before: they were missing or stubs that raise an exception.
+Change: packages and app containers answer that there are none;
+__dllonexit3, RpcBindingCreateW, RpcBindingBind, SHCoCreateInstance and the
+monitor rectangle for the ribbon's menus do their work; the stubs of
+asynchronous interfaces fail; the rest only answers.
+Evidence: tested in a nested session with Windows 10 Enterprise 2015 LTSB.
+Scope: always; programs could not call these before.
+---
+ dlls/apisetschema/apisetschema.spec | 13 +++++-
+ dlls/combase/combase.spec           | 34 ++++++++++++++++
+ dlls/coml2/coml2.spec               | 18 ++++-----
+ dlls/dwmapi/dwmapi.spec             |  2 +-
+ dlls/dwmapi/dwmapi_main.c           |  6 +++
+ dlls/iertutil/iertutil.spec         |  3 ++
+ dlls/iertutil/main.c                | 20 +++++++++
+ dlls/kernel32/kernel32.spec         |  1 +
+ dlls/kernelbase/appcontainer.c      | 63 +++++++++++++++++++++++++++++
+ dlls/kernelbase/kernelbase.spec     | 22 +++++-----
+ dlls/kernelbase/version.c           | 22 ++++++++++
+ dlls/msvcrt/exit.c                  | 24 +++++++++++
+ dlls/msvcrt/msvcrt.spec             |  1 +
+ dlls/rpcrt4/cstub.c                 | 38 +++++++++++++++--
+ dlls/rpcrt4/rpc_binding.c           | 53 ++++++++++++++++++++++++
+ dlls/rpcrt4/rpcrt4.spec             | 12 ++++++
+ dlls/sechost/sechost.spec           |  8 ++--
+ dlls/sechost/security.c             | 30 ++++++++++++++
+ dlls/sechost/service.c              | 19 +++++++++
+ dlls/user32/bands.c                 | 81 +++++++++++++++++++++++++++++++++++++
+ dlls/user32/user32.spec             | 28 +++++++------
+ dlls/wintypes/main.c                |  7 ++++
+ dlls/wintypes/wintypes.spec         |  2 +-
+ 23 files changed, 464 insertions(+), 43 deletions(-)
+
+diff --git a/dlls/apisetschema/apisetschema.spec b/dlls/apisetschema/apisetschema.spec
+index 8ecd45f..e0e0b77 100644
+--- a/dlls/apisetschema/apisetschema.spec
++++ b/dlls/apisetschema/apisetschema.spec
+@@ -1,7 +1,10 @@
+ apiset api-ms-win-appmodel-identity-l1-1-0 = kernelbase.dll
++apiset api-ms-win-appmodel-identity-l1-2-0 = kernelbase.dll
+ apiset api-ms-win-appmodel-runtime-internal-l1-1-1 = kernelbase.dll
+ apiset api-ms-win-appmodel-runtime-l1-1-2 = kernelbase.dll
+ apiset api-ms-win-appmodel-state-l1-1-0 = kernelbase.dll
++apiset api-ms-win-appmodel-state-l1-2-0 = kernelbase.dll
++apiset api-ms-win-appmodel-unlock-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-audiocore-spatial-config-l1-1-0 = windows.media.devices.dll
+ apiset api-ms-win-base-bootconfig-l1-1-0 = advapi32.dll
+ apiset api-ms-win-base-util-l1-1-0 = advapi32.dll
+@@ -321,13 +324,14 @@ apiset api-ms-win-shell-dataobject-l1-1-1 = windows.storage.dll
+ apiset api-ms-win-shell-namespace-l1-1-1 = windows.storage.dll
+ apiset api-ms-win-shell-shdirectory-l1-1-0 = shcore.dll
+ apiset api-ms-win-shell-shell32legacy-shdirectory-l1-1-0 =
+-apiset api-ms-win-shell-shellcom-l1-1-0 = windows.storage.dll
++apiset api-ms-win-shell-shellcom-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-shell-shellfolders-l1-1-0 = windows.storage.dll
+ apiset api-ms-win-shlwapi-ie-l1-1-0 = shlwapi.dll
+ apiset api-ms-win-shlwapi-winrt-storage-l1-1-1 = shlwapi.dll
+ apiset api-ms-win-stateseparation-helpers-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-storage-exports-external-l1-1-2 = windows.storage.dll
+ apiset api-ms-win-storage-exports-internal-l1-1-0 = windows.storage.dll
++apiset api-ms-win-winrt-search-folder-l1-1-0 = windows.storage.search.dll
+ apiset ext-ms-mf-pal-l2-1-1 =
+ apiset ext-ms-onecore-appchromeapi-l1-1-0 =
+ apiset ext-ms-onecore-appdefaults-l1-1-0 = windows.storage.dll
+@@ -335,6 +339,7 @@ apiset ext-ms-onecore-appmodel-deployment-internal-l1-1-0 = appxdeploymentclient
+ apiset ext-ms-onecore-appmodel-emclient-l1-1-0 =
+ apiset ext-ms-onecore-appmodel-emsvcs-l1-1-0 =
+ apiset ext-ms-onecore-appmodel-pacmanclient-l1-1-0 =
++apiset ext-ms-onecore-appmodel-veventdispatcher-l1-1-0 = veeventdispatcher.dll
+ apiset ext-ms-onecore-comp-dwmmonitor-l1-1-0 =
+ apiset ext-ms-onecore-dcomp-l1-1-0 = dcomp.dll
+ apiset ext-ms-onecore-defaultdiscovery-l1-1-0 =
+@@ -381,12 +386,14 @@ apiset ext-ms-win-base-rstrtmgr-l1-1-0 = rstrtmgr.dll
+ apiset ext-ms-win-bluetooth-apis-internal-l1-1-0 = bluetoothapis.dll
+ apiset ext-ms-win-bluetooth-apis-l1-1-0 = bluetoothapis.dll
+ apiset ext-ms-win-bluetooth-apis-private-l1-1-0 = bluetoothapis.dll
++apiset ext-ms-win-branding-winbrand-l1-1-0 = winbrand.dll
+ apiset ext-ms-win-casting-device-l1-1-0 =
+ apiset ext-ms-win-ci-xbox-l1-1-0 =
+ apiset ext-ms-win-cloudap-tbal-l1-1-0 =
+ apiset ext-ms-win-clouddomainjoin-usermanagement-l1-1-0 =
+ apiset ext-ms-win-cluster-clusapi-l1-1-5 = clusapi.dll
+ apiset ext-ms-win-cluster-resutils-l1-1-3 = resutils.dll
++apiset ext-ms-win-cmd-util-l1-1-0 = cmdext.dll
+ apiset ext-ms-win-cng-rng-l1-1-1 = bcryptprimitives.dll
+ apiset ext-ms-win-com-apartmentrestriction-l1-1-0 =
+ apiset ext-ms-win-com-coml2-l1-1-1 = coml2.dll
+@@ -413,6 +420,7 @@ apiset ext-ms-win-core-winsrv-min-l1-1-0 =
+ apiset ext-ms-win-core-xbrm-l1-1-1 =
+ apiset ext-ms-win-coreui-l1-1-0 =
+ apiset ext-ms-win-crypto-xbox-l1-1-0 =
++apiset ext-ms-win-devmgmt-policy-l1-1-0 = policymanager.dll
+ apiset ext-ms-win-drvinst-desktop-l1-1-0 = newdev.dll
+ apiset ext-ms-win-dwmapi-ext-l1-1-0 = dwmapi.dll
+ apiset ext-ms-win-dwmapidxgi-ext-l1-1-1 = dwmapi.dll
+@@ -423,6 +431,7 @@ apiset ext-ms-win-dx-ddraw-l1-1-0 = ddraw.dll
+ apiset ext-ms-win-dx-dinput8-l1-1-0 = dinput8.dll
+ apiset ext-ms-win-dxcore-internal-l1-1-0 = dxcore.dll
+ apiset ext-ms-win-dxcore-l1-1-0 = dxcore.dll
++apiset ext-ms-win-edputil-policy-l1-1-0 = edputil.dll
+ apiset ext-ms-win-eventing-pdh-l1-1-2 = pdh.dll
+ apiset ext-ms-win-eventing-tdh-ext-l1-1-0 = tdh.dll
+ apiset ext-ms-win-eventing-tdh-priv-l1-1-0 = tdh.dll
+@@ -607,6 +616,7 @@ apiset ext-ms-win-rtcore-ntuser-wmpointermin-l1-1-0 =
+ apiset ext-ms-win-rtcore-ole32-dragdrop-l1-1-0 = ole32.dll
+ apiset ext-ms-win-rtcore-ole32-misc-l1-1-0 = ole32.dll
+ apiset ext-ms-win-rtcore-webview-l1-1-0 =
++apiset ext-ms-win-search-folder-l1-1-0 = searchfolder.dll
+ apiset ext-ms-win-secur32-translatename-l1-1-0 = secur32.dll
+ apiset ext-ms-win-security-chambers-l1-1-1 =
+ apiset ext-ms-win-security-credui-l1-1-0 = credui.dll
+@@ -634,6 +644,7 @@ apiset ext-ms-win-shell-comdlg32-l1-1-0 = comdlg32.dll
+ apiset ext-ms-win-shell-directory-l1-1-0 = windows.storage.dll
+ apiset ext-ms-win-shell-exports-internal-l1-1-0 = shell32.dll
+ apiset ext-ms-win-shell-propsys-l1-1-1 = propsys.dll
++apiset ext-ms-win-shell-settingsync-l1-1-2 = settingsyncpolicy.dll
+ apiset ext-ms-win-shell-shdocvw-l1-1-0 = shdocvw.dll
+ apiset ext-ms-win-shell-shell32-l1-2-0 = shell32.dll
+ apiset ext-ms-win-shell-shell32-l1-3-0 = shell32.dll
+diff --git a/dlls/combase/combase.spec b/dlls/combase/combase.spec
+index cfae67e..4f2d56e 100644
+--- a/dlls/combase/combase.spec
++++ b/dlls/combase/combase.spec
+@@ -188,6 +188,16 @@
+ @ stub CoWaitForMultipleObjects
+ @ stdcall CreateErrorInfo(ptr)
+ @ stdcall CreateStreamOnHGlobal(ptr long ptr)
++@ stdcall CStdAsyncStubBuffer_AddRef(ptr) rpcrt4.CStdAsyncStubBuffer_AddRef
++@ stdcall CStdAsyncStubBuffer_Connect(ptr ptr) rpcrt4.CStdAsyncStubBuffer_Connect
++@ stdcall CStdAsyncStubBuffer_Disconnect(ptr) rpcrt4.CStdAsyncStubBuffer_Disconnect
++@ stdcall CStdAsyncStubBuffer_Invoke(ptr ptr ptr) rpcrt4.CStdAsyncStubBuffer_Invoke
++@ stdcall CStdAsyncStubBuffer_QueryInterface(ptr ptr ptr) rpcrt4.CStdAsyncStubBuffer_QueryInterface
++@ stdcall CStdAsyncStubBuffer_Release(ptr) rpcrt4.CStdAsyncStubBuffer_Release
++@ stdcall CStdStubBuffer2_Connect(ptr ptr) rpcrt4.CStdStubBuffer2_Connect
++@ stdcall CStdStubBuffer2_CountRefs(ptr) rpcrt4.CStdStubBuffer2_CountRefs
++@ stdcall CStdStubBuffer2_Disconnect(ptr) rpcrt4.CStdStubBuffer2_Disconnect
++@ stdcall CStdStubBuffer2_QueryInterface(ptr ptr ptr) rpcrt4.CStdStubBuffer2_QueryInterface
+ @ stub DcomChannelSetHResult
+ @ stdcall DllDebugObjectRPCHook(long ptr)
+ @ stdcall DllGetActivationFactory(ptr ptr)
+@@ -202,13 +212,21 @@
+ @ stub GetHookInterface
+ @ stdcall GetRestrictedErrorInfo(ptr)
+ @ stdcall HACCEL_UserFree(ptr ptr)
++@ stdcall -arch=win64 HACCEL_UserFree64(ptr ptr) HACCEL_UserFree
+ @ stdcall HACCEL_UserMarshal(ptr ptr ptr)
++@ stdcall -arch=win64 HACCEL_UserMarshal64(ptr ptr ptr) HACCEL_UserMarshal
+ @ stdcall HACCEL_UserSize(ptr long ptr)
++@ stdcall -arch=win64 HACCEL_UserSize64(ptr long ptr) HACCEL_UserSize
+ @ stdcall HACCEL_UserUnmarshal(ptr ptr ptr)
++@ stdcall -arch=win64 HACCEL_UserUnmarshal64(ptr ptr ptr) HACCEL_UserUnmarshal
+ @ stdcall HBITMAP_UserFree(ptr ptr)
++@ stdcall -arch=win64 HBITMAP_UserFree64(ptr ptr) HBITMAP_UserFree
+ @ stdcall HBITMAP_UserMarshal(ptr ptr ptr)
++@ stdcall -arch=win64 HBITMAP_UserMarshal64(ptr ptr ptr) HBITMAP_UserMarshal
+ @ stdcall HBITMAP_UserSize(ptr long ptr)
++@ stdcall -arch=win64 HBITMAP_UserSize64(ptr long ptr) HBITMAP_UserSize
+ @ stdcall HBITMAP_UserUnmarshal(ptr ptr ptr)
++@ stdcall -arch=win64 HBITMAP_UserUnmarshal64(ptr ptr ptr) HBITMAP_UserUnmarshal
+ @ stdcall HBRUSH_UserFree(ptr ptr)
+ @ stdcall HBRUSH_UserMarshal(ptr ptr ptr)
+ @ stdcall HBRUSH_UserSize(ptr long ptr)
+@@ -218,13 +236,21 @@
+ @ stdcall HDC_UserSize(ptr long ptr)
+ @ stdcall HDC_UserUnmarshal(ptr ptr ptr)
+ @ stdcall HGLOBAL_UserFree(ptr ptr)
++@ stdcall -arch=win64 HGLOBAL_UserFree64(ptr ptr) HGLOBAL_UserFree
+ @ stdcall HGLOBAL_UserMarshal(ptr ptr ptr)
++@ stdcall -arch=win64 HGLOBAL_UserMarshal64(ptr ptr ptr) HGLOBAL_UserMarshal
+ @ stdcall HGLOBAL_UserSize(ptr long ptr)
++@ stdcall -arch=win64 HGLOBAL_UserSize64(ptr long ptr) HGLOBAL_UserSize
+ @ stdcall HGLOBAL_UserUnmarshal(ptr ptr ptr)
++@ stdcall -arch=win64 HGLOBAL_UserUnmarshal64(ptr ptr ptr) HGLOBAL_UserUnmarshal
+ @ stdcall HICON_UserFree(ptr ptr)
++@ stdcall -arch=win64 HICON_UserFree64(ptr ptr) HICON_UserFree
+ @ stdcall HICON_UserMarshal(ptr ptr ptr)
++@ stdcall -arch=win64 HICON_UserMarshal64(ptr ptr ptr) HICON_UserMarshal
+ @ stdcall HICON_UserSize(ptr long ptr)
++@ stdcall -arch=win64 HICON_UserSize64(ptr long ptr) HICON_UserSize
+ @ stdcall HICON_UserUnmarshal(ptr ptr ptr)
++@ stdcall -arch=win64 HICON_UserUnmarshal64(ptr ptr ptr) HICON_UserUnmarshal
+ @ stdcall HMENU_UserFree(ptr ptr)
+ @ stdcall HMENU_UserMarshal(ptr ptr ptr)
+ @ stdcall HMENU_UserSize(ptr long ptr)
+@@ -246,6 +272,14 @@
+ @ stdcall HWND_UserSize(ptr long ptr)
+ @ stdcall HWND_UserUnmarshal(ptr ptr ptr)
+ @ stub HkOleRegisterObject
++@ stdcall -arch=win64 HMENU_UserFree64(ptr ptr) HMENU_UserFree
++@ stdcall -arch=win64 HMENU_UserMarshal64(ptr ptr ptr) HMENU_UserMarshal
++@ stdcall -arch=win64 HMENU_UserSize64(ptr long ptr) HMENU_UserSize
++@ stdcall -arch=win64 HMENU_UserUnmarshal64(ptr ptr ptr) HMENU_UserUnmarshal
++@ stdcall -arch=win64 HWND_UserFree64(ptr ptr) HWND_UserFree
++@ stdcall -arch=win64 HWND_UserMarshal64(ptr ptr ptr) HWND_UserMarshal
++@ stdcall -arch=win64 HWND_UserSize64(ptr long ptr) HWND_UserSize
++@ stdcall -arch=win64 HWND_UserUnmarshal64(ptr ptr ptr) HWND_UserUnmarshal
+ @ stdcall IIDFromString(wstr ptr)
+ @ stub InternalAppInvokeExceptionFilter
+ @ stub InternalCCFreeUnused
+diff --git a/dlls/coml2/coml2.spec b/dlls/coml2/coml2.spec
+index f9747cb..8e2cef6 100644
+--- a/dlls/coml2/coml2.spec
++++ b/dlls/coml2/coml2.spec
+@@ -17,17 +17,17 @@
+ @ stdcall PropStgNameToFmtId(wstr ptr)
+ @ stdcall ReadClassStg(ptr ptr)
+ @ stdcall ReadClassStm(ptr ptr)
+-@ stub StgCreateDocfile
+-@ stub StgCreateDocfileOnILockBytes
++@ stdcall StgCreateDocfile(wstr long long ptr) ole32.StgCreateDocfile
++@ stdcall StgCreateDocfileOnILockBytes(ptr long long ptr) ole32.StgCreateDocfileOnILockBytes
+ @ stdcall StgCreatePropSetStg(ptr long ptr)
+-@ stub StgCreatePropStg
+-@ stub StgCreateStorageEx
++@ stdcall StgCreatePropStg(ptr ptr ptr long long ptr) ole32.StgCreatePropStg
++@ stdcall StgCreateStorageEx(wstr long long long ptr ptr ptr ptr) ole32.StgCreateStorageEx
+ @ stdcall StgIsStorageFile(wstr)
+ @ stdcall StgIsStorageILockBytes(ptr)
+-@ stub StgOpenPropStg
+-@ stub StgOpenStorage
+-@ stub StgOpenStorageEx
+-@ stub StgOpenStorageOnILockBytes
+-@ stub StgSetTimes
++@ stdcall StgOpenPropStg(ptr ptr long long ptr) ole32.StgOpenPropStg
++@ stdcall StgOpenStorage(wstr ptr long ptr long ptr) ole32.StgOpenStorage
++@ stdcall StgOpenStorageEx(wstr long long long ptr ptr ptr ptr) ole32.StgOpenStorageEx
++@ stdcall StgOpenStorageOnILockBytes(ptr ptr long ptr long ptr) ole32.StgOpenStorageOnILockBytes
++@ stdcall StgSetTimes(wstr ptr ptr ptr ) ole32.StgSetTimes
+ @ stdcall WriteClassStg(ptr ptr)
+ @ stdcall WriteClassStm(ptr ptr)
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index d195537..b5eee23 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -59,7 +59,7 @@
+ 156 stub DwmTetherTextContact
+ 157 stub @
+ 158 stub @
+-159 stub @
++159 stdcall -noname DwmpUpdateAccentBlurRect(long ptr)
+ 160 stub @
+ 161 stub @
+ 162 stub @
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index bf37d31..11dab44 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -648,6 +648,12 @@ HRESULT WINAPI DwmpTransitionWindows(HWND from, HWND to, DWORD target, const REC
+     return S_OK;
+ }
+ 
++HRESULT WINAPI DwmpUpdateAccentBlurRect(HWND hwnd, const RECT *rect)
++{
++    TRACE("%p %s\n", hwnd, wine_dbgstr_rect(rect));
++    return S_OK;
++}
++
+ HRESULT WINAPI DwmpGetTransition(DWORD id, const void *arg)
+ {
+     TRACE("%lu\n", id);
+diff --git a/dlls/iertutil/iertutil.spec b/dlls/iertutil/iertutil.spec
+index 20a8bfa..08a5e65 100644
+--- a/dlls/iertutil/iertutil.spec
++++ b/dlls/iertutil/iertutil.spec
+@@ -1,3 +1,6 @@
++54 stdcall -noname Ordinal54(long)
++791 stdcall -noname Ordinal791(long)
++793 stdcall -noname Ordinal793(long)
+ @ stdcall -private DllCanUnloadNow()
+ @ stdcall -private DllGetActivationFactory(ptr ptr)
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+diff --git a/dlls/iertutil/main.c b/dlls/iertutil/main.c
+index 70f8d4d..2547ddf 100644
+--- a/dlls/iertutil/main.c
++++ b/dlls/iertutil/main.c
+@@ -403,3 +403,23 @@ HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **fac
+     IUnknown_AddRef(*factory);
+     return S_OK;
+ }
++
++/* Internet Explorer's features and process kinds, which windows.storage.dll of
++ * Windows 10 asks for: there is no Internet Explorer process here. */
++DWORD WINAPI Ordinal54( DWORD arg )
++{
++    TRACE( "%#lx\n", arg );
++    return 0;
++}
++
++BOOL WINAPI Ordinal791( DWORD feature )
++{
++    TRACE( "%#lx\n", feature );
++    return FALSE;
++}
++
++DWORD WINAPI Ordinal793( DWORD feature )
++{
++    TRACE( "%#lx\n", feature );
++    return 0;
++}
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index f0a8bbe..58bd88c 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -512,6 +512,7 @@
+ @ stub FindNextVolumeMountPointA
+ @ stub FindNextVolumeMountPointW
+ @ stdcall -import FindNextVolumeW(long ptr long)
++@ stdcall FindPackagesByPackageFamily(wstr long ptr ptr ptr ptr ptr) kernelbase.FindPackagesByPackageFamily
+ @ stdcall -import FindNLSString(long long wstr long wstr long ptr)
+ @ stdcall -import FindNLSStringEx(wstr long wstr long wstr long ptr ptr ptr long)
+ @ stdcall FindResourceA(long str str)
+diff --git a/dlls/kernelbase/appcontainer.c b/dlls/kernelbase/appcontainer.c
+index e3fdf1c..2b47fa3 100644
+--- a/dlls/kernelbase/appcontainer.c
++++ b/dlls/kernelbase/appcontainer.c
+@@ -161,6 +161,41 @@ HRESULT WINAPI GetStateFolder( void *state, DWORD folder, WCHAR *path, UINT32 *l
+     return E_INVALIDARG;
+ }
+ 
++HRESULT WINAPI GetPublisherCacheFolder( void *state, const WCHAR *name, WCHAR *path, UINT32 *length )
++{
++    return E_INVALIDARG;
++}
++
++HRESULT WINAPI GetSharedLocalFolder( void *state, WCHAR *path, UINT32 *length )
++{
++    return E_INVALIDARG;
++}
++
++BOOL WINAPI SharedLocalIsEnabled(void)
++{
++    return FALSE;
++}
++
++BOOL WINAPI IsDeveloperModeEnabled(void)
++{
++    return FALSE;
++}
++
++LONG WINAPI GetPackagePath( const void *id, UINT32 reserved, UINT32 *length, WCHAR *path )
++{
++    return ERROR_NOT_FOUND;
++}
++
++LONG WINAPI GetStagedPackageOrigin( const WCHAR *name, UINT32 *origin )
++{
++    return ERROR_NOT_FOUND;
++}
++
++LONG WINAPI GetStagedPackagePathByFullName( const WCHAR *name, UINT32 *length, WCHAR *path )
++{
++    return ERROR_NOT_FOUND;
++}
++
+ HRESULT WINAPI GetSystemAppDataKey( const WCHAR *package, REGSAM access, void *user, HKEY *key )
+ {
+     *key = NULL;
+@@ -251,3 +286,31 @@ HRESULT WINAPI GetStateSettingsFolder( void *arg1, void *arg2, void *arg3, void
+     FIXME( "%p %p %p %p\n", arg1, arg2, arg3, arg4 );
+     return HRESULT_FROM_WIN32( ERROR_NOT_SUPPORTED );
+ }
++
++/* An object of a class in this process; CLASS may be a string instead. Windows
++ * 10's shell has it here (api-ms-win-shell-shellcom). */
++HRESULT WINAPI SHCoCreateInstance( const WCHAR *str, const CLSID *clsid, void *outer, REFIID iid, void **out )
++{
++    HRESULT (WINAPI *create)( REFCLSID, void *, DWORD, REFIID, void ** );
++    HMODULE ole32 = LoadLibraryW( L"ole32.dll" );
++    UNICODE_STRING guid;
++    CLSID parsed;
++
++    *out = NULL;
++    if (!ole32 || !(create = (void *)GetProcAddress( ole32, "CoCreateInstance" ))) return E_FAIL;
++    if (str)
++    {
++        RtlInitUnicodeString( &guid, str );
++        if (RtlGUIDFromString( &guid, &parsed )) return CO_E_CLASSSTRING;
++        clsid = &parsed;
++    }
++    return create( clsid, outer, 1 /* CLSCTX_INPROC_SERVER */, iid, out );
++}
++
++/* The key by which the process state manager knows an app's process: this one
++ * is not a packaged app's. */
++NTSTATUS WINAPI PsmGetKeyFromToken( HANDLE token, WCHAR *key, DWORD *len, DWORD *id )
++{
++    TRACE( "%p %p %p %p\n", token, key, len, id );
++    return STATUS_NOT_FOUND;
++}
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index ea52424..aacdaca 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -385,7 +385,7 @@
+ @ stdcall FindNextFileW(long ptr)
+ @ stdcall FindNextStreamW(long ptr)
+ @ stdcall FindNextVolumeW(long ptr long)
+-# @ stub FindPackagesByPackageFamily
++@ stdcall FindPackagesByPackageFamily(wstr long ptr ptr ptr ptr ptr)
+ @ stdcall FindResourceExW(long wstr wstr long)
+ @ stdcall FindResourceW(long wstr wstr)
+ @ stdcall FindStringOrdinal(long wstr long wstr long long)
+@@ -648,7 +648,6 @@
+ @ stdcall GetPackageInfo(ptr long ptr ptr ptr)
+ # @ stub GetPackageInstallTime
+ # @ stub GetPackageOSMaxVersionTested
+-# @ stub GetPackagePath
+ @ stdcall GetPackagePathByFullName(wstr ptr wstr)
+ # @ stub GetPackagePathOnVolume
+ # @ stub GetPackageProperty
+@@ -691,7 +690,6 @@
+ @ stdcall GetProductInfo(long long long long ptr)
+ @ stub GetPtrCalData
+ @ stub GetPtrCalDataArray
+-# @ stub GetPublisherCacheFolder
+ # @ stub GetPublisherRootFolder
+ @ stdcall GetQueuedCompletionStatus(long ptr ptr ptr long)
+ @ stdcall GetQueuedCompletionStatusEx(ptr ptr long ptr long long)
+@@ -705,14 +703,11 @@
+ @ stub GetSecurityDescriptorRMControl
+ @ stdcall GetSecurityDescriptorSacl(ptr ptr ptr ptr)
+ # @ stub GetSerializedAtomBytes
+-# @ stub GetSharedLocalFolder
+ @ stdcall GetShortPathNameW(wstr ptr long)
+ @ stdcall GetSidIdentifierAuthority(ptr)
+ @ stdcall GetSidLengthRequired(long)
+ @ stdcall GetSidSubAuthority(ptr long)
+ @ stdcall GetSidSubAuthorityCount(ptr)
+-# @ stub GetStagedPackageOrigin
+-# @ stub GetStagedPackagePathByFullName
+ @ stdcall GetStartupInfoW(ptr)
+ # @ stub GetStateContainerDepth
+ @ stdcall GetStateFolder(ptr long ptr ptr)
+@@ -911,7 +906,6 @@
+ @ stdcall IsDBCSLeadByte(long)
+ @ stdcall IsDBCSLeadByteEx(long long)
+ @ stdcall IsDebuggerPresent()
+-# @ stub IsDeveloperModeEnabled
+ # @ stub IsDeveloperModePolicyApplied
+ # @ stub IsEnclaveTypeSupported
+ # @ stub IsGlobalizationUserSettingsKeyRedirected
+@@ -921,7 +915,7 @@
+ # @ stub IsProcessCritical
+ @ stdcall IsProcessInJob(long long ptr)
+ @ stdcall IsProcessorFeaturePresent(long)
+-# @ stub IsSideloadingEnabled
++@ stdcall IsSideloadingEnabled()
+ # @ stub IsSideloadingPolicyApplied
+ # @ stub IsSyncForegroundPolicyRefresh
+ @ stdcall IsThreadAFiber()
+@@ -1230,7 +1224,7 @@
+ # @ stub PsmEqualPackage
+ # @ stub PsmGetApplicationNameFromKey
+ # @ stub PsmGetKeyFromProcess
+-# @ stub PsmGetKeyFromToken
++@ stdcall PsmGetKeyFromToken(ptr ptr ptr ptr)
+ # @ stub PsmGetPackageFullNameFromKey
+ # @ stub PsmIsChildKey
+ # @ stub PsmIsDynamicKey
+@@ -1411,7 +1405,6 @@
+ @ stdcall ResumeThread(long)
+ @ stdcall RevertToSelf()
+ # @ stub RsopLoggingEnabledInternal
+-# @ stub SHCoCreateInstance
+ @ stdcall SHExpandEnvironmentStringsA(str ptr long) ExpandEnvironmentStringsA
+ @ stdcall SHExpandEnvironmentStringsW(wstr ptr long) ExpandEnvironmentStringsW
+ @ stdcall SHLoadIndirectString(wstr ptr long ptr)
+@@ -1573,7 +1566,6 @@
+ @ stdcall SetWaitableTimerEx(long ptr long ptr ptr ptr long)
+ @ stdcall -arch=i386,x86_64 SetXStateFeaturesMask(ptr int64)
+ @ stdcall SetupComm(long long long)
+-# @ stub SharedLocalIsEnabled
+ @ stdcall SignalObjectAndWait(long long long long)
+ @ stdcall SizeofResource(long long)
+ @ stdcall Sleep(long)
+@@ -1846,3 +1838,11 @@
+ # @ stub time
+ # @ stub wprintf
+ @ stdcall AppXGetPackageState(wstr ptr ptr)
++@ stdcall GetPackagePath(ptr long ptr ptr)
++@ stdcall GetPublisherCacheFolder(ptr wstr ptr ptr)
++@ stdcall GetSharedLocalFolder(ptr ptr ptr)
++@ stdcall GetStagedPackageOrigin(wstr ptr)
++@ stdcall GetStagedPackagePathByFullName(wstr ptr ptr)
++@ stdcall IsDeveloperModeEnabled()
++@ stdcall SharedLocalIsEnabled()
++@ stdcall SHCoCreateInstance(wstr ptr ptr ptr ptr)
+diff --git a/dlls/kernelbase/version.c b/dlls/kernelbase/version.c
+index d3399bc..42ad978 100644
+--- a/dlls/kernelbase/version.c
++++ b/dlls/kernelbase/version.c
+@@ -1639,6 +1639,28 @@ LONG WINAPI DECLSPEC_HOTPATCH GetPackagesByPackageFamily(const WCHAR *family_nam
+     return ERROR_SUCCESS;
+ }
+ 
++/***********************************************************************
++ *         FindPackagesByPackageFamily   (kernelbase.@)
++ */
++LONG WINAPI FindPackagesByPackageFamily( const WCHAR *family_name, UINT32 filters, UINT32 *count, WCHAR **full_names,
++                                         UINT32 *buffer_len, WCHAR *buffer, UINT32 *properties )
++{
++    TRACE( "%s %#x\n", debugstr_w(family_name), filters );
++
++    if (!count || !buffer_len) return ERROR_INVALID_PARAMETER;
++    *count = 0;
++    *buffer_len = 0;
++    return ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ *         IsSideloadingEnabled   (kernelbase.@)
++ */
++BOOL WINAPI IsSideloadingEnabled(void)
++{
++    return FALSE;
++}
++
+ /***********************************************************************
+  *         GetPackagePathByFullName   (kernelbase.@)
+  */
+diff --git a/dlls/msvcrt/exit.c b/dlls/msvcrt/exit.c
+index c8db6c4..7b21f02 100644
+--- a/dlls/msvcrt/exit.c
++++ b/dlls/msvcrt/exit.c
+@@ -181,6 +181,30 @@ _onexit_t CDECL __dllonexit(_onexit_t func, _onexit_t **start, _onexit_t **end)
+   return func;
+ }
+ 
++/*********************************************************************
++ *		__dllonexit3 (MSVCRT.@)
++ *
++ * Windows 10's DLLs (api-ms-win-core-crt-l2-1-0) keep their functions in a
++ * table of their own, with room for four; no known one has more.
++ */
++_onexit_t CDECL __dllonexit3(_onexit_t func, void **table)
++{
++  _onexit_t *functions = (_onexit_t *)(table + 2);
++  int *count = (int *)(table + 6);
++
++  TRACE("(%p,%p)\n", func, table);
++
++  if (*count >= 4)
++  {
++    FIXME("more than four functions\n");
++    return NULL;
++  }
++  functions[*count] = EncodePointer(func);
++  table[0] = EncodePointer(functions);
++  table[1] = EncodePointer(functions + ++*count);
++  return func;
++}
++
+ /*********************************************************************
+  *		_exit (MSVCRT.@)
+  */
+diff --git a/dlls/msvcrt/msvcrt.spec b/dlls/msvcrt/msvcrt.spec
+index c308c17..93e85ad 100644
+--- a/dlls/msvcrt/msvcrt.spec
++++ b/dlls/msvcrt/msvcrt.spec
+@@ -210,6 +210,7 @@
+ @ cdecl __crtLCMapStringW(long long wstr long ptr long long long)
+ @ cdecl __daylight() __p__daylight
+ @ cdecl __dllonexit(ptr ptr ptr)
++@ cdecl __dllonexit3(ptr ptr)
+ @ cdecl __doserrno()
+ @ cdecl __dstbias() __p__dstbias
+ @ cdecl __fpecode()
+diff --git a/dlls/rpcrt4/cstub.c b/dlls/rpcrt4/cstub.c
+index 5ac0e14..46ead43 100644
+--- a/dlls/rpcrt4/cstub.c
++++ b/dlls/rpcrt4/cstub.c
+@@ -371,7 +371,7 @@ const IRpcStubBufferVtbl CStdStubBuffer_Vtbl =
+     CStdStubBuffer_DebugServerRelease
+ };
+ 
+-static HRESULT WINAPI CStdStubBuffer_Delegating_Connect(LPRPCSTUBBUFFER iface,
++HRESULT WINAPI CStdStubBuffer_Delegating_Connect(LPRPCSTUBBUFFER iface,
+                                                         LPUNKNOWN lpUnkServer)
+ {
+     cstdstubbuffer_delegating_t *This = impl_from_delegating(iface);
+@@ -385,7 +385,7 @@ static HRESULT WINAPI CStdStubBuffer_Delegating_Connect(LPRPCSTUBBUFFER iface,
+     return r;
+ }
+ 
+-static void WINAPI CStdStubBuffer_Delegating_Disconnect(LPRPCSTUBBUFFER iface)
++void WINAPI CStdStubBuffer_Delegating_Disconnect(LPRPCSTUBBUFFER iface)
+ {
+     cstdstubbuffer_delegating_t *This = impl_from_delegating(iface);
+     TRACE("(%p)->Disconnect()\n", This);
+@@ -394,7 +394,7 @@ static void WINAPI CStdStubBuffer_Delegating_Disconnect(LPRPCSTUBBUFFER iface)
+     CStdStubBuffer_Disconnect(iface);
+ }
+ 
+-static ULONG WINAPI CStdStubBuffer_Delegating_CountRefs(LPRPCSTUBBUFFER iface)
++ULONG WINAPI CStdStubBuffer_Delegating_CountRefs(LPRPCSTUBBUFFER iface)
+ {
+     cstdstubbuffer_delegating_t *This = impl_from_delegating(iface);
+     ULONG ret;
+@@ -406,6 +406,38 @@ static ULONG WINAPI CStdStubBuffer_Delegating_CountRefs(LPRPCSTUBBUFFER iface)
+     return ret;
+ }
+ 
++/* The stubs of asynchronous interfaces, which nothing here makes: Windows 10's
++ * proxy DLLs have them in their tables. */
++HRESULT WINAPI CStdAsyncStubBuffer_QueryInterface(IRpcStubBuffer *iface, REFIID riid, void **obj)
++{
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++ULONG WINAPI CStdAsyncStubBuffer_AddRef(IRpcStubBuffer *iface)
++{
++    return 2;
++}
++
++ULONG WINAPI CStdAsyncStubBuffer_Release(IRpcStubBuffer *iface)
++{
++    return 1;
++}
++
++HRESULT WINAPI CStdAsyncStubBuffer_Connect(IRpcStubBuffer *iface, IUnknown *server)
++{
++    return E_NOTIMPL;
++}
++
++void WINAPI CStdAsyncStubBuffer_Disconnect(IRpcStubBuffer *iface)
++{
++}
++
++HRESULT WINAPI CStdAsyncStubBuffer_Invoke(IRpcStubBuffer *iface, RPCOLEMESSAGE *msg, IRpcChannelBuffer *channel)
++{
++    return E_NOTIMPL;
++}
++
+ const IRpcStubBufferVtbl CStdStubBuffer_Delegating_Vtbl =
+ {
+     CStdStubBuffer_QueryInterface,
+diff --git a/dlls/rpcrt4/rpc_binding.c b/dlls/rpcrt4/rpc_binding.c
+index d4e35bd..9a79c7b 100644
+--- a/dlls/rpcrt4/rpc_binding.c
++++ b/dlls/rpcrt4/rpc_binding.c
+@@ -892,6 +892,59 @@ RPC_STATUS WINAPI RpcBindingFromStringBindingW( RPC_WSTR StringBinding, RPC_BIND
+   return ret;
+ }
+   
++struct binding_template /* RPC_BINDING_HANDLE_TEMPLATE_V1_W */
++{
++  ULONG Version;
++  ULONG Flags;
++  ULONG ProtocolSequence;
++  RPC_WSTR NetworkAddress;
++  RPC_WSTR StringEndpoint;
++  RPC_WSTR Reserved;
++  UUID ObjectUuid;
++};
++
++/***********************************************************************
++ *             RpcBindingCreateW (RPCRT4.@)
++ */
++RPC_STATUS WINAPI RpcBindingCreateW( const struct binding_template *template, const void *security,
++                                     const void *options, RPC_BINDING_HANDLE *Binding )
++{
++  static const WCHAR * const protseqs[] = { L"ncacn_ip_tcp", L"ncacn_np", L"ncalrpc", L"ncacn_http" };
++  RPC_WSTR uuid = NULL, string;
++  RPC_STATUS ret;
++
++  TRACE("(%p,%p,%p,%p)\n", template, security, options, Binding);
++
++  *Binding = NULL;
++  if (template->Version != 1 || !template->ProtocolSequence || template->ProtocolSequence > ARRAY_SIZE(protseqs))
++    return RPC_S_INVALID_ARG;
++  if (security) FIXME("security settings ignored\n");
++
++  if ((template->Flags & 1 /* RPC_BHT_OBJECT_UUID_VALID */) &&
++      (ret = UuidToStringW( (UUID *)&template->ObjectUuid, &uuid ))) return ret;
++  ret = RpcStringBindingComposeW( uuid, (RPC_WSTR)protseqs[template->ProtocolSequence - 1],
++                                  template->NetworkAddress, template->StringEndpoint, NULL, &string );
++  if (uuid) RpcStringFreeW( &uuid );
++  if (ret) return ret;
++  ret = RpcBindingFromStringBindingW( string, Binding );
++  RpcStringFreeW( &string );
++  return ret;
++}
++
++/***********************************************************************
++ *             RpcBindingBind (RPCRT4.@)
++ */
++RPC_STATUS WINAPI RpcBindingBind( RPC_ASYNC_STATE *async, RPC_BINDING_HANDLE Binding, RPC_IF_HANDLE IfSpec )
++{
++  RpcBinding *bind = Binding;
++
++  TRACE("(%p,%p,%p)\n", async, Binding, IfSpec);
++
++  if (async) return RPC_S_INVALID_ARG;
++  if (bind->Endpoint && bind->Endpoint[0]) return RPC_S_OK;
++  return RpcEpResolveBinding( Binding, IfSpec );
++}
++
+ /***********************************************************************
+  *             RpcBindingToStringBindingA (RPCRT4.@)
+  */
+diff --git a/dlls/rpcrt4/rpcrt4.spec b/dlls/rpcrt4/rpcrt4.spec
+index c9f1e08..d80abf9 100644
+--- a/dlls/rpcrt4/rpcrt4.spec
++++ b/dlls/rpcrt4/rpcrt4.spec
+@@ -343,6 +343,8 @@
+ @ stub RpcAsyncRegisterInfo
+ @ stdcall RpcBindingCopy(ptr ptr)
+ @ stdcall RpcBindingFree(ptr)
++@ stdcall RpcBindingBind(ptr ptr ptr)
++@ stdcall RpcBindingCreateW(ptr ptr ptr ptr)
+ @ stdcall RpcBindingFromStringBindingA(str  ptr)
+ @ stdcall RpcBindingFromStringBindingW(wstr ptr)
+ @ stdcall RpcBindingInqAuthClientA(ptr ptr ptr ptr ptr ptr)
+@@ -511,6 +513,16 @@
+ @ stdcall UuidToStringW(ptr ptr)
+ @ stub char_array_from_ndr
+ @ stub char_from_ndr
++@ stdcall CStdAsyncStubBuffer_AddRef(ptr)
++@ stdcall CStdAsyncStubBuffer_Connect(ptr ptr)
++@ stdcall CStdAsyncStubBuffer_Disconnect(ptr)
++@ stdcall CStdAsyncStubBuffer_Invoke(ptr ptr ptr)
++@ stdcall CStdAsyncStubBuffer_QueryInterface(ptr ptr ptr)
++@ stdcall CStdAsyncStubBuffer_Release(ptr)
++@ stdcall CStdStubBuffer2_Connect(ptr ptr) CStdStubBuffer_Delegating_Connect
++@ stdcall CStdStubBuffer2_CountRefs(ptr) CStdStubBuffer_Delegating_CountRefs
++@ stdcall CStdStubBuffer2_Disconnect(ptr) CStdStubBuffer_Delegating_Disconnect
++@ stdcall CStdStubBuffer2_QueryInterface(ptr ptr ptr) CStdStubBuffer_QueryInterface
+ @ stub data_from_ndr
+ @ stub data_into_ndr
+ @ stub data_size_ndr
+diff --git a/dlls/sechost/sechost.spec b/dlls/sechost/sechost.spec
+index 2a7c3ed..7759d83 100644
+--- a/dlls/sechost/sechost.spec
++++ b/dlls/sechost/sechost.spec
+@@ -17,7 +17,7 @@
+ @ stub AuditSetSystemPolicy
+ @ stub BuildSecurityDescriptorForSharingAccess
+ @ stub BuildSecurityDescriptorForSharingAccessEx
+-@ stub CapabilityCheck
++@ stdcall CapabilityCheck(long wstr ptr)
+ @ stub CapabilityCheckForSingleSessionSku
+ @ stdcall ChangeServiceConfig2A(long long ptr)
+ @ stdcall ChangeServiceConfig2W(long long ptr)
+@@ -147,7 +147,7 @@
+ @ stub LsaLookupSids2
+ @ stub LsaLookupTranslateNames
+ @ stub LsaLookupTranslateSids
+-@ stub LsaLookupUserAccountType
++@ stdcall LsaLookupUserAccountType(ptr ptr)
+ @ stdcall LsaOpenPolicy(long ptr long long) advapi32.LsaOpenPolicy
+ @ stub LsaOpenSecret
+ @ stdcall LsaQueryInformationPolicy(ptr long ptr) advapi32.LsaQueryInformationPolicy
+@@ -201,8 +201,8 @@
+ @ stdcall StartTraceA(ptr str ptr)
+ @ stdcall StartTraceW(ptr wstr ptr)
+ @ stdcall StopTraceW(int64 wstr ptr)
+-@ stub SubscribeServiceChangeNotifications
++@ stdcall SubscribeServiceChangeNotifications(ptr long ptr ptr ptr)
+ @ stub TraceQueryInformation
+ @ stdcall TraceSetInformation(int64 long ptr long)
+-@ stub UnsubscribeServiceChangeNotifications
++@ stdcall UnsubscribeServiceChangeNotifications(ptr)
+ @ stdcall WaitServiceState(ptr long long ptr)
+diff --git a/dlls/sechost/security.c b/dlls/sechost/security.c
+index 5822a43..4003a79 100644
+--- a/dlls/sechost/security.c
++++ b/dlls/sechost/security.c
+@@ -1309,3 +1309,33 @@ DWORD WINAPI ReleaseIdentityProviderEnumContext( void *context )
+     TRACE( "%p\n", context );
+     return ERROR_SUCCESS;
+ }
++
++/* LSA_USER_ACCOUNT_TYPE */
++#define LocalUserAccountType 1
++
++/******************************************************************************
++ *     LsaLookupUserAccountType   (sechost.@)
++ *
++ * Whether an account is a local one, a domain's or a Microsoft account; here
++ * all are local.
++ */
++LONG WINAPI LsaLookupUserAccountType( PSID sid, DWORD *type )
++{
++    TRACE( "%p, %p\n", sid, type );
++
++    *type = LocalUserAccountType;
++    return 0;   /* STATUS_SUCCESS */
++}
++
++/******************************************************************************
++ *     CapabilityCheck   (sechost.@)
++ *
++ * Whether an app container has a capability; other processes have them all.
++ */
++BOOL WINAPI CapabilityCheck( HANDLE token, const WCHAR *capability, BOOL *has )
++{
++    TRACE( "%p, %s, %p\n", token, debugstr_w(capability), has );
++
++    *has = TRUE;
++    return TRUE;
++}
+diff --git a/dlls/sechost/service.c b/dlls/sechost/service.c
+index b1c2543..4e0d38c 100644
+--- a/dlls/sechost/service.c
++++ b/dlls/sechost/service.c
+@@ -2205,3 +2205,22 @@ DWORD WINAPI WaitServiceState( SC_HANDLE service, DWORD notify, DWORD timeout, H
+     FIXME( "%p %#lx %lu %p: stub\n", service, notify, timeout, cancel );
+     return ERROR_CALL_NOT_IMPLEMENTED;
+ }
++
++/******************************************************************************
++ *     SubscribeServiceChangeNotifications   (sechost.@)
++ */
++DWORD WINAPI SubscribeServiceChangeNotifications( SC_HANDLE service, DWORD type, void *callback, void *context,
++                                                  void **subscription )
++{
++    FIXME( "%p, %lu, %p, %p, %p: no notifications\n", service, type, callback, context, subscription );
++
++    *subscription = NULL;
++    return ERROR_CALL_NOT_IMPLEMENTED;
++}
++
++/******************************************************************************
++ *     UnsubscribeServiceChangeNotifications   (sechost.@)
++ */
++void WINAPI UnsubscribeServiceChangeNotifications( void *subscription )
++{
++}
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+index 8fef823..a8e3467 100644
+--- a/dlls/user32/bands.c
++++ b/dlls/user32/bands.c
+@@ -35,6 +35,13 @@ HWND WINAPI CreateWindowInBand( DWORD ex_style, const WCHAR *class, const WCHAR
+     return CreateWindowExW( ex_style, class, title, style, x, y, width, height, parent, menu, instance, param );
+ }
+ 
++HWND WINAPI CreateWindowInBandEx( DWORD ex_style, const WCHAR *class, const WCHAR *title, DWORD style, int x, int y,
++                                  int width, int height, HWND parent, HMENU menu, HINSTANCE instance, void *param,
++                                  DWORD band, DWORD type )
++{
++    return CreateWindowInBand( ex_style, class, title, style, x, y, width, height, parent, menu, instance, param, band );
++}
++
+ BOOL WINAPI GetWindowBand( HWND hwnd, DWORD *band )
+ {
+     if (!IsWindow( hwnd ) || !band)
+@@ -84,6 +91,28 @@ BOOL WINAPI IsWindowInDestroy( HWND hwnd )
+     return FALSE;
+ }
+ 
++/* Windows 10's Explorer has its child windows told of a new DPI; its windows
++ * keep the DPI they were made with here. */
++BOOL WINAPI EnableChildWindowDpiMessage( HWND hwnd, BOOL enable )
++{
++    return IsWindow( hwnd );
++}
++
++BOOL WINAPI EnablePerMonitorDialogScaling(void)
++{
++    return TRUE;
++}
++
++BOOL WINAPI EnablePerMonitorMenuScaling(void)
++{
++    return TRUE;
++}
++
++BOOL WINAPI IsWindowBroadcastingDpiToChildren( HWND hwnd )
++{
++    return FALSE;
++}
++
+ BOOL WINAPI SetImmersiveBackgroundWindow( HWND hwnd )
+ {
+     return TRUE;
+@@ -421,3 +450,55 @@ BOOL WINAPI GetPrecisionTouchPadConfiguration( void *config )
+     SetLastError( ERROR_NOT_SUPPORTED );
+     return FALSE;
+ }
++
++/* While a finger is on a touch screen Windows can hide the pointer and drop the mouse's input. */
++
++BOOL WINAPI EnableMouseInputForCursorSuppression( BOOL enable )
++{
++    TRACE( "%d\n", enable );
++    return TRUE;
++}
++
++BOOL WINAPI IsMouseInputEnabled(void)
++{
++    return TRUE;
++}
++
++/* The frames of Store apps, and the windows inside of them: Windows 10's
++ * taskbar and task switcher leave their handling to the immersive shell. */
++
++BOOL WINAPI IsShellFrameWindow( HWND hwnd )
++{
++    TRACE( "%p\n", hwnd );
++    return FALSE;
++}
++
++BOOL WINAPI IsShellManagedWindow( HWND hwnd )
++{
++    TRACE( "%p\n", hwnd );
++    return FALSE;
++}
++
++/***********************************************************************
++ *              GetOwnerTransformedMonitorRect   (USER32.2559)
++ *
++ * A monitor's rectangle, or its work area, in the coordinates of a window: the
++ * ribbon's menus of Windows 10 stay inside it.
++ */
++BOOL WINAPI GetOwnerTransformedMonitorRect( HWND owner, HMONITOR monitor, BOOL work, RECT *rect )
++{
++    MONITORINFO info = { .cbSize = sizeof(info) };
++
++    TRACE( "%p, %p, %d, %p\n", owner, monitor, work, rect );
++    if (!GetMonitorInfoW( monitor, &info )) return FALSE;
++    *rect = work ? info.rcWork : info.rcMonitor;
++    return TRUE;
++}
++
++/* Windows 10's volume control sets this flag of its process when it starts, and
++ * doesn't look at the answer. */
++BOOL WINAPI user32_2575( BOOL enable )
++{
++    TRACE( "%d\n", enable );
++    return TRUE;
++}
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 825c7bb..1f16a64 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -31,8 +31,8 @@
+ 2516 stub -noname DelegateCapturePointers  # NtUserDelegateCapturePointers
+ 2517 stdcall -noname GetTouchValidationStatus(ptr)  # NtUserGetTouchValidationStatus
+ 2518 stub @
+-2519 stub -noname EnableMouseInputForCursorSuppression  # NtUserEnableMouseInputForCursorSuppression
+-2520 stub -noname IsMouseInputEnabled  # NtUserIsMouseInputEnabled
++2519 stdcall -noname EnableMouseInputForCursorSuppression(long)
++2520 stdcall -noname IsMouseInputEnabled()
+ 2521 stdcall GetProcessUIContextInformation(long ptr)
+ 2522 stdcall -noname SetBrokeredForeground(long)
+ 2523 stub @
+@@ -71,7 +71,7 @@
+ 2556 stub -noname SetActivationFilter  # NtUserSetActivationFilter
+ 2557 stub @
+ 2558 stub @
+-2559 stub -noname GetOwnerTransformedMonitorRect  # NtUserGetOwnerTransformedMonitorRect
++2559 stdcall -noname GetOwnerTransformedMonitorRect(long long long ptr)
+ 2560 stub @
+ 2561 stdcall -noname EnableMouseInPointerForThread() NtUserEnableMouseInPointerForThread
+ 
+@@ -85,11 +85,11 @@
+ 2570 stub @
+ 2571 stub SetCoreWindow  # NtUserSetCoreWindow
+ 2572 stub @
+-2573 stub @
+-2574 stub @
+-2575 stub @
++2573 stdcall -noname IsShellFrameWindow(long)
++2574 stdcall -noname IsShellManagedWindow(long)
++2575 stdcall -noname user32_2575(long)
+ 2576 stub -noname SetCoreWindowPartner  # NtUserSetCoreWindowPartner
+-
++2577 stdcall -noname EnablePerMonitorDialogScaling()
+ 2578 stub -noname NavigateFocus  # NtUserNavigateFocus
+ 2579 stub -noname SetWindowShowState  # NtUserSetWindowShowState
+ 
+@@ -195,12 +195,12 @@
+ # 2694 stub GetPointerFrameTouchpadInfoHistory
+ # 2695 stub ReportPointerDeviceInertia
+ 
+-2700 stub @
+-
++2700 stdcall -noname GetSystemDialogBaseUnits() GetDialogBaseUnits
++2702 stdcall -noname EnablePerMonitorMenuScaling()
+ 2703 stub -noname IsNonClientDpiScalingEnabled  # NtUserIsNonClientDpiScalingEnabled
+-2704 stub -noname EnableChildWindowDpiMessage  # NtUserEnableChildWindowDpiMessage
+-2705 stdcall -noname IsChildWindowDpiMessageEnabled(ptr) NtUserIsChildWindowDpiMessageEnabled
+-2706 stub -noname IsWindowBroadcastingDpiToChildren  # NtUserIsWindowBroadcastingDpiToChildren
++2704 stdcall EnableChildWindowDpiMessage(long long)
++2705 stdcall IsChildWindowDpiMessageEnabled(ptr) NtUserIsChildWindowDpiMessageEnabled
++2706 stdcall IsWindowBroadcastingDpiToChildren(long)
+ 2707 stub @
+ 2708 stub -noname BroadcastThemeChangeEvent  # NtUserBroadcastThemeChangeEvent
+ 2709 stub -noname EnableWindowGDIScaledDpiMessage  # NtUserEnableWindowGDIScaledDpiMessage
+@@ -342,7 +342,6 @@
+ @ stdcall CreateWindowExW(long wstr wstr long long long long long long long long ptr)
+ @ stdcall CreateWindowIndirect(ptr)
+ @ stdcall CreateWindowInBand(long wstr wstr long long long long long long long long ptr long)
+-# @ stub CreateWindowInBandEx
+ # @ stub CreateWindowIndirect
+ @ stdcall CreateWindowStationA(str long long ptr)
+ @ stdcall CreateWindowStationW(wstr long long ptr)
+@@ -1225,8 +1224,11 @@
+ @ stdcall WindowFromPhysicalPoint(int64)
+ @ stdcall WindowFromPoint(int64)
+ # @ stub _UserTestTokenForInteractive
++@ stdcall CreateWindowInBandEx(long wstr wstr long long long long long long long long ptr long long)
+ # @ extern gSharedInfo
+ # @ extern gapfnScSendMessage
++@ stdcall GetDpiMetrics(long long) GetSystemMetricsForDpi
++@ stdcall GetWindowDPI(long) GetDpiForWindow
+ @ stdcall keybd_event(long long long long)
+ @ stdcall mouse_event(long long long long long)
+ @ varargs wsprintfA(str str)
+diff --git a/dlls/wintypes/main.c b/dlls/wintypes/main.c
+index e82e0b8..93e9385 100644
+--- a/dlls/wintypes/main.c
++++ b/dlls/wintypes/main.c
+@@ -2041,6 +2041,13 @@ HRESULT WINAPI RoCreateNonAgilePropertySet(IInspectable **set)
+     return E_NOTIMPL;
+ }
+ 
++HRESULT WINAPI RoCreatePropertySetSerializer(IInspectable **serializer)
++{
++    FIXME("%p: stub\n", serializer);
++    if (serializer) *serializer = NULL;
++    return E_NOTIMPL;
++}
++
+ HRESULT WINAPI RoGetBufferMarshaler(IUnknown **marshaler)
+ {
+     FIXME("%p: stub\n", marshaler);
+diff --git a/dlls/wintypes/wintypes.spec b/dlls/wintypes/wintypes.spec
+index 71f9895..de3a3e8 100644
+--- a/dlls/wintypes/wintypes.spec
++++ b/dlls/wintypes/wintypes.spec
+@@ -2,7 +2,7 @@
+ @ stdcall -private DllGetActivationFactory(ptr ptr)
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+ @ stdcall RoCreateNonAgilePropertySet(ptr)
+-@ stub RoCreatePropertySetSerializer
++@ stdcall RoCreatePropertySetSerializer(ptr)
+ @ stdcall RoGetBufferMarshaler(ptr)
+ @ stub RoGetMetaDataFile
+ @ stdcall RoIsApiContractMajorVersionPresent(wstr long ptr)

@@ -1,0 +1,439 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shcore, iertutil, uxtheme, dwmapi, dwrite, windows.storage: functions that Windows 10's shell calls
+
+Purpose: Windows 10's Start menu, Task View and Settings.
+
+Change: Shared memory streams, the stream helpers and the scale of a window in shcore;
+CreateUri in iertutil; DwmpQueryWindowThumbnailSourceSize and the shared visual of the
+one virtual desktop (#162 to #164).
+
+Origin: win4wine.
+---
+ dlls/dwmapi/dwmapi.spec                   |   6 +-
+ dlls/dwmapi/dwmapi_main.c                 |  49 +++++++
+ dlls/dwrite/main.c                        |   3 +-
+ dlls/iertutil/iertutil.spec               |   3 +
+ dlls/shcore/main.c                        | 204 ++++++++++++++++++++++++++++++
+ dlls/shcore/shcore.spec                   |  20 +--
+ dlls/uxtheme/uxtheme.spec                 |   4 +-
+ dlls/windows.storage/windows.storage.spec |   2 +-
+ 8 files changed, 274 insertions(+), 17 deletions(-)
+
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index 44241ee..9cdb632 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -60,9 +60,9 @@
+ 159 stdcall -noname DwmpUpdateAccentBlurRect(long ptr)
+ 160 stdcall -noname DwmpSetWindowSplash(long long long long)
+ 161 stdcall -noname DwmpClearWindowSplash(long)
+-162 stub @
+-163 stub @
+-164 stub @
++162 stdcall -noname DwmpQueryWindowThumbnailSourceSize(long long ptr)
++163 stdcall -noname DwmpCreateSharedVirtualDesktopVisual(long ptr ptr ptr)
++164 stdcall -noname DwmpUpdateSharedVirtualDesktopVisual(ptr ptr long ptr long ptr ptr)
+ 
+ # @ stdcall -private DllCanUnloadNow()
+ # @ stdcall -private DllGetClassObject(ptr ptr ptr)
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index cc46e3d..192afce 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -1391,3 +1391,52 @@ HRESULT WINAPI DwmpCreateSharedThumbnailVisual(HWND dst, HWND src, DWORD flags,
+     LeaveCriticalSection(&thumbnails_cs);
+     return props ? DwmUpdateThumbnailProperties(*id, props) : S_OK;
+ }
++
++/**********************************************************************
++ *           DwmpQueryWindowThumbnailSourceSize  (DWMAPI.162)
++ */
++HRESULT WINAPI DwmpQueryWindowThumbnailSourceSize(HWND hwnd, BOOL client, SIZE *size)
++{
++    TRACE("%p %d %p\n", hwnd, client, size);
++    if (!size) return E_INVALIDARG;
++    size->cx = size->cy = 0;
++    return window_size(hwnd, client, size) ? S_OK : E_INVALIDARG;
++}
++
++/**********************************************************************
++ *           DwmpCreateSharedVirtualDesktopVisual  (DWMAPI.163)
++ *
++ * The picture of a virtual desktop in Windows 10's Task View
++ */
++HRESULT WINAPI DwmpCreateSharedVirtualDesktopVisual(HWND dst, IUnknown *device, void **visual, HTHUMBNAIL *id)
++{
++    TRACE("%p %p %p %p\n", dst, device, visual, id);
++    return DwmpCreateSharedThumbnailVisual(dst, NULL, 0, NULL, device, visual, id);
++}
++
++/**********************************************************************
++ *           DwmpUpdateSharedVirtualDesktopVisual  (DWMAPI.164)
++ *
++ * There is only one virtual desktop so far, thus it shows all windows
++ */
++HRESULT WINAPI DwmpUpdateSharedVirtualDesktopVisual(HTHUMBNAIL id, const HWND *include, DWORD include_count,
++                                                    const HWND *exclude, DWORD exclude_count,
++                                                    const RECT *source, const SIZE *destination)
++{
++    DWM_THUMBNAIL_PROPERTIES props = { DWM_TNP_VISIBLE };
++
++    TRACE("%p %p %lu %p %lu %s %p\n", id, include, include_count, exclude, exclude_count,
++          wine_dbgstr_rect(source), destination);
++    props.fVisible = TRUE;
++    if (source)
++    {
++        props.dwFlags |= DWM_TNP_RECTSOURCE;
++        props.rcSource = *source;
++    }
++    if (destination)
++    {
++        props.dwFlags |= DWM_TNP_RECTDESTINATION;
++        SetRect(&props.rcDestination, 0, 0, destination->cx, destination->cy);
++    }
++    return DwmUpdateThumbnailProperties(id, &props);
++}
+diff --git a/dlls/dwrite/main.c b/dlls/dwrite/main.c
+index b343d65..3cef90f 100644
+--- a/dlls/dwrite/main.c
++++ b/dlls/dwrite/main.c
+@@ -2194,7 +2194,8 @@ static HRESULT WINAPI dwritefontdownloadqueue_RemoveListener(IDWriteFontDownload
+ 
+ static BOOL WINAPI dwritefontdownloadqueue_IsEmpty(IDWriteFontDownloadQueue *iface)
+ {
+-    FIXME("%p stub!\n", iface);
++    /* there are only fonts of this computer */
++    TRACE("%p\n", iface);
+     return TRUE;
+ }
+ 
+diff --git a/dlls/iertutil/iertutil.spec b/dlls/iertutil/iertutil.spec
+index 08a5e65..7d1b9cc 100644
+--- a/dlls/iertutil/iertutil.spec
++++ b/dlls/iertutil/iertutil.spec
+@@ -1,6 +1,9 @@
+ 54 stdcall -noname Ordinal54(long)
+ 791 stdcall -noname Ordinal791(long)
+ 793 stdcall -noname Ordinal793(long)
++@ stdcall CreateIUriBuilder(ptr long long ptr) urlmon.CreateIUriBuilder
++@ stdcall CreateUri(wstr long long ptr) urlmon.CreateUri
++@ stdcall CreateUriWithFragment(wstr wstr long long ptr) urlmon.CreateUriWithFragment
+ @ stdcall -private DllCanUnloadNow()
+ @ stdcall -private DllGetActivationFactory(ptr ptr)
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+diff --git a/dlls/shcore/main.c b/dlls/shcore/main.c
+index c4dd378..3682908 100644
+--- a/dlls/shcore/main.c
++++ b/dlls/shcore/main.c
+@@ -93,6 +93,48 @@ DEVICE_SCALE_FACTOR WINAPI GetScaleFactorForDevice(DISPLAY_DEVICE_TYPE device_ty
+     return SCALE_100_PERCENT;
+ }
+ 
++/*************************************************************************
++ * GetSystemScaleFactorForWindow   [SHCORE.248]
++ *
++ * That of the window's monitor.
++ */
++HRESULT WINAPI GetSystemScaleFactorForWindow(HWND hwnd, DEVICE_SCALE_FACTOR *scale)
++{
++    TRACE("%p, %p.\n", hwnd, scale);
++
++    return GetScaleFactorForMonitor(MonitorFromWindow(hwnd, MONITOR_DEFAULTTOPRIMARY), scale);
++}
++
++/*************************************************************************
++ * GetOverrideScaleFactorForWindow   [SHCORE.247]
++ *
++ * The one that a program has set for the window on top of that.
++ */
++HRESULT WINAPI GetOverrideScaleFactorForWindow(HWND hwnd, DEVICE_SCALE_FACTOR *scale)
++{
++    TRACE("%p, %p.\n", hwnd, scale);
++
++    if (!(*scale = HandleToULong(GetPropW(hwnd, L"WindowOverrideScaleFactor")))) *scale = SCALE_100_PERCENT;
++    return S_OK;
++}
++
++/*************************************************************************
++ * GetScaleFactorForWindow   [SHCORE.244]
++ */
++HRESULT WINAPI GetScaleFactorForWindow(HWND hwnd, DEVICE_SCALE_FACTOR *scale)
++{
++    DEVICE_SCALE_FACTOR system, own;
++    HRESULT hr;
++
++    TRACE("%p, %p.\n", hwnd, scale);
++
++    *scale = SCALE_100_PERCENT;
++    if (FAILED(hr = GetSystemScaleFactorForWindow(hwnd, &system))) return hr;
++    GetOverrideScaleFactorForWindow(hwnd, &own);
++    *scale = system * own / 100;
++    return hr;
++}
++
+ HRESULT WINAPI _IStream_Read(IStream *stream, void *dest, ULONG size)
+ {
+     ULONG read;
+@@ -106,6 +148,113 @@ HRESULT WINAPI _IStream_Read(IStream *stream, void *dest, ULONG size)
+     return hr;
+ }
+ 
++/*************************************************************************
++ * IStream_Copy        [SHCORE.@]
++ */
++HRESULT WINAPI IStream_Copy(IStream *from, IStream *to, DWORD size)
++{
++    ULARGE_INTEGER count, written;
++    HRESULT hr;
++
++    TRACE("(%p, %p, %lu)\n", from, to, size);
++
++    count.QuadPart = size;
++    written.QuadPart = 0;
++    if (FAILED(hr = IStream_CopyTo(from, to, count, NULL, &written))) return hr;
++    return written.QuadPart == size ? hr : E_FAIL;
++}
++
++/* The characters of a string that follow its length in a stream. */
++static HRESULT stream_read_chars(IStream *stream, DWORD len, WCHAR **ret)
++{
++    ULONG read = 0;
++    HRESULT hr;
++    WCHAR *str;
++
++    if (len >= ~0u / sizeof(WCHAR)) return HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW);
++    if (!(str = CoTaskMemAlloc((len + 1) * sizeof(WCHAR)))) return E_OUTOFMEMORY;
++    hr = IStream_Read(stream, str, len * sizeof(WCHAR), &read);
++    if (SUCCEEDED(hr) && read != len * sizeof(WCHAR)) hr = E_FAIL;
++    if (FAILED(hr))
++    {
++        CoTaskMemFree(str);
++        return hr;
++    }
++    str[len] = 0;
++    *ret = str;
++    return hr;
++}
++
++/*************************************************************************
++ * IStream_ReadStr        [SHCORE.@]
++ *
++ * Reads a string that IStream_WriteStr wrote. Free it with CoTaskMemFree.
++ */
++HRESULT WINAPI IStream_ReadStr(IStream *stream, WCHAR **str)
++{
++    ULONG read = 0;
++    USHORT len;
++    HRESULT hr;
++
++    TRACE("(%p, %p)\n", stream, str);
++
++    *str = NULL;
++    if (FAILED(hr = IStream_Read(stream, &len, sizeof(len), &read))) return hr;
++    if (read != sizeof(len)) return E_FAIL;
++    return stream_read_chars(stream, len, str);
++}
++
++/*************************************************************************
++ * IStream_WriteStr        [SHCORE.@]
++ *
++ * Writes the length of a string in 16 bits, then its characters.
++ */
++HRESULT WINAPI IStream_WriteStr(IStream *stream, const WCHAR *str)
++{
++    USHORT len = str ? wcslen(str) : 0;
++    HRESULT hr;
++
++    TRACE("(%p, %s)\n", stream, debugstr_w(str));
++
++    if (FAILED(hr = IStream_Write(stream, &len, sizeof(len), NULL))) return hr;
++    return IStream_Write(stream, str, len * sizeof(WCHAR), NULL);
++}
++
++/*************************************************************************
++ * IStream_ReadStrLong        [SHCORE.107]
++ */
++HRESULT WINAPI IStream_ReadStrLong(IStream *stream, WCHAR **str)
++{
++    ULONG read = 0;
++    DWORD len;
++    HRESULT hr;
++
++    TRACE("(%p, %p)\n", stream, str);
++
++    *str = NULL;
++    if (FAILED(hr = IStream_Read(stream, &len, sizeof(len), &read))) return hr;
++    if (read != sizeof(len)) return E_FAIL;
++    return stream_read_chars(stream, len, str);
++}
++
++/*************************************************************************
++ * IStream_WriteStrLong        [SHCORE.108]
++ *
++ * As IStream_WriteStr, with a length of 32 bits.
++ */
++HRESULT WINAPI IStream_WriteStrLong(IStream *stream, const WCHAR *str)
++{
++    SIZE_T chars = str ? wcslen(str) : 0;
++    DWORD len = chars;
++    HRESULT hr;
++
++    TRACE("(%p, %s)\n", stream, debugstr_w(str));
++
++    if (FAILED(hr = IStream_Write(stream, &len, sizeof(len), NULL))) return hr;
++    if (chars >= ~0u / sizeof(WCHAR)) return HRESULT_FROM_WIN32(ERROR_ARITHMETIC_OVERFLOW);
++    return IStream_Write(stream, str, len * sizeof(WCHAR), NULL);
++}
++
+ HRESULT WINAPI IStream_Reset(IStream *stream)
+ {
+     static const LARGE_INTEGER zero;
+@@ -878,6 +1027,61 @@ IStream * WINAPI SHCreateMemStream(const BYTE *data, UINT data_len)
+     return stream ? &stream->IStream_iface : NULL;
+ }
+ 
++/*************************************************************************
++ * SHCreateReadOnlySharedMemoryStream   [SHCORE.1]
++ *
++ * A stream with the first bytes of another one. On Windows a process that it is marshaled to
++ * maps its memory, here the ordinary proxy passes the data on.
++ */
++HRESULT WINAPI SHCreateReadOnlySharedMemoryStream(IStream *source, UINT size, REFIID riid, void **out)
++{
++    static const LARGE_INTEGER start;
++    struct shstream *stream;
++    ULONG done = 0, len;
++    HRESULT hr = S_OK;
++    BYTE *data;
++
++    TRACE("%p, %u, %s, %p\n", source, size, debugstr_guid(riid), out);
++
++    *out = NULL;
++    if (!(data = malloc(max(size, 1)))) return E_OUTOFMEMORY;
++    IStream_Seek(source, start, STREAM_SEEK_SET, NULL);
++    while (done < size && SUCCEEDED(hr = IStream_Read(source, data + done, size - done, &len)) && len) done += len;
++    if (SUCCEEDED(hr) && done < size) hr = HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
++    if (SUCCEEDED(hr))
++    {
++        if ((stream = shstream_create(&memstreamvtbl, data, size)))
++        {
++            hr = IStream_QueryInterface(&stream->IStream_iface, riid, out);
++            IStream_Release(&stream->IStream_iface);
++        }
++        else hr = E_OUTOFMEMORY;
++    }
++    free(data);
++    return hr;
++}
++
++/*************************************************************************
++ * CreateWritableSharedMemoryStream   [SHCORE.111]
++ */
++HRESULT WINAPI CreateWritableSharedMemoryStream(UINT size, REFIID riid, void **out)
++{
++    struct shstream *stream;
++    HRESULT hr;
++    BYTE *data;
++
++    TRACE("%u, %s, %p\n", size, debugstr_guid(riid), out);
++
++    *out = NULL;
++    if (!(data = calloc(1, max(size, 1)))) return E_OUTOFMEMORY;
++    stream = shstream_create(&memstreamvtbl, data, size);
++    free(data);
++    if (!stream) return E_OUTOFMEMORY;
++    hr = IStream_QueryInterface(&stream->IStream_iface, riid, out);
++    IStream_Release(&stream->IStream_iface);
++    return hr;
++}
++
+ static ULONG WINAPI filestream_Release(IStream *iface)
+ {
+     struct shstream *stream = impl_from_IStream(iface);
+diff --git a/dlls/shcore/shcore.spec b/dlls/shcore/shcore.spec
+index 9b6628c..f81ca77 100644
+--- a/dlls/shcore/shcore.spec
++++ b/dlls/shcore/shcore.spec
+@@ -1,4 +1,4 @@
+-1 stub -noname SHCreateReadOnlySharedMemoryStream
++1 stdcall -noname SHCreateReadOnlySharedMemoryStream(ptr long ptr ptr)
+ @ stdcall CommandLineToArgvW(wstr ptr)
+ @ stub CreateRandomAccessStreamOnFile
+ @ stdcall CreateRandomAccessStreamOverStream(ptr long ptr ptr)
+@@ -15,13 +15,13 @@
+ @ stdcall GetProcessReference(ptr)
+ @ stdcall GetScaleFactorForDevice(long)
+ @ stdcall GetScaleFactorForMonitor(long ptr)
+-@ stub IStream_Copy
++@ stdcall IStream_Copy(ptr ptr long)
+ @ stdcall IStream_Read(ptr ptr long) _IStream_Read
+-@ stub IStream_ReadStr
++@ stdcall IStream_ReadStr(ptr ptr)
+ @ stdcall IStream_Reset(ptr)
+ @ stdcall IStream_Size(ptr ptr)
+ @ stdcall IStream_Write(ptr ptr long) _IStream_Write
+-@ stub IStream_WriteStr
++@ stdcall IStream_WriteStr(ptr wstr)
+ @ stdcall IUnknown_AtomicRelease(ptr)
+ @ stdcall IUnknown_GetSite(ptr ptr ptr)
+ @ stdcall IUnknown_QueryService(ptr ptr ptr ptr)
+@@ -103,11 +103,11 @@
+ 104 stub -noname ModeToCreateFileFlags
+ 105 stub -noname CreateTempStreamName
+ 106 stub -noname StreamCopyTo
+-107 stub -noname IStream_ReadStrLong
+-108 stub -noname IStream_WriteStrLong
++107 stdcall -noname IStream_ReadStrLong(ptr ptr)
++108 stdcall -noname IStream_WriteStrLong(ptr wstr)
+ 109 stub -noname SHCreateStreamOnModuleResourceW
+ 110 stub -noname SHCreateStreamOnDllResourceW
+-111 stub -noname CreateWritableSharedMemoryStream
++111 stdcall -noname CreateWritableSharedMemoryStream(long ptr ptr)
+ 115 stub -noname CreateRandomAccessStreamOnFileWithOptions
+ 116 stub -noname RandomAccessStreamCopyAsync
+ 117 stub -noname CreateRandomAccessStreamOnPlaceholderFile
+@@ -173,11 +173,11 @@
+ 240 stub -noname RegisterScaleChangeSinkForWindow
+ 241 stub -noname ScaleAndMapRelativeRect
+ 242 stub -noname RelativeRectFromPhysicalRectWithScale
+-244 stub -noname GetScaleFactorForWindow
++244 stdcall -noname GetScaleFactorForWindow(long ptr)
+ 245 stub -noname RegisterScaleChangeNotificationsForWindow
+ 246 stub -noname RevokeScaleChangeNotificationsForWindow
+-247 stub -noname GetOverrideScaleFactorForWindow
+-248 stub -noname GetSystemScaleFactorForWindow
++247 stdcall -noname GetOverrideScaleFactorForWindow(long ptr)
++248 stdcall -noname GetSystemScaleFactorForWindow(long ptr)
+ 249 stub -noname UpdateScalingInfoCache
+ 250 stub -noname RegisterCurrentWindowChangeListener
+ 251 stub -noname RegisterWindowMonitorChangeListener
+diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
+index cb09f0b..9faf993 100644
+--- a/dlls/uxtheme/uxtheme.spec
++++ b/dlls/uxtheme/uxtheme.spec
+@@ -46,10 +46,10 @@
+ 65 stdcall -noname SetSystemVisualStyle(wstr wstr wstr long)
+ 69 stdcall -noname EnumThemeProperties(ptr)
+ 73 stdcall -noname IsThemeActiveByPolicy()
+-95 stdcall -noname GetImmersiveColorFromColorSetEx(long long long long)
++95 stdcall GetImmersiveColorFromColorSetEx(long long long long)
+ 96 stdcall -noname GetImmersiveColorTypeFromName(wstr)
+ 97 stdcall -noname UpdateImmersiveColorSet(long long)
+-98 stdcall -noname GetImmersiveUserColorSetPreference(long long)
++98 stdcall GetImmersiveUserColorSetPreference(long long)
+ 99 stdcall -noname CreateImmersiveColorSetSection()
+ 100 stdcall -noname GetImmersiveColorNamedTypeByIndex(long)
+ 101 stdcall -noname SecureImmersiveColorSetSection(wstr)
+diff --git a/dlls/windows.storage/windows.storage.spec b/dlls/windows.storage/windows.storage.spec
+index e73b5d6..287e926 100644
+--- a/dlls/windows.storage/windows.storage.spec
++++ b/dlls/windows.storage/windows.storage.spec
+@@ -21,7 +21,7 @@
+ 172 stub @
+ 243 stub @
+ 244 stub @
+-245 stub SHTestTokenMembership
++245 stdcall SHTestTokenMembership(ptr long) shell32.SHTestTokenMembership
+ 264 stub @
+ 644 stdcall SHChangeNotification_Lock(long long ptr ptr)
+ 645 stdcall SHChangeNotification_Unlock(long)
