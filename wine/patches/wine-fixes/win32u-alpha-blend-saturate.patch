@@ -2,16 +2,20 @@ From: Claude <noreply@anthropic.com>
 Subject: [PATCH] win32u: AlphaBlend stops at white instead of running into the next channel
 
 Purpose: icons in XP's classic Start menu had black dots around their edges.
-Windows behavior: the documentation of BLENDFUNCTION adds the source color to
-the destination times (1 - alpha), with the source color multiplied by its
-alpha beforehand. XP's comctl32 keeps icons in its image lists with colors up
-to one above their alpha, and XP shows no such dots.
+Windows behavior: XP's comctl32 rounds up when it multiplies an icon's colors
+by their alpha for an image list, so that they are up to one above it. On
+XP SP3 a sum above 255 stays at 255 in a blend 8 or 16 pixels wide
+(tests/alpha-blend.c), and so XP shows no such dots.
 Wine before: the channels were added without a limit. A color of alpha + 1
 over white gave 256, which became 0 there and 1 in the next channel: every dot
 was a pixel of (1, 1, 0).
 Change: each channel stops at 255. Nothing changes for colors up to their alpha.
-Evidence: the dots were all where the icon has an alpha of 1 to 8 and an almost
-white color, and are gone. tests/alpha-blend.c now also blends such colors.
+Evidence: tests/image-list-alpha.c draws a 16x16 icon with 16 alphas and 16
+colors from an image list: over white, all 256 pixels are the same on XP SP3
+and, with XP's comctl32, on Wine.
+Limits: in a blend 1 to 5 pixels wide XP does carry into the next channel, and
+ignores a source with an alpha of 0. This is not imitated: only colors above
+their alpha show it, and the result is a wrong pixel. (6 and 7 are not measured.)
 Scope: every application.
 ---
  dlls/win32u/dibdrv/primitives.c | 29 ++++++++++++++++++-----------

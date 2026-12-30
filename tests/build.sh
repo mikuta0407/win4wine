@@ -64,7 +64,7 @@ compile "$out/text-underline-test.exe" -municode "$root/tests/text-underline.c" 
 compile "$out/foreground-focus-test.exe" -mwindows "$root/tests/foreground-focus.c" -luser32
 compile "$out/alt-tab-test.exe" -municode "$root/tests/alt-tab.c" -luser32
 compile "$out/midi-synth-test.exe" "$root/tests/midi-synth.c" -lwinmm
-compile "$out/alpha-blend-test.exe" -municode "$root/tests/alpha-blend.c" -lgdi32
+compile "$out/alpha-blend-test.exe" -municode "$root/tests/alpha-blend.c" -lgdi32 -luser32
 compile "$out/part-black-test.exe" -municode "$root/tests/part-black.c" -luxtheme -lgdi32 -luser32
 compile "$out/notify-icon-test.exe" "$root/tests/notify-icon.c" -luxtheme -lshell32 -lgdi32 -luser32
 compile "$out/notification-balloon-test.exe" "$root/tests/notification-balloon.c" -lshell32 -luser32
@@ -109,6 +109,8 @@ compile "$out/windows-folder-comctl32-test.exe" -municode \
 compile "$out/sheet-button-pressed-test.exe" "$root/tests/sheet-button-pressed.c" \
     "$out/windows-folder-comctl32-res.o" -lcomctl32 -luser32
 compile "$out/list-add-items-test.exe" "$root/tests/list-add-items.c" \
+    "$out/windows-folder-comctl32-res.o" -lcomctl32 -lgdi32 -luser32
+compile "$out/image-list-alpha-test.exe" -municode "$root/tests/image-list-alpha.c" \
     "$out/windows-folder-comctl32-res.o" -lcomctl32 -lgdi32 -luser32
 compile "$out/preview-temp-test.exe" -municode "$root/tests/preview-temp.c" -luser32 -lgdi32
 compile "$out/open-folders-test.exe" "$root/tests/open-folders.c" -lshell32 -lole32

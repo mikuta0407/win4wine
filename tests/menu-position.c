@@ -19,8 +19,8 @@ static LRESULT CALLBACK proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 int wmain(int argc, WCHAR **argv)
 {
-    static const UINT flags[] = {0, TPM_BOTTOMALIGN, TPM_VCENTERALIGN, TPM_RIGHTALIGN};
-    static const int counts[] = {3, 12};
+    static const UINT flags[] = {0, TPM_BOTTOMALIGN, TPM_VCENTERALIGN, TPM_RIGHTALIGN, TPM_CENTERALIGN};
+    static const int counts[] = {3, 12, 100};
     WNDCLASSW wc = {.lpfnWndProc = proc, .hInstance = GetModuleHandleW(NULL), .lpszClassName = L"menu-position"};
     MONITORINFO info = {.cbSize = sizeof(info)};
     char line[256];
@@ -42,7 +42,7 @@ int wmain(int argc, WCHAR **argv)
     {
         HMENU menu = CreatePopupMenu();
         const POINT points[] = {
-            {w.right / 2, w.bottom / 2}, {w.right / 2, w.bottom - 20}, {w.right / 2, w.bottom - 1},
+            {w.right / 2, w.bottom / 2}, {w.right / 2, w.bottom - 20}, {w.right / 2, w.bottom - 40}, {w.right / 2, w.bottom - 1},
             {w.right / 2, 5}, {w.right - 10, w.bottom / 2}, {w.right - 10, w.bottom - 10},
             {w.right / 2, m.bottom - 15}, {w.right - 10, m.bottom - 15}, {5, m.bottom - 1}};
 
