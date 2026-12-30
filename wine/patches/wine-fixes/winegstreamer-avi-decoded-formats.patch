@@ -1,0 +1,182 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winegstreamer: AVI files that GStreamer decodes have a picture in the VMR
+
+Purpose: Windows Media Player shows AVI files with MPEG-4 (Microsoft v2, Xvid),
+H.264 or Motion JPEG video.
+Wine before: GStreamer decodes codecs that Wine has no media type for, and the
+AVI splitter offered only the decoder's format, mostly I420. The video mixing
+renderer does not take it, and nothing converts it: the file was sound only.
+Change: such a stream is offered in the other YUV and RGB formats too, as Wine's
+own decodebin filter does. GStreamer converts it. A stream that is uncompressed
+in the file keeps its one format, as on Windows.
+Evidence: +quartz trace; dlls/quartz/tests/avisplit.c (the one format of an
+uncompressed file) still passes.
+Scope: all programs.
+---
+diff --git a/dlls/winegstreamer/gst_private.h b/dlls/winegstreamer/gst_private.h
+--- a/dlls/winegstreamer/gst_private.h
++++ b/dlls/winegstreamer/gst_private.h
+@@ -84,6 +84,7 @@
+ 
+ void wg_parser_stream_get_current_format(wg_parser_stream_t stream, struct wg_format *format);
+ void wg_parser_stream_get_codec_format(wg_parser_stream_t stream, struct wg_format *format);
++bool wg_parser_stream_is_decoded(wg_parser_stream_t stream);
+ void wg_parser_stream_enable(wg_parser_stream_t stream, const struct wg_format *format);
+ void wg_parser_stream_disable(wg_parser_stream_t stream);
+ 
+diff --git a/dlls/winegstreamer/main.c b/dlls/winegstreamer/main.c
+--- a/dlls/winegstreamer/main.c
++++ b/dlls/winegstreamer/main.c
+@@ -293,6 +293,22 @@
+     WINE_UNIX_CALL(unix_wg_parser_stream_get_codec_format, &params);
+ }
+ 
++bool wg_parser_stream_is_decoded(wg_parser_stream_t stream)
++{
++    struct wg_format format;
++    struct wg_parser_stream_get_codec_format_params params =
++    {
++        .stream = stream,
++        .format = &format,
++    };
++
++    if (WINE_UNIX_CALL(unix_wg_parser_stream_get_codec_format, &params))
++        return false;
++
++    TRACE("stream %#I64x, decoded %u.\n", stream, params.decoded);
++    return !!params.decoded;
++}
++
+ void wg_parser_stream_enable(wg_parser_stream_t stream, const struct wg_format *format)
+ {
+     struct wg_parser_stream_enable_params params =
+diff --git a/dlls/winegstreamer/quartz_parser.c b/dlls/winegstreamer/quartz_parser.c
+--- a/dlls/winegstreamer/quartz_parser.c
++++ b/dlls/winegstreamer/quartz_parser.c
+@@ -2497,6 +2497,16 @@
+     return TRUE;
+ }
+ 
++/* A codec that Wine has no media type for is decoded by GStreamer. Renderers
++ * may not take the decoder's own YUV format (the VMR has no I420), so that such
++ * a stream is offered in the other formats too, as decodebin_parser does.
++ * A stream that is uncompressed in the file has only its own format. */
++static BOOL avi_splitter_stream_is_decoded_yuv(struct parser_source *pin, const struct wg_format *format)
++{
++    return format->major_type == WG_MAJOR_TYPE_VIDEO && !wg_video_format_is_rgb(format->u.video.format)
++            && wg_parser_stream_is_decoded(pin->wg_stream);
++}
++
+ static HRESULT avi_splitter_source_query_accept(struct parser_source *pin, const AM_MEDIA_TYPE *mt)
+ {
+     struct wg_format format;
+@@ -2523,6 +2533,9 @@
+         FreeMediaType(&pad_mt);
+     }
+ 
++    if (hr == S_FALSE && avi_splitter_stream_is_decoded_yuv(pin, &format))
++        hr = amt_to_wg_format(mt, &format) && format.major_type == WG_MAJOR_TYPE_VIDEO ? S_OK : S_FALSE;
++
+     return hr;
+ }
+ 
+@@ -2531,10 +2544,13 @@
+ {
+     struct wg_format format;
+ 
++    wg_parser_stream_get_current_format(pin->wg_stream, &format);
++    if (avi_splitter_stream_is_decoded_yuv(pin, &format))
++        return decodebin_parser_source_get_media_type(pin, index, mt);
++
+     if (index > 1)
+         return VFW_S_NO_MORE_ITEMS;
+ 
+-    wg_parser_stream_get_current_format(pin->wg_stream, &format);
+     if (format.major_type == WG_MAJOR_TYPE_VIDEO
+         && format.u.video.format == WG_VIDEO_FORMAT_BGRx)
+     {
+diff --git a/dlls/winegstreamer/unixlib.h b/dlls/winegstreamer/unixlib.h
+--- a/dlls/winegstreamer/unixlib.h
++++ b/dlls/winegstreamer/unixlib.h
+@@ -269,6 +269,7 @@
+ {
+     wg_parser_stream_t stream;
+     struct wg_format *format;
++    UINT32 decoded; /* out: the file has the stream in another format, which GStreamer decodes */
+ };
+ 
+ struct wg_parser_stream_enable_params
+diff --git a/dlls/winegstreamer/wg_parser.c b/dlls/winegstreamer/wg_parser.c
+--- a/dlls/winegstreamer/wg_parser.c
++++ b/dlls/winegstreamer/wg_parser.c
+@@ -110,6 +110,7 @@
+     GstCaps *codec_caps;
+     GstCaps *current_caps;
+     GstCaps *desired_caps;
++    bool decoded;
+ 
+     pthread_cond_t event_cond, event_empty_cond;
+     GstBuffer *buffer;
+@@ -250,6 +251,7 @@
+         wg_format_from_caps(params->format, stream->current_caps);
+     else
+         memset(params->format, 0, sizeof(*params->format));
++    params->decoded = stream->decoded;
+ 
+     return S_OK;
+ }
+@@ -1017,6 +1019,27 @@
+     return true;
+ }
+ 
++/* Whether decodebin's pad belongs to a decoder. For a stream that the file has
++ * uncompressed it is the pad of a queue or of the demuxer. */
++static bool pad_is_from_decoder(GstPad *pad)
++{
++    GstElementFactory *factory;
++    GstElement *element;
++    GstPad *target;
++    bool ret = false;
++
++    if (!GST_IS_GHOST_PAD(pad) || !(target = gst_ghost_pad_get_target(GST_GHOST_PAD(pad))))
++        return false;
++    if ((element = gst_pad_get_parent_element(target)))
++    {
++        if ((factory = gst_element_get_factory(element)))
++            ret = gst_element_factory_list_is_type(factory, GST_ELEMENT_FACTORY_TYPE_DECODER);
++        gst_object_unref(element);
++    }
++    gst_object_unref(target);
++    return ret;
++}
++
+ static void pad_added_cb(GstElement *element, GstPad *pad, gpointer user)
+ {
+     struct wg_parser_stream *stream;
+@@ -1030,6 +1053,7 @@
+     if (!(stream = create_stream(parser)))
+         return;
+     stream->codec_caps = gst_pad_query_caps(pad, NULL);
++    stream->decoded = pad_is_from_decoder(pad);
+ 
+     /* For compressed stream, create an extra decodebin to decode it. */
+     if (!parser->output_compressed && caps_is_compressed(stream->codec_caps))
+@@ -2021,14 +2045,17 @@
+     {
+         wg_parser_stream_t stream;
+         PTR32 format;
++        UINT32 decoded;
+     } *params32 = args;
+     struct wg_parser_stream_get_codec_format_params params =
+     {
+         .stream = params32->stream,
+         .format = ULongToPtr(params32->format),
+     };
++    NTSTATUS status = wg_parser_stream_get_codec_format(&params);
+ 
+-    return wg_parser_stream_get_codec_format(&params);
++    params32->decoded = params.decoded;
++    return status;
+ }
+ 
+ static NTSTATUS wow64_wg_parser_stream_enable(void *args)

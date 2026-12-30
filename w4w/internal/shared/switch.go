@@ -397,7 +397,7 @@ func (p Prefix) change(active, shell, template string, next map[string]*Registry
 		}
 		text := next[name].Bytes()
 		had, _ := os.ReadFile(p.layer(shell, name))
-		changed = changed || string(had) != string(text)
+		changed = changed || m.repaired || string(had) != string(text)
 		if err := os.MkdirAll(p.layer(shell), 0o755); err != nil {
 			return err
 		}
@@ -848,6 +848,7 @@ func Main(args []string) int {
 	if !shellprefix.IsFile(filepath.Join(template, "system.reg")) {
 		panic(exit.Fail("%s is not a prefix", template))
 	}
+	forgetAssociations(dataHome(), filepath.Dir(p.Dir))
 	switch {
 	case args[0] == "use" && len(args) == 4:
 		check(p.ready(shell, p.Use(shell, template)))

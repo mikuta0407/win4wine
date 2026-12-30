@@ -490,6 +490,51 @@ func TestExtension(t *testing.T) {
 	expect("in b without it", `"btext"`)
 }
 
+// Wine's own registrations of its shell DLLs, from an update by itself, give
+// way to the shell's; what a program registered stays.
+func TestWineClasses(t *testing.T) {
+	class := `software\\classes\\clsid\\{20d04fe0-3aea-1069-a2d8-08002b30309d}`
+	registry := func(name, server, other, model, proxy string) *Registry {
+		return ParseRegistry([]byte("WINE REGISTRY Version 2\n\n" +
+			"[Software\\\\Classes\\\\CLSID\\\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}] 1\n\"LocalizedString\"=" + name + "\n\n" +
+			"[Software\\\\Classes\\\\CLSID\\\\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\\\InProcServer32] 1\n@=" + server + "\n\"x\"=" + other + "\n\"ThreadingModel\"=" + model + "\n\n" +
+			"[Software\\\\Classes\\\\Interface\\\\{2C1C7E2E-2D0E-4059-831E-1E6F82335C2E}\\\\ProxyStubClsid32] 1\n@=" + proxy + "\n"))
+	}
+	name, server := `str(2):"@%SystemRoot%\\system32\\shell32.dll,-9216"`, `str(2):"%SystemRoot%\\system32\\shell32.dll"`
+	mine := `"C:\\windows\\system32\\mine.dll"`
+	shell := registry(name, server, `"1"`, `"Both"`, `"{C90250F3-4D7D-4991-9B69-A5C5BC1C2AE6}"`)
+	wine := registry(`"@C:\\windows\\system32\\shell32.dll,-21"`, `"C:\\windows\\system32\\browseui.dll"`, mine, `"Apartment"`, `"{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"`)
+	other := registry(`"@xp"`, `"xp"`, `"2"`, `"xp"`, `"xp"`)
+	check := func(got *Registry, x string) {
+		t.Helper()
+		for _, c := range [][3]string{{class, `"localizedstring"`, name}, {class + `\\inprocserver32`, "@", server}, {class + `\\inprocserver32`, `"x"`, x},
+			{class + `\\inprocserver32`, `"threadingmodel"`, `"Both"`},
+			{`software\\classes\\interface\\{2c1c7e2e-2d0e-4059-831e-1e6f82335c2e}\\proxystubclsid32`, "@", `"{C90250F3-4D7D-4991-9B69-A5C5BC1C2AE6}"`}} {
+			if v, _ := got.get(c[0], c[1]); v.Data != c[2] {
+				t.Errorf("%s %s = %s, want %s", c[0], c[1], v.Data, c[2])
+			}
+		}
+	}
+	m := &Merge{Current: wine, Old: shell, New: shell, Same: true}
+	got, _ := m.Run()
+	check(got, mine)
+	again := &Merge{Current: got, Old: shell, New: shell, Same: true}
+	if again.Run(); !m.repaired || again.repaired {
+		t.Errorf("repaired: %v, then %v", m.repaired, again.repaired)
+	}
+	_, saved := (&Merge{Current: wine, Old: shell, New: other}).Run()
+	got, _ = (&Merge{Current: other, Old: other, New: shell, Saved: saved}).Run()
+	check(got, mine)
+	// Saved so by an earlier version
+	got, _ = (&Merge{Current: other, Old: other, New: shell, Saved: wine}).Run()
+	check(got, mine)
+	// Where the shell has Wine's registration, it stays.
+	got, _ = (&Merge{Current: wine, Old: wine, New: wine, Same: true}).Run()
+	if v, _ := got.get(class, `"localizedstring"`); !strings.Contains(v.Data, "-21") {
+		t.Errorf("Wine's own is %s", v.Data)
+	}
+}
+
 func TestPinned(t *testing.T) {
 	const pin = "drive_c/users/me/AppData/Roaming/Microsoft/Internet Explorer/Quick Launch/User Pinned/TaskBar/x.lnk"
 	p, a, b := templates(t)

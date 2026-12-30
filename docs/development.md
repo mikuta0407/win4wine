@@ -14,6 +14,7 @@
 | `prefix/` | prefix の中で動かす補助プログラム（`theme-settings.c` など。`bridge-wm/build.sh` がビルド）と、XP の prefix の DLL の組み合わせの切り替え（`profile.sh`） |
 | `greeter/` | LightDM の XP のようこそ画面、ログオン・ログオフの画面、XP のカーソル |
 | `scripts/` | まとめて入れる（`setup.sh`）、開発用の chroot（`debian.sh`）、ARM64 で Box64 を通す Wine（`box64-wine.sh`）と、それに要る x86-64 のライブラリ（`box64-libs.sh`） |
+| `flake.nix`、`nix/` | NixOS のパッケージとモジュール（[nixos.md](nixos.md)）。`setup.sh` や `build.sh` に必要なものが増えたら、ここにも足す |
 | `tests/` | 統合試験と、Wine と実際の XP の両方で動かす公開 API のプローブ（C） |
 | `xp-explorer/helpers/` | XP のシェルの補助プログラム: 通知領域（`xptray.c`）、自動再生（`autoplay.c`）、Linux の列と「Linux の端末で開く」（`linuxcols.c`）、「ファイル名を指定して実行」の Linux のコマンド（`linuxrun.c`）、ReactOS の入力候補（`roscomplete.c`）、ネットワーク プロバイダー（`linuxnp.c`）、共有とアカウントのプロバイダー（`linuxshare.c`、`linuxaccounts.c`）、「ユーザー アカウント」の入口（`linuxusers.c`） |
 | `resources/` | 自前のアイコン（.iso のアイコンなど）。描き方はリポジトリの直下の `XP-Style Icon Guide.md` |
@@ -88,6 +89,8 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/os-edition.c` | prefix が答える版: `GetVersionEx` の製品の種類とスイートのマスク、`IsOS` の答え（`shcore-isos-editions`。XP Professional なら PASS） |
 | `tests/wizard-title.c` | PSH_PROPTITLE のウィザードと題の無いページの窓の題（`comctl32-wizard-proptitle`。PASS/FAIL） |
 | `tests/richedit-face.c [riched20]` | 空の RichEdit の EM_GETCHARFORMAT と、空の書体名の EM_SETCHARFORMAT（`riched20-empty-face-name`。XP と同じく Arial なら PASS。XP でも動きます） |
+| `tests/richedit-lines.c` | RichEdit の行間と、日本語の折り返し位置（`riched20-line-spacing`、`riched20-cjk-line-breaks`）。結果は `richedit-lines.txt` にも書く。MS Gothic と 96 DPI が前提。XP でも動きます |
+| `tests/context-help.c [--hold 秒]` | 部品の説明の吹き出し（`user32-winhlp32-context-popups`）: F1・「?」・右クリックでの表示、位置、Esc とクリックで閉じること。`windows\help\windows.hlp` が必要。キーとマウスを動かすので、ほかの操作をしない。XP でも動きます |
 | `tests/msxml-load-dispatch.c` | DOMDocument を VT_DISPATCH で渡した `load`（`msxml3-load-dispatch`。XP でも動きます。終了コード 0 で PASS） |
 | `tests/msxml-dtd-defaults.c` | DTD が既定値を宣言する属性を、`getAttribute`・`getAttributeNode`・`getQualifiedItem` で取れるか（`msxml3-dtd-default-attributes`。項目ごとに PASS/FAIL） |
 | `tests/thumbnail-surrogate.c 画像...` | Windows 7 のサムネイルのキャッシュ（thumbcache.dll）に、渡した画像の縮小版を同時に求める（`combase-rpcss-cross-process-calls-one-surrogate`。代理プロセスの dllhost.exe で作られる）。それぞれ黒くないか、新しい dllhost.exe が 1 つ以下か（PASS/FAIL）。Windows 7 の prefix で、64bit（`MINGW_CC=x86_64-w64-mingw32-gcc`）で動かします |
@@ -95,6 +98,12 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/sheet-button-pressed.c` | プロパティ シートのコールバックが `PSCB_BUTTONPRESSED` を、適用と OK では `PSN_KILLACTIVE` と `PSN_APPLY` の間に、キャンセルでは `PSN_QUERYCANCEL` と `PSN_RESET` の間に受けるか（`comctl32-win7-sheet-button-pressed`。参照機の Windows 7 と同じ。PASS/FAIL）。Wine では Windows 7 のシェルのセッションだけ。Windows でも動きます |
 | `tests/preview-temp.c` | 窓の無い `DrawMenuBarTemp` と `DrawCaptionTempW`（「ウィンドウの色とデザイン」のプレビューの描き方）と、`LR_SHARED` 無しのシステムのアイコンとカーソルの `LoadImageW`（`dlls-win7-window-color-preview`。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
 | `tests/install-application.c 出力先` | `InstallApplication` が、配布の無い拡張子とクラスに返す値を書き出す（`advapi32-installapplication`。Windows でも動きます。どちらも 2147746148） |
+| `tests/classes-root.c [出力先]` | `HKEY_CLASSES_ROOT` で、利用者と `HKLM` の片方・両方にあるキーの読み取り、一覧、書き込み、削除がどうなるかと、COM が利用者のクラスを見つけるかを書き出す（`kernelbase-user-classes-root`・`combase-ole32-user-classes`。Windows でも動きます。管理者で動かした Windows XP と、COM の行の 0x80070005（DLL が無いときの Wine の番号。Windows は 0x8007007e）を除いて同じなら正常。昇格した Windows 7 では、COM に利用者のクラスが見えない） |
+| `tests/raster-charset.c [出力先 [フォント]]` | ラスター フォント「Terminal」を、大きさと文字セットを変えて作り、選ばれたフォントの大きさと文字セットを書き出す（`win32u-external-oem-raster-fonts`。Windows でも動きます。Wine では 2 番目の引数に `app932.fon` を渡します。名前が Terminal で文字セットが 255、高さ 6〜22 の行が XP と同じなら正常） |
+| `tests/control-chars.c [出力先]` | CR・LF・TAB を含む文字列の幅、文字ごとの位置、描かれた列を書き出す（`gdi32-external-blank-controls`。Windows でも動きます。CR・LF・TAB の行が、`ansi` の値を除いて同じなら正常） |
+| `tests/link-blocks.c [出力先]` | ショートカットの追加データのブロックが、追加・保存・読み込み・対象の変更でどう残るかを書き出す（`shell32-shell-link-data-blocks`。Windows でも動きます。Windows が自分で足すブロック 3・5・9・b は、違っても正常） |
+| `tests/graph-callback.c ファイル [出力先]` | 動画を開くとき、quartz がどのフィルターを選び、作り、グラフに残すかを書き出す（`quartz-reuse-spare-filters`。Windows でも動きます。圧縮した AVI で、グラフの Video Renderer が最初に作られたものと同じ番号なら正常） |
+| `tests/dsa.c [6]` | `DSA_DeleteItem` の戻り値と、項目を消すごとの配列の大きさを書き出す（`comctl32-dsa-deleteitem`。Windows でも動きます。`6` を付けるとコモン コントロール 6 で動きます。`same` と `moved` の違いを除いて XP の出力と同じなら正常） |
 | `tests/drawcaptiontemp-return.c 出力先` | `DrawCaptionTempW` の戻り値を、フラグごとと幅ごとに書き出す（`win32u-drawcaptiontemp-return`。Windows でも動きます。文字幅 + 22 から TRUE） |
 | `tests/noactivate-click.c 出力先 秒数` | `MA_NOACTIVATE` と答える窓を押している間の `GetForegroundWindow` を書き出す（`win32u-external-win2k-inactive-press`。窓の左半分と右半分を手でクリックします。右は `SetCapture` 付き。Windows 2000 では常に NULL） |
 | `tests/open-folders.c` | プログラムが `ShellExecute` で開くフォルダーの窓が出る（パス、`::{…}` の名前、`explore`、ID リスト。4 シェルのセッションで、フォルダーの窓を閉じてから動かす） |
@@ -131,6 +140,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/wine_restore.py` | Win32 から最小化して元に戻した Wine の窓が、もう一度表示される（`WINE` と `WINEPREFIX` を渡します） |
 | `tests/win7_sounds.py ASSETS` | Windows 7 の取り出し（`w4w extract-win7` の出力）に、セッションと MessageBeep が鳴らすイベントの音（`registry-sounds.reg` の `.Current` と `media/` のファイル）がある |
 | `tests/win7_cursors.py ASSETS` | Windows 7 の取り出しに、「マウスのプロパティ」が並べる 12 のポインターの配色（`registry-cursors.reg` の `Control Panel\Cursors\Schemes`）と、それが指す `cursors/` のファイルがある |
+| `tests/path-valid-char.c` | `PathIsValidCharA`・`PathIsValidCharW` の答えを、文字 0〜126 と 127・128・200・255・256・65535 について、クラス 0 と全部のビットで書き出す（`kernelbase-PathIsValidChar-letters`。Windows でも動きます。Windows 8.1 の出力と同じなら正常） |
 | `tests/release_tag.py` | 導入の手順（README.md、INSTALL.md と英語版）が、すべて同じ、最新か出すところのリリースのタグを指す |
 | `tests/bridge_integration.py` | WM と proxy と XP のシェル |
 | `tests/native_frames.py` | Linux のウィンドウの XP の枠（Luna とクラシック） |
@@ -140,13 +150,14 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/tray_takeover.py` | 終わったセッションの tray から watcher と登録済みの項目を引き継ぐこと、まだ動いているセッションの tray には譲ること |
 | `tests/notifications.py` | 通知の仲介（libnotify の `org.freedesktop.Notifications`: markup、アプリのアイコンと通知の画像、送り主の PID、操作、timeout、`CloseNotification`、`*.notify` のコマンド） |
 | `tests/linux_apps.py` | Linux のアプリのスタートメニュー |
+| `tests/update_media.py` | 新しいバージョンが ISO のファイルを追加で使うのに、ISO が前回の場所に無いとき、`setup.sh` が何も変えずに止まり、設定ツールからの更新ではソースも元のバージョンに戻る（仮のリポジトリ。sudo は必ず失敗させる） |
 | `tests/setup_tool.py` | win4wine の設定の Linux 側: 更新、シェルの追加と切り替え（ログイン画面が入っていないシェルへの切り替えを含む）、中断、1 日 1 回の確認（仮のリポジトリと `setup.sh`、root の代わりの `WIN4WINE_TEST_ROOT`） |
 | `tests/account_setup.py` | root の補助プログラムと polkit のアクションの導入と削除 |
 | `tests/recovery_integration.py CONFIG.json` | シェルが落ちたときの切り替え |
 | `tests/reactos_session.py CONFIG.json` | ReactOS のシェルのセッション: タスクバーとデスクトップ、`explorer.exe` で開くフォルダ（`explorer-external-folder-shell`）、ログオフ（`user32-external-session-request`） |
 | `tests/greeter_session.py` | ログイン画面が始めるセッション: 画面のシェルのもの。X11 と Wayland は前に使った方（python3-gi-cairo が要ります） |
 | `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）、ロック画面の長い名前（枠と欄の外に描かないこと）、起動・ログオフの画面（`greeter/ros-splash.c`）と、Xvfb と LightDM の代わり（`WIN4WINE_GREETER_FAKE`）で動かしたグリーター（`greeter/reactos-greeter.c`）のキーボード・マウス・パスワード・シャットダウン。ASSETS は `w4w extract-reactos` が取り出したもの |
-| `tests/win7_greeter.py ASSETS [OUTDIR]` | Windows 7 のログオン画面の配置（`greeter/w7logon.c`、1024x768 と 1280x800 の実測値）、起動・ログオフの画面（`greeter/w7-splash.c`）、Xvfb と LightDM の代わりで動かしたグリーター（`greeter/win7-greeter.c`）の利用者の一覧・キーボード・マウス・パスワード・ユーザーの切り替え・シャットダウンのメニュー。ASSETS は `w4w extract-win7` が取り出したもの |
+| `tests/win7_greeter.py ASSETS [OUTDIR]` | Windows 7 のログオン画面の配置（`greeter/w7logon.c`、1024x768 と 1280x800 の実測値）、起動・ログオフの画面（`greeter/w7-splash.c`）、Xvfb と LightDM の代わりで動かしたグリーター（`greeter/win7-greeter.c`）の利用者の一覧（多いときのスクロールも）・キーボード・マウス・パスワード・ユーザーの切り替え・シャットダウンのメニュー。ASSETS は `w4w extract-win7` が取り出したもの |
 | `tests/shell_lock.py WIN7_ASSETS REACTOS_ASSETS` | Windows 7 と ReactOS のロック画面（`greeter/shell-lock.c`）の各状態の絵（X なし）と、ファイルや PAM の設定がないときの終了コード |
 | `tests/greeter_layout.py ASSETS`, `tests/cursor_theme.py ASSETS` | ようこそ画面の配置（96・120・144 DPI）、カーソル（32 と 64） |
 | `xvfb-run -a python3 tests/xsettings.py` | セッションの XSETTINGS（カーソルテーマ）。GTK 3 の Python バインディングがあれば、settings.ini より XSETTINGS が優先されること。`session/xsettings.c` をその場でライブラリにビルドして ctypes で呼びます（`tests/c_build.py`。gcc、pkg-config と開発用のファイルが要ります）。`tests/screen_guard.py`（`screen.c`）、`tests/logoff.py`（`logoff.c`）、`tests/dpi_settings.py`（`dpi.c`）も同じです |

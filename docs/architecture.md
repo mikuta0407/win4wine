@@ -20,12 +20,12 @@ win4wine がどの部品でできていて、どうつながっているかの�
 
 | 部品 | 役割 |
 |---|---|
-| `w4w extract` | ISO（または XP の Windows ディレクトリ）から、必要なファイルだけを `.local/assets` に取り出します。ネットワークは使いません。XP の言語（日本語か英語）は `w4w media` が shell32.dll のリソースの言語から判断し、英語版では英語版にだけある字体も取り出します。ほかの言語の XP は英語版として扱います（試していません）。 |
+| `w4w extract` | ISO（または XP の Windows ディレクトリ）から、必要なファイルだけを `.local/assets` に取り出します。ネットワークは使いません。XP の SP3 でないメディアは、explorer.exe と shell32.dll のファイルの版で見分けて、何も書かずに止まります（`w4w media --check` も同じ）。XP の言語（日本語か英語）は `w4w media` が shell32.dll のリソースの言語から判断し、英語版では英語版にだけある字体も取り出します。ほかの言語の XP は英語版として扱います（試していません）。 |
 | `wine/build.sh` | Wine 11.0 を取得し、`wine/patches/` を当ててビルドします（[patches.md](patches.md)）。 |
 | `w4w create`、`w4w stage` | XP 用の Wine の prefix を作り、XP の DLL と COM の登録、レジストリの設定（registry profile）を入れます。設定は XP の言語に合わせます（日本語版は MS UI Gothic の字体の profile とコンソールの MS ゴシック、英語版はクラシックの Tahoma、MS Shell Dlg の Microsoft Sans Serif、コンソールの Terminal）。言語は `xp-shell.json` の `language` に記録します。 |
 | `bridge-wm/build.sh` | ウィンドウマネージャー、supervisor などの Linux のプログラムと、proxy.exe などの Win32 の補助プログラムをビルドします（`.local/bridge`）。作ったときのソースの印を `win4wine-sources` に残し、`setup.sh` は同じなら作り直しません。リリースには `scripts/bridge-package.sh` がまとめたもの（Debian 13、amd64 と arm64）を付け、そのタグの `setup.sh` は、ライブラリがそろうことを `ldd` で確かめてそれを使います。 |
 | `w4w extras` | XP のセッションの prefix に、[AshesTom さんのフォーク](https://github.com/AshesTom/win4wine)の XP Explorer から入れた追加（通知領域の XP のアイコン、画面のプロパティ、サウンド、Internet Explorer 6、Windows Media Player 9 など）を、そのフォークの prefix の作り方のコード（`w4w/internal/xpprefix`）で入れます。画面のプロパティの配色（New Schemes）は、XP が最初のログオンで作るものを `w4w xp-schemes` が ISO の HIVEDEF.INF と themeui.dll から作ります。変わったときは `VERSION` を上げ、setup.sh がもう一度入れます。 |
-| `w4w shared` | 全シェルで共通の prefix（`.local/shared`）の、シェルの部分を入れ替えます。`use` は、前のシェルのひな形、次のシェルのひな形、今の中身の三つを比べ（レジストリは wineserver が動いていない間に .reg のファイルのまま）、ひな形どうしで違うところだけを変えます。利用者がシェルの部分で変えた値とファイルは `.win4wine/layers/<シェル>` に取っておき、そのシェルに戻ると戻します。途中で止まっても、`plan.json` から次の回が続きをします。要る空き容量は、変える前に確かめます。アプリが取った拡張子の関連付けは、そのアプリがある間、どのシェルにも引き継ぎます。利用者が `windows\Resources\Themes` に足したビジュアル スタイルは、足したシェルのものです（別のシェルの一覧にも出るため）。シェルを替えるときに `.win4wine/stash/<シェル>` へ移し、戻ると戻します。Windows 2000 のひな形の `Documents and Settings` は `users` に読み替えます。`later` と `prepare` は、前の版のシェルごとの prefix からアプリ、ファイル、設定を一度だけ取り込みます。足したビジュアル スタイルと壁紙（`windows\Resources`、`windows\Web`）も取り込みます。これらを除いていた版で取り込みの済んだ prefix からは、それだけを後から取り込みます。`.update-timestamp` は、シェルのファイルとしては扱わず、`use` のたびにひな形のものにします（共通の prefix の Wine の部分と、その上のシェルの登録は、ひな形から来るため。ここで `wineboot -u` はしません）。別の Wine や前のセッションが書いた時刻も替え、利用者の `disable` だけ残します。supervisor は、ログインの初めに `.win4wine/session.lock` を取り、前のセッションが残した Wine を止めてから `use`、シェルの更新（`stage`）の後に `prepare` を呼びます。 |
+| `w4w shared` | 全シェルで共通の prefix（`.local/shared`）の、シェルの部分を入れ替えます。`use` は、前のシェルのひな形、次のシェルのひな形、今の中身の三つを比べ（レジストリは wineserver が動いていない間に .reg のファイルのまま）、ひな形どうしで違うところだけを変えます。利用者がシェルの部分で変えた値とファイルは `.win4wine/layers/<シェル>` に取っておき、そのシェルに戻ると戻します。途中で止まっても、`plan.json` から次の回が続きをします。要る空き容量は、変える前に確かめます。アプリが取った拡張子の関連付けは、そのアプリがある間、どのシェルにも引き継ぎます。利用者が `windows\Resources\Themes` に足したビジュアル スタイルは、足したシェルのものです（別のシェルの一覧にも出るため）。シェルを替えるときに `.win4wine/stash/<シェル>` へ移し、戻ると戻します。Windows 2000 のひな形の `Documents and Settings` は `users` に読み替えます。`later` と `prepare` は、前の版のシェルごとの prefix からアプリ、ファイル、設定を一度だけ取り込みます。足したビジュアル スタイルと壁紙（`windows\Resources`、`windows\Web`）も取り込みます。これらを除いていた版で取り込みの済んだ prefix からは、それだけを後から取り込みます。`.update-timestamp` は、シェルのファイルとしては扱わず、`use` のたびにひな形のものにします（共通の prefix の Wine の部分と、その上のシェルの登録は、ひな形から来るため。ここで `wineboot -u` はしません）。別の Wine や前のセッションが書いた時刻も替え、利用者の `disable` だけ残します。Wine がこの prefix を自分で更新したときに書いた登録（シェルの DLL のクラス、その名前、インターフェースの proxy）は、利用者の変更とはみなさず、ひな形のものに戻します（`registry.go` の `wineClass`）。supervisor は、ログインの初めに `.win4wine/session.lock` を取り、前のセッションが残した Wine を止めてから `use`、シェルの更新（`stage`）の後に `prepare` を呼びます。 |
 | `w4w wine-install` | `.local/wine-install` を、動いているセッションから取り上げずに入れ替えます。使用中（そこの wineserver が動いている）なら、新しい Wine は `.local/wine-install.next` で待ち、次のログインの最初（`session/supervisor.c`）か次の `setup.sh` が入れ替えます。XP の追加（`w4w extras`）はプレフィックスの Wine を止めるので、セッションが動いていれば `setup.sh` が `.additions-pending` を置き、次の XP のログインが `scripts/xp-additions.sh` で入れます（記録は `additions.log`）。 |
 | `w4w wine-hold` | セッションが使う prefix の `.update-timestamp` が今の Wine の `wine.inf` の時刻でないとき、`disable:w4w-update` にして、Wine が自分で prefix を更新しないようにします。Wine がセッションの中で更新すると、Wine Mono の導入を頼み（XP では「プログラムの追加と削除」が開きます）、シェルの登録を Wine のもので上書きします（ReactOS ではデスクトップとタスクバーが出なくなります）。更新は `stage`（更新の後でシェルを登録し直す）と `w4w shared`（ひな形の分を入れる）の仕事で、これはその後にまだ古いときの備えです。supervisor は `stage` と `shared prepare` の後、セッションの最初の Wine プログラム（proxy とシェル）の前に、古いときだけ呼びます（判定は `session/prefix-update.c`、`win4wine-wine` と共通）。次のログインの `stage` か `w4w shared` が更新します。 セッションの外から起動する `win4wine-wine` も、prefix が古いときはこれを呼びます |
 
@@ -152,6 +152,8 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
    見えません）。proxy はループの間は `geometry` コマンドを書かず、終わったときに 1 度だけ書きます。WM がまだ合わせられない
    とき（ドラッグの初めに最大化していた窓）の分です。WM が既に合わせた位置の、遅れて届いたコマンドは使いません。
    Linux の窓が自分で動いたとき（GTK のヘッダーバーのドラッグなど）も、WM がその要求を受けた処理の中で枠を動かします。
+   自分では動かず、WM に頼むプログラム（Firefox の自前のタイトル バー。`_NET_WM_MOVERESIZE`）の窓は、ボタンを離すまで WM が動かすか、大きさを変えます。
+   Windows のプログラムの窓は、これを使いません（パッチ `winex11-external-own-move-loop`）。
    Wine は X の窓の新しい位置を、ほかの WM が動かしたときと同じく受け取ります。そのあと WM が `geometry.tsv` を書き、
    proxy が枠の位置を確かめます。
 
@@ -163,6 +165,8 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 - 最小化では枠と窓を一緒に隠します。最小化と復元が続いたときは、最後の操作が残ります。WM が隠した窓の枠を proxy が Win32 で
   最小化すると、Wine がそれを少し遅れて WM に知らせるので、WM は自分がしたことの知らせを新しい操作とは数えません。proxy も、
   winex11 が `WM_STATE` から作った `SC_MINIMIZE`・`SC_RESTORE` は WM に送り返しません。
+- XP・Windows 2000 のセッションでは、最小化・最大化・元に戻すときに、Wine の窓と同じタイトルバーのアニメーション（`DrawAnimatedRects`）を
+  付けます。
 - 枠は、Linux の窓が X のキーボードを持っている間（`windows.tsv` の「有効」）だけ、アクティブの見た目にします。proxy は
   `WM_NCACTIVATE` で枠の見た目を直接切り替えます。Windows と同じく Wine は、最後の入力を受けていないプロセスの
   SetForegroundWindow を断り、入力は Linux の窓に届くので、代理は Win32 の前面にはなれないことが多いためです。
@@ -406,7 +410,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   利用者の HIVEDEF.INF と HIVESFT.INF から入れます）、選んだ電源設定の「モニタの電源を切る」と「システム スタンバイ」を
   セッション（`session/screen.c`）が idle-watch に渡します。モニタは X の DPMS が消し、スタンバイは `systemctl suspend`
   （休止状態は `hibernate`）で、logind がその前に画面をロックさせます。電池で動いているときは「バッテリ使用」の値を使います
-  （電源設定を変えたときに判断します）。電源設定が無ければ、`session.json` の `dpms` のままでスタンバイにしません。
+  （電源設定を変えたときと、充電器を抜き差ししたとき〔カーネルの uevent〕に判断します）。電源設定が無ければ、`session.json` の `dpms` のままでスタンバイにしません。
   スタンバイと休止状態は、Linux ができるとき（`/sys/power/state`、休止状態はスワップも）だけ画面に出ます。
   XP の「コンピュータの電源を切る」のスタンバイも logind に頼みます。
 - サウンドとオーディオ デバイス（XP の mmsys.cpl と mmdriver.inf）とボリューム コントロール（XP の sndvol32.exe）:
@@ -621,6 +625,9 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   これらを取り出していない prefix では、コンパニオンなしのクラシックな検索ペインになり、含まれる文字列での検索はできません。
   含まれる文字列での検索は XP と同じく、フィルターの登録がある種類のファイルだけが対象です（拡張子のないファイルなどは
   見つかりません）。「インターネットを検索する」の先の Microsoft のサービスは終了しています。
+- 部品の説明（ダイアログの「?」、F1、右クリックの「ヘルプ」）: `w4w extract` と `w4w extract-win2k` がメディアのヘルプファイル（`*.hlp`、2〜4 MB）を
+  取り出し、prefix の `windows\help` に置きます。表示は Wine の winhlp32 です（パッチ `user32-winhlp32-context-popups`）。
+  これより前に取り出した環境では、`setup.sh --media` でメディアを渡すと足せます。無い場合と、ヘルプファイルのない ReactOS では何も出ません
 - Windows 7 と ReactOS の同じ部品: Windows 7 のセッションでは、`w4w extract-win7` が同じくメディアから Windows 7 自身の
   アクセサリとゲーム、Jet 4.0 と DAO と 32bit の ADO、`gm.dls` を取り出し、`w4w win7` の `apps` と `midi` が入れます
   （[windows7.md](windows7.md)）。MIDI は同じ `swsynth.dll` の 64bit と 32bit を Drivers32 のそれぞれの側に登録します。
@@ -644,7 +651,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 | ユーザー アカウント（Linux のアカウント） | ○ | Windows 7 は ○（Windows 7 の「ユーザー アカウント」）、ReactOS は × |
 | スクリーンセーバー、ロック画面 | ○（X11） | ○（X11。各シェルの見た目のロック画面とスクリーンセーバー） |
 | 管理者のパスワードの画面 | ○（X11） | ○（X11。ReactOS と Windows 7 の見た目） |
-| Linux の列、ファイルの種類の XP のアイコン | ○ | × |
+| Linux の列、ファイルの種類の XP のアイコンと名前 | ○ | × |
 
 ## ログイン画面（`greeter/`）
 
@@ -667,6 +674,12 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   supervisor の `dpi_prefix` も同じ順で読みます）。
 - supervisor は同じ値を Linux のアプリに渡します（`session/dpi.c`）。`Xft.dpi`、fontconfig の dpi、`XCURSOR_SIZE`、
   192 以上では GTK の `GDK_SCALE` も設定します。
+- XP のようこそ画面のアカウントは、上下の帯の間に入らない数になるとスクロールします（Luna のスクロール バー、ホイール、
+  矢印キー。800x600、15 人の実機で測りました）。入らない名前は「...」で切ります。
+- ログオン画面の休止状態は、logind ができると答えたときに出ます。XP は実機と同じく「コンピュータの電源を切る」で
+  Shift を押している間「スタンバイ」が「休止状態」になり（スタンバイができなければ最初から）、H キーでも選べます。
+- 同じ所（X のリソース）で、xterm に Ctrl+Shift+C（コピー）と Ctrl+Shift+V・Shift+Insert（貼り付け）を足します。xterm は X の PRIMARY しか
+  使わず、Windows のプログラムとやり取りできなかったためです。利用者が自分で決めた `XTerm*VT100.translations` があれば、そちらが優先されます。
 - ようこそ画面の DPI は `/etc/win4wine/greeter.json` の `dpi` で決めます（XP でもマシン全体の設定です）。
 
 ## フォントのスムージング（ClearType）

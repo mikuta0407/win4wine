@@ -1,0 +1,78 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Leave the taskbar active when a click on it closes the Windows 7 Start menu
+
+Purpose: with the Start menu open, a click on the taskbar button of the window
+that was active before brings that window back.
+Windows behavior: the Start menu hides itself when it is told that the taskbar
+is being activated. It stays the active window until the taskbar is, no other
+window is activated in between, and the button then activates its window.
+Before: hiding the active window activated the next one, the program's window.
+The taskbar button found its window in front and minimized it, so every other
+click left the desktop active.
+Change: while the taskbar is being activated, a window that hides itself does
+not activate another one.
+Evidence: message and CBT hooks on the taskbar's thread in Windows 7 SP1 show
+WM_ACTIVATE (inactive) and WM_SHOWWINDOW for the menu, then WM_ACTIVATE for the
+taskbar with the menu as the other window. A program of our own that does the
+same gets another window activated in Windows 7 and XP, so this is limited to
+the taskbar.
+Scope: the Windows 7 shell.
+---
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -133,6 +133,7 @@
+     BOOL                          classic_menu_bar;       /* win4wine: DrawMenuBarTemp from a program draws a classic menu bar */
+     LONGLONG                      last_idle_poll;         /* win4wine: when DirectUser last asked for a message without waiting */
+     UINT                          idle_polls;             /* win4wine: how often it did in a row, with nothing there, up to 4 */
++    HWND                          activating;             /* win4wine: the window that is being activated, while the active one is told */
+     UINT                          inactive_press;         /* win4wine: a mouse button is held on a window that refused activation (1), or its release is being handled (2) */
+ };
+ 
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2164,9 +2164,14 @@
+ 
+     if (is_window( previous ))
+     {
++        struct user_thread_info *info = get_user_thread_info();
++        HWND activating = info->activating;
++
++        info->activating = hwnd;
+         send_message( previous, WM_NCACTIVATE, FALSE, (LPARAM)hwnd );
+         send_message( previous, WM_ACTIVATE,
+                       MAKEWPARAM( WA_INACTIVE, is_iconic(previous) ? 0x20 : 0 ), (LPARAM)hwnd );
++        info->activating = activating;
+     }
+ 
+     SERVER_START_REQ( set_active_window )
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -5267,6 +5267,16 @@
+     return (ex_style & WS_EX_APPWINDOW) || !(ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
+ }
+ 
++/* win4wine: whether the Windows 7 shell's taskbar is being activated. Its Start
++ * menu, which hides itself then, stays the active window until the taskbar is */
++static BOOL is_taskbar_activating(void)
++{
++    HWND activating = get_user_thread_info()->activating, taskman;
++
++    return activating && win4wine_shell() == WIN4WINE_SHELL_WIN7 && (taskman = get_taskman_window()) &&
++           activating == NtUserGetAncestor( taskman, GA_ROOT );
++}
++
+ static void activate_other_window( HWND hwnd )
+ {
+     activate_other_window_from( hwnd, FALSE );
+@@ -5943,7 +5953,7 @@
+          * asynchronously.
+          */
+ 
+-        if (hwnd == get_active_window()) activate_other_window( hwnd );
++        if (hwnd == get_active_window() && !is_taskbar_activating()) activate_other_window( hwnd );
+ 
+         /* Revert focus to parent */
+         hFocus = get_focus();

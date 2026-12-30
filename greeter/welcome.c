@@ -17,6 +17,8 @@
 static const int BOTTOM_PARTS[] = {2, 20, 26, 2, 26, 20};   /* each scaled on its own above 96 DPI */
 #define PANEL 384     /* width of the left and the right panel */
 #define ITEM 80       /* height of one account */
+#define LIST_PAD 26   /* above and below the accounts when they scroll (measured) */
+#define SCROLL_BAR 17 /* the scroll bar's width */
 #define INSET 2       /* DirectUI draws text 2px in from its element's left and right edges */
 #define MESSAGE 320   /* where the left panel's message wraps, at every DPI */
 static const guint8 BACKGROUND[] = {90, 126, 220}, TOP_COLOR[] = {0, 48, 156}, BOTTOM_LEFT[] = {57, 52, 173},
@@ -990,6 +992,11 @@ void welcome_clear_layers(WelcomeScreen *s)
         g_clear_pointer(&s->layers[i], cairo_surface_destroy);
 }
 
+gboolean welcome_hibernates(const WelcomeScreen *s)
+{
+    return s->can_hibernate && (s->shift || !s->can_standby);
+}
+
 /* VALUE pixels at 96 DPI scaled to the screen's DPI, rounded as MulDiv does. */
 int welcome_px(const WelcomeScreen *s, int value)
 {
@@ -1018,11 +1025,81 @@ static int bottom_band(const WelcomeScreen *s)
     return total;
 }
 
+/* ---- the scroll bar ----------------------------------------------------------------------- */
+
+void scroll_to(Scroll *s, const ScrollArea *a, int offset)
+{
+    s->offset = a->bar.w ? CLAMP(offset, 0, MAX(0, a->content - a->bar.h)) : 0;
+}
+
+void scroll_show(Scroll *s, const ScrollArea *a, int top, int bottom)
+{
+    int offset = s->offset;
+    if (bottom > offset + a->bar.h)
+        offset = bottom - a->bar.h;
+    if (top < offset)
+        offset = top;
+    scroll_to(s, a, offset);
+}
+
+Rect scroll_thumb(const Scroll *s, const ScrollArea *a)
+{
+    int track = a->bar.h - 2 * a->bar.w, range = MAX(1, a->content - a->bar.h);
+    int h = CLAMP(floor_div(track * a->bar.h, MAX(1, a->content)), MIN(8, track), track);
+    return (Rect){a->bar.x, a->bar.y + a->bar.w + floor_div((track - h) * MIN(s->offset, range), range), a->bar.w, h};
+}
+
+ScrollPart scroll_part_at(const Scroll *s, const ScrollArea *a, int x, int y)
+{
+    Rect bar = a->bar, thumb;
+    if (!bar.w || x < bar.x || x >= bar.x + bar.w || y < bar.y || y >= bar.y + bar.h)
+        return SCROLL_NONE;
+    thumb = scroll_thumb(s, a);
+    return y < bar.y + bar.w ? SCROLL_UP : y >= bar.y + bar.h - bar.w ? SCROLL_DOWN
+           : y < thumb.y ? SCROLL_PAGE_UP : y >= thumb.y + thumb.h ? SCROLL_PAGE_DOWN : SCROLL_THUMB;
+}
+
+static void scroll_step(Scroll *s, const ScrollArea *a)
+{
+    int step = s->pressed == SCROLL_UP || s->pressed == SCROLL_DOWN ? SCROLL_LINE : a->bar.h - SCROLL_LINE;
+    scroll_to(s, a, s->offset + (s->pressed == SCROLL_UP || s->pressed == SCROLL_PAGE_UP ? -step : step));
+}
+
+gboolean scroll_press(Scroll *s, const ScrollArea *a, int x, int y)
+{
+    s->pressed = scroll_part_at(s, a, x, y);
+    if (s->pressed == SCROLL_THUMB)
+        s->grip = y - scroll_thumb(s, a).y;
+    else if (s->pressed != SCROLL_NONE)
+        scroll_step(s, a);
+    return s->pressed != SCROLL_NONE;
+}
+
+gboolean scroll_drag(Scroll *s, const ScrollArea *a, int y)
+{
+    int before = s->offset, room = a->bar.h - 2 * a->bar.w - scroll_thumb(s, a).h;
+    if (s->pressed != SCROLL_THUMB || room <= 0)
+        return FALSE;
+    scroll_to(s, a, floor_div((y - s->grip - a->bar.y - a->bar.w) * (a->content - a->bar.h) + room / 2, room));
+    return s->offset != before;
+}
+
+gboolean scroll_repeat(Scroll *s, const ScrollArea *a, int x, int y)
+{
+    int before = s->offset;
+    if (s->pressed == SCROLL_NONE || s->pressed == SCROLL_THUMB || scroll_part_at(s, a, x, y) != s->pressed)
+        return FALSE;
+    scroll_step(s, a);
+    return s->offset != before;
+}
+
 typedef struct {
     int center, left, divider, list_x;
+    int right;   /* of the accounts: the panel's, or the scroll bar's left */
     int shown;   /* the accounts shown: all of them, the selected one alone (first), or none */
     int first;
     int top;     /* of the first one */
+    ScrollArea area;
 } Geometry;
 
 static Geometry geometry(const WelcomeScreen *s, int width, int height)
@@ -1047,21 +1124,55 @@ static Geometry geometry(const WelcomeScreen *s, int width, int height)
     } else
         g.shown = s->count;
     g.top = g.center - floor_div(px(ITEM) * g.shown, 2);
+    g.right = g.divider + px(PANEL);
+    g.area = (ScrollArea){{g.right, top_band, 0, height - bottom_band(s) - top_band}, 0};
+    g.area.content = px(ITEM) * g.shown + 2 * px(LIST_PAD);
+    if (s->mode == MODE_LIST && g.shown > 1 && g.area.content > g.area.bar.h) {
+        g.right -= px(SCROLL_BAR);
+        g.area.bar.x = g.right, g.area.bar.w = px(SCROLL_BAR);
+        g.top = top_band + px(LIST_PAD) - CLAMP(s->scroll.offset, 0, g.area.content - g.area.bar.h);
+    }
     g.list_x = g.divider + px(1 + 26);
     return g;
 }
 
-/* An account's name: logonui's account face at its size rcint(45). */
-static Block *name_layout(WelcomeScreen *s, const char *name)
+ScrollArea welcome_scroll_area(WelcomeScreen *s, int width, int height)
 {
-    TextStyle style = TEXT_PLAIN;
-    style.family = s->assets->account_face;
-    return text_layout(s->assets, name, pt(assets_int(s->assets, MODULE_LOGONUI, 45, 12)), style);
+    return geometry(s, width, height).area;
 }
 
-static int name_width(WelcomeScreen *s, int i)
+void welcome_show_user(WelcomeScreen *s, int width, int height, int index)
 {
-    Block *b = name_layout(s, s->users[i].display);
+    ScrollArea area = welcome_scroll_area(s, width, height);
+    if (index >= 0)
+        scroll_show(&s->scroll, &area, px(LIST_PAD) + px(ITEM) * index, px(LIST_PAD) + px(ITEM) * (index + 1));
+}
+
+/* An account's name, logonui's account face at its size rcint(45); one that is
+ * wider than its place ends in "...". */
+static Block *name_layout(WelcomeScreen *s, const Geometry *g, const char *name)
+{
+    TextStyle style = TEXT_PLAIN;
+    int size = pt(assets_int(s->assets, MODULE_LOGONUI, 45, 12)), w;
+    /* Beside the scroll bar the dots may be cut themselves (measured). */
+    int room = g->right + (g->area.bar.w ? px(5) : -px(5)) - g->list_x - px(5 + 2 + 58 + 7);
+    style.family = s->assets->account_face;
+    Block *b = text_layout(s->assets, name, size, style);
+    text_size(b, &w, NULL);
+    for (glong length = g_utf8_strlen(name, -1) - 1; w > room && length > 0; length--) {
+        char *start = g_utf8_substring(name, 0, length), *cut = g_strconcat(start, "...", NULL);
+        text_free(b);
+        b = text_layout(s->assets, cut, size, style);
+        text_size(b, &w, NULL);
+        g_free(cut);
+        g_free(start);
+    }
+    return b;
+}
+
+static int name_width(WelcomeScreen *s, const Geometry *g, int i)
+{
+    Block *b = name_layout(s, g, s->users[i].display);
     int w;
     text_size(b, &w, NULL);
     text_free(b);
@@ -1071,17 +1182,17 @@ static int name_width(WelcomeScreen *s, int i)
 int welcome_item_at(WelcomeScreen *s, int width, int height, int x, int y)
 {
     Geometry g = geometry(s, width, height);
-    int right = g.divider + px(PANEL);
+    Rect view = g.area.bar;
 
-    if (s->mode != MODE_LIST || s->dialog)
+    if (s->mode != MODE_LIST || s->dialog || (view.w && (y < view.y || y >= view.y + view.h)))
         return -1;
     for (int k = 0; k < g.shown; k++) {
         int i = g.first + k, top = g.top + px(ITEM) * k;
-        if (g.list_x <= x && x < right && top <= y && y < top + px(ITEM)) {
+        if (g.list_x <= x && x < g.right && top <= y && y < top + px(ITEM)) {
             if (i == s->selected && y >= top + px(5 + 2 + 58 + 2))
                 return -1;
             /* Only the picture and the name take the pointer, as in XP. */
-            if (x < g.list_x + px(7 + 58 + 7) + name_width(s, i) || i == s->selected)
+            if (x < g.list_x + px(7 + 58 + 7) + name_width(s, &g, i) || i == s->selected)
                 return i;
         }
     }
@@ -1367,12 +1478,20 @@ static void draw_password(WelcomeScreen *s, cairo_t *cr, int width, int height, 
     }
     cairo_restore(cr);
     draw_blit(cr, bitmap(a, 103, KEY_CORNER, FALSE, dimmed), go.x, go.y, go.w, go.h, 1, TRUE);
-    if (s->error && !s->dialog)
-        draw_balloon(s, cr, edit.x + floor_div(edit.w, 2) - 1, edit.y + floor_div(edit.h, 2), NULL, NULL, TRUE, -1);
     text_free(label);
     text_free(dots);
     g_free(label_text);
     g_free(label_face);
+}
+
+/* The balloon after a wrong password, over the list and its scroll bar. */
+static void draw_error(WelcomeScreen *s, cairo_t *cr, int width, int height)
+{
+    Rect edit, go, view = welcome_scroll_area(s, width, height).bar;
+    welcome_password_rects(s, width, height, &edit, &go);
+    int y = edit.y + floor_div(edit.h, 2);
+    if (!view.w || (y >= view.y && y < view.y + view.h))
+        draw_balloon(s, cr, edit.x + floor_div(edit.w, 2) - 1, y, NULL, NULL, TRUE, -1);
 }
 
 /* Blend what was drawn over the area with what was there (UNDER), as AlphaBlend with a constant alpha. */
@@ -1404,21 +1523,24 @@ static void draw_user(WelcomeScreen *s, cairo_t *cr, int width, int height, cons
     /* The picture's frame keeps its 7px offset at every DPI (measured at 144 DPI). */
     int fx = x + 5 + 2, fy = top + 5 + 2, nh, name_x = x + px(5 + 2 + 58 + 7) + INSET;
     cairo_surface_t *target = cairo_get_target(cr);
-    Rect area = {x, top, g->divider + px(PANEL) - x, px(ITEM)};
+    Rect area = {x, top, g->right - x, px(ITEM)}, view = g->area.bar;
     guint8 *under = NULL, color[3];
     Block *name;
 
     if (selected && list)
         /* The list keeps 5px free on its right. */
-        draw_nine(cr, bitmap(a, 112, KEY_MAGENTA, FALSE, dimmed), x, top, g->divider + px(PANEL) - px(5) - x, px(72),
+        draw_nine(cr, bitmap(a, 112, KEY_MAGENTA, FALSE, dimmed), x, top, g->right - (view.w ? 0 : px(5)) - x, px(72),
                   8, 8, 0, 8);
     if (!lit && cairo_surface_get_type(target) == CAIRO_SURFACE_TYPE_IMAGE) {
         /* Within the surface: what is outside is not drawn anyway. */
         int sw = cairo_image_surface_get_width(target), sh = cairo_image_surface_get_height(target);
         if (area.x < 0)
             area.w += area.x, area.x = 0;
-        if (area.y < 0)
-            area.h += area.y, area.y = 0;
+        int first = view.w ? MAX(0, view.y) : 0;
+        if (view.w)
+            area.h = MIN(area.h, view.y + view.h - area.y);
+        if (area.y < first)
+            area.h -= first - area.y, area.y = first;
         area.w = MIN(area.w, sw - area.x);
         area.h = MIN(area.h, sh - area.y);
         if (area.w > 0 && area.h > 0) {
@@ -1439,7 +1561,7 @@ static void draw_user(WelcomeScreen *s, cairo_t *cr, int width, int height, cons
         } else
             draw_blit(cr, picture, fx + px(5), fy + px(5), px(48), px(48), 1, FALSE);
     }
-    name = name_layout(s, user->display);
+    name = name_layout(s, g, user->display);
     text_draw(cr, name, name_x, fy, tint(dimmed, TEXT, color));
     text_size(name, NULL, &nh);
     /* The password's label takes the place of the account's note. */
@@ -1460,6 +1582,54 @@ static void draw_user(WelcomeScreen *s, cairo_t *cr, int width, int height, cons
     }
     if (selected && list && (s->prompt || s->error))
         draw_password(s, cr, width, height, dimmed);
+}
+
+/* State STATE of COUNT in one of Luna's bitmaps, whose states are one above the other. */
+static void luna_cell(Assets *a, cairo_t *cr, const char *name, int count, int state, Rect r, int margin_x, int margin_y,
+                      int w, int h, gboolean dimmed)
+{
+    Bitmap *image = assets_bitmap(a, MODULE_LUNA, RES_TEXT(name), KEY_MAGENTA, FALSE, dimmed);
+    int part = image->height / count;
+    Bitmap cell = {image->width, part,
+                   cairo_surface_create_for_rectangle(image->surface, 0, part * state, image->width, part)};
+    if (w)   /* in the middle, W by H of it at 96 DPI */
+        draw_blit(cr, &cell, r.x + floor_div(r.w - w, 2), r.y + floor_div(r.h - h, 2), w, h, 1, TRUE);
+    else
+        draw_nine(cr, &cell, r.x, r.y, r.w, r.h, margin_x, margin_y, margin_x, margin_y);
+    cairo_surface_destroy(cell.surface);
+}
+
+/* The accounts' scroll bar, as Luna draws it; plain without the theme. */
+static void draw_scroll(WelcomeScreen *s, cairo_t *cr, const ScrollArea *area, gboolean dimmed)
+{
+    Assets *a = s->assets;
+    Rect bar = area->bar, thumb = scroll_thumb(&s->scroll, area);
+    Rect up = {bar.x, bar.y, bar.w, bar.w}, down = {bar.x, bar.y + bar.h - bar.w, bar.w, bar.w};
+    ScrollPart parts[3] = {SCROLL_UP, SCROLL_DOWN, SCROLL_THUMB};
+    int states[3];
+
+    for (int i = 0; i < 3; i++)
+        states[i] = s->scroll.pressed == parts[i] ? 2 : s->scroll.hover == parts[i] ? 1 : 0;
+    if (!a->luna) {
+        Rect rects[3] = {up, down, thumb};
+        cairo_set_source_rgb(cr, 0.93, 0.92, 0.88);
+        cairo_rectangle(cr, bar.x, bar.y, bar.w, bar.h);
+        cairo_fill(cr);
+        for (int i = 0; i < 3; i++) {
+            cairo_set_source_rgb(cr, 0.6, 0.7, 0.95);
+            cairo_rectangle(cr, rects[i].x + 1, rects[i].y + 1, rects[i].w - 2, rects[i].h - 2);
+            cairo_fill(cr);
+        }
+        return;
+    }
+    luna_cell(a, cr, "BLUE_SCROLLSHAFTVERTICAL_BMP", 4, 0, bar, 1, 0, 0, 0, dimmed);
+    luna_cell(a, cr, "BLUE_SCROLLARROWS_BMP", 16, states[0], up, 5, 5, 0, 0, dimmed);
+    luna_cell(a, cr, "BLUE_SCROLLARROWGLYPHS_BMP", 16, states[0], up, 0, 0, px(9), px(9), dimmed);
+    luna_cell(a, cr, "BLUE_SCROLLARROWS_BMP", 16, 4 + states[1], down, 5, 5, 0, 0, dimmed);
+    luna_cell(a, cr, "BLUE_SCROLLARROWGLYPHS_BMP", 16, 4 + states[1], down, 0, 0, px(9), px(9), dimmed);
+    luna_cell(a, cr, "BLUE_SCROLLTHUMBVERTICAL_BMP", 4, states[2], thumb, 5, 5, 0, 0, dimmed);
+    if (thumb.h >= px(17))
+        luna_cell(a, cr, "BLUE_SCROLLTHUMBGRIPPERVERTICAL_BMP", 4, states[2], thumb, 0, 0, px(8), px(8), dimmed);
 }
 
 /* A push button as Luna draws it: Blue\button.bmp, five states, sizing margins 8, 8, 9, 9. */
@@ -1506,6 +1676,7 @@ static void draw_dialog(WelcomeScreen *s, cairo_t *cr, int width, int height)
     int h;
     TextStyle style = TEXT_PLAIN;
     static const guint8 GREY[] = {160, 160, 160};
+    guint32 standby_id = welcome_hibernates(s) ? 20106 : 20104;
 
     cairo_set_source_rgb(cr, 0, 0, 0);
     cairo_rectangle(cr, r.frame.x, r.frame.y, r.frame.w, r.frame.h);
@@ -1525,11 +1696,11 @@ static void draw_dialog(WelcomeScreen *s, cairo_t *cr, int width, int height)
         int base;
         guint32 id;
         Rect button, label;
-    } buttons[] = {{BUTTON_STANDBY, 3, 20104, r.standby, r.standby_label}, {BUTTON_OFF, 0, 20103, r.off, r.off_label},
+    } buttons[] = {{BUTTON_STANDBY, 3, standby_id, r.standby, r.standby_label}, {BUTTON_OFF, 0, 20103, r.off, r.off_label},
                    {BUTTON_RESTART, 6, 20105, r.restart, r.restart_label}};
     face = assets_string(a, MODULE_MSGINA, 20127);
     for (int i = 0; i < 3; i++) {
-        gboolean enabled = buttons[i].name != BUTTON_STANDBY || s->can_standby;
+        gboolean enabled = buttons[i].name != BUTTON_STANDBY || s->can_standby || s->can_hibernate;
         int index = 9;
         Rect b = buttons[i].button, l = buttons[i].label;
         if (enabled) {
@@ -1563,8 +1734,10 @@ static void draw_dialog(WelcomeScreen *s, cairo_t *cr, int width, int height)
     g_free(face);
     draw_button(s, cr, r.cancel, control_text(s, 2));
     if (s->tooltip != BUTTON_NONE) {
-        guint32 id = s->tooltip == BUTTON_STANDBY ? 20104 : s->tooltip == BUTTON_OFF ? 20103 : 20105;
-        int number = s->tooltip == BUTTON_STANDBY ? 20130 : s->tooltip == BUTTON_OFF ? 20129 : 20132;
+        guint32 id = s->tooltip == BUTTON_STANDBY ? standby_id : s->tooltip == BUTTON_OFF ? 20103 : 20105;
+        /* Where the computer can hibernate, standby's text tells of the Shift key. */
+        int standby = welcome_hibernates(s) ? 20133 : s->can_hibernate ? 20131 : 20130;
+        int number = s->tooltip == BUTTON_STANDBY ? standby : s->tooltip == BUTTON_OFF ? 20129 : 20132;
         char **parts = g_strsplit(control_text(s, id), "&", -1), *name = g_strjoinv("", parts);
         char *body = assets_string(a, MODULE_MSGINA, number);
         /* Below the pointer by half a cursor (SM_CYCURSOR 32), at most 300px of text wide. */
@@ -1665,8 +1838,22 @@ static void draw(WelcomeScreen *s, cairo_t *cr, int width, int height, gboolean 
     if (s->mode != MODE_STATUS && s->mode != MODE_WELCOME) {
         draw_blit(cr, bitmap(a, 124, KEY_NONE, FALSE, dimmed), g.divider, top_band, px(1), height - bottom - top_band, 1,
                   TRUE);
-        for (int k = 0; k < g.shown; k++)
-            draw_user(s, cr, width, height, &g, g.first + k, g.top + px(ITEM) * k, dimmed);
+        Rect view = g.area.bar;
+        cairo_save(cr);
+        if (view.w) {
+            cairo_rectangle(cr, g.divider, view.y, view.x - g.divider, view.h);
+            cairo_clip(cr);
+        }
+        for (int k = 0; k < g.shown; k++) {
+            int top = g.top + px(ITEM) * k;
+            if (!view.w || (top + px(ITEM) > view.y && top < view.y + view.h))
+                draw_user(s, cr, width, height, &g, g.first + k, top, dimmed);
+        }
+        cairo_restore(cr);
+        if (view.w)
+            draw_scroll(s, cr, &g.area, dimmed);
+        if (s->mode == MODE_LIST && s->selected >= 0 && s->error && !s->dialog)
+            draw_error(s, cr, width, height);
     }
 
     /* Bottom band. */

@@ -310,4 +310,4 @@ Under FEX, the 32-bit shells did not run ([notes](../../docs/history/investigati
 4. Run `setup.sh` with `--wine-install .local/wine-box64`. To set everything up by hand, see "手作業での導入" in [development.md](../../docs/development.md).
 
 - Do not replace `.local/wine-box64/bin/wine` with a link to Wine itself: that would run the x86-64 Wine directly and fail.
-- If the shell takes too long to start, add `"readiness_timeout": 90` to the configuration file (seconds; 30 by default).
+- The session waits 30 seconds for the shell, and longer while it uses the CPU (5 minutes in all). If that is not enough, set the first number in the configuration file, for example `"readiness_timeout": 90`.

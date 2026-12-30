@@ -1,0 +1,93 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Choose an OEM raster font when OEM_CHARSET is asked for
+
+Purpose: a console's Properties list the raster font sizes that Windows lists.
+Windows behavior: a LOGFONT with OEM_CHARSET and the name of a raster font gets
+the fonts of that character set first, by height and then by width, and the
+font says OEM_CHARSET.
+Before: OEM_CHARSET was taken as no character set. A size of the OEM fonts gave
+a Japanese font of the same height, stretched to the width, that said
+SHIFTJIS_CHARSET; console.dll then listed 7x8 and 10x18 as sizes of their own.
+Of the fonts with one name and height only the first was kept, so on English
+media 16x8, 5x12 and 7x12 were missing.
+Change: these fonts are looked at first, and the selected font has their
+character set and the OEM code page. OEM fonts of the same height and another
+width are fonts of their own.
+Evidence: tests/raster-charset.c on Windows XP SP3 (ja): each listed font is
+given back as asked for, and heights 6 to 22 give the same fonts now. XP's
+console lists 3x5, 5x8, 6x13, 8x18, 10x22 and 12x27.
+Not done: doubled raster fonts and names that are not installed are still
+chosen as in Wine.
+Scope: the external shells.
+---
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -1129,6 +1129,8 @@
+     if (facename_compare( f1->full_name, f2->full_name, -1 )) return FALSE;
+     if (f1->scalable) return TRUE;
+     if (f1->size.y_ppem != f2->size.y_ppem) return FALSE;
++    /* win4wine: fonts of one height and several widths, as the OEM fonts' 5x12 and 7x12 */
++    if (!f1->fs.fsCsb[0] && f1->size.width != f2->size.width && win4wine_external_shell()) return FALSE;
+     return !memcmp( &f1->fs, &f2->fs, sizeof(f1->fs) );
+ }
+ 
+@@ -2358,6 +2360,37 @@
+     return best->scalable ? best : best_bitmap;
+ }
+ 
++/* win4wine: a raster font of OEM_CHARSET, which has no character set in its signature */
++static BOOL is_oem_face( const struct gdi_font_face *face )
++{
++    return !face->scalable && !face->fs.fsCsb[0];
++}
++
++/* win4wine: the raster font for a LOGFONT with OEM_CHARSET: the tallest one that is not
++ * taller than asked for (or the smallest), and of those the one with the nearest width */
++static struct gdi_font_face *find_oem_face( const struct gdi_font_family *family, const LOGFONTW *lf )
++{
++    struct gdi_font_face *face, *best = NULL;
++    int diff, width, best_diff = 0, best_width = 0;
++
++    LIST_FOR_EACH_ENTRY( face, get_family_face_list(family), struct gdi_font_face, entry )
++    {
++        if (!is_oem_face( face )) continue;
++        if (lf->lfHeight > 0) diff = lf->lfHeight - face->size.height;
++        else diff = -lf->lfHeight - (face->size.height - face->size.internal_leading);
++        width = lf->lfWidth ? abs( abs( lf->lfWidth ) - face->size.width ) : 0;
++        if (best && diff == best_diff)
++        {
++            if (width >= best_width) continue;
++        }
++        else if (best && (best_diff >= 0 ? diff < 0 || diff > best_diff : diff < best_diff)) continue;
++        best = face;
++        best_diff = diff;
++        best_width = width;
++    }
++    return best;
++}
++
+ static struct gdi_font_face *find_matching_face_by_name( const WCHAR *name, const WCHAR *subst,
+                                                          const LOGFONTW *lf, FONTSIGNATURE fs,
+                                                          BOOL can_use_bitmap, const WCHAR **orig_name )
+@@ -2366,6 +2399,8 @@
+     struct gdi_font_face *face;
+ 
+     family = find_family_from_any_name( name );
++    if (family && lf->lfCharSet == OEM_CHARSET && can_use_bitmap && win4wine_external_shell() &&
++        (face = find_oem_face( family, lf ))) goto found;
+     if (family && (face = find_best_matching_face( family, lf, fs, can_use_bitmap ))) goto found;
+     if (subst)
+     {
+@@ -4836,6 +4871,11 @@
+     font->matrix = dcmat;
+     font->can_use_bitmap = can_use_bitmap;
+     if (!csi.fs.fsCsb[0]) get_nearest_charset( face->family->family_name, face, &csi );
++    if (lf->lfCharSet == OEM_CHARSET && is_oem_face( face ) && win4wine_external_shell())
++    {
++        csi.ciCharset = OEM_CHARSET;
++        csi.ciACP = oem_cp.CodePage;
++    }
+     font->charset = csi.ciCharset;
+     font->codepage = csi.ciACP;
+ 

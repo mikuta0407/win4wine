@@ -11,7 +11,7 @@
 
 | Item | Details |
 |---|---|
-| OS | Debian 13 (recommended) or 12, Ubuntu 24.04 or 26.04, Fedora 45, Arch Linux |
+| OS | Debian 13 (recommended) or 12, Ubuntu 24.04 or 26.04, Fedora 45, Arch Linux (NixOS is [experimental](nixos.en.md) and installed differently) |
 | CPU | x86_64 (ARM64 is [experimental](setup.en.md#arm64-machines)) |
 | Free disk space | A release: 10 GB or more<br>Building from source (master, Debian 12): 40 GB or more |
 | User | a normal user who can use `sudo` |
@@ -97,6 +97,7 @@ You can use one shell at a time. Log out before you log in to another.
 Start → All Programs → Settings → "win4wine Settings" → "Update"
 
 - It updates all installed shells.
+- **Keep the Windows ISO where it was.** A new version may use more files from it. If the ISO is not there, the update changes nothing and says where to put it.
 - You can go on working. The new version is used from the next login.
 - Not for XP installed for all users: update it from a terminal as below.
 - If your version has no win4wine Settings, update from a terminal as below.
@@ -107,7 +108,7 @@ Start → All Programs → Settings → "win4wine Settings" → "Update"
 cd ~/win4wine
 git fetch --tags
 git checkout v0.21.0   # the version to update to
-scripts/setup.sh --shell xp --greeter   # the options you used the first time; --media can be left out
+scripts/setup.sh --shell xp --greeter   # the options you used the first time; --media can be left out if the ISO is where it was
 ```
 
 - With several shells, run `setup.sh` once for each.

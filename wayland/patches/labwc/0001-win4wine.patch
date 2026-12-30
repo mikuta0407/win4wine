@@ -117,7 +117,9 @@ As bridge-wm does, also for Windows 7's shell:
 - When the active Wine window's process was killed or crashed, the topmost
   window gets the keyboard half a second later: only the process itself
   makes Wine activate another window. No window had the keyboard, and Win+R
-  did nothing until a click (3 times in 3, after "taskkill /f").
+  did nothing until a click (3 times in 3, after "taskkill /f"). With no
+  other window it is the desktop, which is not among the windows that labwc
+  chooses from.
 - A Wine window that maps while a window it owns is already mapped in X
   takes no keyboard, and stays under that window when it is the active
   one. A view maps with its first buffer, so XP's dimmed log-off screen,
@@ -177,11 +179,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   15 +-
  src/view.c                 |   43 +-
- src/win4wine.c             | 3653 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 3664 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 +++++++
  src/xwayland-unmanaged.c   |   54 +-
  src/xwayland.c             |  359 ++++-
- 28 files changed, 5139 insertions(+), 132 deletions(-)
+ 28 files changed, 5150 insertions(+), 132 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1492,10 +1494,10 @@ index cc5af20..94c28f1 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..b78b094
+index 0000000..94ecb7f
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,3653 @@
+@@ -0,0 +1,3664 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -4633,7 +4635,18 @@ index 0000000..b78b094
 +{
 +	if (!keyboard_taken() && w.server->input_mode == LAB_INPUT_STATE_PASSTHROUGH
 +			&& process_ended(w.gone_pid)) {
-+		desktop_focus_topmost_view(w.server);
++		struct view *next = desktop_topmost_focusable_view(w.server);
++		if (next) {
++			desktop_focus_view(next, /*raise*/ true);
++			return 0;
++		}
++		/* The desktop, below the windows that labwc chooses from */
++		wl_list_for_each(next, &w.server->views, link) {
++			if (next->mapped && win4wine_kind(next) == WIN4WINE_DESKTOP) {
++				desktop_focus_view(next, /*raise*/ false);
++				break;
++			}
++		}
 +	}
 +	return 0;
 +}

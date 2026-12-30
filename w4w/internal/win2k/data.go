@@ -747,7 +747,7 @@ const activexCacheFolder = "{88C6C381-2E85-11d0-94DE-444553540000}"
 // VERSION.
 //
 // Bump when the registry settings below change; stage then applies them again.
-const Version = 85
+const Version = 86
 
 // FLAT_MENU
 const flatMenu = 0x20000

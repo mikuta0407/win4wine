@@ -18,12 +18,16 @@
 #include "hung.h"
 
 #define MAX_CLIENTS 2048
+#define MAX_SNAPPED 256
+static struct { HWND kept; HWND hwnd[MAX_SNAPPED]; unsigned count; } shaken; /* Win+Home/Aero Shake */
+static DWORD shake_suppress_until; /* suppress caption animation during bulk shake */
 struct client { unsigned long xid; HWND hwnd; int seen; int hidden; int active; int moving; int decorated; int x, y, width, height;
     DWORD asked_activate; /* GetTickCount when "activate" was last sent for it (0: never) */
     DWORD frame_activated; /* GetTickCount when Win32 last activated the frame (0: never) */
     BOOL activated_iconic; /* Win32 activated the frame while it was minimized */
     DWORD asked_iconic; /* GetTickCount when snapshot() last sent "minimize" or "show" for it (0: answered) */
     DWORD deactivated; /* GetTickCount when the client last lost the X focus (0: never) */
+    UINT animate_command; /* SC_* to animate on the next snapshot/frame_geometry transition */
     RECT workarea;
     HICON icon, small_icon; int icon_checked, icon_present; FILETIME icon_time; DWORD icon_size;
     ATOM app_id;
@@ -245,6 +249,98 @@ static LRESULT icon_readback(HWND hwnd, WPARAM field)
     return 0;
 }
 
+static void make_foreground(HWND hwnd);
+
+/* XP's caption animation (DrawAnimatedRects, IDANI_CAPTION): the proxy's
+ * Win32 frames stand for Linux windows, so it plays the same animation. */
+static BOOL xp_caption_animation_shell(void)
+{
+    WCHAR value[16];
+    DWORD len = GetEnvironmentVariableW(L"WIN4WINE_SHELL", value, ARRAYSIZE(value));
+    if (!len) return TRUE; /* no WIN4WINE_SHELL = XP shell */
+    if (len >= ARRAYSIZE(value)) return FALSE;
+    return !lstrcmpiW(value, L"win2k");
+}
+
+static RECT caption_animation_rect(const RECT *window)
+{
+    RECT rect = *window;
+    rect.bottom = rect.top + GetSystemMetrics(SM_CYCAPTION) + GetSystemMetrics(SM_CYFRAME);
+    return rect;
+}
+
+static BOOL caption_animation_taskbar_rect(RECT *task)
+{
+    HWND tray = FindWindowW(L"Shell_TrayWnd", NULL);
+    HWND band;
+    if (!tray) return FALSE;
+    band = FindWindowExW(tray, NULL, L"ReBarWindow32", NULL);
+    band = FindWindowExW(band, NULL, L"MSTaskSwWClass", NULL);
+    if (!band || !GetWindowRect(band, task)) return FALSE;
+    if (task->right > task->left + 160) task->right = task->left + 160;
+    InflateRect(task, 0, -2);
+    return TRUE;
+}
+
+static BOOL min_max_animation_rects(HWND hwnd, UINT command, RECT *from, RECT *to)
+{
+    WINDOWPLACEMENT placement = {.length = sizeof(placement)};
+    RECT window, task, work;
+    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
+
+    if (!xp_caption_animation_shell()) return FALSE;
+    if ((style & WS_CHILD) || (style & WS_CAPTION) != WS_CAPTION) return FALSE;
+    if (!(style & WS_VISIBLE) || !GetWindowRect(hwnd, &window) || !GetWindowPlacement(hwnd, &placement)) return FALSE;
+    if (!caption_animation_taskbar_rect(&task)) return FALSE;
+    if (!SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0)) return FALSE;
+    InflateRect(&work, GetSystemMetrics(SM_CXFRAME), GetSystemMetrics(SM_CYFRAME));
+    OffsetRect(&placement.rcNormalPosition, work.left + GetSystemMetrics(SM_CXFRAME),
+                work.top + GetSystemMetrics(SM_CYFRAME));
+
+    switch (command)
+    {
+    case SC_MINIMIZE:
+        if (style & WS_MINIMIZE) return FALSE;
+        *from = caption_animation_rect(&window);
+        *to = task;
+        return TRUE;
+    case SC_MAXIMIZE:
+        if (style & WS_MAXIMIZE) return FALSE;
+        *from = (style & WS_MINIMIZE) ? task : caption_animation_rect(&window);
+        *to = caption_animation_rect(&work);
+        return TRUE;
+    case SC_RESTORE:
+        if (style & WS_MINIMIZE)
+        {
+            *from = task;
+            *to = caption_animation_rect((placement.flags & WPF_RESTORETOMAXIMIZED) ? &work : &placement.rcNormalPosition);
+            return TRUE;
+        }
+        if (!(style & WS_MAXIMIZE)) return FALSE;
+        *from = caption_animation_rect(&window);
+        *to = caption_animation_rect(&placement.rcNormalPosition);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+static void animate_frame_rects(HWND hwnd, const RECT *from, const RECT *to)
+{
+    static DWORD last_animation;
+    DWORD now = GetTickCount();
+    /* Do not queue animations: they block the single-threaded proxy. */
+    if (last_animation && now - last_animation < 200) return;
+    last_animation = now;
+    DrawAnimatedRects(hwnd, IDANI_CAPTION, from, to);
+    last_animation = GetTickCount();
+}
+
+static void animate_frame_command(HWND hwnd, UINT command)
+{
+    RECT from, to;
+    if (min_max_animation_rects(hwnd, command, &from, &to))
+        animate_frame_rects(hwnd, &from, &to);
+}
 static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 {
     unsigned long xid = (unsigned long)GetWindowLongPtrW(hwnd, GWLP_USERDATA);
@@ -314,9 +410,21 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (taking_message && InSendMessageEx(NULL) == ISMEX_NOSEND &&
                 ((wp & 0xfff0) == SC_MINIMIZE || ((wp & 0xfff0) == SC_RESTORE && IsIconic(hwnd))))
             { dirty = TRUE; return 0; }
-            if ((wp & 0xfff0) == SC_MINIMIZE) { command("minimize", xid); return 0; }
+            if ((wp & 0xfff0) == SC_MINIMIZE)
+            {
+                struct client *sc = find_client(xid);
+                /* Aero Shake minimizes many windows at once: animating each would block. */
+                if (sc && !(shake_suppress_until && GetTickCount() < shake_suppress_until && shaken.kept && hwnd != shaken.kept)) sc->animate_command = SC_MINIMIZE;
+                command("minimize", xid);
+                return 0;
+            }
             if ((wp & 0xfff0) == SC_MAXIMIZE)
-            { command(GetPropW(hwnd, L"Win4WineMaximized") ? "restore" : "maximize", xid); return 0; }
+            {
+                struct client *sc = find_client(xid);
+                if (sc) sc->animate_command = GetPropW(hwnd, L"Win4WineMaximized") ? SC_RESTORE : SC_MAXIMIZE;
+                command(GetPropW(hwnd, L"Win4WineMaximized") ? "restore" : "maximize", xid);
+                return 0;
+            }
             if ((wp & 0xfff0) == SC_RESTORE && snap_moving(hwnd))
             {
                 /* Window snapping: Wine's move loop restores a maximized
@@ -326,7 +434,26 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                 return DefWindowProcW(hwnd, msg, wp, lp);
             }
             if ((wp & 0xfff0) == SC_RESTORE)
-            { command(IsIconic(hwnd) ? "activate" : "restore", xid); return 0; }
+            {
+                struct client *sc = find_client(xid);
+                if (IsIconic(hwnd))
+                {
+                    /* Animate before asking the WM to show the native window:
+                     * otherwise the client maps before the frame is restored. */
+                    WINDOWPLACEMENT pl = {.length = sizeof(pl)};
+                    BOOL to_max = (GetWindowPlacement(hwnd, &pl) && (pl.flags & WPF_RESTORETOMAXIMIZED)) ||
+                                  (sc && !!GetPropW(hwnd, L"Win4WineMaximized"));
+                    animate_frame_command(hwnd, to_max ? SC_MAXIMIZE : SC_RESTORE);
+                    if (sc) sc->animate_command = 0;
+                    command("activate", xid);
+                }
+                else
+                {
+                    if (sc) sc->animate_command = SC_RESTORE;
+                    command("restore", xid);
+                }
+                return 0;
+            }
         }
         /* While Wine's move loop drags the frame, the WM keeps the client
          * with it; the final rectangle is still sent, for clients that the
@@ -372,8 +499,18 @@ static LRESULT CALLBACK proxy_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         if (msg == WM_TIMER && wp == ACTIVATE_TIMER)
         {
+            HWND foreground = GetForegroundWindow();
             KillTimer(hwnd, ACTIVATE_TIMER);
-            if (GetForegroundWindow() == hwnd && !IsIconic(hwnd)) command("activate", xid);
+            /* The button of a window that was active, with the Start menu
+             * open: Explorer activates the taskbar and then the frame, and
+             * Wine did not ask the WM for the second. No window was the
+             * foreground, and the taskbar kept the keyboard. */
+            if (!foreground && GetActiveWindow() == hwnd && !IsIconic(hwnd))
+            {
+                make_foreground(hwnd);
+                foreground = GetForegroundWindow();
+            }
+            if (foreground == hwnd && !IsIconic(hwnd)) command("activate", xid);
             return 0;
         }
     }
@@ -753,6 +890,11 @@ static void shell_events(void)
             owner = GetWindow(owner, GW_OWNER);
         foreground = contains(current, current_count, owner) ? owner : NULL;
     }
+    /* A minimized window is not the active task. While Show Desktop minimizes the
+     * windows, the next one gets the foreground and may be minimized before this
+     * looks at it. Told that it was active, Explorer took Show Desktop as ended,
+     * and the second Win+D did not bring the windows back. */
+    if (foreground && IsIconic(foreground)) foreground = NULL;
     if (foreground != last_foreground)
     {
         note_recent(foreground);
@@ -1002,9 +1144,19 @@ static void frame_geometry(void)
                     else RemovePropW(c->hwnd, L"Win4WineMaximized");
                     RedrawWindow(c->hwnd, NULL, NULL, RDW_INVALIDATE | RDW_FRAME);
                 }
-                /* (not while a drag restores it: the WM has not had "restore" yet) */
-                if (!!IsZoomed(c->hwnd) != !!maximized && !snap_moving(c->hwnd))
+                /* (not while a drag restores it: the WM has not had "restore" yet.
+                 * Nor one minimized just now, which the WM still has maximized:
+                 * Show Desktop brought it back, and later forgot it) */
+                if (!!IsZoomed(c->hwnd) != !!maximized && !snap_moving(c->hwnd) && !IsIconic(c->hwnd))
+                {
+                    UINT command = maximized ? SC_MAXIMIZE : SC_RESTORE;
+                    /* XP animates before the window changes size. */
+                    if (c->animate_command == SC_MINIMIZE || c->animate_command == SC_MAXIMIZE ||
+                        c->animate_command == SC_RESTORE)
+                        animate_frame_command(c->hwnd, command);
+                    c->animate_command = 0;
                     ShowWindow(c->hwnd, maximized ? SW_MAXIMIZE : SW_RESTORE);
+                }
                 c->x = x; c->y = y; c->width = width; c->height = height;
                 /* Wine sizes a maximized frame itself (Wine patch winex11-external-owner-maximize) and the WM
                  * fits the client into it: placing the frame around the
@@ -1405,14 +1557,29 @@ static void snapshot(void)
             c->asked_iconic = 0;
             if (hidden && !IsIconic(c->hwnd))
             {
+                RECT from, to;
+                BOOL bulk_shake = shake_suppress_until && GetTickCount() < shake_suppress_until && shaken.kept && c->hwnd != shaken.kept;
+                BOOL animate = c->animate_command == SC_MINIMIZE && !bulk_shake &&
+                               min_max_animation_rects(c->hwnd, SC_MINIMIZE, &from, &to);
                 HWND foreground = GetForegroundWindow();
                 /* Or it had the X focus until the taskbar took it, just now */
                 if (foreground == c->hwnd || (taskbar_window(foreground) &&
                     (c->active || (c->deactivated && GetTickCount() - c->deactivated < 1500))))
                     minimized_now = c->hwnd;
                 ShowWindow(c->hwnd, SW_SHOWMINNOACTIVE);
+                /* XP animates after the window is minimized. */
+                if (animate && IsIconic(c->hwnd))
+                    animate_frame_rects(c->hwnd, &from, &to);
+                c->animate_command = 0;
             }
-            else if (!hidden && IsIconic(c->hwnd)) ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
+            else if (!hidden && IsIconic(c->hwnd))
+            {
+                /* Non-syscommand restore: do not animate, or the client is already
+                 * mapped by the WM while the proxy blocks. Syscommand restores
+                 * animate before the WM is told to show the client. */
+                c->animate_command = 0;
+                ShowWindow(c->hwnd, SW_SHOWNOACTIVATE);
+            }
             if (active != c->active)
             {
                 c->active = active; /* before WM_NCACTIVATE, which proxy_proc checks */
@@ -3126,7 +3293,6 @@ static void notice_start(void)
 #define SIZE_MOVE_ENDED     0x1000
 #define SIZE_MOVE_MOVED     0x0100
 #define SIZE_MOVE_CANCELLED 0x0200
-#define MAX_SNAPPED 256
 enum snap_side { SNAP_NONE, SNAP_LEFT, SNAP_RIGHT, SNAP_TOP };
 static struct snapped { HWND hwnd; enum snap_side side; RECT restore, rect; } snapped[MAX_SNAPPED];
 static BOOL snap_enabled, snap_compositor;
@@ -3142,8 +3308,6 @@ static struct
 static struct { HWND hwnd; enum snap_side side; HMONITOR monitor; BOOL known; RECT restore; int tries; UINT_PTR timer; } snap_pending;
 /* Windows stretched to the work area's height: where they were before. */
 static struct { HWND hwnd; RECT restore, rect; } stretched[MAX_SNAPPED];
-/* The windows that Win+Home or a shake minimized, and the one kept. */
-static struct { HWND kept; HWND hwnd[MAX_SNAPPED]; unsigned count; } shaken;
 /* A caption drag's turns, for a shake: the pointer going back and forth. */
 static struct { int last_x, extreme_x, direction, turns; DWORD first_turn; BOOL done; } shake_track;
 /* A top or bottom border's drag: the window's rectangle when it began. */
@@ -3494,6 +3658,7 @@ static void shake(HWND hwnd)
     }
     shaken.count = 0;
     shaken.kept = hwnd;
+    shake_suppress_until = GetTickCount() + 2000;
     EnumWindows(shake_each, (LPARAM)hwnd);
 }
 
@@ -3867,18 +4032,50 @@ static UINT_PTR stacking_timer;
  * with them (the WM's answers, Wine's own for the X focus) raised some again
  * later: the windows came back in another order, Linux ones among themselves
  * mostly. XP has them as they were. */
-static HWND minimized_order[64], minimized_foreground;
-static unsigned minimized_count, restores;
+struct order
+{
+    HWND windows[64], foreground;
+    unsigned count;
+};
+static struct order minimized;
+static unsigned restores;
 static DWORD last_minimize;
+
+/* The order when nothing had changed for a moment. The first minimization's
+ * event comes too late to look: the next window has become the active one by
+ * then, and is on top. */
+static struct order settled;
+static UINT_PTR settled_timer;
 
 static BOOL CALLBACK order_window(HWND hwnd, LPARAM lparam)
 {
-    (void)lparam;
-    if (minimized_count >= ARRAYSIZE(minimized_order)) return FALSE;
+    struct order *order = (struct order *)lparam;
+    if (order->count >= ARRAYSIZE(order->windows)) return FALSE;
     if (IsWindowVisible(hwnd) && !(GetWindowLongW(hwnd, GWL_EXSTYLE) & (WS_EX_TOPMOST | WS_EX_TOOLWINDOW)) &&
         (GetWindowLongW(hwnd, GWL_STYLE) & WS_CAPTION) == WS_CAPTION && !GetWindow(hwnd, GW_OWNER))
-        minimized_order[minimized_count++] = hwnd;
+        order->windows[order->count++] = hwnd;
     return TRUE;
+}
+
+static void get_order(struct order *order)
+{
+    order->count = 0;
+    order->foreground = GetForegroundWindow();
+    EnumWindows(order_window, (LPARAM)order);
+}
+
+static void CALLBACK settled_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
+{
+    (void)hwnd; (void)msg; (void)id; (void)time;
+    KillTimer(NULL, settled_timer);
+    settled_timer = 0;
+    get_order(&settled);
+}
+
+static void order_changes(void)
+{
+    if (settled_timer) KillTimer(NULL, settled_timer);
+    settled_timer = SetTimer(NULL, 0, 200, settled_timer_proc);
 }
 
 /* After two or more windows came back at once: put them back in the order
@@ -3893,12 +4090,12 @@ static BOOL CALLBACK order_window(HWND hwnd, LPARAM lparam)
  * restored that one on top. */
 static void restore_order(void)
 {
-    HWND list[ARRAYSIZE(minimized_order)];
+    HWND list[ARRAYSIZE(minimized.windows)];
     unsigned i, count = 0;
-    for (i = 0; i < minimized_count; ++i)
-        if (IsWindow(minimized_order[i]) && IsWindowVisible(minimized_order[i]) && !IsIconic(minimized_order[i]))
-            list[count++] = minimized_order[i];
-    if (count && list[0] == minimized_foreground && GetForegroundWindow() != list[0] &&
+    for (i = 0; i < minimized.count; ++i)
+        if (IsWindow(minimized.windows[i]) && IsWindowVisible(minimized.windows[i]) && !IsIconic(minimized.windows[i]))
+            list[count++] = minimized.windows[i];
+    if (count && list[0] == minimized.foreground && GetForegroundWindow() != list[0] &&
         !IsHungAppWindow(list[0]))
         make_foreground(list[0]);
     for (i = 1; i < count; ++i)
@@ -3929,7 +4126,8 @@ static void CALLBACK stacking_timer_proc(HWND hwnd, UINT msg, UINT_PTR id, DWORD
     stacking_timer = 0;
     if (restores >= 2) restore_order();
     restores = 0;
-    minimized_count = 0;
+    minimized.count = 0;
+    order_changes();
     EnumWindows(stacking_window, (LPARAM)data);
     strcat(data, "\n");
     write_command(data);
@@ -3948,13 +4146,12 @@ static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG 
     if (event == EVENT_SYSTEM_MINIMIZESTART && object == OBJID_WINDOW && hwnd &&
         GetAncestor(hwnd, GA_PARENT) == GetDesktopWindow())
     {
-        /* Minimizing does not change the order: the first of a run sees it. */
         if (GetTickCount() - last_minimize > 1500)
         {
-            minimized_count = 0;
-            minimized_foreground = GetForegroundWindow();
-            EnumWindows(order_window, 0);
+            if (settled.count) minimized = settled;
+            else get_order(&minimized);
         }
+        order_changes();
         last_minimize = GetTickCount();
         restores = 0;
     }
@@ -3965,7 +4162,11 @@ static void CALLBACK win_event(HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG 
         if (stacking_timer) KillTimer(NULL, stacking_timer);
         stacking_timer = SetTimer(NULL, 0, 400, stacking_timer_proc);
     }
-    if (event == EVENT_SYSTEM_FOREGROUND) dirty = TRUE;
+    if (event == EVENT_SYSTEM_FOREGROUND)
+    {
+        dirty = TRUE;
+        order_changes();
+    }
     else if (event == EVENT_SYSTEM_MOVESIZESTART || event == EVENT_SYSTEM_MOVESIZEEND) snap_move_size(event, hwnd);
     else if (object != OBJID_WINDOW || child != CHILDID_SELF || !hwnd) return;
     else if (event == EVENT_OBJECT_DESTROY) dirty |= contains(previous, previous_count, hwnd);

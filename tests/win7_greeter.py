@@ -101,6 +101,31 @@ class Layout(unittest.TestCase):
             hits = render(Path(directory) / 'a.png', users=users, points=points)['hits']
             self.assertEqual(hits, [[f'tile:{i}', -1] for i in range(4)] + [['', -1]])
 
+    def test_rows(self):
+        """Measured on Windows 7 SP1 with 15 and 27 users at 1280x800, 1024x768 and 800x600."""
+        with tempfile.TemporaryDirectory() as directory:
+            def tiles(count, size, **state):
+                users = [[f'user{i}', None] for i in range(count)]
+                names = [f'tile:{i}' for i in range(count)]
+                rects = render(Path(directory) / 'a.png', size, users=users, focus='tiles', rects=names,
+                               **state)['rects']
+                return [rects.get(name) for name in names]
+
+            # Three rows of five: 133 apart, the last where a single one is.
+            rows = tiles(12, (1280, 800))
+            self.assertEqual([rows[i][1] for i in (0, 5, 10)], [165, 298, 431])
+            self.assertEqual([r[0] for r in rows[:5]], [190, 370, 550, 730, 910])
+            self.assertEqual(rows[10][0], 190)
+            # More scroll in 445 pixels, 9 to the left of the middle for the bar.
+            for size, columns, left, top in (((1280, 800), 5, 181, 109), ((1024, 768), 5, 53, 93), ((800, 600), 4, 31, 9)):
+                rows = tiles(27, size)
+                self.assertEqual(rows[0][:2], [left, top])
+                self.assertEqual(rows[columns][:2], [left, top + 133])
+                self.assertIsNone(rows[-1])
+                rows = tiles(27, size, selected=26, show=True)
+                self.assertIsNone(rows[0])
+                self.assertEqual(rows[-1][1] + 123, size[1] // 2 + 154)
+
     def test_menu(self):
         with tempfile.TemporaryDirectory() as directory:
             info = render(Path(directory) / 'a.png', user='tester', menu=menu(), rects=['more'])
@@ -209,6 +234,36 @@ class Greeter(screens.Greeter):
         self.logged(['session Anna windows7-shell-wayland'])
         # The background stays on the root window while the session starts.
         self.assertIn('ESETROOT_PMAP_ID(PIXMAP)', self.tool('xprop', '-root'))
+
+    def test_many_users(self):
+        names = [f'user{i:02}' for i in range(26)] + ['w' * 60]
+        self.users = [[name, None] for name in names]
+        self.start(users=[{'name': name, 'password': 'z'} for name in names])
+        self.check('top', focus='tiles', selected=0)
+        self.xdo('mousemove', 5, 5)
+        self.xdo('click', 5)
+        self.check('wheel', focus='tiles', selected=0, scroll=30)
+        # Up and Down go to the next row, and the selected user is shown.
+        self.xdo('key', 'Down', 'Down', 'Down')
+        self.check('fourth', focus='tiles', selected=15, scroll=77)
+        self.xdo('key', 'End')
+        self.check('end', focus='tiles', selected=26, scroll=343)
+        self.xdo('key', 'Up')
+        self.check('up', focus='tiles', selected=21, scroll=343)
+        self.xdo('key', 'Home')
+        self.check('home', focus='tiles', selected=0)
+        # The scroll bar: the lower arrow, and the thumb to the end.
+        x, bottom = (self.SIZE[0] - 917) // 2 + 912 + 8, self.SIZE[1] // 2 + 154
+        self.xdo('mousemove', x, bottom - 5, 'click', 1, 'mousemove', 5, 5)
+        self.check('arrow', focus='tiles', selected=0, scroll=10)
+        self.xdo('mousemove', x, bottom - 345, 'mousedown', 1, 'mousemove', x, bottom + 50, 'mouseup', 1,
+                 'mousemove', 5, 5)
+        self.check('thumb', focus='tiles', selected=0, scroll=343)
+        self.xdo('key', 'End', 'Left', 'Return')
+        self.xdo('type', 'z')
+        self.xdo('key', 'Return')
+        self.assertEqual(self.greeter.wait(timeout=10), 0)
+        self.logged(['session user25 windows7-shell'])
 
     def test_switch_user_and_the_mouse(self):
         self.start(select='ben')

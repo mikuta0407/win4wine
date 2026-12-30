@@ -1,0 +1,1078 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, comctl32, shlwapi, winhlp32: show the help of a dialog's controls
+
+Purpose: "?" and F1 in a dialog, and a right click on a control, show what the
+control is for, as in Windows.
+XP behavior: WinHelp with HELP_WM_HELP or HELP_CONTEXTMENU takes an array of
+control identifiers and topics. HELP_WM_HELP shows the control's topic in a
+pop-up; HELP_CONTEXTMENU first shows a menu with "What's This?". A control
+that the array lacks gets a topic of windows.hlp: that of OK, Cancel and
+Help, or IDH_MISSING_CONTEXT; one with the topic -1 and static text get none. The
+pop-up's top is at the middle of the control, two thirds of it at the left of the
+control's middle; it is active, and Esc or a click elsewhere closes it. When the
+file lacks the topic, a pop-up below the pointer says so.
+Wine before: WinHelp reported an unknown command, winhlp32's PopupContext,
+PopupId and PopupHash macros were stubs, shlwapi's SHWinHelpOnDemand too, and
+property sheets did not answer WM_HELP for their own buttons.
+Change: implement these. winhlp32 draws its pop-ups as Windows does (frame,
+color, size, chequered shadow), hides the lines of tables, and reads the
+character set of each face name (record 11 of |SYSTEM), so that Japanese files
+are readable. Without the help file nothing appears.
+Evidence: tests/context-help.c, PASS on Windows XP SP3 (Japanese) and on Wine;
+Display Properties beside the reference XP and 2000 machines, by eye and by the
+pixels of the pop-up's frame. That record 11 has a byte for each face name was
+read from windows.hlp and display.hlp of both: the byte of "Symbol" is
+SYMBOL_CHARSET, wherever that name is.
+Not covered: HELP_TCARD, HELP_FINDER, and help files in HTML Help.
+Scope: all programs that call WinHelp.
+Upstream: possible in parts.
+---
+ dlls/comctl32/propsheet.c   | 21
+ dlls/shlwapi/ordinal.c      | 8
+ dlls/user32/resources.h     | 1
+ dlls/user32/user32.rc       | 1
+ dlls/user32/winhelp.c       | 113
+ po/en_US.po                 | 4
+ po/ja.po                    | 4
+ programs/winhlp32/hlpfile.c | 52
+ programs/winhlp32/hlpfile.h | 3
+ programs/winhlp32/macro.c   | 29
+ programs/winhlp32/winhelp.c | 381
+ programs/winhlp32/winhelp.h | 15
+ 12 files changed, 602 insertions(+), 30 deletions(-)
+
+diff --git a/dlls/comctl32/propsheet.c b/dlls/comctl32/propsheet.c
+index 2b5b8d44..b5aca27a 100644
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -3764,6 +3764,19 @@ static LRESULT PROPSHEET_Paint(HWND hwnd, HDC hdcParam)
+     return 0;
+ }
+ 
++/* The topics of the sheet's own buttons in windows.hlp. The one of the Apply
++ * button has no name in the SDK. */
++#define IDH_APPLY 28447
++
++static const DWORD button_topics[] =
++{
++    IDOK, IDH_OK,
++    IDCANCEL, IDH_CANCEL,
++    IDHELP, IDH_HELP,
++    IDC_APPLY_BUTTON, IDH_APPLY,
++    0, 0
++};
++
+ /******************************************************************************
+  *            PROPSHEET_DialogProc
+  */
+@@ -3917,6 +3930,14 @@ PROPSHEET_DialogProc(HWND hwnd, UINT uMsg, WPARAM wParam, LPARAM lParam)
+       PROPSHEET_Cancel(hwnd, 1);
+       return FALSE; /* let DefDlgProc post us WM_COMMAND/IDCANCEL */
+ 
++    case WM_HELP:
++      WinHelpW(((HELPINFO *)lParam)->hItemHandle, NULL, HELP_WM_HELP, (ULONG_PTR)button_topics);
++      return TRUE;
++
++    case WM_CONTEXTMENU:
++      WinHelpW((HWND)wParam, NULL, HELP_CONTEXTMENU, (ULONG_PTR)button_topics);
++      return TRUE;
++
+     case WM_COMMAND:
+       if (!PROPSHEET_DoCommand(hwnd, LOWORD(wParam)))
+       {
+diff --git a/dlls/shlwapi/ordinal.c b/dlls/shlwapi/ordinal.c
+index 628fe78c..1c0ed914 100644
+--- a/dlls/shlwapi/ordinal.c
++++ b/dlls/shlwapi/ordinal.c
+@@ -3223,8 +3223,8 @@ DWORD WINAPI SHGetMachineInfo(DWORD dwFlags)
+ DWORD WINAPI SHWinHelpOnDemandW(HWND hwnd, LPCWSTR helpfile, DWORD flags1, VOID *ptr1, DWORD flags2)
+ {
+ 
+-    FIXME("(%p, %s, 0x%lx, %p, %ld)\n", hwnd, debugstr_w(helpfile), flags1, ptr1, flags2);
+-    return 0;
++    TRACE("(%p, %s, 0x%lx, %p, %ld)\n", hwnd, debugstr_w(helpfile), flags1, ptr1, flags2);
++    return WinHelpW(hwnd, helpfile, flags1, (ULONG_PTR)ptr1);
+ }
+ 
+ /*************************************************************************
+@@ -3234,8 +3234,8 @@ DWORD WINAPI SHWinHelpOnDemandW(HWND hwnd, LPCWSTR helpfile, DWORD flags1, VOID
+ DWORD WINAPI SHWinHelpOnDemandA(HWND hwnd, LPCSTR helpfile, DWORD flags1, VOID *ptr1, DWORD flags2)
+ {
+ 
+-    FIXME("(%p, %s, 0x%lx, %p, %ld)\n", hwnd, debugstr_a(helpfile), flags1, ptr1, flags2);
+-    return 0;
++    TRACE("(%p, %s, 0x%lx, %p, %ld)\n", hwnd, debugstr_a(helpfile), flags1, ptr1, flags2);
++    return WinHelpA(hwnd, helpfile, flags1, (ULONG_PTR)ptr1);
+ }
+ 
+ /*************************************************************************
+diff --git a/dlls/user32/resources.h b/dlls/user32/resources.h
+index 381cb08c..95c0e50f 100644
+--- a/dlls/user32/resources.h
++++ b/dlls/user32/resources.h
+@@ -39,3 +39,4 @@
+ #define IDS_STRING_HELP         808
+ #define IDS_STRING_TRYAGAIN     809
+ #define IDS_STRING_CONTINUE     810
++#define IDS_WHATS_THIS          811
+diff --git a/dlls/user32/user32.rc b/dlls/user32/user32.rc
+index 26b964db..d0702792 100644
+--- a/dlls/user32/user32.rc
++++ b/dlls/user32/user32.rc
+@@ -80,6 +80,7 @@ STRINGTABLE
+     IDS_STRING_HELP, "Help"
+     IDS_STRING_TRYAGAIN, "&Try Again"
+     IDS_STRING_CONTINUE, "&Continue"
++    IDS_WHATS_THIS, "&What's This?"
+ }
+ 
+ MSGBOX DIALOG 100, 80, 216, 168
+diff --git a/dlls/user32/winhelp.c b/dlls/user32/winhelp.c
+index b689cffb..90c5e318 100644
+--- a/dlls/user32/winhelp.c
++++ b/dlls/user32/winhelp.c
+@@ -30,6 +30,8 @@
+ #include "winuser.h"
+ #include "winnls.h"
+ #include "wine/debug.h"
++#include "resources.h"
++#include "user_private.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(win);
+ 
+@@ -67,6 +69,111 @@ typedef struct
+  */
+ #define WINHELP_MAGIC   0xA1DE505
+ 
++#define HELP_NO_CONTROL ~0u
++
++/* The topic of a control in the array of HELP_WM_HELP and HELP_CONTEXTMENU:
++ * pairs of a control identifier and a topic, ended by a zero identifier. */
++static BOOL get_control_topic( HWND hwnd, const DWORD *ids, DWORD *topic )
++{
++    DWORD id = GetDlgCtrlID( hwnd );
++
++    for (; ids && ids[0]; ids += 2)
++    {
++        if (ids[0] != id) continue;
++        *topic = ids[1];
++        return TRUE;
++    }
++    return FALSE;
++}
++
++/* Find the control to show help for, and its topic: HELP_NO_CONTROL for none.
++ * The edit field and the list of a combo box stand for the combo box. What
++ * the array does not have gets a topic of windows.hlp, as on Windows XP. */
++static HWND find_help_control( HWND hwnd, const DWORD *ids, DWORD *topic, const char **file )
++{
++    WCHAR class[16];
++    HWND parent;
++
++    if (get_control_topic( hwnd, ids, topic )) return hwnd;
++    if ((GetWindowLongW( hwnd, GWL_STYLE ) & WS_CHILD) && (parent = GetParent( hwnd )) &&
++        RealGetWindowClassW( parent, class, ARRAY_SIZE(class) ) && !wcsicmp( class, L"ComboBox" ) &&
++        get_control_topic( parent, ids, topic ))
++        return parent;
++
++    *file = NULL;
++    switch (GetDlgCtrlID( hwnd ))
++    {
++    case IDOK:     *topic = IDH_OK; break;
++    case IDCANCEL: *topic = IDH_CANCEL; break;
++    case IDHELP:   *topic = IDH_HELP; break;
++    case 0:
++    case 0xffff:
++    case -1:       *topic = HELP_NO_CONTROL; break;
++    default:       *topic = IDH_MISSING_CONTEXT; break;
++    }
++    return hwnd;
++}
++
++/* The menu of HELP_CONTEXTMENU, with "What's This?" alone. */
++static BOOL track_help_menu( HWND hwnd, POINT pos )
++{
++    WCHAR text[64];
++    HMENU menu;
++    BOOL ret;
++
++    if (!LoadStringW( user32_module, IDS_WHATS_THIS, text, ARRAY_SIZE(text) )) return FALSE;
++    if (!(menu = NtUserCreatePopupMenu())) return FALSE;
++    AppendMenuW( menu, MF_STRING, 1, text );
++    ret = TrackPopupMenu( menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON, pos.x, pos.y, 0, hwnd, NULL );
++    NtUserDestroyMenu( menu );
++    return ret;
++}
++
++/* HELP_WM_HELP and HELP_CONTEXTMENU: show the topic of a control in a pop-up
++ * at the control. One with the topic -1 shows nothing. */
++static BOOL show_control_help( HWND hwnd, const char *file, UINT command, const DWORD *ids )
++{
++    DWORD pos = GetMessagePos();
++    POINT pt = { (short)LOWORD(pos), (short)HIWORD(pos) };
++    HWND control = hwnd;
++    DWORD topic;
++    RECT rect;
++
++    if (command == HELP_CONTEXTMENU && !(GetWindowLongW( hwnd, GWL_STYLE ) & WS_CHILD))
++    {
++        /* a disabled control and a static one leave the click to the dialog */
++        POINT client = pt;
++
++        ScreenToClient( hwnd, &client );
++        control = ChildWindowFromPointEx( hwnd, client, CWP_SKIPINVISIBLE );
++        if (!control || control == hwnd) return TRUE;
++    }
++    control = find_help_control( control, ids, &topic, &file );
++    if (topic == HELP_NO_CONTROL)
++    {
++        TRACE( "no topic for %p\n", control );
++        return TRUE;
++    }
++
++    GetWindowRect( control, &rect );
++    if (command == HELP_CONTEXTMENU)
++    {
++        /* from the keyboard, the pointer can be anywhere */
++        if (!PtInRect( &rect, pt ))
++        {
++            pt.x = (rect.left + rect.right) / 2;
++            pt.y = (rect.top + rect.bottom) / 2;
++        }
++        if (!track_help_menu( hwnd, pt )) return TRUE;
++    }
++
++    if (!file) file = "windows.hlp";
++    if (!WinHelpA( hwnd, file, HELP_SETPOPUP_POS, MAKELONG( (rect.left + rect.right) / 2,
++                                                            (rect.top + rect.bottom) / 2 ) ))
++        return FALSE;
++    return WinHelpA( hwnd, file, HELP_CONTEXTPOPUP, topic );
++}
++
+ /**********************************************************************
+  *		WinHelpA (USER32.@)
+  */
+@@ -78,6 +185,9 @@ BOOL WINAPI WinHelpA( HWND hWnd, LPCSTR lpHelpFile, UINT wCommand, ULONG_PTR dwD
+     WINHELP*            lpwh;
+     LRESULT             ret;
+ 
++    if (wCommand == HELP_WM_HELP || wCommand == HELP_CONTEXTMENU)
++        return show_control_help( hWnd, lpHelpFile, wCommand, (const DWORD *)dwData );
++
+     hDest = FindWindowA("MS_WINHELP", NULL);
+     if (!hDest) 
+     {
+@@ -100,6 +210,7 @@ BOOL WINAPI WinHelpA( HWND hWnd, LPCSTR lpHelpFile, UINT wCommand, ULONG_PTR dwD
+     case HELP_SETCONTENTS:
+     case HELP_CONTENTS:
+     case HELP_CONTEXTPOPUP:
++    case HELP_SETPOPUP_POS:
+     case HELP_FORCEFILE:
+     case HELP_HELPONHELP:
+     case HELP_FINDER:
+@@ -153,6 +264,8 @@ BOOL WINAPI WinHelpA( HWND hWnd, LPCSTR lpHelpFile, UINT wCommand, ULONG_PTR dwD
+           lpwh->size, lpwh->command, lpwh->data,
+           lpwh->ofsFilename ? (LPSTR)lpwh + lpwh->ofsFilename : "");
+ 
++    /* the help window becomes the active one */
++    AllowSetForegroundWindow( ASFW_ANY );
+     ret = SendMessageA(hDest, WM_COPYDATA, (WPARAM)hWnd, (LPARAM)&cds);
+     HeapFree(GetProcessHeap(), 0, lpwh);
+     return ret;
+diff --git a/po/en_US.po b/po/en_US.po
+index 1c84c2b5..16f9d710 100644
+--- a/po/en_US.po
++++ b/po/en_US.po
+@@ -12689,6 +12689,10 @@ msgstr "&Ignore"
+ msgid "&Try Again"
+ msgstr "&Try Again"
+ 
++#: dlls/user32/user32.rc:85
++msgid "&What's This?"
++msgstr "&What's This?"
++
+ #: dlls/user32/user32.rc:98 dlls/user32/user32.rc:83
+ msgid "&Continue"
+ msgstr "&Continue"
+diff --git a/po/ja.po b/po/ja.po
+index 00dde0fc..86febfbb 100644
+--- a/po/ja.po
++++ b/po/ja.po
+@@ -12696,6 +12696,10 @@ msgstr "無視(&I)"
+ msgid "&Try Again"
+ msgstr "再試行(&T)"
+ 
++#: dlls/user32/user32.rc:85
++msgid "&What's This?"
++msgstr "ヘルプ(&W)"
++
+ #: dlls/user32/user32.rc:98 dlls/user32/user32.rc:83
+ msgid "&Continue"
+ msgstr "続ける(&C)"
+diff --git a/programs/winhlp32/hlpfile.c b/programs/winhlp32/hlpfile.c
+index 4fb6853c..1ea883d7 100644
+--- a/programs/winhlp32/hlpfile.c
++++ b/programs/winhlp32/hlpfile.c
+@@ -1224,6 +1224,22 @@ static unsigned HLPFILE_HalfPointsScale(HLPFILE_PAGE* page, unsigned pts)
+     return pts * page->file->scale - page->file->rounderr;
+ }
+ 
++/* The tables of a help file have no lines, which richedit draws in gray
++ * unless the cell has borders: give it some in the color of the background. */
++static BOOL HLPFILE_RtfAddCellBorders(HLPFILE_PAGE* page, struct RtfData* rd)
++{
++    static const char   sides[] = "tlbr";
++    char                tmp[64];
++    int                 i;
++
++    for (i = 0; i < 4; i++)
++    {
++        sprintf(tmp, "\\clbrdr%c\\brdrs\\brdrw15\\brdrcf%u", sides[i], page->file->numFonts + 2);
++        if (!HLPFILE_RtfAddControl(rd, tmp)) return FALSE;
++    }
++    return TRUE;
++}
++
+ /***********************************************************************
+  *
+  *           HLPFILE_BrowseParagraph
+@@ -1311,6 +1327,7 @@ static BOOL HLPFILE_BrowseParagraph(HLPFILE_PAGE* page, struct RtfData* rd,
+                            nc, ncol, GET_SHORT(format, nc*4),
+                            GET_SHORT(format, nc*4+2));
+                 pos += GET_SHORT(format, nc * 4) + GET_SHORT(format, nc * 4 + 2);
++                if (!HLPFILE_RtfAddCellBorders(page, rd)) goto done;
+                 sprintf(tmp, "\\cellx%d",
+                         MulDiv(HLPFILE_HalfPointsScale(page, pos), table_width, 32767));
+                 if (!HLPFILE_RtfAddControl(rd, tmp)) goto done;
+@@ -1320,8 +1337,11 @@ static BOOL HLPFILE_BrowseParagraph(HLPFILE_PAGE* page, struct RtfData* rd,
+         {
+             WINE_TRACE("column(0/%d) gap=%d width=%d\n",
+                        ncol, GET_SHORT(format, 0), GET_SHORT(format, 2));
+-            sprintf(tmp, "\\trleft%d\\cellx%d ",
+-                    MulDiv(HLPFILE_HalfPointsScale(page, GET_SHORT(format, 2)), table_width, 32767) - 1,
++            sprintf(tmp, "\\trleft%d",
++                    MulDiv(HLPFILE_HalfPointsScale(page, GET_SHORT(format, 2)), table_width, 32767) - 1);
++            if (!HLPFILE_RtfAddControl(rd, tmp)) goto done;
++            if (!HLPFILE_RtfAddCellBorders(page, rd)) goto done;
++            sprintf(tmp, "\\cellx%d ",
+                     MulDiv(HLPFILE_HalfPointsScale(page, GET_SHORT(format, 0)), table_width, 32767));
+             if (!HLPFILE_RtfAddControl(rd, tmp)) goto done;
+         }
+@@ -1794,6 +1814,10 @@ BOOL    HLPFILE_BrowsePage(HLPFILE_PAGE* page, struct RtfData* rd,
+                 GetBValue(hlpfile->fonts[index].color));
+         if (!HLPFILE_RtfAddControl(rd, tmp)) return FALSE;
+     }
++    /* after the fonts' colors, for the borders of tables */
++    sprintf(tmp, "\\red%d\\green%d\\blue%d;", GetRValue(rd->background),
++            GetGValue(rd->background), GetBValue(rd->background));
++    if (!HLPFILE_RtfAddControl(rd, tmp)) return FALSE;
+     if (!HLPFILE_RtfAddControl(rd, "}")) return FALSE;
+ 
+     do
+@@ -1948,6 +1972,15 @@ static BOOL HLPFILE_ReadFont(HLPFILE* hlpfile)
+             WINE_FIXME("Too high face ref (%u/%u)\n", idx, face_num);
+             strcpy(hlpfile->fonts[i].LogFont.lfFaceName, "Helv");
+         }
++        if (idx < min(face_num, hlpfile->numCharsets))
++        {
++            const char *p = hlpfile->fonts[i].LogFont.lfFaceName;
++
++            while (*p > 0) p++;
++            /* a name that is not ASCII cannot be of a Latin font */
++            if (hlpfile->charsets[idx] != ANSI_CHARSET || !*p)
++                hlpfile->fonts[i].LogFont.lfCharSet = hlpfile->charsets[idx];
++        }
+         hlpfile->fonts[i].hFont = 0;
+         hlpfile->fonts[i].color = RGB(ref[dscr_offset + i * 11 + 5],
+                                       ref[dscr_offset + i * 11 + 6],
+@@ -2008,6 +2041,7 @@ static BOOL HLPFILE_SystemCommands(HLPFILE* hlpfile)
+     HLPFILE_MACRO *macro, **m;
+     LPSTR p;
+     unsigned short magic, minor, major, flags;
++    unsigned i;
+ 
+     hlpfile->lpszTitle = NULL;
+ 
+@@ -2051,6 +2085,8 @@ static BOOL HLPFILE_SystemCommands(HLPFILE* hlpfile)
+     hlpfile->version = minor;
+     hlpfile->flags = flags;
+     hlpfile->charset = DEFAULT_CHARSET;
++    hlpfile->charsets = NULL;
++    hlpfile->numCharsets = 0;
+ 
+     if (hlpfile->version <= 16)
+     {
+@@ -2149,7 +2185,17 @@ static BOOL HLPFILE_SystemCommands(HLPFILE* hlpfile)
+             WINE_WARN("Citation: %s\n", debugstr_a((char *)ptr + 4));
+             break;
+         case 11:
+-            hlpfile->charset = ptr[4];
++            /* one for each face name of |FONT; the file's own is the first
++             * that is not of a Latin or a symbol font */
++            hlpfile->charsets = ptr + 4;
++            hlpfile->numCharsets = GET_USHORT(ptr, 2);
++            hlpfile->charset = hlpfile->numCharsets ? ptr[4] : DEFAULT_CHARSET;
++            for (i = 0; i < hlpfile->numCharsets; i++)
++            {
++                if (ptr[4 + i] == ANSI_CHARSET || ptr[4 + i] == SYMBOL_CHARSET) continue;
++                hlpfile->charset = ptr[4 + i];
++                break;
++            }
+             WINE_TRACE("Charset: %d\n", hlpfile->charset);
+             break;
+ 	default:
+diff --git a/programs/winhlp32/hlpfile.h b/programs/winhlp32/hlpfile.h
+index 55ef681e..faabf479 100644
+--- a/programs/winhlp32/hlpfile.h
++++ b/programs/winhlp32/hlpfile.h
+@@ -122,6 +122,8 @@ typedef struct tagHlpFileFile
+     unsigned short              version;
+     unsigned short              flags;
+     unsigned short              charset;
++    const BYTE*                 charsets;       /* of the face names, while the file is read */
++    unsigned                    numCharsets;
+     unsigned short              tbsize;     /* topic block size */
+     unsigned short              dsize;      /* decompress size */
+     BOOL                        compressed;
+@@ -196,6 +198,7 @@ struct RtfData {
+     HLPFILE_LINK*first_link;
+     HLPFILE_LINK*current_link;
+     BOOL        force_color;
++    COLORREF    background;     /* set by the caller of HLPFILE_BrowsePage */
+     unsigned    relative;       /* offset within page to lookup for */
+     unsigned    char_pos_rel;   /* char_pos correspondinf to relative */
+ };
+diff --git a/programs/winhlp32/macro.c b/programs/winhlp32/macro.c
+index 36bda654..01739991 100644
+--- a/programs/winhlp32/macro.c
++++ b/programs/winhlp32/macro.c
+@@ -27,6 +27,7 @@
+ #include "windows.h"
+ #include "commdlg.h"
+ #include "shellapi.h"
++#include <winuser.rh>
+ #include "winhelp.h"
+ 
+ #include "wine/debug.h"
+@@ -669,19 +670,41 @@ static void CALLBACK MACRO_NoShow(void)
+     WINE_FIXME("()\n");
+ }
+ 
++/* The file of a pop-up: the current one without a name. */
++static HLPFILE* MACRO_PopupFile(LPCSTR str)
++{
++    WINHELP_WINDOW*     win;
++
++    if (str && str[0]) return WINHELP_LookupPopupFile(str);
++    win = MACRO_CurrentWindow();
++    return win && win->page ? win->page->file : NULL;
++}
++
+ void CALLBACK MACRO_PopupContext(LPCSTR str, LONG u)
+ {
+-    WINE_FIXME("(%s, %lu)\n", debugstr_a(str), u);
++    HLPFILE*    hlpfile;
++
++    WINE_TRACE("(%s, %lu)\n", debugstr_a(str), u);
++    if (!(hlpfile = MACRO_PopupFile(str))) return;
++    if (WINHELP_OpenContextPopup(HLPFILE_PageByMap, hlpfile, u)) return;
++
++    /* as Windows does, say so at the pointer when the file lacks the topic */
++    if ((hlpfile = MACRO_PopupFile("windows.hlp")))
++        WINHELP_OpenContextPopup(HLPFILE_PageByMap, hlpfile, IDH_MISSING_CONTEXT);
+ }
+ 
+ static void CALLBACK MACRO_PopupHash(LPCSTR str, LONG u)
+ {
+-    WINE_FIXME("(%s, %lu)\n", debugstr_a(str), u);
++    HLPFILE*    hlpfile;
++
++    WINE_TRACE("(%s, %lu)\n", debugstr_a(str), u);
++    if ((hlpfile = MACRO_PopupFile(str)))
++        WINHELP_OpenContextPopup(HLPFILE_PageByHash, hlpfile, u);
+ }
+ 
+ static void CALLBACK MACRO_PopupId(LPCSTR str1, LPCSTR str2)
+ {
+-    WINE_FIXME("(%s, %s)\n", debugstr_a(str1), debugstr_a(str2));
++    MACRO_PopupHash(str1, HLPFILE_Hash(str2));
+ }
+ 
+ static void CALLBACK MACRO_PositionWindow(LONG i1, LONG i2, LONG u1, LONG u2, LONG u3, LPCSTR str)
+diff --git a/programs/winhlp32/winhelp.c b/programs/winhlp32/winhelp.c
+index 1c112f08..5caddb66 100644
+--- a/programs/winhlp32/winhelp.c
++++ b/programs/winhlp32/winhelp.c
+@@ -116,6 +116,7 @@ static void WINHELP_SetupText(HWND hTextWnd, WINHELP_WINDOW* win, ULONG relative
+         POINT           pt;
+ 
+ 
++        rd.background = win->info->sr_color;
+         if (HLPFILE_BrowsePage(win->page, &rd, win->font_scale, relative))
+         {
+             rd.where = rd.data;
+@@ -204,14 +205,18 @@ static INT WINHELP_MessageBoxIDS_s(UINT ids_text, LPCSTR str, UINT ids_title, WO
+ 
+ /***********************************************************************
+  *
+- *           WINHELP_LookupHelpFile
++ *           WINHELP_FindHelpFile
+  */
+-HLPFILE* WINHELP_LookupHelpFile(LPCSTR lpszFile)
++static BOOL WINHELP_FindHelpFile(LPCSTR lpszFile, char szFullName[MAX_PATH])
+ {
+-    HLPFILE*        hlpfile;
+-    char szFullName[MAX_PATH];
+     char szAddPath[MAX_PATH];
+     char *p;
++    UINT len;
++
++    /* The Windows help directory, without a window that shows a file */
++    len = GetWindowsDirectoryA(szAddPath, sizeof(szAddPath));
++    if (len && len < sizeof(szAddPath) - 5) strcat(szAddPath, "\\help");
++    else szAddPath[0] = 0;
+ 
+     /*
+      * NOTE: This is needed by popup windows only.
+@@ -227,8 +232,36 @@ HLPFILE* WINHELP_LookupHelpFile(LPCSTR lpszFile)
+     /*
+      * FIXME: Should we swap conditions?
+      */
+-    if (!SearchPathA(NULL, lpszFile, ".hlp", MAX_PATH, szFullName, NULL) &&
+-        !SearchPathA(szAddPath, lpszFile, ".hlp", MAX_PATH, szFullName, NULL))
++    return SearchPathA(NULL, lpszFile, ".hlp", MAX_PATH, szFullName, NULL) ||
++           SearchPathA(szAddPath, lpszFile, ".hlp", MAX_PATH, szFullName, NULL);
++}
++
++/***********************************************************************
++ *
++ *           WINHELP_LookupPopupFile
++ *
++ * Without the file, the pop-up of a control does not appear: the user asked
++ * for no file by name.
++ */
++HLPFILE* WINHELP_LookupPopupFile(LPCSTR lpszFile)
++{
++    char szFullName[MAX_PATH];
++
++    if (WINHELP_FindHelpFile(lpszFile, szFullName)) return HLPFILE_ReadHlpFile(szFullName);
++    WINE_WARN("%s not found\n", debugstr_a(lpszFile));
++    return NULL;
++}
++
++/***********************************************************************
++ *
++ *           WINHELP_LookupHelpFile
++ */
++HLPFILE* WINHELP_LookupHelpFile(LPCSTR lpszFile)
++{
++    HLPFILE*        hlpfile;
++    char szFullName[MAX_PATH];
++
++    if (!WINHELP_FindHelpFile(lpszFile, szFullName))
+     {
+         if (WINHELP_MessageBoxIDS_s(STID_FILE_NOT_FOUND_s, lpszFile, STID_WHERROR,
+                                     MB_YESNO|MB_ICONQUESTION) != IDYES)
+@@ -293,6 +326,8 @@ HLPFILE_WINDOWINFO*     WINHELP_GetWindowInfo(HLPFILE* hlpfile, LPCSTR name)
+  *
+  *
+  */
++#define POPUP_COLOR RGB(255, 255, 238)
++
+ static HLPFILE_WINDOWINFO*     WINHELP_GetPopupWindowInfo(HLPFILE* hlpfile,
+                                                           WINHELP_WINDOW* parent, LPARAM mouse)
+ {
+@@ -315,11 +350,11 @@ static HLPFILE_WINDOWINFO*     WINHELP_GetPopupWindowInfo(HLPFILE* hlpfile,
+     wi.origin.x  = max(wi.origin.x, 0);
+ 
+     wi.style = SW_SHOW;
+-    wi.win_style = WS_POPUP | WS_BORDER;
++    wi.win_style = WS_POPUP;
+     if (parent->page->file->has_popup_color)
+         wi.sr_color = parent->page->file->popup_color;
+     else
+-        wi.sr_color = parent->info->sr_color;
++        wi.sr_color = POPUP_COLOR;
+     wi.nsr_color = 0xFFFFFF;
+ 
+     return &wi;
+@@ -342,6 +377,11 @@ static BOOL WINHELP_HasWorkingWindow(void)
+     return Globals.active_win->page != NULL && Globals.active_win->page->file != NULL;
+ }
+ 
++static BOOL WINHELP_IsPopup(const WINHELP_WINDOW* win)
++{
++    return (win->info->win_style & WS_POPUP) && lstrcmpiA(win->info->name, "main");
++}
++
+ /******************************************************************
+  *		WINHELP_HandleCommand
+  *
+@@ -401,6 +441,12 @@ static LRESULT  WINHELP_HandleCommand(HWND hSrcWnd, LPARAM lParam)
+             {
+                 MACRO_PopupContext(ptr, wh->data);
+             }
++            if (!Globals.active_popup && !WINHELP_HasWorkingWindow()) MACRO_Exit();
++            break;
++        case HELP_SETPOPUP_POS:
++            Globals.popup_pos.x = (short)LOWORD(wh->data);
++            Globals.popup_pos.y = (short)HIWORD(wh->data);
++            Globals.has_popup_pos = TRUE;
+             break;
+         /* case HELP_FORCEFILE:*/
+         /* case HELP_CONTEXTMENU: */
+@@ -413,7 +459,6 @@ static LRESULT  WINHELP_HandleCommand(HWND hSrcWnd, LPARAM lParam)
+             }
+             break;
+         /* case HELP_WM_HELP: */
+-        /* case HELP_SETPOPUP_POS: */
+         /* case HELP_KEY: */
+         /* case HELP_COMMAND: */
+         /* case HELP_PARTIALKEY: */
+@@ -437,6 +482,20 @@ void            WINHELP_LayoutMainWindow(WINHELP_WINDOW* win)
+ 
+     GetClientRect(win->hMainWnd, &rect);
+ 
++    if (WINHELP_IsPopup(win))
++    {
++        rect.left   += POPUP_FRAME + POPUP_TEXT_LEFT;
++        rect.top    += POPUP_FRAME + POPUP_TEXT_TOP;
++        rect.right  -= POPUP_FRAME + POPUP_TEXT_RIGHT + POPUP_SHADOW;
++        rect.bottom -= POPUP_FRAME + POPUP_TEXT_BOTTOM + POPUP_SHADOW;
++        SetWindowPos(hTextWnd, HWND_TOP, rect.left, rect.top - win->text_shift,
++                     max(rect.right - rect.left, 0),
++                     max(rect.bottom - rect.top, 0) + win->text_shift + win->text_end, 0);
++        SetWindowRgn(hTextWnd, CreateRectRgn(0, win->text_shift, rect.right + POPUP_TEXT_RIGHT - rect.left,
++                                             rect.bottom - rect.top + win->text_shift), TRUE);
++        return;
++    }
++
+     /* Update button box and text Window */
+     SetWindowPos(hButtonBoxWnd, HWND_TOP,
+                  rect.left, rect.top,
+@@ -688,6 +747,222 @@ static LRESULT CALLBACK WINHELP_RicheditWndProc(HWND hWnd, UINT msg,
+     }
+ }
+ 
++/***********************************************************************
++ *
++ *           WINHELP_GetEmptyEnd
++ *
++ * The height of the empty paragraph that follows a table at the end of the
++ * text, which is HEIGHT high.
++ */
++static int WINHELP_GetEmptyEnd(HWND hTextWnd, int height)
++{
++    int         start = SendMessageW(hTextWnd, EM_LINEINDEX, SendMessageW(hTextWnd, EM_GETLINECOUNT, 0, 0) - 1, 0);
++    POINTL      first, last;
++
++    if (start <= 0 || SendMessageW(hTextWnd, EM_LINELENGTH, start, 0)) return 0;
++    SendMessageW(hTextWnd, EM_POSFROMCHAR, (WPARAM)&first, 0);
++    SendMessageW(hTextWnd, EM_POSFROMCHAR, (WPARAM)&last, start);
++    return max(0, height - (last.y - min(first.y, 0)));
++}
++
++/* The pop-up of a control or a macro, which no help window has to be open for */
++static HLPFILE_WINDOWINFO context_popup;
++
++/***********************************************************************
++ *
++ *           WINHELP_GetTextWidth
++ *
++ * The end of the longest line of a pop-up's text, from the left of its window.
++ */
++static int WINHELP_GetTextWidth(HWND hTextWnd)
++{
++    int         line, count = SendMessageW(hTextWnd, EM_GETLINECOUNT, 0, 0), ret = 0;
++    CHARFORMATW font;
++    POINTL      pt;
++    HDC         hdc = GetDC(0);
++
++    font.cbSize = sizeof(font);
++    for (line = 0; line < count; line++)
++    {
++        int             start = SendMessageW(hTextWnd, EM_LINEINDEX, line, 0);
++        CHARRANGE       last;
++        WCHAR           ch[4];
++        int             width = 0;
++
++        last.cpMax = start + SendMessageW(hTextWnd, EM_LINELENGTH, start, 0);
++        last.cpMin = last.cpMax - 1;
++        if (last.cpMin < start) continue;
++        SendMessageW(hTextWnd, EM_EXSETSEL, 0, (LPARAM)&last);
++        SendMessageW(hTextWnd, EM_POSFROMCHAR, (WPARAM)&pt, last.cpMin);
++        ch[0] = 0;
++        SendMessageW(hTextWnd, EM_GETSELTEXT, 0, (LPARAM)ch);
++        if (ch[0] > ' ')
++        {
++            HFONT       hFont, old;
++
++            SendMessageW(hTextWnd, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&font);
++            hFont = CreateFontW(-MulDiv(font.yHeight, GetDeviceCaps(hdc, LOGPIXELSY), 1440), 0, 0, 0,
++                                (font.dwEffects & CFE_BOLD) ? FW_BOLD : FW_NORMAL, 0, 0, 0, font.bCharSet,
++                                0, 0, 0, font.bPitchAndFamily, font.szFaceName);
++            old = SelectObject(hdc, hFont);
++            GetCharWidth32W(hdc, ch[0], ch[0], &width);
++            SelectObject(hdc, old);
++            DeleteObject(hFont);
++        }
++        ret = max(ret, pt.x + width);
++    }
++    ReleaseDC(0, hdc);
++    memset(&pt, 0, sizeof(pt));
++    MapWindowPoints(hTextWnd, GetParent(hTextWnd), (POINT *)&pt, 1);
++    SendMessageW(hTextWnd, EM_SETSEL, 0, 0);
++    return ret + pt.x;
++}
++
++/***********************************************************************
++ *
++ *           WINHELP_PlaceContextPopup
++ *
++ * Windows XP makes the pop-up wider when its text is long, but not wider than
++ * its longest line needs (measured at 96 DPI, the same at 800x600 and
++ * 1024x768). Its top is at the given point, two thirds of it at the point's
++ * left; without one, it is centered below the pointer. It stays on the screen.
++ */
++static void WINHELP_PlaceContextPopup(WINHELP_WINDOW* win, HWND hTextWnd)
++{
++    static const struct { int width, max_height; } sizes[] = {{283, 80}, {320, 220}, {430, 0}};
++    MONITORINFO info;
++    unsigned int i;
++    RECT rect;
++    POINT pt;
++    BOOL has_pos;
++    HDC hdc;
++    int dpi;
++
++    if (!(has_pos = Globals.has_popup_pos)) GetCursorPos(&pt);
++    else pt = Globals.popup_pos;
++    Globals.has_popup_pos = FALSE;
++
++    hdc = GetDC(0);
++    dpi = GetDeviceCaps(hdc, LOGPIXELSX);
++    ReleaseDC(0, hdc);
++
++    for (i = 0; i < ARRAY_SIZE(sizes); i++)
++    {
++        /* high enough for the text: a scroll bar would take some of the width */
++        SetWindowPos(win->hMainWnd, 0, 0, 0, MulDiv(sizes[i].width, dpi, 96) + POPUP_SHADOW, 10000,
++                     SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
++        SendMessageW(hTextWnd, EM_REQUESTRESIZE, 0, 0);
++        GetWindowRect(win->hMainWnd, &rect);
++        if (rect.bottom - rect.top - POPUP_SHADOW <= MulDiv(sizes[i].max_height, dpi, 96)) break;
++    }
++    OffsetRect(&rect, -rect.left, -rect.top);
++    if (i < ARRAY_SIZE(sizes) - 1)
++    {
++        /* what is at the right of the text in Windows, with the frame */
++        rect.right = min(rect.right, WINHELP_GetTextWidth(hTextWnd) + MulDiv(2, dpi, 96) + POPUP_SHADOW);
++        SetWindowPos(win->hMainWnd, 0, 0, 0, rect.right, rect.bottom, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
++    }
++
++    info.cbSize = sizeof(info);
++    GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &info);
++    if (has_pos) pt.x -= (rect.right - POPUP_SHADOW) * 2 / 3;
++    else
++    {
++        pt.x -= rect.right / 2;
++        pt.y += MulDiv(10, dpi, 96);
++    }
++    pt.x = max(min(pt.x, info.rcMonitor.right - rect.right - 2), info.rcMonitor.left + 2);
++    pt.y = max(min(pt.y, info.rcMonitor.bottom - rect.bottom - 2), info.rcMonitor.top + 2);
++    SetWindowPos(win->hMainWnd, 0, pt.x, pt.y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
++}
++
++/***********************************************************************
++ *
++ *           WINHELP_ShiftPopupText
++ *
++ * Richedit leaves the space that the line spacing adds above a line, and
++ * Windows Help below it: move the first line up by as much, over the space
++ * before its paragraph.
++ */
++static void WINHELP_ShiftPopupText(WINHELP_WINDOW* win, HWND hTextWnd)
++{
++    CHARRANGE   start = {0, 0};
++    PARAFORMAT2 para;
++    CHARFORMATW font;
++    HDC         hdc;
++    int         twips;
++
++    SendMessageW(hTextWnd, EM_EXSETSEL, 0, (LPARAM)&start);
++    para.cbSize = sizeof(para);
++    font.cbSize = sizeof(font);
++    SendMessageW(hTextWnd, EM_GETPARAFORMAT, 0, (LPARAM)&para);
++    SendMessageW(hTextWnd, EM_GETCHARFORMAT, SCF_SELECTION, (LPARAM)&font);
++    if (para.bLineSpacingRule != 3) return;
++    twips = max(0, min(para.dyLineSpacing - font.yHeight, para.dySpaceBefore));
++
++    hdc = GetDC(0);
++    win->text_shift = MulDiv(twips, GetDeviceCaps(hdc, LOGPIXELSY), 1440);
++    ReleaseDC(0, hdc);
++}
++
++/***********************************************************************
++ *
++ *           WINHELP_ShapePopup
++ *
++ * The shadow is a pattern of black dots, with what is below between them.
++ */
++static void WINHELP_ShapePopup(WINHELP_WINDOW* win)
++{
++    int         x, y, width, height, count = 0;
++    RGNDATA*    data;
++    RECT        rect, *dot;
++    HRGN        rgn;
++
++    GetClientRect(win->hMainWnd, &rect);
++    width = rect.right - POPUP_SHADOW;
++    height = rect.bottom - POPUP_SHADOW;
++    data = malloc(sizeof(data->rdh) + (rect.right + rect.bottom) * POPUP_SHADOW * sizeof(RECT));
++    if (!data) return;
++
++    dot = (RECT *)data->Buffer;
++    SetRect(&dot[count++], 0, 0, width, height);
++    for (y = POPUP_SHADOW; y < rect.bottom; y++)
++    {
++        x = y < height ? width : POPUP_SHADOW;
++        for (x += (x + y) & 1; x < rect.right; x += 2) SetRect(&dot[count++], x, y, x + 1, y + 1);
++    }
++
++    data->rdh.dwSize   = sizeof(data->rdh);
++    data->rdh.iType    = RDH_RECTANGLES;
++    data->rdh.nCount   = count;
++    data->rdh.nRgnSize = count * sizeof(RECT);
++    SetRect(&data->rdh.rcBound, 0, 0, rect.right, rect.bottom);
++    rgn = ExtCreateRegion(NULL, sizeof(data->rdh) + data->rdh.nRgnSize, data);
++    free(data);
++    if (rgn && !SetWindowRgn(win->hMainWnd, rgn, FALSE)) DeleteObject(rgn);
++}
++
++/***********************************************************************
++ *
++ *           WINHELP_ErasePopup
++ */
++static void WINHELP_ErasePopup(WINHELP_WINDOW* win, HDC hdc)
++{
++    RECT        rect;
++    HBRUSH      brush;
++
++    GetClientRect(win->hMainWnd, &rect);
++    FillRect(hdc, &rect, GetStockObject(BLACK_BRUSH));
++    rect.right -= POPUP_SHADOW;
++    rect.bottom -= POPUP_SHADOW;
++    InflateRect(&rect, -1, -1);
++    FillRect(hdc, &rect, GetStockObject(LTGRAY_BRUSH));
++    InflateRect(&rect, -1, -1);
++    brush = CreateSolidBrush(win->info->sr_color);
++    FillRect(hdc, &rect, brush);
++    DeleteObject(brush);
++}
++
+ /***********************************************************************
+  *
+  *           WINHELP_CreateHelpWindow
+@@ -851,13 +1126,17 @@ BOOL WINHELP_CreateHelpWindow(WINHELP_WNDPAGE* wpage, int nCmdShow, BOOL remembe
+         DWORD   mask = SendMessageW(hTextWnd, EM_GETEVENTMASK, 0, 0);
+ 
+         win->font_scale = Globals.active_win->font_scale;
++        ShowScrollBar(hTextWnd, SB_BOTH, FALSE);
+         WINHELP_SetupText(hTextWnd, win, wpage->relative);
++        WINHELP_ShiftPopupText(win, hTextWnd);
+ 
+-        /* we need the window to be shown for richedit to compute the size */
+-        ShowWindow(win->hMainWnd, nCmdShow);
+         SendMessageW(hTextWnd, EM_SETEVENTMASK, 0, mask | ENM_REQUESTRESIZE);
+         SendMessageW(hTextWnd, EM_REQUESTRESIZE, 0, 0);
++        if (wpage->wininfo == &context_popup) WINHELP_PlaceContextPopup(win, hTextWnd);
+         SendMessageW(hTextWnd, EM_SETEVENTMASK, 0, mask);
++        WINHELP_ShapePopup(win);
++        ShowWindow(win->hMainWnd, nCmdShow);
++        SetForegroundWindow(win->hMainWnd);
+     }
+     else
+     {
+@@ -885,6 +1164,39 @@ BOOL WINHELP_OpenHelpWindow(HLPFILE_PAGE* (*lookup)(HLPFILE*, LONG, ULONG*),
+     return WINHELP_CreateHelpWindow(&wpage, nCmdShow, TRUE);
+ }
+ 
++/******************************************************************
++ *             WINHELP_OpenContextPopup
++ * Shows a page in a pop-up, at the position of HELP_SETPOPUP_POS or else at
++ * the pointer.
++ */
++BOOL WINHELP_OpenContextPopup(HLPFILE_PAGE* (*lookup)(HLPFILE*, LONG, ULONG*),
++                              HLPFILE* hlpfile, LONG val)
++{
++    WINHELP_WNDPAGE     wpage;
++    WINHELP_WINDOW*     popup = Globals.active_popup;
++
++    if (!(wpage.page = lookup(hlpfile, val, &wpage.relative)))
++    {
++        Globals.has_popup_pos = FALSE;
++        return FALSE;
++    }
++    wpage.page->file->wRefCount++;
++
++    if (popup)
++    {
++        Globals.active_popup = NULL;
++        WINHELP_ReleaseWindow(popup);
++    }
++    context_popup.style = SW_SHOW;
++    context_popup.win_style = WS_POPUP;
++    context_popup.origin.x = context_popup.origin.y = 0;
++    context_popup.size.cx = context_popup.size.cy = 100;
++    context_popup.sr_color = hlpfile->has_popup_color ? hlpfile->popup_color : POPUP_COLOR;
++    context_popup.nsr_color = 0xFFFFFF;
++    wpage.wininfo = &context_popup;
++    return WINHELP_CreateHelpWindow(&wpage, SW_SHOWNORMAL, FALSE);
++}
++
+ /******************************************************************
+  *             WINHELP_HandleTextMouse
+  *
+@@ -941,6 +1253,20 @@ static BOOL WINHELP_HandleTextMouse(WINHELP_WINDOW* win, UINT msg, LPARAM lParam
+     return ret;
+ }
+ 
++/***********************************************************************
++ *
++ *           WINHELP_ClosePopup
++ *
++ * Also ends the program when the pop-up was all that it showed. A link of
++ * the pop-up may have opened another one in its place.
++ */
++static void WINHELP_ClosePopup(WINHELP_WINDOW* popup)
++{
++    if (Globals.active_popup == popup) Globals.active_popup = NULL;
++    WINHELP_ReleaseWindow(popup);
++    if (!Globals.active_popup && !WINHELP_HasWorkingWindow()) MACRO_Exit();
++}
++
+ /***********************************************************************
+  *
+  *           WINHELP_CheckPopup
+@@ -949,10 +1275,15 @@ static BOOL WINHELP_CheckPopup(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
+ {
+     WINHELP_WINDOW*     popup;
+ 
+-    if (!Globals.active_popup) return FALSE;
++    if (!(popup = Globals.active_popup)) return FALSE;
+ 
+     switch (msg)
+     {
++    case WM_KEYDOWN:
++        if (wParam != VK_ESCAPE) break;
++        WINHELP_ClosePopup(popup);
++        if (lret) *lret = 0;
++        return TRUE;
+     case WM_NOTIFY:
+         {
+             MSGFILTER*  msgf = (MSGFILTER*)lParam;
+@@ -980,9 +1311,7 @@ static BOOL WINHELP_CheckPopup(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam
+     case WM_NCLBUTTONDOWN:
+     case WM_NCMBUTTONDOWN:
+     case WM_NCRBUTTONDOWN:
+-        popup = Globals.active_popup;
+-        Globals.active_popup = NULL;
+-        WINHELP_ReleaseWindow(popup);
++        WINHELP_ClosePopup(popup);
+         if (lret) *lret = 1;
+         return TRUE;
+     }
+@@ -1332,6 +1661,12 @@ static LRESULT CALLBACK WINHELP_MainWndProc(HWND hWnd, UINT msg, WPARAM wParam,
+         win->hMainWnd = hWnd;
+         break;
+ 
++    case WM_ERASEBKGND:
++        win = (WINHELP_WINDOW*) GetWindowLongPtrW(hWnd, 0);
++        if (!WINHELP_IsPopup(win)) break;
++        WINHELP_ErasePopup(win, (HDC)wParam);
++        return 1;
++
+     case WM_WINDOWPOSCHANGED:
+         WINHELP_LayoutMainWindow((WINHELP_WINDOW*) GetWindowLongPtrW(hWnd, 0));
+         break;
+@@ -1446,7 +1781,7 @@ static LRESULT CALLBACK WINHELP_MainWndProc(HWND hWnd, UINT msg, WPARAM wParam,
+     case WM_NOTIFY:
+         if (wParam == CTL_ID_TEXT)
+         {
+-            RECT        rc;
++            RECT        rc, popup_rect;
+ 
+             switch (((NMHDR*)lParam)->code)
+             {
+@@ -1502,8 +1837,18 @@ static LRESULT CALLBACK WINHELP_MainWndProc(HWND hWnd, UINT msg, WPARAM wParam,
+             case EN_REQUESTRESIZE:
+                 rc = ((REQRESIZE*)lParam)->rc;
+                 win = (WINHELP_WINDOW*) GetWindowLongPtrW(hWnd, 0);
+-                AdjustWindowRect(&rc, GetWindowLongW(win->hMainWnd, GWL_STYLE),
+-                                 FALSE);
++                if (WINHELP_IsPopup(win))
++                {
++                    win->text_end = WINHELP_GetEmptyEnd(((NMHDR*)lParam)->hwndFrom, rc.bottom);
++                    rc.bottom -= win->text_end;
++
++                    /* keep the width: the text is wrapped to it */
++                    GetWindowRect(win->hMainWnd, &popup_rect);
++                    rc.right = rc.left + popup_rect.right - popup_rect.left;
++                    rc.bottom += 2 * POPUP_FRAME + POPUP_TEXT_TOP + POPUP_TEXT_BOTTOM + POPUP_SHADOW - win->text_shift;
++                }
++                else
++                    AdjustWindowRect(&rc, GetWindowLongW(win->hMainWnd, GWL_STYLE), FALSE);
+                 SetWindowPos(win->hMainWnd, HWND_TOP, 0, 0,
+                              rc.right - rc.left, rc.bottom - rc.top,
+                              SWP_NOMOVE | SWP_NOZORDER);
+diff --git a/programs/winhlp32/winhelp.h b/programs/winhlp32/winhelp.h
+index 519dec21..5817bfbe 100644
+--- a/programs/winhlp32/winhelp.h
++++ b/programs/winhlp32/winhelp.h
+@@ -25,8 +25,13 @@
+ 
+ #define INTERNAL_BORDER_WIDTH   5
+ #define POPUP_YDISTANCE         20
+-#define SHADOW_DX               10
+-#define SHADOW_DY               10
++/* A pop-up: its frame, the text in it and the shadow at its right and bottom */
++#define POPUP_FRAME             2
++#define POPUP_TEXT_LEFT         9
++#define POPUP_TEXT_TOP          0
++#define POPUP_TEXT_RIGHT        (-5)    /* the right indent of the text covers the frame */
++#define POPUP_TEXT_BOTTOM       11
++#define POPUP_SHADOW            6
+ #define BUTTON_CX               6
+ #define BUTTON_CY               6
+ 
+@@ -90,6 +95,8 @@ typedef struct tagWinHelp
+     HLPFILE_WINDOWINFO* info;
+ 
+     WINHELP_PAGESET     back;
++    int                 text_shift; /* pixels of the first line that a pop-up hides */
++    int                 text_end;   /* pixels at the end of the text that a pop-up hides */
+     unsigned            font_scale; /* 0 = small, 1 = normal, 2 = large */
+ 
+     struct tagWinHelp*  next;
+@@ -137,6 +144,8 @@ typedef struct
+     WINHELP_DLL*        dlls;
+     WINHELP_PAGESET     history;
+     HFONT               hButtonFont;
++    POINT               popup_pos;
++    BOOL                has_popup_pos;
+ } WINHELP_GLOBALS;
+ 
+ extern const struct winhelp_callbacks
+@@ -165,10 +174,12 @@ extern WINHELP_GLOBALS Globals;
+ BOOL WINHELP_CreateHelpWindow(WINHELP_WNDPAGE*, int, BOOL);
+ BOOL WINHELP_OpenHelpWindow(HLPFILE_PAGE* (*)(HLPFILE*, LONG, ULONG*),
+                             HLPFILE*, LONG, HLPFILE_WINDOWINFO*, int);
++BOOL WINHELP_OpenContextPopup(HLPFILE_PAGE* (*)(HLPFILE*, LONG, ULONG*), HLPFILE*, LONG);
+ BOOL WINHELP_GetOpenFileName(LPSTR, int);
+ BOOL WINHELP_CreateIndexWindow(BOOL);
+ void WINHELP_DeleteBackSet(WINHELP_WINDOW*);
+ HLPFILE* WINHELP_LookupHelpFile(LPCSTR lpszFile);
++HLPFILE* WINHELP_LookupPopupFile(LPCSTR lpszFile);
+ HLPFILE_WINDOWINFO* WINHELP_GetWindowInfo(HLPFILE* hlpfile, LPCSTR name);
+ void WINHELP_LayoutMainWindow(WINHELP_WINDOW* win);
+ WINHELP_WINDOW* WINHELP_GrabWindow(WINHELP_WINDOW*);
