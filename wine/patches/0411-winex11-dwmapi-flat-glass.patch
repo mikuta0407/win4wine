@@ -1,0 +1,357 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11, dwmapi: the flat frames of Windows 8
+
+Purpose: Windows 8's desktop.
+Windows behavior: composition is always on. A frame is of one colour, that of
+the user mixed with a grey, with square corners; the taskbar has an accent
+(SetWindowCompositionAttribute) that goes before its blur.
+DwmGetWindowAttribute answers where the caption buttons are, which the ribbon
+asks to find its room in the title bar.
+Wine before: Windows 7's glass only.
+Change: with WIN4WINE_SHELL_VERSION=8 the compositor is told the flat colour
+and square corners. A window's accent has a place of its own beside the blur,
+so that neither undoes the other. DWMWA_CAPTION_BUTTON_BOUNDS works.
+A layered window with an opacity keeps the alpha of its glass: the taskbar's
+thumbnail box was black, in Windows 7 and Vista too.
+Evidence: tested in a nested session: frames, taskbar, folder windows.
+Scope: the flat look with WIN4WINE_SHELL_VERSION=8; the rest in every session
+with WIN4WINE_COMPOSITION=1.
+---
+ dlls/dwmapi/dwmapi.spec   | 21 ++++++-----
+ dlls/dwmapi/dwmapi_main.c | 94 +++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/winex11.drv/bitblt.c |  5 ++-
+ dlls/winex11.drv/window.c | 25 +++++++++----
+ dlls/winex11.drv/x11drv.h |  2 +-
+ include/wine/glass.h      | 27 ++++++++++++++
+ 6 files changed, 153 insertions(+), 21 deletions(-)
+
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index 4147f01..05cafb5 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -16,7 +16,7 @@
+ 112 stub -noname DwmpSetGraphicsStreamTransformHint
+ 113 stdcall -noname -arch=win64 DwmpActivateLivePreview()
+ 113 stub -noname -arch=win32 DwmpActivateLivePreview
+-114 stub -noname DwmpQueryThumbnailType
++114 stdcall -noname DwmpQueryThumbnailType(ptr ptr)
+ 115 stub -noname DwmpStartupViaUserInit
+ 118 stub -noname DwmpGetAssessment
+ 119 stub -noname DwmpGetAssessmentUsage
+@@ -39,14 +39,14 @@
+ 135 stub DwmpRenderFlick
+ 136 stub DwmpAllocateSecurityDescriptor
+ 137 stub DwmpFreeSecurityDescriptor
+-138 stub @
+-139 stub @
+-140 stub @
+-141 stub @
+-142 stub @
++138 stdcall -noname DwmpBeginTransition(long)
++139 stdcall -noname DwmpSetTransitionWindow(long long)
++140 stdcall -noname DwmpEndTransition()
++141 stdcall -noname DwmpMoveTransition(long long ptr ptr long long)
++142 stdcall -noname DwmpTransitionRects(long ptr ptr long long)
+ 143 stub DwmpEnableDDASupport
+-144 stub @
+-145 stub @
++144 stdcall -noname DwmpTransitionWindows(long long long ptr ptr)
++145 stdcall -noname DwmpGetTransition(long ptr)
+ 146 stub @
+ 147 stub @
+ 148 stub @
+@@ -84,16 +84,17 @@
+ @ stdcall DwmInvalidateIconicBitmaps(ptr)
+ @ stdcall DwmIsCompositionEnabled(ptr)
+ @ stub DwmModifyPreviousDxFrameDuration
+-@ stub DwmQueryThumbnailSourceSize
++@ stdcall DwmQueryThumbnailSourceSize(ptr ptr)
+ @ stdcall DwmRegisterThumbnail(long long ptr)
+ # @ stub DwmRenderGesture
+ @ stub DwmSetDxFrameDuration
+ @ stdcall DwmSetIconicLivePreviewBitmap(long long ptr long)
++@ stdcall DwmShowContact(long long)
+ @ stdcall DwmSetIconicThumbnail(long long long)
+ @ stdcall DwmSetPresentParameters(ptr ptr)
+ @ stdcall DwmSetWindowAttribute(long long ptr long)
+ # @ stub DwmShowContact
+ # @ stub DwmTetherContact
+-# @ stub DwmTransitionOwnedWindow
++@ stdcall DwmTransitionOwnedWindow(long long)
+ @ stdcall DwmUnregisterThumbnail(long)
+ @ stdcall DwmUpdateThumbnailProperties(ptr ptr)
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index 84ba14b..dea140a 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -307,6 +307,23 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
+         SetThreadDpiAwarenessContext(context);
+         break;
+     }
++    case DWMWA_CAPTION_BUTTON_BOUNDS:
++    {
++        TITLEBARINFOEX info = {sizeof(info)};
++        RECT window, *rect = pv_attribute;
++        int i;
++
++        if (!rect) return E_INVALIDARG;
++        if (size < sizeof(*rect)) return E_NOT_SUFFICIENT_BUFFER;
++        SetRectEmpty(rect);
++        SendMessageW(hwnd, WM_GETTITLEBARINFOEX, 0, (LPARAM)&info);
++        for (i = 2; i <= CCHILDREN_TITLEBAR; i++)
++            if (!(info.rgstate[i] & STATE_SYSTEM_INVISIBLE)) UnionRect(rect, rect, &info.rgrect[i]);
++        GetWindowRect(hwnd, &window);
++        OffsetRect(rect, -window.left, -window.top);
++        hr = S_OK;
++        break;
++    }
+     default:
+         FIXME("attribute %ld not implemented.\n", attribute);
+         hr = E_NOTIMPL;
+@@ -587,3 +604,80 @@ HRESULT WINAPI DwmpRegisterThumbnail(void)
+     TRACE( "\n" );
+     return E_NOTIMPL;
+ }
++
++/**********************************************************************
++ *           DwmShowContact       (DWMAPI.@)
++ */
++HRESULT WINAPI DwmShowContact(DWORD pointer, DWORD show)
++{
++    /* the rings that Windows 8 draws around a touching finger */
++    return S_OK;
++}
++
++/* The animations of Windows 8's immersive shell: windows appear at once */
++
++HRESULT WINAPI DwmpBeginTransition(DWORD id)
++{
++    TRACE("%lu\n", id);
++    return S_OK;
++}
++
++HRESULT WINAPI DwmpSetTransitionWindow(HWND hwnd, DWORD target)
++{
++    TRACE("%p %lu\n", hwnd, target);
++    return S_OK;
++}
++
++HRESULT WINAPI DwmpEndTransition(void)
++{
++    return S_OK;
++}
++
++HRESULT WINAPI DwmpMoveTransition(HWND hwnd, DWORD target, const RECT *from, const RECT *to, DWORD arg5, DWORD arg6)
++{
++    return S_OK;
++}
++
++HRESULT WINAPI DwmpTransitionRects(HTHUMBNAIL thumbnail, const RECT *from, const RECT *to, BYTE alpha, DWORD arg5)
++{
++    return S_OK;
++}
++
++HRESULT WINAPI DwmpTransitionWindows(HWND from, HWND to, DWORD target, const RECT *source, const RECT *destination)
++{
++    return S_OK;
++}
++
++HRESULT WINAPI DwmpGetTransition(DWORD id, const void *arg)
++{
++    TRACE("%lu\n", id);
++    return S_OK;
++}
++
++/***********************************************************************
++ *           DwmTransitionOwnedWindow   (dwmapi.@)
++ */
++HRESULT WINAPI DwmTransitionOwnedWindow(HWND hwnd, DWORD target)
++{
++    return S_OK;
++}
++
++/***********************************************************************
++ *           DwmQueryThumbnailSourceSize   (dwmapi.@)
++ */
++HRESULT WINAPI DwmQueryThumbnailSourceSize(HTHUMBNAIL thumbnail, SIZE *size)
++{
++    FIXME("%p %p\n", thumbnail, size);
++    if (!size) return E_INVALIDARG;
++    size->cx = size->cy = 0;
++    return E_INVALIDARG;
++}
++
++/**********************************************************************
++ *           DwmpQueryThumbnailType    (DWMAPI.114)
++ */
++HRESULT WINAPI DwmpQueryThumbnailType( HTHUMBNAIL thumbnail, DWORD *type )
++{
++    FIXME( "(%p, %p) stub\n", thumbnail, type );
++    return E_NOTIMPL;
++}
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index 8dd3c3e..4523ed2 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1852,8 +1852,9 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+     BOOL glass = FALSE;
+     RECT opaque;
+ 
+-    /* win4wine: a window with glass keeps the alpha of its pixels there */
+-    if (alpha_bits == -1 && !alpha_mask && color_info->bmiHeader.biBitCount == 32 && is_composited() &&
++    /* win4wine: a window with glass keeps the alpha of its pixels there, also
++     * one with an opacity of its own, which the compositor applies */
++    if (!alpha_mask && color_info->bmiHeader.biBitCount == 32 && is_composited() &&
+         (glass = get_glass_opaque_rect( window_surface->hwnd, &opaque )))
+     {
+         ULONG *ptr = (ULONG *)color_bits + dirty->top * (ximage->bytes_per_line / sizeof(ULONG));
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index b8a55d9..b57781b 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2987,7 +2987,7 @@ struct glass
+     struct list entry;
+     HWND hwnd;
+     INT frame[4], margins[4];
+-    UINT blur, tint, frame_tint, frame_state, count;
++    UINT blur, tint, frame_tint, frame_state, count, accent, accent_tint;
+     RECT *rects;
+     RECT opaque;            /* relative to the visible rectangle */
+ };
+@@ -3074,27 +3074,30 @@ static void sync_window_glass( struct x11drv_win_data *data )
+         if (glass->margins[2]) opaque.right = client.right - glass->margins[2];
+         if (glass->margins[3]) opaque.bottom = client.bottom - glass->margins[3];
+     }
+-    if (glass->blur || IsRectEmpty( &opaque )) SetRectEmpty( &opaque );
++    if (glass->blur || glass->accent || IsRectEmpty( &opaque )) SetRectEmpty( &opaque );
+     glass->opaque = opaque;
+ 
+     out = values;
+     /* 1: a frame, with its shadow; 2: inactive; 4: maximized */
+     *out++ = frame ? 1 | glass->frame_state << 1 : 0;
+-    *out++ = glass->blur ? glass->tint : glass->frame_tint;
++    *out++ = glass->accent ? glass->accent_tint : glass->blur ? glass->tint : glass->frame_tint;
+     /* what the frame goes round, further in where the glass extends into the client area */
+     *out++ = opaque.left;
+     *out++ = opaque.top;
+     *out++ = opaque.right - opaque.left;
+     *out++ = opaque.bottom - opaque.top;
+-    if (glass->blur == 2)
++    if (glass->blur == 2 && !glass->accent)
+         for (i = 0; i < glass->count; i++)
+             add_glass_rect( &out, max( 0, client.left + glass->rects[i].left ), max( 0, client.top + glass->rects[i].top ),
+                             min( width, client.left + glass->rects[i].right ),
+                             min( height, client.top + glass->rects[i].bottom ) );
+     else if (frame)
+     {
+-        int first = min( corner, height ), last = max( first, height - corner );
++        int first, last;
+ 
++        if (glass->frame_state & 4 /* GLASS_SQUARE */) corner = 0;
++        first = min( corner, height );
++        last = max( first, height - corner );
+         for (i = 0; i < first; i++) add_glass_rect( &out, glass_corner[i], i, width - glass_corner[i], i + 1 );
+         for (i = last; i < height; i++)
+             add_glass_rect( &out, glass_corner[height - 1 - i], i, width - glass_corner[height - 1 - i], i + 1 );
+@@ -3151,10 +3154,10 @@ INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT size )
+             memcpy( glass->frame, params->frame, sizeof(glass->frame) );
+             changed = TRUE;
+         }
+-        if (glass->frame_tint != params->tint || glass->frame_state != (params->state & 3))
++        if (glass->frame_tint != params->tint || glass->frame_state != (params->state & 7))
+         {
+             glass->frame_tint = params->tint;
+-            glass->frame_state = params->state & 3;
++            glass->frame_state = params->state & 7;
+             changed = TRUE;
+         }
+     }
+@@ -3181,7 +3184,13 @@ INT X11DRV_set_glass( const struct x11drv_escape_set_glass *params, INT size )
+             changed = TRUE;
+         }
+     }
+-    any = glass->blur || glass->frame[0] || glass->frame[1] || glass->frame[2] || glass->frame[3] ||
++    if ((params->set & 8) && (glass->accent != params->blur || glass->accent_tint != params->tint))
++    {
++        glass->accent = params->blur;
++        glass->accent_tint = params->tint;
++        changed = TRUE;
++    }
++    any = glass->blur || glass->accent || glass->frame[0] || glass->frame[1] || glass->frame[2] || glass->frame[3] ||
+           glass->margins[0] || glass->margins[1] || glass->margins[2] || glass->margins[3];
+     if (!any)
+     {
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index ad86f8b..ea3eb6e 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -356,7 +356,7 @@ struct x11drv_escape_set_glass
+ {
+     UINT code;               /* X11DRV_SET_GLASS */
+     UINT hwnd;
+-    UINT set;                /* 1: frame, 2: margins, 4: blur */
++    UINT set;                /* 1: frame, 2: margins, 4: blur, 8: accent */
+     UINT state;              /* of the frame: 1 inactive, 2 maximized */
+     INT  frame[4];           /* the glass frame's left, top, right and bottom widths; all 0: none */
+     INT  margins[4];         /* the same within the client area; -1: all of it */
+diff --git a/include/wine/glass.h b/include/wine/glass.h
+index 832c7fb..c7e3d07 100644
+--- a/include/wine/glass.h
++++ b/include/wine/glass.h
+@@ -18,10 +18,12 @@
+ #define GLASS_SET_FRAME   1
+ #define GLASS_SET_MARGINS 2
+ #define GLASS_SET_BLUR    4
++#define GLASS_SET_ACCENT  8  /* blur and tint are Windows 8's accent, which goes before the blur */
+ 
+ /* the state of the frame, which the compositor draws from the theme */
+ #define GLASS_INACTIVE  1
+ #define GLASS_MAXIMIZED 2
++#define GLASS_SQUARE    4  /* without round corners */
+ 
+ struct set_glass
+ {
+@@ -64,6 +66,15 @@ static inline INT win4wine_set_glass( HWND hwnd, struct set_glass *params, UINT
+     return max( ret, 0 );
+ }
+ 
++/* Windows 8's glass is a flat colour: its shell runs as Windows 7's, with this version */
++static inline BOOL win4wine_flat_glass(void)
++{
++    WCHAR version[16];
++
++    return GetEnvironmentVariableW( L"WIN4WINE_SHELL_VERSION", version, ARRAY_SIZE(version) ) == 1 &&
++        version[0] == '8';
++}
++
+ /* The window colour of the user's settings (ARGB, not premultiplied), else
+  * the one that the shell's Windows starts with */
+ static inline DWORD win4wine_colorization( BOOL *opaque )
+@@ -84,6 +95,7 @@ static inline DWORD win4wine_colorization( BOOL *opaque )
+     if (GetEnvironmentVariableW( L"WIN4WINE_SHELL_VERSION", version, ARRAY_SIZE(version) ) == 5 &&
+         !lstrcmpiW( version, L"vista" ))
+         return 0x45409efe;
++    if (win4wine_flat_glass()) return 0xc465b3f3;
+     return 0x6b74b8fc;
+ }
+ 
+@@ -93,4 +105,19 @@ static inline DWORD win4wine_premultiply( DWORD color, UINT percent )
+     return a << 24 | r * a / 255 << 16 | g * a / 255 << 8 | b * a / 255;
+ }
+ 
++/* What the compositor draws a frame with, premultiplied. Windows 8's frames do
++ * not let anything through: the colour is mixed with a light grey, and an
++ * inactive window has a grey of its own. */
++static inline DWORD win4wine_frame_tint( BOOL active )
++{
++    DWORD color = win4wine_colorization( NULL ), balance = 78, size = sizeof(balance), i, mixed = 0xff000000;
++
++    if (!win4wine_flat_glass()) return win4wine_premultiply( color, active ? 100 : 50 );
++    if (!active) return 0xffebebeb;
++    if (RegGetValueW( HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColorBalance",
++                      RRF_RT_REG_DWORD, NULL, &balance, &size ) || balance > 100) balance = 78;
++    for (i = 0; i < 24; i += 8) mixed |= ((color >> i & 255) * balance + 217 * (100 - balance)) / 100 << i;
++    return mixed;
++}
++
+ #endif

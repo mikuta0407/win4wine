@@ -1,0 +1,754 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dlls: what the DLLs of Windows 8.1's shell import
+
+Purpose: Windows 8.1's shell (--shell win81).
+Windows behavior: Explorer and shell32 of Windows 8.1 import more functions
+than Windows 8's, those of combase and dwmapi by number. GetRoleText takes a
+negative role for a string of oleacc itself, such as the Start button's name.
+Wine before: they were missing, and the first call of one ended the shell.
+Change: the functions are there, and answer as patch 0410's: the process is an
+ordinary one without a package, and what needs Windows' services or
+DirectComposition fails.
+Evidence: Windows 8.1's Explorer starts, and shows the desktop, folders and the
+Control Panel.
+Scope: always; programs that use the functions could not start before.
+---
+ dlls/combase/combase.spec       | 126 ++++++++++++++++++++--------------------
+ dlls/combase/roapi.c            |  27 +++++++++
+ dlls/dwmapi/dwmapi.spec         |   2 +-
+ dlls/dwmapi/dwmapi_main.c       |  12 ++++
+ dlls/gdi32/gdi32.spec           |   1 +
+ dlls/gdi32/objects.c            |  13 +++++
+ dlls/kernel32/kernel32.spec     |   2 +
+ dlls/kernelbase/appcontainer.c  |  54 +++++++++++++++++
+ dlls/kernelbase/kernelbase.spec |   8 +--
+ dlls/ntdll/ntdll.spec           |   5 ++
+ dlls/ntdll/resource.c           |  20 +++++++
+ dlls/ntdll/wnf.c                |  25 ++++++++
+ dlls/oleacc/main.c              |   3 +
+ dlls/oleacc/oleacc.rc           |   1 +
+ dlls/oleacc/resource.h          |   3 +
+ dlls/rpcrt4/rpcrt4.spec         |  62 ++++++++++++++++++++
+ dlls/slc/slc.c                  |  15 +++++
+ dlls/slc/slc.spec               |   4 +-
+ dlls/sppc/sppc.spec             |   4 +-
+ dlls/user32/bands.c             |   9 +++
+ dlls/user32/user32.spec         |   2 +-
+ dlls/wldp/wldp.c                |  15 +++++
+ dlls/wldp/wldp.spec             |   2 +-
+ 23 files changed, 341 insertions(+), 74 deletions(-)
+
+diff --git a/dlls/combase/combase.spec b/dlls/combase/combase.spec
+index 68ca6bd..cfae67e 100644
+--- a/dlls/combase/combase.spec
++++ b/dlls/combase/combase.spec
+@@ -9,66 +9,66 @@
+ 120 stdcall -noname -arch=win64 CombasePackage120(ptr ptr ptr ptr) combase_not_implemented
+ 122 stdcall -noname -arch=win64 CombasePackage122(ptr ptr ptr ptr) combase_not_implemented
+ 
+-@ stub ObjectStublessClient3
+-@ stub ObjectStublessClient4
+-@ stub ObjectStublessClient5
+-@ stub ObjectStublessClient6
+-@ stub ObjectStublessClient7
+-@ stub ObjectStublessClient8
+-@ stub ObjectStublessClient9
+-@ stub ObjectStublessClient10
+-@ stub ObjectStublessClient11
+-@ stub ObjectStublessClient12
+-@ stub ObjectStublessClient13
+-@ stub ObjectStublessClient14
+-@ stub ObjectStublessClient15
+-@ stub ObjectStublessClient16
+-@ stub ObjectStublessClient17
+-@ stub ObjectStublessClient18
+-@ stub ObjectStublessClient19
+-@ stub ObjectStublessClient20
+-@ stub ObjectStublessClient21
+-@ stub ObjectStublessClient22
+-@ stub ObjectStublessClient23
+-@ stub ObjectStublessClient24
+-@ stub ObjectStublessClient25
+-@ stub ObjectStublessClient26
+-@ stub ObjectStublessClient27
+-@ stub ObjectStublessClient28
+-@ stub ObjectStublessClient29
+-@ stub ObjectStublessClient30
+-@ stub ObjectStublessClient31
+-@ stub ObjectStublessClient32
+-@ stub NdrProxyForwardingFunction3
+-@ stub NdrProxyForwardingFunction4
+-@ stub NdrProxyForwardingFunction5
+-@ stub NdrProxyForwardingFunction6
+-@ stub NdrProxyForwardingFunction7
+-@ stub NdrProxyForwardingFunction8
+-@ stub NdrProxyForwardingFunction9
+-@ stub NdrProxyForwardingFunction10
+-@ stub NdrProxyForwardingFunction11
+-@ stub NdrProxyForwardingFunction12
+-@ stub NdrProxyForwardingFunction13
+-@ stub NdrProxyForwardingFunction14
+-@ stub NdrProxyForwardingFunction15
+-@ stub NdrProxyForwardingFunction16
+-@ stub NdrProxyForwardingFunction17
+-@ stub NdrProxyForwardingFunction18
+-@ stub NdrProxyForwardingFunction19
+-@ stub NdrProxyForwardingFunction20
+-@ stub NdrProxyForwardingFunction21
+-@ stub NdrProxyForwardingFunction22
+-@ stub NdrProxyForwardingFunction23
+-@ stub NdrProxyForwardingFunction24
+-@ stub NdrProxyForwardingFunction25
+-@ stub NdrProxyForwardingFunction26
+-@ stub NdrProxyForwardingFunction27
+-@ stub NdrProxyForwardingFunction28
+-@ stub NdrProxyForwardingFunction29
+-@ stub NdrProxyForwardingFunction30
+-@ stub NdrProxyForwardingFunction31
+-@ stub NdrProxyForwardingFunction32
++2 cdecl ObjectStublessClient3() rpcrt4.ObjectStublessClient3
++3 cdecl ObjectStublessClient4() rpcrt4.ObjectStublessClient4
++4 cdecl ObjectStublessClient5() rpcrt4.ObjectStublessClient5
++5 cdecl ObjectStublessClient6() rpcrt4.ObjectStublessClient6
++6 cdecl ObjectStublessClient7() rpcrt4.ObjectStublessClient7
++7 cdecl ObjectStublessClient8() rpcrt4.ObjectStublessClient8
++8 cdecl ObjectStublessClient9() rpcrt4.ObjectStublessClient9
++9 cdecl ObjectStublessClient10() rpcrt4.ObjectStublessClient10
++10 cdecl ObjectStublessClient11() rpcrt4.ObjectStublessClient11
++11 cdecl ObjectStublessClient12() rpcrt4.ObjectStublessClient12
++12 cdecl ObjectStublessClient13() rpcrt4.ObjectStublessClient13
++13 cdecl ObjectStublessClient14() rpcrt4.ObjectStublessClient14
++14 cdecl ObjectStublessClient15() rpcrt4.ObjectStublessClient15
++15 cdecl ObjectStublessClient16() rpcrt4.ObjectStublessClient16
++16 cdecl ObjectStublessClient17() rpcrt4.ObjectStublessClient17
++17 cdecl ObjectStublessClient18() rpcrt4.ObjectStublessClient18
++18 cdecl ObjectStublessClient19() rpcrt4.ObjectStublessClient19
++19 cdecl ObjectStublessClient20() rpcrt4.ObjectStublessClient20
++20 cdecl ObjectStublessClient21() rpcrt4.ObjectStublessClient21
++21 cdecl ObjectStublessClient22() rpcrt4.ObjectStublessClient22
++22 cdecl ObjectStublessClient23() rpcrt4.ObjectStublessClient23
++23 cdecl ObjectStublessClient24() rpcrt4.ObjectStublessClient24
++24 cdecl ObjectStublessClient25() rpcrt4.ObjectStublessClient25
++25 cdecl ObjectStublessClient26() rpcrt4.ObjectStublessClient26
++26 cdecl ObjectStublessClient27() rpcrt4.ObjectStublessClient27
++27 cdecl ObjectStublessClient28() rpcrt4.ObjectStublessClient28
++28 cdecl ObjectStublessClient29() rpcrt4.ObjectStublessClient29
++29 cdecl ObjectStublessClient30() rpcrt4.ObjectStublessClient30
++30 cdecl ObjectStublessClient31() rpcrt4.ObjectStublessClient31
++31 cdecl ObjectStublessClient32() rpcrt4.ObjectStublessClient32
++32 cdecl NdrProxyForwardingFunction3() rpcrt4.NdrProxyForwardingFunction3
++33 cdecl NdrProxyForwardingFunction4() rpcrt4.NdrProxyForwardingFunction4
++34 cdecl NdrProxyForwardingFunction5() rpcrt4.NdrProxyForwardingFunction5
++35 cdecl NdrProxyForwardingFunction6() rpcrt4.NdrProxyForwardingFunction6
++36 cdecl NdrProxyForwardingFunction7() rpcrt4.NdrProxyForwardingFunction7
++37 cdecl NdrProxyForwardingFunction8() rpcrt4.NdrProxyForwardingFunction8
++38 cdecl NdrProxyForwardingFunction9() rpcrt4.NdrProxyForwardingFunction9
++39 cdecl NdrProxyForwardingFunction10() rpcrt4.NdrProxyForwardingFunction10
++40 cdecl NdrProxyForwardingFunction11() rpcrt4.NdrProxyForwardingFunction11
++41 cdecl NdrProxyForwardingFunction12() rpcrt4.NdrProxyForwardingFunction12
++42 cdecl NdrProxyForwardingFunction13() rpcrt4.NdrProxyForwardingFunction13
++43 cdecl NdrProxyForwardingFunction14() rpcrt4.NdrProxyForwardingFunction14
++44 cdecl NdrProxyForwardingFunction15() rpcrt4.NdrProxyForwardingFunction15
++45 cdecl NdrProxyForwardingFunction16() rpcrt4.NdrProxyForwardingFunction16
++46 cdecl NdrProxyForwardingFunction17() rpcrt4.NdrProxyForwardingFunction17
++47 cdecl NdrProxyForwardingFunction18() rpcrt4.NdrProxyForwardingFunction18
++48 cdecl NdrProxyForwardingFunction19() rpcrt4.NdrProxyForwardingFunction19
++49 cdecl NdrProxyForwardingFunction20() rpcrt4.NdrProxyForwardingFunction20
++50 cdecl NdrProxyForwardingFunction21() rpcrt4.NdrProxyForwardingFunction21
++51 cdecl NdrProxyForwardingFunction22() rpcrt4.NdrProxyForwardingFunction22
++52 cdecl NdrProxyForwardingFunction23() rpcrt4.NdrProxyForwardingFunction23
++53 cdecl NdrProxyForwardingFunction24() rpcrt4.NdrProxyForwardingFunction24
++54 cdecl NdrProxyForwardingFunction25() rpcrt4.NdrProxyForwardingFunction25
++55 cdecl NdrProxyForwardingFunction26() rpcrt4.NdrProxyForwardingFunction26
++56 cdecl NdrProxyForwardingFunction27() rpcrt4.NdrProxyForwardingFunction27
++57 cdecl NdrProxyForwardingFunction28() rpcrt4.NdrProxyForwardingFunction28
++58 cdecl NdrProxyForwardingFunction29() rpcrt4.NdrProxyForwardingFunction29
++59 cdecl NdrProxyForwardingFunction30() rpcrt4.NdrProxyForwardingFunction30
++60 cdecl NdrProxyForwardingFunction31() rpcrt4.NdrProxyForwardingFunction31
++61 cdecl NdrProxyForwardingFunction32() rpcrt4.NdrProxyForwardingFunction32
+ @ stub NdrOleInitializeExtension
+ @ stdcall RoFailFastWithErrorContextInternal2(long long ptr)
+ @ stub RoFailFastWithErrorContextInternal
+@@ -290,7 +290,7 @@
+ @ stub InternalStubInvoke
+ @ stdcall InternalTlsAllocData(ptr)
+ @ stub InternalUnmarshalObjRef
+-@ stub IsErrorPropagationEnabled
++@ stdcall IsErrorPropagationEnabled()
+ @ stub NdrExtStubInitialize
+ @ stub NdrOleDllGetClassObject
+ @ stub NdrpFindInterface
+@@ -308,7 +308,7 @@
+ @ stdcall RoGetAgileReference(long ptr ptr ptr)
+ @ stdcall RoGetApartmentIdentifier(ptr)
+ @ stdcall RoGetErrorReportingFlags(ptr)
+-@ stub RoGetMatchingRestrictedErrorInfo
++@ stdcall RoGetMatchingRestrictedErrorInfo(long ptr)
+ @ stdcall RoGetParameterizedTypeInstanceIID(long ptr ptr ptr ptr)
+ @ stdcall RoGetServerActivatableClasses(ptr ptr ptr)
+ @ stdcall RoInitialize(long)
+@@ -321,7 +321,7 @@
+ @ stdcall RoRegisterActivationFactories(ptr ptr long ptr)
+ @ stdcall RoRegisterForApartmentShutdown(ptr ptr ptr)
+ @ stdcall RoReportCapabilityCheckFailure(long long ptr ptr)
+-@ stub RoReportFailedDelegate
++@ stdcall RoReportFailedDelegate(ptr ptr)
+ @ stdcall RoReportUnhandledError(ptr)
+ @ stub RoResolveRestrictedErrorInfoReference
+ @ stdcall RoRevokeActivationFactories(ptr)
+diff --git a/dlls/combase/roapi.c b/dlls/combase/roapi.c
+index 86b54c1..e5058a3 100644
+--- a/dlls/combase/roapi.c
++++ b/dlls/combase/roapi.c
+@@ -633,3 +633,30 @@ void WINAPI RoRevokeActivationFactories(RO_REGISTRATION_COOKIE cookie)
+ {
+     FIXME("%p: stub.\n", cookie);
+ }
++
++/***********************************************************************
++ *      IsErrorPropagationEnabled (combase.@)
++ */
++BOOL WINAPI IsErrorPropagationEnabled(void)
++{
++    return FALSE;
++}
++
++/***********************************************************************
++ *      RoGetMatchingRestrictedErrorInfo (combase.@)
++ */
++HRESULT WINAPI RoGetMatchingRestrictedErrorInfo(HRESULT error, IRestrictedErrorInfo **info)
++{
++    TRACE("%#lx, %p.\n", error, info);
++    *info = NULL;
++    return S_FALSE;
++}
++
++/***********************************************************************
++ *      RoReportFailedDelegate (combase.@)
++ */
++HRESULT WINAPI RoReportFailedDelegate(IUnknown *delegate, IRestrictedErrorInfo *info)
++{
++    FIXME("%p, %p.\n", delegate, info);
++    return S_OK;
++}
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index 05cafb5..d195537 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -48,7 +48,7 @@
+ 144 stdcall -noname DwmpTransitionWindows(long long long ptr ptr)
+ 145 stdcall -noname DwmpGetTransition(long ptr)
+ 146 stub @
+-147 stub @
++147 stdcall -noname DwmpCreateSharedThumbnailVisual(long long long ptr ptr ptr ptr)
+ 148 stub @
+ 150 stub @
+ 151 stub @
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index dea140a..bf37d31 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -681,3 +681,15 @@ HRESULT WINAPI DwmpQueryThumbnailType( HTHUMBNAIL thumbnail, DWORD *type )
+     FIXME( "(%p, %p) stub\n", thumbnail, type );
+     return E_NOTIMPL;
+ }
++
++/**********************************************************************
++ *           DwmpCreateSharedThumbnailVisual  (DWMAPI.147)
++ *
++ * A thumbnail for DirectComposition, which is not there.
++ */
++HRESULT WINAPI DwmpCreateSharedThumbnailVisual(HWND dst, HWND src, DWORD flags, const void *props, void *device,
++                                               void **visual, HTHUMBNAIL *thumbnail)
++{
++    TRACE("%p %p %#lx\n", dst, src, flags);
++    return E_NOTIMPL;
++}
+diff --git a/dlls/gdi32/gdi32.spec b/dlls/gdi32/gdi32.spec
+index 3534c06..0790249 100644
+--- a/dlls/gdi32/gdi32.spec
++++ b/dlls/gdi32/gdi32.spec
+@@ -362,6 +362,7 @@
+ @ stdcall GetColorAdjustment(long ptr) NtGdiGetColorAdjustment
+ @ stdcall GetColorSpace(long)
+ # @ stub GetCurrentDpiInfo
++@ stdcall GetCurrentDpiInfo(ptr ptr)
+ @ stdcall GetCurrentObject(long long)
+ @ stdcall GetCurrentPositionEx(long ptr)
+ @ stdcall GetDCBrushColor(long)
+diff --git a/dlls/gdi32/objects.c b/dlls/gdi32/objects.c
+index 639771c..f217ae1 100644
+--- a/dlls/gdi32/objects.c
++++ b/dlls/gdi32/objects.c
+@@ -1115,3 +1115,16 @@ BOOL WINAPI GdiDllInitialize( HINSTANCE inst, DWORD reason, LPVOID reserved )
+     FIXME( "stub\n" );
+     return TRUE;
+ }
++
++/***********************************************************************
++ *           GetCurrentDpiInfo    (GDI32.@)
++ *
++ * The scale factors of a monitor that Windows 8.1 scales by itself: there
++ * are none, and its callers use the system's DPI.
++ */
++BOOL WINAPI GetCurrentDpiInfo( HMONITOR monitor, void *info )
++{
++    TRACE( "%p %p\n", monitor, info );
++    SetLastError( ERROR_NOT_SUPPORTED );
++    return FALSE;
++}
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 3c13be3..f0a8bbe 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -532,6 +532,7 @@
+ @ stdcall -import FlushViewOfFile(ptr long)
+ @ stdcall FoldStringA(long str long ptr long)
+ @ stdcall -import FoldStringW(long wstr long ptr long)
++@ stdcall -import FormatApplicationUserModelId(wstr wstr ptr ptr)
+ @ stdcall -import FormatMessageA(long ptr long long ptr long ptr)
+ @ stdcall -import FormatMessageW(long ptr long long ptr long ptr)
+ @ stdcall -import FreeConsole()
+@@ -1172,6 +1173,7 @@
+ @ stdcall -import OpenWaitableTimerW(long long wstr)
+ @ stdcall OutputDebugStringA(str)
+ @ stdcall -import OutputDebugStringW(wstr)
++@ stdcall -import ParseApplicationUserModelId(wstr ptr ptr ptr ptr)
+ @ stdcall -import PeekConsoleInputA(ptr ptr long ptr)
+ @ stdcall -import PeekConsoleInputW(ptr ptr long ptr)
+ @ stdcall -import PeekNamedPipe(long ptr long ptr ptr ptr)
+diff --git a/dlls/kernelbase/appcontainer.c b/dlls/kernelbase/appcontainer.c
+index d89cca2..e3fdf1c 100644
+--- a/dlls/kernelbase/appcontainer.c
++++ b/dlls/kernelbase/appcontainer.c
+@@ -197,3 +197,57 @@ HRESULT WINAPI AppXGetDevelopmentMode( DWORD *mode )
+     if (mode) *mode = 0;
+     return S_OK;
+ }
++
++/* An application user model ID is FAMILY!APPLICATION */
++LONG WINAPI FormatApplicationUserModelId( const WCHAR *family, const WCHAR *app, UINT32 *length, WCHAR *id )
++{
++    UINT32 needed;
++
++    if (!family || !app || !length || (*length && !id)) return ERROR_INVALID_PARAMETER;
++    needed = lstrlenW( family ) + lstrlenW( app ) + 2;
++    if (*length < needed)
++    {
++        *length = needed;
++        return ERROR_INSUFFICIENT_BUFFER;
++    }
++    lstrcpyW( id, family );
++    lstrcatW( id, L"!" );
++    lstrcatW( id, app );
++    *length = needed;
++    return ERROR_SUCCESS;
++}
++
++LONG WINAPI ParseApplicationUserModelId( const WCHAR *id, UINT32 *family_len, WCHAR *family, UINT32 *app_len,
++                                         WCHAR *app )
++{
++    const WCHAR *sep;
++    UINT32 first, second;
++    BOOL small;
++
++    if (!id || !family_len || !app_len || (*family_len && !family) || (*app_len && !app))
++        return ERROR_INVALID_PARAMETER;
++    /* the name of an ordinary program is no such ID */
++    if (!(sep = wcschr( id, '!' )) || sep == id || !sep[1]) return ERROR_INVALID_PARAMETER;
++    first = sep - id + 1;
++    second = lstrlenW( sep + 1 ) + 1;
++    small = *family_len < first || *app_len < second;
++    *family_len = first;
++    *app_len = second;
++    if (small) return ERROR_INSUFFICIENT_BUFFER;
++    memcpy( family, id, (first - 1) * sizeof(WCHAR) );
++    family[first - 1] = 0;
++    memcpy( app, sep + 1, second * sizeof(WCHAR) );
++    return ERROR_SUCCESS;
++}
++
++LONG WINAPI GetPackageApplicationIds( void *info, UINT32 *length, BYTE *buffer, UINT32 *count )
++{
++    if (count) *count = 0;
++    return ERROR_INVALID_PARAMETER;
++}
++
++HRESULT WINAPI GetStateSettingsFolder( void *arg1, void *arg2, void *arg3, void *arg4 )
++{
++    FIXME( "%p %p %p %p\n", arg1, arg2, arg3, arg4 );
++    return HRESULT_FROM_WIN32( ERROR_NOT_SUPPORTED );
++}
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 76c73c1..ea52424 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -401,7 +401,7 @@
+ @ stdcall FlushViewOfFile(ptr long)
+ @ stdcall FoldStringW(long wstr long ptr long)
+ # @ stub ForceSyncFgPolicyInternal
+-# @ stub FormatApplicationUserModelId
++@ stdcall FormatApplicationUserModelId(wstr wstr ptr ptr)
+ @ stdcall FormatMessageA(long ptr long long ptr long ptr)
+ @ stdcall FormatMessageW(long ptr long long ptr long ptr)
+ @ stdcall FreeConsole()
+@@ -635,7 +635,7 @@
+ @ stdcall GetOverlappedResult(long ptr ptr long)
+ @ stdcall GetOverlappedResultEx(long ptr ptr long long)
+ # @ stub GetPackageApplicationContext
+-# @ stub GetPackageApplicationIds
++@ stdcall GetPackageApplicationIds(ptr ptr ptr ptr)
+ # @ stub GetPackageApplicationProperty
+ # @ stub GetPackageApplicationPropertyString
+ # @ stub GetPackageApplicationResourcesContext
+@@ -718,7 +718,7 @@
+ @ stdcall GetStateFolder(ptr long ptr ptr)
+ # @ stub GetStateRootFolder
+ # @ stub GetStateRootFolderBase
+-# @ stub GetStateSettingsFolder
++@ stdcall GetStateSettingsFolder(ptr ptr ptr ptr)
+ # @ stub GetStateVersion
+ @ stdcall GetStdHandle(long)
+ # @ stub GetStringScripts
+@@ -1074,7 +1074,7 @@
+ # @ stub PackageRelativeApplicationIdFromProductId
+ # @ stub PackageSidFromFamilyName
+ # @ stub PackageSidFromProductId
+-# @ stub ParseApplicationUserModelId
++@ stdcall ParseApplicationUserModelId(wstr ptr ptr ptr ptr)
+ @ stdcall ParseURLA(str ptr)
+ @ stdcall ParseURLW(wstr ptr)
+ @ stdcall PathAddBackslashA(str)
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index 363c5c1..4fb2536 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -109,6 +109,7 @@
+ @ stdcall LdrRegisterDllNotification(long ptr ptr ptr)
+ @ stdcall LdrRemoveDllDirectory(ptr)
+ @ stdcall LdrResolveDelayLoadedAPI(ptr ptr ptr ptr ptr long)
++@ stdcall LdrResFindResource(ptr ptr ptr ptr ptr ptr ptr ptr long)
+ @ stub LdrSetAppCompatDllRedirectionCallback
+ @ stdcall LdrSetDefaultDllDirectories(long)
+ @ stdcall LdrSetDllDirectory(ptr)
+@@ -675,6 +676,7 @@
+ @ stdcall RtlEqualSid(ptr ptr)
+ @ stdcall RtlEqualString(ptr ptr long)
+ @ stdcall RtlEqualUnicodeString(ptr ptr long)
++@ stdcall RtlEqualWnfChangeStamps(long long)
+ @ stdcall RtlEraseUnicodeString(ptr)
+ @ stdcall RtlExitUserProcess(long)
+ @ stdcall RtlExitUserThread(long)
+@@ -733,6 +735,8 @@
+ @ stub RtlGenerate8dot3Name
+ @ stdcall RtlGetAce(ptr long ptr)
+ @ stdcall RtlGetActiveActivationContext(ptr)
++@ stdcall RtlGetAppContainerParent(ptr ptr)
++@ stdcall RtlGetAppContainerSidType(ptr ptr)
+ @ stdcall RtlGetCallersAddress(ptr ptr)
+ @ stdcall RtlGetCompressionWorkSpaceSize(long ptr ptr)
+ @ stdcall RtlGetControlSecurityDescriptor(ptr ptr ptr)
+@@ -958,6 +962,7 @@
+ @ stub RtlQueryPropertySet
+ @ stdcall RtlQueryRegistryValues(long ptr ptr ptr ptr)
+ @ stdcall RtlQueryRegistryValuesEx(long ptr ptr ptr ptr) RtlQueryRegistryValues
++@ stdcall RtlQueryResourcePolicy(long long ptr long)
+ @ stub RtlQuerySecurityObject
+ @ stub RtlQueryTagHeap
+ @ stdcall RtlQueryTimeZoneInformation(ptr)
+diff --git a/dlls/ntdll/resource.c b/dlls/ntdll/resource.c
+index 6952dfe..19f0130 100644
+--- a/dlls/ntdll/resource.c
++++ b/dlls/ntdll/resource.c
+@@ -642,3 +642,23 @@ NTSTATUS WINAPI RtlFindMessage( HMODULE hmod, ULONG type, ULONG lang,
+     }
+     return STATUS_MESSAGE_NOT_FOUND;
+ }
++
++
++/**********************************************************************
++ *      LdrResFindResource  (NTDLL.@)
++ */
++NTSTATUS WINAPI LdrResFindResource( HMODULE module, LPCWSTR type, LPCWSTR name, LPCWSTR lang, void **resource,
++                                    ULONG *size, WCHAR *found_lang, ULONG *found_lang_len, ULONG flags )
++{
++    const IMAGE_RESOURCE_DATA_ENTRY *entry;
++    LDR_RESOURCE_INFO info;
++    NTSTATUS status;
++
++    TRACE( "%p %s %s %s %#lx\n", module, debugstr_w(type), debugstr_w(name), debugstr_w(lang), flags );
++    info.Type = (ULONG_PTR)type;
++    info.Name = (ULONG_PTR)name;
++    info.Language = IS_INTRESOURCE( lang ) ? (ULONG_PTR)lang : 0;
++    if ((status = LdrFindResource_U( module, &info, 3, &entry ))) return status;
++    if (found_lang_len) *found_lang_len = 0;
++    return LdrAccessResource( module, entry, resource, size );
++}
+diff --git a/dlls/ntdll/wnf.c b/dlls/ntdll/wnf.c
+index e4b5036..3615c63 100644
+--- a/dlls/ntdll/wnf.c
++++ b/dlls/ntdll/wnf.c
+@@ -131,3 +131,28 @@ NTSTATUS WINAPI RtlLoadString( HMODULE module, ULONG id, const WCHAR *language,
+     if (length) *length = *ptr;
+     return STATUS_SUCCESS;
+ }
++
++BOOLEAN WINAPI RtlEqualWnfChangeStamps( ULONG stamp1, ULONG stamp2 )
++{
++    return stamp1 == stamp2;
++}
++
++/* There are no app containers. */
++NTSTATUS WINAPI RtlGetAppContainerSidType( PSID sid, ULONG *type )
++{
++    *type = 0;  /* NotAppContainerSidType */
++    return STATUS_SUCCESS;
++}
++
++NTSTATUS WINAPI RtlGetAppContainerParent( PSID sid, PSID *parent )
++{
++    *parent = NULL;
++    return STATUS_INVALID_SID;
++}
++
++/* How scarce the machine's memory is; its callers do without the answer. */
++NTSTATUS WINAPI RtlQueryResourcePolicy( ULONG policy, ULONG flags, void *data, SIZE_T size )
++{
++    TRACE( "%lu %#lx %p %Iu\n", policy, flags, data, size );
++    return STATUS_NOT_SUPPORTED;
++}
+diff --git a/dlls/oleacc/main.c b/dlls/oleacc/main.c
+index 11e3a4c..9e406c3 100644
+--- a/dlls/oleacc/main.c
++++ b/dlls/oleacc/main.c
+@@ -551,6 +551,9 @@ UINT WINAPI GetRoleTextW(DWORD role, LPWSTR lpRole, UINT rolemax)
+ 
+     TRACE("%lu %p %u\n", role, lpRole, rolemax);
+ 
++    /* Windows takes any string of its own this way: string 1100 + role */
++    if((LONG)role < 0) role = role + 1100 == IDS_START_BUTTON ? IDS_START_BUTTON : 0;
++
+     /* return role text length */
+     if(!lpRole)
+         return LoadStringW(oleacc_handle, role, (LPWSTR)&resptr, 0);
+diff --git a/dlls/oleacc/oleacc.rc b/dlls/oleacc/oleacc.rc
+index 4367c38..4c79300 100644
+--- a/dlls/oleacc/oleacc.rc
++++ b/dlls/oleacc/oleacc.rc
+@@ -93,6 +93,7 @@ STRINGTABLE
+     ROLE_SYSTEM_IPADDRESS    "IP address"
+     ROLE_SYSTEM_OUTLINEBUTTON "outline button"
+ 
++    IDS_START_BUTTON                "Start"
+     IDS_STATE_NORMAL            "#msgctxt#object state#normal"
+     IDS_STATE_UNAVAILABLE       "#msgctxt#object state#unavailable"
+     IDS_STATE_SELECTED          "#msgctxt#object state#selected"
+diff --git a/dlls/oleacc/resource.h b/dlls/oleacc/resource.h
+index d97697b..585faed 100644
+--- a/dlls/oleacc/resource.h
++++ b/dlls/oleacc/resource.h
+@@ -16,6 +16,9 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++/* the name of Windows 8.1's Start button, GetRoleText(-829) */
++#define IDS_START_BUTTON            271
++
+ #define IDS_STATE_NORMAL            0x1000
+ #define IDS_STATE_UNAVAILABLE       0x1001
+ #define IDS_STATE_SELECTED          0x1002
+diff --git a/dlls/rpcrt4/rpcrt4.spec b/dlls/rpcrt4/rpcrt4.spec
+index 003e5b1..c9f1e08 100644
+--- a/dlls/rpcrt4/rpcrt4.spec
++++ b/dlls/rpcrt4/rpcrt4.spec
+@@ -532,3 +532,65 @@
+ @ stub tree_into_ndr
+ @ stub tree_peek_ndr
+ @ stub tree_size_ndr
++
++# Windows 8.1's combase.dll has these by number
++@ cdecl -private ObjectStublessClient3()
++@ cdecl -private ObjectStublessClient4()
++@ cdecl -private ObjectStublessClient5()
++@ cdecl -private ObjectStublessClient6()
++@ cdecl -private ObjectStublessClient7()
++@ cdecl -private ObjectStublessClient8()
++@ cdecl -private ObjectStublessClient9()
++@ cdecl -private ObjectStublessClient10()
++@ cdecl -private ObjectStublessClient11()
++@ cdecl -private ObjectStublessClient12()
++@ cdecl -private ObjectStublessClient13()
++@ cdecl -private ObjectStublessClient14()
++@ cdecl -private ObjectStublessClient15()
++@ cdecl -private ObjectStublessClient16()
++@ cdecl -private ObjectStublessClient17()
++@ cdecl -private ObjectStublessClient18()
++@ cdecl -private ObjectStublessClient19()
++@ cdecl -private ObjectStublessClient20()
++@ cdecl -private ObjectStublessClient21()
++@ cdecl -private ObjectStublessClient22()
++@ cdecl -private ObjectStublessClient23()
++@ cdecl -private ObjectStublessClient24()
++@ cdecl -private ObjectStublessClient25()
++@ cdecl -private ObjectStublessClient26()
++@ cdecl -private ObjectStublessClient27()
++@ cdecl -private ObjectStublessClient28()
++@ cdecl -private ObjectStublessClient29()
++@ cdecl -private ObjectStublessClient30()
++@ cdecl -private ObjectStublessClient31()
++@ cdecl -private ObjectStublessClient32()
++@ cdecl -private NdrProxyForwardingFunction3()
++@ cdecl -private NdrProxyForwardingFunction4()
++@ cdecl -private NdrProxyForwardingFunction5()
++@ cdecl -private NdrProxyForwardingFunction6()
++@ cdecl -private NdrProxyForwardingFunction7()
++@ cdecl -private NdrProxyForwardingFunction8()
++@ cdecl -private NdrProxyForwardingFunction9()
++@ cdecl -private NdrProxyForwardingFunction10()
++@ cdecl -private NdrProxyForwardingFunction11()
++@ cdecl -private NdrProxyForwardingFunction12()
++@ cdecl -private NdrProxyForwardingFunction13()
++@ cdecl -private NdrProxyForwardingFunction14()
++@ cdecl -private NdrProxyForwardingFunction15()
++@ cdecl -private NdrProxyForwardingFunction16()
++@ cdecl -private NdrProxyForwardingFunction17()
++@ cdecl -private NdrProxyForwardingFunction18()
++@ cdecl -private NdrProxyForwardingFunction19()
++@ cdecl -private NdrProxyForwardingFunction20()
++@ cdecl -private NdrProxyForwardingFunction21()
++@ cdecl -private NdrProxyForwardingFunction22()
++@ cdecl -private NdrProxyForwardingFunction23()
++@ cdecl -private NdrProxyForwardingFunction24()
++@ cdecl -private NdrProxyForwardingFunction25()
++@ cdecl -private NdrProxyForwardingFunction26()
++@ cdecl -private NdrProxyForwardingFunction27()
++@ cdecl -private NdrProxyForwardingFunction28()
++@ cdecl -private NdrProxyForwardingFunction29()
++@ cdecl -private NdrProxyForwardingFunction30()
++@ cdecl -private NdrProxyForwardingFunction31()
++@ cdecl -private NdrProxyForwardingFunction32()
+diff --git a/dlls/slc/slc.c b/dlls/slc/slc.c
+index 4bf349c..57932ae 100644
+--- a/dlls/slc/slc.c
++++ b/dlls/slc/slc.c
+@@ -112,3 +112,18 @@ HRESULT WINAPI SLUnregisterEvent(HSLC handle, LPCWSTR name, const SLID *app, HAN
+ 
+     return S_OK;
+ }
++
++/* The licensing service, which would signal the event, is not there. */
++HRESULT WINAPI SLRegisterWindowsEvent(LPCWSTR name, HANDLE event)
++{
++    FIXME("(%s %p) stub\n", debugstr_w(name), event);
++
++    return E_NOTIMPL;
++}
++
++HRESULT WINAPI SLUnregisterWindowsEvent(LPCWSTR name, HANDLE event)
++{
++    FIXME("(%s %p) stub\n", debugstr_w(name), event);
++
++    return E_NOTIMPL;
++}
+diff --git a/dlls/slc/slc.spec b/dlls/slc/slc.spec
+index d430838..e034f24 100644
+--- a/dlls/slc/slc.spec
++++ b/dlls/slc/slc.spec
+@@ -34,9 +34,9 @@
+ @ stdcall SLOpen(ptr) sppc.SLOpen
+ @ stub SLReArmWindows
+ @ stdcall SLRegisterEvent(ptr wstr ptr ptr)
+-@ stub SLRegisterWindowsEvent
++@ stdcall SLRegisterWindowsEvent(wstr ptr)
+ @ stub SLUninstallLicense
+ @ stub SLUninstallProofOfPurchase
+ @ stub SLUninstallSAMLicense
+ @ stdcall SLUnregisterEvent(ptr wstr ptr ptr)
+-@ stub SLUnregisterWindowsEvent
++@ stdcall SLUnregisterWindowsEvent(wstr ptr)
+diff --git a/dlls/sppc/sppc.spec b/dlls/sppc/sppc.spec
+index 6926d4d..153ebc3 100644
+--- a/dlls/sppc/sppc.spec
++++ b/dlls/sppc/sppc.spec
+@@ -55,7 +55,7 @@
+ @ stdcall SLPersistApplicationPolicies(ptr ptr long)
+ @ stub SLPersistRTSPayloadOverride
+ @ stub SLReArm
+-@ stub SLRegisterEvent
++@ stdcall SLRegisterEvent(ptr wstr ptr ptr) slc.SLRegisterEvent
+ @ stub SLRegisterPlugin
+ @ stub SLSetAuthenticationData
+ @ stub SLSetCurrentProductKey
+@@ -63,5 +63,5 @@
+ @ stub SLUninstallLicense
+ @ stub SLUninstallProofOfPurchase
+ @ stub SLUnloadApplicationPolicies
+-@ stub SLUnregisterEvent
++@ stdcall SLUnregisterEvent(ptr wstr ptr ptr) slc.SLUnregisterEvent
+ @ stub SLUnregisterPlugin
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+index bc92cd8..8fef823 100644
+--- a/dlls/user32/bands.c
++++ b/dlls/user32/bands.c
+@@ -412,3 +412,12 @@ DWORD WINAPI GetTouchValidationStatus( HANDLE device )
+     TRACE( "%p\n", device );
+     return 0;
+ }
++
++/***********************************************************************
++ *              GetPrecisionTouchPadConfiguration   (USER32.2548)
++ */
++BOOL WINAPI GetPrecisionTouchPadConfiguration( void *config )
++{
++    SetLastError( ERROR_NOT_SUPPORTED );
++    return FALSE;
++}
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index ffec7a6..825c7bb 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -60,7 +60,7 @@
+ 2545 stub -noname GetPhysicalDeviceRect  # NtUserGetPhysicalDeviceRect
+ 2546 stdcall -noname RegisterTouchPadCapable(long) NtUserRegisterTouchPadCapable
+ 
+-2548 stub -noname GetPrecisionTouchPadConfiguration  # NtUserGetPrecisionTouchPadConfiguration
++2548 stdcall -noname GetPrecisionTouchPadConfiguration(ptr)  # NtUserGetPrecisionTouchPadConfiguration
+ 2549 stub -noname SetPrecisionTouchPadConfiguration  # NtUserSetPrecisionTouchPadConfiguration
+ 2550 stub -noname CompositionInputSinkLuidFromPoint  # NtUserCompositionInputSinkLuidFromPoint
+ # 2551 stub ReportInertia
+diff --git a/dlls/wldp/wldp.c b/dlls/wldp/wldp.c
+index 25c85c6..8c00d42 100644
+--- a/dlls/wldp/wldp.c
++++ b/dlls/wldp/wldp.c
+@@ -61,3 +61,18 @@ HRESULT WINAPI WldpQueryWindowsLockdownMode(WLDP_WINDOWS_LOCKDOWN_MODE *lockdown
+     *lockdown_mode = WLDP_WINDOWS_LOCKDOWN_MODE_UNLOCKED;
+     return S_OK;
+ }
++
++/***********************************************************************
++ *      WldpCheckRetailConfiguration (wldp.@)
++ *
++ * Windows 8.1's answers the same everywhere.
++ */
++HRESULT WINAPI WldpCheckRetailConfiguration(void *unknown, DWORD *retail, DWORD *unknown2, DWORD *unknown3)
++{
++    TRACE("%p %p %p %p\n", unknown, retail, unknown2, unknown3);
++
++    *retail = 1;
++    *unknown3 = 0;
++    *unknown2 = 0;
++    return S_OK;
++}
+diff --git a/dlls/wldp/wldp.spec b/dlls/wldp/wldp.spec
+index 5e18c26..baab9ee 100644
+--- a/dlls/wldp/wldp.spec
++++ b/dlls/wldp/wldp.spec
+@@ -12,7 +12,7 @@
+ @ stub WldpTraceLoggingWDACBlockDialogShown
+ @ stub WldpAddDeveloperCertificateForDynamicCodeTrust
+ @ stub WldpCheckDeviceEncryptionNotStarted
+-@ stub WldpCheckRetailConfiguration
++@ stdcall WldpCheckRetailConfiguration(ptr ptr ptr ptr)
+ @ stub WldpCheckWcosDeviceEncryptionSecure
+ @ stub WldpDisableDeveloperMode
+ @ stub WldpEnableDeveloperMode

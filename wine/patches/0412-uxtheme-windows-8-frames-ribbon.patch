@@ -1,0 +1,738 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme, user32: Windows 8's frames and colours, and a ribbon in the title bar
+
+Purpose: Windows 8's desktop.
+Windows behavior: the title is in the middle, and the buttons are those of the
+theme's DWMWindow class, with other parts than Windows 7's. The colours of the
+Start screen come from uxtheme's functions without names. The ribbon library
+(UIRibbon.dll) puts an object on its window as the property with the atom
+0xa91c. The visual styles' window code then gives the client area the title
+bar too, and has the object lay out, paint and hit test the quick access
+toolbar and the headings of the tabs there.
+Wine before: the buttons were cut wrongly, the functions were missing, and a
+folder window had an empty white strip above its ribbon.
+Change: Wine does these things. The colours are asked of Windows 8's own
+uxtheme.dll, which the prefix has as uxcolors.dll.
+Evidence: the quick access toolbar shows its menu, the tab headings open their
+tab, and a maximized window has them in their place.
+Scope: the frames with WIN4WINE_SHELL_VERSION=8; the ribbon with
+WIN4WINE_COMPOSITION=1, in 64-bit programs. A 32-bit program with a ribbon
+keeps the strip.
+---
+ dlls/user32/defwnd.c      |  59 +++++++++++++
+ dlls/uxtheme/Makefile.in  |   1 +
+ dlls/uxtheme/immersive.c  | 211 ++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/uxtheme/uxtheme.spec |  18 ++++
+ dlls/uxtheme/window.c     | 183 ++++++++++++++++++++++++++++++++++++++--
+ 5 files changed, 464 insertions(+), 8 deletions(-)
+ create mode 100644 dlls/uxtheme/immersive.c
+
+diff --git a/dlls/user32/defwnd.c b/dlls/user32/defwnd.c
+index d617c83..762e779 100644
+--- a/dlls/user32/defwnd.c
++++ b/dlls/user32/defwnd.c
+@@ -23,6 +23,12 @@
+ #include "controls.h"
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
++/* the header is for the modules above user32 */
++#define GetWindowDC NtUserGetWindowDC
++#define ReleaseDC NtUserReleaseDC
++#include "wine/glass.h"
++#undef GetWindowDC
++#undef ReleaseDC
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(win);
+ 
+@@ -105,6 +111,8 @@ static void external_shell_draw_nonclient( HWND hwnd, HDC dc )
+     if (draw) draw( hwnd, dc );
+ }
+ 
++static BOOL external_shell_ribbon_frame( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT *result );
++
+ /* RDW_FRAME sends WM_NCPAINT even when only client pixels or the side and
+  * bottom borders were exposed, as when a bridged native window moves off its
+  * frame. Repaint just that part unless the update reaches the caption. */
+@@ -112,9 +120,16 @@ static void external_shell_paint_nonclient( HWND hwnd, HRGN update )
+ {
+     RECT window, caption;
+     POINT origin = {0, 0};
++    LRESULT result;
+     HRGN clip;
+     HDC dc;
+ 
++    if (external_shell_ribbon_frame( hwnd, WM_NCPAINT, 0, 0, &result ))
++    {
++        /* the title bar is in the client area */
++        external_shell_draw_nonclient( hwnd, NULL );
++        return;
++    }
+     GetWindowRect( hwnd, &window );
+     ClientToScreen( hwnd, &origin );
+     SetRect( &caption, window.left, window.top, window.right, origin.y );
+@@ -389,6 +404,32 @@ static BOOL external_shell_hold_frame( HWND hwnd, UINT msg )
+     return TRUE;
+ }
+ 
++/* The messages of a window whose title bar has a ribbon in it (uxtheme's
++ * Win4WineRibbonFrame) */
++static BOOL external_shell_ribbon_frame( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT *result )
++{
++    BOOL (WINAPI *ribbon)(HWND, UINT, WPARAM, LPARAM, LRESULT *);
++    HMODULE theme;
++
++    switch (msg)
++    {
++    case WM_NCCALCSIZE:
++    case WM_NCPAINT:
++    case WM_ERASEBKGND:
++    case WM_WINDOWPOSCHANGING:
++    case WM_THEMECHANGED:
++    case WM_GETOBJECT:
++    case WM_NCMOUSELEAVE:
++        break;
++    default:
++        if (msg < WM_NCMOUSEMOVE || msg > WM_NCRBUTTONDBLCLK) return FALSE;
++    }
++    if (!win4wine_composited() || (GetWindowLongW( hwnd, GWL_STYLE ) & (WS_CAPTION | WS_CHILD)) != WS_CAPTION ||
++        !(theme = GetModuleHandleW( L"uxtheme.dll" )) ||
++        !(ribbon = (void *)GetProcAddress( theme, "Win4WineRibbonFrame" ))) return FALSE;
++    return ribbon( hwnd, msg, wparam, lparam, result );
++}
++
+ /* The external shell's frames after DefWindowProc's own handling of MSG. */
+ static LRESULT external_shell_defwnd( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT result )
+ {
+@@ -442,6 +483,7 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
+     LRESULT result = 0;
+     HWND full_handle;
+     BOOL held;
++    LONG top = 0;
+ 
+     if (!(full_handle = WIN_IsCurrentProcess( hwnd )))
+     {
+@@ -456,6 +498,13 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
+ 
+     SPY_EnterMessage( SPY_DEFWNDPROC, hwnd, msg, wParam, lParam );
+     held = external_shell_hold_frame( hwnd, msg );
++    if (msg == WM_NCCALCSIZE) top = ((RECT *)lParam)->top;
++    else if (msg != WM_NCPAINT && external_shell_ribbon_frame( hwnd, msg, wParam, lParam, &result ))
++    {
++        if (msg == WM_NCMOUSEMOVE || msg == WM_NCMOUSELEAVE) external_shell_nonclient_mouse( hwnd, msg );
++        SPY_ExitMessage( SPY_RESULT_DEFWND, hwnd, msg, result, wParam, lParam );
++        return result;
++    }
+ 
+     switch(msg)
+     {
+@@ -501,6 +550,7 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
+         break;
+     }
+ 
++    if (msg == WM_NCCALCSIZE) external_shell_ribbon_frame( hwnd, msg, top, lParam, &result );
+     result = external_shell_defwnd( hwnd, msg, wParam, lParam, result );
+     if (held) NtUserCallHwndParam( hwnd, FALSE, NtUserCallHwndParam_HoldFrame );
+ 
+@@ -527,6 +577,7 @@ LRESULT WINAPI DefWindowProcW(
+     LRESULT result = 0;
+     HWND full_handle;
+     BOOL held;
++    LONG top = 0;
+ 
+     if (!(full_handle = WIN_IsCurrentProcess( hwnd )))
+     {
+@@ -540,6 +591,13 @@ LRESULT WINAPI DefWindowProcW(
+ 
+     SPY_EnterMessage( SPY_DEFWNDPROC, hwnd, msg, wParam, lParam );
+     held = external_shell_hold_frame( hwnd, msg );
++    if (msg == WM_NCCALCSIZE) top = ((RECT *)lParam)->top;
++    else if (msg != WM_NCPAINT && external_shell_ribbon_frame( hwnd, msg, wParam, lParam, &result ))
++    {
++        if (msg == WM_NCMOUSEMOVE || msg == WM_NCMOUSELEAVE) external_shell_nonclient_mouse( hwnd, msg );
++        SPY_ExitMessage( SPY_RESULT_DEFWND, hwnd, msg, result, wParam, lParam );
++        return result;
++    }
+ 
+     switch(msg)
+     {
+@@ -583,6 +641,7 @@ LRESULT WINAPI DefWindowProcW(
+         result = NtUserMessageCall( hwnd, msg, wParam, lParam, 0, NtUserDefWindowProc, FALSE );
+         break;
+     }
++    if (msg == WM_NCCALCSIZE) external_shell_ribbon_frame( hwnd, msg, top, lParam, &result );
+     result = external_shell_defwnd( hwnd, msg, wParam, lParam, result );
+     if (held) NtUserCallHwndParam( hwnd, FALSE, NtUserCallHwndParam_HoldFrame );
+ 
+diff --git a/dlls/uxtheme/Makefile.in b/dlls/uxtheme/Makefile.in
+index 341b341..90c70e8 100644
+--- a/dlls/uxtheme/Makefile.in
++++ b/dlls/uxtheme/Makefile.in
+@@ -10,6 +10,7 @@ SOURCES = \
+ 	dialog.c \
+ 	draw.c \
+ 	font-profile.c \
++	immersive.c \
+ 	main.c \
+ 	menu.c \
+ 	metric.c \
+diff --git a/dlls/uxtheme/immersive.c b/dlls/uxtheme/immersive.c
+new file mode 100644
+index 0000000..ccb1856
+--- /dev/null
++++ b/dlls/uxtheme/immersive.c
+@@ -0,0 +1,211 @@
++/*
++ * Colours of Windows 8's immersive windows, and what else its shell asks of
++ * uxtheme
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winuser.h"
++#include "winerror.h"
++#include "wingdi.h"
++#include "uxtheme.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(uxtheme);
++
++/* one of the 25 pairs of a background and an accent that Windows 8 has */
++#define DEFAULT_COLOR_SET 8
++
++static LONG current_set = DEFAULT_COLOR_SET;
++
++/* The colours of the sets and the names of their kinds are in Windows 8's own
++ * uxtheme.dll, a copy of which the prefix has as uxcolors.dll. Three of its
++ * functions only read its tables; for them it needs no import and no start. */
++struct color_name
++{
++    const WCHAR *name; /* without "Immersive" */
++    DWORD type;
++};
++
++static DWORD (WINAPI *read_color)(DWORD set, DWORD type, BOOLEAN ignore_contrast, DWORD cache);
++static const struct color_name *(WINAPI *read_name)(DWORD index);
++
++static BOOL WINAPI load_colors(INIT_ONCE *once, void *param, void **context)
++{
++    WCHAR path[MAX_PATH];
++    HMODULE module;
++    UINT len = GetSystemDirectoryW(path, ARRAY_SIZE(path) - 16);
++
++    lstrcpyW(path + len, L"\\uxcolors.dll");
++    if (!(module = LoadLibraryExW(path, 0, DONT_RESOLVE_DLL_REFERENCES))) return TRUE;
++    read_color = (void *)GetProcAddress(module, MAKEINTRESOURCEA(95));
++    read_name = (void *)GetProcAddress(module, MAKEINTRESOURCEA(100));
++    return TRUE;
++}
++
++static void init_colors(void)
++{
++    static INIT_ONCE once = INIT_ONCE_STATIC_INIT;
++    InitOnceExecuteOnce(&once, load_colors, NULL, NULL);
++}
++
++/**********************************************************************
++ *      GetImmersiveColorFromColorSetEx                   (UXTHEME.95)
++ *
++ * The colour (0xAABBGGRR) of a kind of element in a set.
++ */
++DWORD WINAPI GetImmersiveColorFromColorSetEx(DWORD set, DWORD type, BOOLEAN ignore_contrast, DWORD cache)
++{
++    TRACE("%lu %lu %d %lu\n", set, type, ignore_contrast, cache);
++    init_colors();
++    if (read_color) return read_color(set, type, TRUE, cache);
++    return 0xff000000 | GetSysColor(COLOR_HOTLIGHT);
++}
++
++/**********************************************************************
++ *      GetImmersiveColorTypeFromName                     (UXTHEME.96)
++ */
++DWORD WINAPI GetImmersiveColorTypeFromName(const WCHAR *name)
++{
++    static const WCHAR prefix[] = L"Immersive";
++    const struct color_name *entry;
++    DWORD i;
++
++    init_colors();
++    if (read_name && !wcsncmp(name, prefix, ARRAY_SIZE(prefix) - 1))
++    {
++        name += ARRAY_SIZE(prefix) - 1;
++        for (i = 0; (entry = read_name(i)); i++) if (!wcsicmp(entry->name, name)) return entry->type;
++    }
++    WARN("%s not found\n", debugstr_w(name));
++    return ~0u;
++}
++
++/**********************************************************************
++ *      GetImmersiveColorNamedTypeByIndex                 (UXTHEME.100)
++ */
++const struct color_name * WINAPI GetImmersiveColorNamedTypeByIndex(DWORD index)
++{
++    init_colors();
++    return read_name ? read_name(index) : NULL;
++}
++
++/**********************************************************************
++ *      UpdateImmersiveColorSet                           (UXTHEME.97)
++ */
++HRESULT WINAPI UpdateImmersiveColorSet(DWORD set, BOOLEAN force)
++{
++    TRACE("%lu %d\n", set, force);
++    return S_OK;
++}
++
++/**********************************************************************
++ *      GetImmersiveUserColorSetPreference                (UXTHEME.98)
++ */
++DWORD WINAPI GetImmersiveUserColorSetPreference(BOOLEAN read_registry, BOOLEAN skip_policy)
++{
++    return current_set;
++}
++
++/**********************************************************************
++ *      CreateImmersiveColorSetSection                    (UXTHEME.99)
++ */
++HRESULT WINAPI CreateImmersiveColorSetSection(void)
++{
++    return S_OK;
++}
++
++/**********************************************************************
++ *      SecureImmersiveColorSetSection                    (UXTHEME.101)
++ */
++HRESULT WINAPI SecureImmersiveColorSetSection(const WCHAR *sid)
++{
++    return S_OK;
++}
++
++/**********************************************************************
++ *      SetSessionImmersiveColorSet                       (UXTHEME.102)
++ */
++HRESULT WINAPI SetSessionImmersiveColorSet(DWORD set)
++{
++    TRACE("%lu\n", set);
++    if (InterlockedExchange(&current_set, set) != set)
++        SendNotifyMessageW(HWND_BROADCAST, WM_SETTINGCHANGE, 0, (LPARAM)L"ImmersiveColorSet");
++    return S_OK;
++}
++
++/**********************************************************************
++ *      GetCachedImmersiveColorSet                        (UXTHEME.105)
++ */
++DWORD WINAPI GetCachedImmersiveColorSet(void)
++{
++    return current_set;
++}
++
++/**********************************************************************
++ *      IsImmersiveColorUsingHighContrast                 (UXTHEME.106)
++ */
++BOOLEAN WINAPI IsImmersiveColorUsingHighContrast(DWORD cache)
++{
++    HIGHCONTRASTW contrast = { .cbSize = sizeof(contrast) };
++
++    return SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(contrast), &contrast, 0)
++           && (contrast.dwFlags & HCF_HIGHCONTRASTON);
++}
++
++/**********************************************************************
++ *                                                        (UXTHEME.108)
++ */
++HRESULT WINAPI UXTHEME_108(DWORD unknown, WCHAR *buffer, DWORD size)
++{
++    if (size) *buffer = 0;
++    return E_NOTIMPL;
++}
++
++/* The animations that a Windows 8 theme describes: none, for which every
++ * caller goes to the last picture at once. */
++
++HRESULT WINAPI GetThemeAnimationProperty(HTHEME theme, int storyboard, int target, int property, void *data,
++                                         DWORD size, DWORD *ret)
++{
++    TRACE("%p %d %d %d\n", theme, storyboard, target, property);
++    if (ret) *ret = 0;
++    return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++}
++
++HRESULT WINAPI GetThemeAnimationTransform(HTHEME theme, int storyboard, int target, DWORD index, void *data,
++                                          DWORD size, DWORD *ret)
++{
++    if (ret) *ret = 0;
++    return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++}
++
++HRESULT WINAPI GetThemeTimingFunction(HTHEME theme, int id, void *data, DWORD size, DWORD *ret)
++{
++    if (ret) *ret = 0;
++    return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++}
++
++/* A window that moves when a finger pulls beyond its end */
++
++BOOL WINAPI BeginPanningFeedback(HWND hwnd)
++{
++    return FALSE;
++}
++
++BOOL WINAPI UpdatePanningFeedback(HWND hwnd, LONG x, LONG y, BOOL inertia)
++{
++    return FALSE;
++}
++
++BOOL WINAPI EndPanningFeedback(HWND hwnd, BOOL animate)
++{
++    return FALSE;
++}
+diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
+index 1efb3a5..1cbe443 100644
+--- a/dlls/uxtheme/uxtheme.spec
++++ b/dlls/uxtheme/uxtheme.spec
+@@ -46,7 +46,18 @@
+ 65 stdcall -noname SetSystemVisualStyle(wstr wstr wstr long)
+ 69 stdcall -noname EnumThemeProperties(ptr)
+ 73 stdcall -noname IsThemeActiveByPolicy()
++95 stdcall -noname GetImmersiveColorFromColorSetEx(long long long long)
++96 stdcall -noname GetImmersiveColorTypeFromName(wstr)
++97 stdcall -noname UpdateImmersiveColorSet(long long)
++98 stdcall -noname GetImmersiveUserColorSetPreference(long long)
++99 stdcall -noname CreateImmersiveColorSetSection()
++100 stdcall -noname GetImmersiveColorNamedTypeByIndex(long)
++101 stdcall -noname SecureImmersiveColorSetSection(wstr)
++102 stdcall -noname SetSessionImmersiveColorSet(long)
+ 104 stdcall -noname RefreshImmersiveColorPolicyState()
++105 stdcall -noname GetCachedImmersiveColorSet()
++106 stdcall -noname IsImmersiveColorUsingHighContrast(long)
++108 stdcall -noname UXTHEME_108(long ptr long)
+ 132 stdcall -noname ShouldAppsUseDarkMode()
+ 133 stdcall -noname AllowDarkModeForWindow(ptr long)
+ 135 stdcall -noname SetPreferredAppMode(long)
+@@ -56,6 +67,12 @@
+ 
+ # Standard functions
+ @ stdcall BeginBufferedAnimation(ptr ptr ptr long ptr ptr ptr ptr)
++@ stdcall BeginPanningFeedback(long)
++@ stdcall EndPanningFeedback(long long)
++@ stdcall UpdatePanningFeedback(long long long long)
++@ stdcall GetThemeAnimationProperty(ptr long long long ptr long ptr)
++@ stdcall GetThemeAnimationTransform(ptr long long long ptr long ptr)
++@ stdcall GetThemeTimingFunction(ptr long ptr long ptr)
+ @ stdcall BeginBufferedPaint(ptr ptr long ptr ptr)
+ @ stdcall BufferedPaintClear(ptr ptr)
+ @ stdcall BufferedPaintInit()
+@@ -128,5 +145,6 @@
+ @ stdcall Win4WineDrawNonClient(ptr ptr)
+ @ stdcall Win4WineCaptionBand(ptr ptr)
+ @ stdcall Win4WineNcHitTest(ptr long long)
++@ stdcall Win4WineRibbonFrame(ptr long long long ptr)
+ @ stdcall Win4WineTitleBarInfoEx(ptr ptr)
+ @ stdcall Win4WineMenuTheme(long ptr ptr long long ptr ptr)
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index 96e7dde..2f47b90 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -386,6 +386,8 @@ enum
+     DWM_CLOSE_INACTIVE = 8, DWM_CLOSE_ALONE = 9, DWM_CLOSE_ALONE_INACTIVE = 10, DWM_CLOSE_GLYPH = 12,
+     DWM_HELP_GLYPH = 17, DWM_MAX_GLYPH = 21, DWM_MIN_GLYPH = 25, DWM_RESTORE_GLYPH = 29,
+     VISTA_TEXT_GLOW = 56, WIN7_TEXT_GLOW = 55,
++    /* the symbols at 96 DPI in Windows 8's, whose groups begin with them */
++    WIN8_HELP_GLYPH = 16, WIN8_MAX_GLYPH = 20, WIN8_MIN_GLYPH = 24, WIN8_RESTORE_GLYPH = 28,
+ };
+ 
+ struct glass_theme
+@@ -394,6 +396,7 @@ struct glass_theme
+     HDC atlas;
+     HGDIOBJ old;
+     BOOL vista;
++    BOOL flat;  /* Windows 8's */
+ };
+ 
+ static BOOL composited_frame(HWND hwnd, DWORD style, DWORD exstyle)
+@@ -420,7 +423,8 @@ static BOOL open_glass_theme(HWND hwnd, struct glass_theme *glass)
+         {
+             glass->old = SelectObject(glass->atlas, bitmap);
+             /* Windows 7's has more parts */
+-            glass->vista = FAILED(GetThemeRect(glass->theme, 71, 0, TMT_ATLASRECT, &rect));
++            glass->flat = win4wine_flat_glass();
++            glass->vista = !glass->flat && FAILED(GetThemeRect(glass->theme, 71, 0, TMT_ATLASRECT, &rect));
+             return TRUE;
+         }
+     }
+@@ -444,6 +448,14 @@ static BOOL glass_image(const struct glass_theme *glass, int part, int state, in
+     height = (rect->bottom - rect->top) / count;
+     rect->top += (state - 1) * height;
+     rect->bottom = rect->top + height;
++    if (glass->flat && part <= DWM_CLOSE_ALONE_INACTIVE)
++    {
++        /* its buttons have empty columns and rows round them */
++        static const BYTE empty[][2] = {{2, 0}, {2, 0}, {3, 0}, {3, 0}, {2, 2}, {2, 2}, {3, 2}, {3, 2}};
++        rect->left += empty[part - DWM_MAX][0];
++        rect->right -= empty[part - DWM_MAX][1];
++        rect->bottom -= 2;
++    }
+     return !IsRectEmpty(rect);
+ }
+ 
+@@ -532,6 +544,7 @@ static void glass_button_geometry(const struct glass_theme *glass, DWORD style,
+     BOOL alone = !(style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX));
+     static const int parts[3] = {DWM_CLOSE, DWM_MAX, DWM_MIN};
+ 
++    if (glass->flat) right = window->right - (maximized ? border_x : max(border_x - 2, 2));
+     for (i = 0; i < 3; i++)
+     {
+         SetRectEmpty(&buttons[i]);
+@@ -554,6 +567,117 @@ static void draw_glass_button(HDC dc, const struct glass_theme *glass, int part,
+     glass_blend(dc, &to, glass->atlas, &image, 255);
+ }
+ 
++/* A ribbon in the title bar. The ribbon library (UIRibbon.dll, from Windows 7
++ * on) puts an object on its window as the property with the atom 0xa91c, and
++ * the visual styles' own window code then gives the client area the title bar
++ * too: the ribbon lays out, paints and hit tests its quick access toolbar
++ * and the tabs' headings there, by that object's functions. Coordinates are
++ * the window's. The 32-bit library's object is laid out otherwise. */
++#define RIBBON_PROPERTY  ((const WCHAR *)(ULONG_PTR)0xa91c)
++#define RIBBON_SIGNATURE 0x353de55a
++
++struct ribbon_title;
++struct ribbon_title_vtbl
++{
++    void    (WINAPI *destroy)(struct ribbon_title *);
++    HRESULT (WINAPI *layout)(struct ribbon_title *, UINT side, BOOL mirrored, const RECT *caption, RECT *used);
++    BOOL    (WINAPI *paint)(struct ribbon_title *, UINT side, HDC dc);
++    HRESULT (WINAPI *hit_test)(struct ribbon_title *, UINT side, POINT point, int *hit);
++    HRESULT (WINAPI *mouse)(struct ribbon_title *, UINT side, BOOL inside, UINT msg, WPARAM wparam, POINT point);
++    void    (WINAPI *notify)(struct ribbon_title *, UINT msg);
++    HRESULT (WINAPI *get_object)(struct ribbon_title *, WPARAM wparam, LPARAM lparam, LRESULT *result);
++    HRESULT (WINAPI *set_font)(struct ribbon_title *, HFONT font);
++    void    (WINAPI *theme_changed)(struct ribbon_title *, BOOL active);
++};
++struct ribbon_title
++{
++    const struct ribbon_title_vtbl *vtbl;
++    UINT signature;
++};
++
++static struct ribbon_title *get_ribbon_title(HWND hwnd)
++{
++#ifdef _WIN64
++    struct ribbon_title *ribbon;
++
++    if (win4wine_composited() && (ribbon = GetPropW(hwnd, RIBBON_PROPERTY)) &&
++        ribbon->signature == RIBBON_SIGNATURE && IsThemeActive() &&
++        composited_frame(hwnd, GetWindowLongW(hwnd, GWL_STYLE), GetWindowLongW(hwnd, GWL_EXSTYLE)))
++        return ribbon;
++#endif
++    return NULL;
++}
++
++/* What the ribbon may use of the title bar: between the icon and the buttons */
++static HRESULT ribbon_title_layout(HWND hwnd, struct ribbon_title *ribbon, int right, RECT *used)
++{
++    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
++    RECT caption;
++
++    caption.left = frame_width(style, FALSE) + 2 + GetSystemMetrics(SM_CXSMICON) + 1;
++    caption.top = frame_width(style, TRUE);
++    caption.right = right;
++    caption.bottom = caption.top + GetSystemMetrics(SM_CYCAPTION);
++    SetRectEmpty(used);
++    return ribbon->vtbl->layout(ribbon, 0, FALSE, &caption, used);
++}
++
++/* user32's DefWindowProc asks before its own handling of these messages, and
++ * for WM_NCCALCSIZE afterwards, with the window's top edge in WPARAM. */
++BOOL WINAPI Win4WineRibbonFrame(HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, LRESULT *result)
++{
++    static const WCHAR extended[] = L"Win4WineRibbon";
++    struct ribbon_title *ribbon = get_ribbon_title(hwnd);
++    struct set_glass glass = {0};
++    RECT window, used, buttons[3], caption;
++    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
++    int height = frame_width(style, TRUE) + GetSystemMetrics(SM_CYCAPTION);
++    POINT point;
++    HTHEME theme;
++
++    if (msg == WM_NCCALCSIZE)
++    {
++        if (!ribbon && !GetPropW(hwnd, extended)) return FALSE;
++        glass.set = GLASS_SET_MARGINS;
++        glass.margins[1] = ribbon ? height : 0;
++        win4wine_set_glass(hwnd, &glass, sizeof(glass));
++        if (ribbon) SetPropW(hwnd, extended, ULongToHandle(1));
++        else RemovePropW(hwnd, extended);
++        if (ribbon && !IsIconic(hwnd)) ((RECT *)lparam)->top = (LONG)wparam;
++        return TRUE;
++    }
++    if (!ribbon) return FALSE;
++    switch (msg)
++    {
++    case WM_NCPAINT: /* only asked whether there is one */
++        return TRUE;
++    case WM_ERASEBKGND:
++        ExcludeClipRect((HDC)wparam, 0, 0, 0x7fff, height);
++        return FALSE;
++    case WM_WINDOWPOSCHANGING:
++        if ((((WINDOWPOS *)lparam)->flags & (SWP_NOSIZE | SWP_NOMOVE)) != (SWP_NOSIZE | SWP_NOMOVE))
++            ribbon->vtbl->notify(ribbon, msg);
++        return FALSE;
++    case WM_THEMECHANGED:
++        ribbon->vtbl->theme_changed(ribbon, wparam != -1);
++        return FALSE;
++    case WM_GETOBJECT:
++        return ribbon->vtbl->get_object(ribbon, wparam, lparam, result) >= 0;
++    }
++    /* the mouse outside of the client area */
++    if ((wparam == HTCLIENT && msg != WM_NCMOUSELEAVE) || (wparam == HTTOP && msg == WM_NCLBUTTONDOWN)) return FALSE;
++    if (!(theme = OpenThemeData(NULL, L"Window"))) return FALSE;
++    themed_caption_geometry(hwnd, theme, &caption, buttons);
++    CloseThemeData(theme);
++    if (ribbon_title_layout(hwnd, ribbon, buttons[style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX) ? 2 : 0].left, &used) < 0)
++        return FALSE;
++    GetWindowRect(hwnd, &window);
++    point.x = (short)LOWORD(lparam) - window.left;
++    point.y = (short)HIWORD(lparam) - window.top;
++    *result = 0;
++    return !ribbon->vtbl->mouse(ribbon, 0, PtInRect(&used, point), msg, wparam, point);
++}
++
+ struct glass_frame
+ {
+     RECT window, inside;      /* INSIDE: what the frame goes round */
+@@ -564,6 +688,8 @@ struct glass_frame
+     HICON icon;
+     HFONT font;
+     const WCHAR *title;
++    struct ribbon_title *ribbon;
++    RECT ribbon_rect;
+ };
+ 
+ /* What lies on the glass, on a DC of the window's coordinates that shows a part
+@@ -579,6 +705,15 @@ static void draw_glass(HDC dc, const struct glass_theme *glass, const struct gla
+         HGDIOBJ old = SelectObject(dc, frame->font);
+         GetTextExtentPoint32W(dc, frame->title, lstrlenW(frame->title), &size);
+         SelectObject(dc, old);
++        if (glass->flat)
++        {
++            /* in the middle of the window, unless something is there; no glow */
++            part = frame->text;
++            i = (frame->window.right - size.cx) / 2;
++            if (i > part.left) part.left = max(part.left, min(i, part.right - size.cx));
++            draw_with_alpha(dc, &part, NULL, frame->font, frame->title);
++            goto icon;
++        }
+         part.left = frame->text.left - 14;
+         part.right = min(frame->text.left + size.cx, frame->text.right) + 14;
+         part.top = max(1, (frame->text.top + frame->text.bottom - size.cy) / 2 - 8);
+@@ -587,6 +722,7 @@ static void draw_glass(HDC dc, const struct glass_theme *glass, const struct gla
+                         min(17, (part.bottom - part.top) / 2), min(17, (part.bottom - part.top) / 2), 255);
+         draw_with_alpha(dc, &frame->text, NULL, frame->font, frame->title);
+     }
++icon:
+     if (frame->icon) draw_with_alpha(dc, &frame->icon_rect, frame->icon, NULL, NULL);
+     if (frame->style & WS_SYSMENU)
+     {
+@@ -596,12 +732,13 @@ static void draw_glass(HDC dc, const struct glass_theme *glass, const struct gla
+                           &frame->buttons[0]);
+         if (!alone)
+         {
+-            draw_glass_button(dc, glass, DWM_MAX + i, frame->maximized ? DWM_RESTORE_GLYPH : DWM_MAX_GLYPH,
++            draw_glass_button(dc, glass, DWM_MAX + i, frame->maximized ? (glass->flat ? WIN8_RESTORE_GLYPH : DWM_RESTORE_GLYPH)
++                                                                           : (glass->flat ? WIN8_MAX_GLYPH : DWM_MAX_GLYPH),
+                               frame->states[1], &frame->buttons[1]);
+-            draw_glass_button(dc, glass, DWM_MIN + i, DWM_MIN_GLYPH, frame->states[2], &frame->buttons[2]);
++            draw_glass_button(dc, glass, DWM_MIN + i, glass->flat ? WIN8_MIN_GLYPH : DWM_MIN_GLYPH, frame->states[2], &frame->buttons[2]);
+         }
+         else if (frame->exstyle & WS_EX_CONTEXTHELP)
+-            draw_glass_button(dc, glass, DWM_MIN + i, DWM_HELP_GLYPH, frame->states[1], &frame->buttons[1]);
++            draw_glass_button(dc, glass, DWM_MIN + i, glass->flat ? WIN8_HELP_GLYPH : DWM_HELP_GLYPH, frame->states[1], &frame->buttons[1]);
+     }
+ }
+ 
+@@ -625,6 +762,14 @@ static void draw_glass_side(HDC dc, const struct glass_theme *glass, const struc
+         memset(bits, 0, width * height * sizeof(*bits));
+         SetViewportOrgEx(memory, -side.left, -side.top, NULL);
+         draw_glass(memory, glass, frame);
++        if (frame->ribbon && !side.left && !side.top) /* it sets the origin itself */
++        {
++            int saved = SaveDC(memory);
++            IntersectClipRect(memory, frame->ribbon_rect.left, frame->ribbon_rect.top, frame->ribbon_rect.right,
++                              frame->ribbon_rect.bottom);
++            frame->ribbon->vtbl->paint(frame->ribbon, 0, memory);
++            RestoreDC(memory, saved);
++        }
+         SetViewportOrgEx(memory, 0, 0, NULL);
+         BitBlt(dc, side.left, side.top, width, height, memory, 0, 0, SRCCOPY);
+         SelectObject(memory, old);
+@@ -666,9 +811,10 @@ static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle)
+     params.frame[1] = frame.inside.top;
+     params.frame[2] = border_x;
+     params.frame[3] = border_y;
+-    params.state = (frame.active ? 0 : GLASS_INACTIVE) | (frame.maximized ? GLASS_MAXIMIZED : 0);
++    params.state = (frame.active ? 0 : GLASS_INACTIVE) | (frame.maximized ? GLASS_MAXIMIZED : 0) |
++                   (glass.flat ? GLASS_SQUARE : 0);
+     /* the compositor colours all of the window's glass, that in its client area too */
+-    params.tint = win4wine_premultiply(win4wine_colorization(NULL), frame.active ? 100 : 50);
++    params.tint = win4wine_frame_tint(frame.active);
+     if (!(win4wine_set_glass(hwnd, &params, sizeof(params)) & 1))
+     {
+         close_glass_theme(&glass);
+@@ -721,6 +867,14 @@ static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle)
+         frame.font = CreateFontIndirectW(&ncm.lfCaptionFont);
+     }
+ 
++    if ((frame.ribbon = get_ribbon_title(hwnd)))
++    {
++        if (frame.font) frame.ribbon->vtbl->set_font(frame.ribbon, frame.font);
++        if (ribbon_title_layout(hwnd, frame.ribbon, frame.text.right + 4, &frame.ribbon_rect) < 0 ||
++            IsRectEmpty(&frame.ribbon_rect)) frame.ribbon = NULL;
++        else frame.text.left = max(frame.text.left, frame.ribbon_rect.right + 1);
++    }
++
+     if ((dc = GetWindowDC(hwnd)))
+     {
+         SetRect(&side, 0, 0, frame.window.right, frame.inside.top);
+@@ -945,6 +1099,7 @@ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original
+     RECT window;
+     HTHEME theme;
+     LRESULT hit;
++    struct ribbon_title *ribbon = NULL;
+     BOOL tool, frames;
+     int border_x, border_y;
+ 
+@@ -962,13 +1117,25 @@ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original
+         return original;
+     theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
+     if (!theme) return original;
++    border_x = frame_width(style, FALSE);
++    border_y = frame_width(style, TRUE);
++    if (point.y < border_y + GetSystemMetrics(SM_CYCAPTION) && (ribbon = get_ribbon_title(hwnd)))
++    {
++        /* its client area has the title bar */
++        original = HTCAPTION;
++        if ((style & WS_SYSMENU) && point.x >= border_x && point.y >= border_y &&
++            point.x < border_x + 2 + GetSystemMetrics(SM_CXSMICON)) original = HTSYSMENU;
++    }
+     hit = caption_button_hit(hwnd, theme, point, original, tool);
+     if (hit == HTNOWHERE && frames) hit = themed_frame_hit(hwnd, theme, point, original, tool);
+     CloseThemeData(theme);
++    if (ribbon && (hit == HTNOWHERE || hit == HTCAPTION) && original == HTCAPTION)
++    {
++        int part = HTNOWHERE;
++        if (ribbon->vtbl->hit_test(ribbon, 0, point, &part) >= 0 && part != HTNOWHERE) return part;
++    }
+     if (hit != HTNOWHERE) return hit;
+     /* Elsewhere the caption beside the buttons, and the classic frame */
+-    border_x = frame_width(style, FALSE);
+-    border_y = frame_width(style, TRUE);
+     if (original != HTSYSMENU && point.x >= border_x && point.x < window.right - window.left - border_x
+         && point.y >= border_y && point.y < border_y + GetSystemMetrics(tool ? SM_CYSMCAPTION : SM_CYCAPTION))
+         return HTCAPTION;

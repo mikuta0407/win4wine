@@ -1,0 +1,54 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] gdi32: SetFontEnumeration
+
+Purpose: Windows NT 4.0's Console applet.
+Windows behavior: SetFontEnumeration chooses which fonts the process's
+enumerations return, and returns the previous choice.
+Wine before: a stub that raised an exception; the applet ended.
+Change: the choice is kept and returned. The enumerations return every font.
+Evidence: the applet opens with its font list.
+Scope: always; programs that called it could not go on before.
+---
+ dlls/gdi32/gdi32.spec |  2 +-
+ dlls/gdi32/objects.c  | 15 +++++++++++++++
+ 2 files changed, 16 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/gdi32/gdi32.spec b/dlls/gdi32/gdi32.spec
+index 0790249..fdf9f0e 100644
+--- a/dlls/gdi32/gdi32.spec
++++ b/dlls/gdi32/gdi32.spec
+@@ -599,7 +599,7 @@
+ @ stdcall SetDIBitsToDevice(long long long long long long long long long ptr ptr long)
+ @ stdcall SetDeviceGammaRamp(long ptr) NtGdiSetDeviceGammaRamp
+ @ stdcall SetEnhMetaFileBits(long ptr)
+-@ stub SetFontEnumeration
++@ stdcall SetFontEnumeration(long)
+ @ stdcall SetGraphicsMode(long long)
+ @ stdcall SetICMMode(long long)
+ @ stdcall SetICMProfileA(long str)
+diff --git a/dlls/gdi32/objects.c b/dlls/gdi32/objects.c
+index f217ae1..2b80479 100644
+--- a/dlls/gdi32/objects.c
++++ b/dlls/gdi32/objects.c
+@@ -950,6 +950,21 @@ DWORD WINAPI GdiSetBatchLimit( DWORD limit )
+     return 1; /* FIXME */
+ }
+ 
++/***********************************************************************
++ *           SetFontEnumeration    (GDI32.@)
++ *
++ * Which fonts the process's enumerations return (TrueType fonts at any
++ * size for a console's font list); returns the previous choice. Wine's
++ * enumerations return them all.
++ */
++DWORD WINAPI SetFontEnumeration( DWORD type )
++{
++    static LONG current;
++
++    TRACE( "%#lx\n", type );
++    return InterlockedExchange( &current, type );
++}
++
+ /* Solid colors to enumerate */
+ static const COLORREF solid_colors[] =
+ {

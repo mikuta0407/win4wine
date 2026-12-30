@@ -1,0 +1,843 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, dwmapi, winex11: window bands and cloaked windows
+
+Purpose: the layers of the immersive shell, and its windows while they are not shown.
+Windows behavior: windows are in bands, one above the other; an owned one is in its
+owner's. A cloaked window exists and is visible for programs, but is not on the screen,
+while its picture is still there for previews.
+Wine before: stubs for the bands; no cloaking. The Start screen covered the desktop.
+Change: the bands of a list, SetWindowCompositionAttribute's cloak and accents (which
+dcomp draws), DwmpUpdateDesktopThumbnail for the small desktop of the bottom left
+corner. The driver takes cloaked windows off the screen, or keeps them for win4wine's
+compositor (bridge-wm/glass.c), and the server lets the mouse through. Calls of the
+touch input libraries that have nothing to do without touch input.
+Evidence: Start to desktop and back, corner previews both ways, next to a virtual
+machine.
+Scope: no protocol change; windows that nobody cloaks are as before.
+---
+ dlls/dwmapi/dwmapi.spec        |   2 +-
+ dlls/dwmapi/dwmapi_main.c      | 117 ++++++++++++++++++-
+ dlls/user32/bands.c            | 256 +++++++++++++++++++++++++++++++++++++----
+ dlls/user32/user32.spec        |  10 +-
+ dlls/winex11.drv/window.c      |  47 +++++++-
+ dlls/winex11.drv/x11drv.h      |   2 +
+ dlls/winex11.drv/x11drv_main.c |   1 +
+ include/wine/glass.h           |   4 +
+ server/window.c                |  13 +++
+ 9 files changed, 420 insertions(+), 32 deletions(-)
+
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index 0390f8d..570e723 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -42,7 +42,7 @@
+ 139 stdcall -noname DwmpSetTransitionWindow(long long)
+ 140 stdcall -noname DwmpEndTransition()
+ 141 stdcall -noname DwmpMoveTransition(long long ptr ptr long long)
+-142 stdcall -noname DwmpTransitionRects(long ptr ptr long long)
++142 stdcall -noname DwmpUpdateDesktopThumbnail(long ptr ptr long long)
+ 143 stub DwmpEnableDDASupport
+ 144 stdcall -noname DwmpTransitionWindows(long long long ptr ptr)
+ 145 stdcall -noname DwmpGetTransition(long ptr)
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index 2ee3c1b..ba8f511 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -36,6 +36,10 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dwmapi);
+ 
++BOOL WINAPI GetWindowBand( HWND hwnd, DWORD *band );
++BOOL WINAPI GetWindowCompositionAttribute( HWND hwnd, void *data );
++BOOL WINAPI SetWindowCompositionAttribute( HWND hwnd, void *data );
++
+ #ifndef WM_DWMCOMPOSITIONCHANGED
+ #define WM_DWMCOMPOSITIONCHANGED 0x031e
+ #define WM_DWMCOLORIZATIONCOLORCHANGED 0x0320
+@@ -187,6 +191,16 @@ HRESULT WINAPI DwmSetWindowAttribute(HWND hwnd, DWORD attributenum, LPCVOID attr
+         return S_OK;
+     }
+ 
++    if (attributenum == DWMWA_CLOAK)
++    {
++        struct { DWORD attribute; void *data; SIZE_T size; } data = {17 /* WCA_CLOAK */, (void *)attribute, size};
++
++        if (!attribute || size < sizeof(BOOL)) return E_INVALIDARG;
++        if (!IsWindow(hwnd)) return E_HANDLE;
++        SetWindowCompositionAttribute(hwnd, &data);
++        return S_OK;
++    }
++
+     if (!once++) FIXME("(%p, %lx, %p, %lx) stub\n", hwnd, attributenum, attribute, size);
+ 
+     return S_OK;
+@@ -226,6 +240,9 @@ HRESULT WINAPI DwmGetTransportAttributes(BOOL *pfIsRemoting, BOOL *pfIsConnected
+     return DWM_E_COMPOSITIONDISABLED;
+ }
+ 
++/* Windows 8's compositor draws a grey line round the picture */
++#define TNP_FRAMED 0x400000
++
+ /* The pictures of other windows that this process's windows show. The
+  * compositor draws them; it gets all those of a window at once. */
+ struct thumbnail
+@@ -236,6 +253,8 @@ struct thumbnail
+     RECT rect, part;
+     BYTE opacity;
+     BOOL visible, client;
++    BOOL framed;
++    BOOL desktop;            /* one of the windows of a small desktop (DwmpUpdateDesktopThumbnail) */
+ };
+ 
+ static struct list thumbnails = LIST_INIT(thumbnails);
+@@ -286,7 +305,9 @@ static void send_thumbnails(HWND dest)
+         item->dest = thumbnail->rect;
+         item->part = thumbnail->part;
+         item->opacity = thumbnail->opacity;
+-        item->client = thumbnail->client;
++        if (thumbnail->client) item->client |= THUMBNAIL_CLIENT;
++        if (thumbnail->framed) item->client |= THUMBNAIL_FRAMED;
++        if (thumbnail->desktop) item->client |= THUMBNAIL_OVER;
+         params->count++;
+     }
+     params->code = GLASS_X11DRV_SET_THUMBNAILS;
+@@ -526,6 +547,16 @@ HRESULT WINAPI DwmGetWindowAttribute(HWND hwnd, DWORD attribute, PVOID pv_attrib
+         hr = S_OK;
+         break;
+     }
++    case DWMWA_CLOAKED:
++    {
++        struct { DWORD attribute; void *data; SIZE_T size; } data = {18 /* WCA_CLOAKED */, pv_attribute, size};
++
++        if (!pv_attribute) return E_INVALIDARG;
++        if (size < sizeof(DWORD)) return E_NOT_SUFFICIENT_BUFFER;
++        GetWindowCompositionAttribute(hwnd, &data);
++        hr = S_OK;
++        break;
++    }
+     default:
+         FIXME("attribute %ld not implemented.\n", attribute);
+         hr = E_NOTIMPL;
+@@ -658,6 +689,7 @@ HRESULT WINAPI DwmUpdateThumbnailProperties(HTHUMBNAIL id, const DWM_THUMBNAIL_P
+         if (props->dwFlags & DWM_TNP_RECTSOURCE) thumbnail->part = props->rcSource;
+         if (props->dwFlags & DWM_TNP_OPACITY) thumbnail->opacity = props->opacity;
+         if (props->dwFlags & DWM_TNP_VISIBLE) thumbnail->visible = props->fVisible;
++        if (props->dwFlags & TNP_FRAMED) thumbnail->framed = TRUE;
+         if (props->dwFlags & DWM_TNP_SOURCECLIENTAREAONLY) thumbnail->client = props->fSourceClientAreaOnly;
+         send_thumbnails(thumbnail->dest);
+     }
+@@ -914,8 +946,89 @@ HRESULT WINAPI DwmpMoveTransition(HWND hwnd, DWORD target, const RECT *from, con
+     return S_OK;
+ }
+ 
+-HRESULT WINAPI DwmpTransitionRects(HTHUMBNAIL thumbnail, const RECT *from, const RECT *to, BYTE alpha, DWORD arg5)
++struct desktop_thumbnail
++{
++    HWND dest;
++    RECT rect, part;         /* where it is drawn, and what part of the screen */
++    BYTE opacity;
++};
++
++/* One window of the desktop, below those that were added before */
++static BOOL CALLBACK add_desktop_window(HWND hwnd, LPARAM lparam)
++{
++    const struct desktop_thumbnail *desktop = (const struct desktop_thumbnail *)lparam;
++    int width = desktop->part.right - desktop->part.left, height = desktop->part.bottom - desktop->part.top;
++    int cx = desktop->rect.right - desktop->rect.left, cy = desktop->rect.bottom - desktop->rect.top;
++    struct thumbnail *thumbnail;
++    DWORD band = 0, cloaked = 0;
++    RECT rect, shown;
++
++    if (hwnd == desktop->dest || !IsWindowVisible(hwnd) || IsIconic(hwnd)) return TRUE;
++    /* not the shell's own full screens, bars and tips */
++    if (GetWindowBand(hwnd, &band) && band > 1) return TRUE;
++    if (!DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked)) && cloaked) return TRUE;
++    if (!GetWindowRect(hwnd, &rect) || !IntersectRect(&shown, &rect, &desktop->part)) return TRUE;
++    if (!(thumbnail = calloc(1, sizeof(*thumbnail)))) return FALSE;
++    thumbnail->dest = desktop->dest;
++    thumbnail->source = hwnd;
++    thumbnail->opacity = desktop->opacity;
++    thumbnail->visible = thumbnail->desktop = TRUE;
++    SetRect(&thumbnail->rect, desktop->rect.left + MulDiv(shown.left - desktop->part.left, cx, width),
++            desktop->rect.top + MulDiv(shown.top - desktop->part.top, cy, height),
++            desktop->rect.left + MulDiv(shown.right - desktop->part.left, cx, width),
++            desktop->rect.top + MulDiv(shown.bottom - desktop->part.top, cy, height));
++    if (!EqualRect(&shown, &rect))
++    {
++        thumbnail->part = shown;
++        OffsetRect(&thumbnail->part, -rect.left, -rect.top);
++    }
++    list_add_head(&thumbnails, &thumbnail->entry);
++    return TRUE;
++}
++
++/**********************************************************************
++ *           DwmpUpdateDesktopThumbnail         (DWMAPI.142)
++ *
++ * The desktop with all its windows, made smaller, in a window of this process:
++ * what Windows 8's shell shows in the corner and in its list of apps. With an
++ * opacity of 0 it goes away again.
++ */
++HRESULT WINAPI DwmpUpdateDesktopThumbnail(HWND dest, const RECT *rect, const RECT *part, BYTE opacity, DWORD flags)
+ {
++    struct desktop_thumbnail desktop = {.dest = dest, .opacity = opacity};
++    struct thumbnail *thumbnail, *next;
++    DWORD process;
++
++    TRACE("%p %s %s %u %#lx\n", dest, wine_dbgstr_rect(rect), wine_dbgstr_rect(part), opacity, flags);
++    if (!win4wine_composited()) return DWM_E_COMPOSITIONDISABLED;
++    if (!GetWindowThreadProcessId(dest, &process) || process != GetCurrentProcessId()) return E_INVALIDARG;
++    if (rect) desktop.rect = *rect;
++    if (part) desktop.part = *part;
++    if (IsRectEmpty(&desktop.part))
++        SetRect(&desktop.part, 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
++
++    EnterCriticalSection(&thumbnails_cs);
++    LIST_FOR_EACH_ENTRY_SAFE(thumbnail, next, &thumbnails, struct thumbnail, entry)
++    {
++        if (thumbnail->dest != dest || !thumbnail->desktop) continue;
++        list_remove(&thumbnail->entry);
++        free(thumbnail);
++    }
++    if (opacity && !IsRectEmpty(&desktop.rect))
++    {
++        EnumWindows(add_desktop_window, (LPARAM)&desktop);
++        if ((flags & TNP_FRAMED) && (thumbnail = calloc(1, sizeof(*thumbnail))))
++        {
++            /* only the line, over all of them */
++            thumbnail->dest = dest;
++            thumbnail->rect = desktop.rect;
++            thumbnail->opacity = opacity;
++            thumbnail->visible = thumbnail->desktop = thumbnail->framed = TRUE;
++            list_add_tail(&thumbnails, &thumbnail->entry);
++        }
++    }
++    send_thumbnails(dest);
++    LeaveCriticalSection(&thumbnails_cs);
+     return S_OK;
+ }
+ 
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+index 0e20101..99e4a81 100644
+--- a/dlls/user32/bands.c
++++ b/dlls/user32/bands.c
+@@ -30,13 +30,34 @@ static BOOL magnification_inverts;
+ 
+ struct ui_context { DWORD context, flags; };
+ 
++/* Windows 8 has the windows of its immersive shell in bands above the desktop's */
++static void set_band( HWND hwnd, DWORD band )
++{
++    if (band > ZBID_DESKTOP) SetPropW( hwnd, L"Win4WineBand", ULongToHandle( band ) );
++    else RemovePropW( hwnd, L"Win4WineBand" );
++}
++
++enum { CLOAKED_APP = 1, CLOAKED_SHELL = 2 };
++static void cloak_window( HWND hwnd, DWORD flag, BOOL cloak );
++
+ HWND WINAPI CreateWindowInBand( DWORD ex_style, const WCHAR *class, const WCHAR *title, DWORD style, int x, int y,
+                                 int width, int height, HWND parent, HMENU menu, HINSTANCE instance, void *param,
+                                 DWORD band )
+ {
++    HWND hwnd;
++
+     TRACE( "%s band %lu\n", debugstr_w(IS_INTRESOURCE(class) ? NULL : class), band );
+     if (band > ZBID_DESKTOP) ex_style |= WS_EX_TOPMOST;
+-    return CreateWindowExW( ex_style, class, title, style, x, y, width, height, parent, menu, instance, param );
++    /* the band has to be known before the window shows, and to those who hear of it */
++    if ((hwnd = CreateWindowExW( ex_style, class, title, style & ~WS_VISIBLE, x, y, width, height, parent, menu,
++                                 instance, param )))
++    {
++        set_band( hwnd, band );
++        /* apps, their background and the panes next to them come hidden: the shell uncovers them in time */
++        if (band >= 8 && band <= 15 && band != 14 && !GetWindow( hwnd, GW_OWNER )) cloak_window( hwnd, CLOAKED_SHELL, TRUE );
++        if (style & WS_VISIBLE) NtUserShowWindow( hwnd, SW_SHOW );
++    }
++    return hwnd;
+ }
+ 
+ HWND WINAPI CreateWindowInBandEx( DWORD ex_style, const WCHAR *class, const WCHAR *title, DWORD style, int x, int y,
+@@ -53,19 +74,28 @@ BOOL WINAPI GetWindowBand( HWND hwnd, DWORD *band )
+         SetLastError( hwnd ? ERROR_INVALID_PARAMETER : ERROR_INVALID_WINDOW_HANDLE );
+         return FALSE;
+     }
+-    *band = ZBID_DESKTOP;
++    hwnd = NtUserGetAncestor( hwnd, GA_ROOT );
++    /* an owned window is in its owner's band */
++    while (!(*band = HandleToUlong( GetPropW( hwnd, L"Win4WineBand" ) )))
++        if (!(hwnd = GetWindow( hwnd, GW_OWNER ))) break;
++    if (!*band) *band = ZBID_DESKTOP;
+     return TRUE;
+ }
+ 
+ BOOL WINAPI SetWindowBand( HWND hwnd, HWND after, DWORD band )
+ {
+     TRACE( "%p %p %lu\n", hwnd, after, band );
+-    return IsWindow( hwnd );
++    if (!IsWindow( hwnd )) return FALSE;
++    set_band( hwnd, band );
++    return NtUserSetWindowPos( hwnd, after ? after : band > ZBID_DESKTOP ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
++                         SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE );
+ }
+ 
+ HDWP WINAPI DeferWindowPosAndBand( HDWP hdwp, HWND hwnd, HWND after, int x, int y, int cx, int cy, UINT flags,
+                                    DWORD band, DWORD unknown )
+ {
++    TRACE( "%p %p flags %#x band %lu\n", hwnd, after, flags, band );
++    if (band) set_band( hwnd, band );
+     return DeferWindowPos( hdwp, hwnd, after, x, y, cx, cy, flags );
+ }
+ 
+@@ -117,8 +147,58 @@ BOOL WINAPI IsWindowBroadcastingDpiToChildren( HWND hwnd )
+     return FALSE;
+ }
+ 
++/* The immersive shell's window manager gets a key with which its threads may
++ * do more to other programs' windows. Wine lets them anyway; here it says who hides a window. */
++static DWORD iam_index = TLS_OUT_OF_INDEXES;
++
++static BOOL has_iam_access(void)
++{
++    return iam_index != TLS_OUT_OF_INDEXES && TlsGetValue( iam_index );
++}
++
++/* A window that exists and is not shown: Windows 8's immersive windows while the desktop is up.
++ * The display driver takes it off the screen, and the server doesn't give it the mouse.
++ * The windows that it owns go with it. */
++static void cloak_window( HWND hwnd, DWORD flag, BOOL cloak )
++{
++    DWORD old = HandleToUlong( GetPropW( hwnd, L"Win4WineCloaked" ) ), new = cloak ? old | flag : old & ~flag;
++    HWND *list;
++    int i;
++
++    if (new != old)
++    {
++        TRACE( "%p cloaked %lu -> %lu\n", hwnd, old, new );
++        if (new) SetPropW( hwnd, L"Win4WineCloaked", ULongToHandle( new ) );
++        else RemovePropW( hwnd, L"Win4WineCloaked" );
++        if (!old != !new)
++        {
++            NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE |
++                                SWP_NOREDRAW | SWP_NOOWNERZORDER | SWP_NOSENDCHANGING );
++            NtUserNotifyWinEvent( new ? EVENT_OBJECT_CLOAKED : EVENT_OBJECT_UNCLOAKED, hwnd, OBJID_WINDOW, 0 );
++        }
++    }
++    if (!(list = WIN_ListChildren( GetDesktopWindow() ))) return;
++    for (i = 0; list[i]; i++) if (GetWindow( list[i], GW_OWNER ) == hwnd) cloak_window( list[i], flag, cloak );
++    HeapFree( GetProcessHeap(), 0, list );
++}
++
++static BOOL set_cloaked( HWND hwnd, BOOL cloak )
++{
++    DWORD pid;
++
++    if (!GetWindowThreadProcessId( hwnd, &pid )) return FALSE;
++    if (!has_iam_access() && pid != GetCurrentProcessId())
++    {
++        SetLastError( ERROR_ACCESS_DENIED );
++        return FALSE;
++    }
++    cloak_window( hwnd, has_iam_access() ? CLOAKED_SHELL : CLOAKED_APP, cloak );
++    return TRUE;
++}
++
+ BOOL WINAPI SetImmersiveBackgroundWindow( HWND hwnd )
+ {
++    TRACE( "%p\n", hwnd );
+     return TRUE;
+ }
+ 
+@@ -144,13 +224,54 @@ BOOL WINAPI SetChildWindowNoActivate( HWND hwnd )
+     return TRUE;
+ }
+ 
++enum { UI_CONTEXT_DESKTOP, UI_CONTEXT_IMMERSIVE, UI_CONTEXT_IMMERSIVE_BROKER };
++
++/* Windows 8 tells its programs apart by their files: apps run in an app container, and programs
++ * that belong to the immersive shell (Explorer, PC settings, the runtime broker) have a section .imrsiv. */
++static DWORD get_ui_context( HANDLE process )
++{
++    char buffer[4096];
++    const IMAGE_DOS_HEADER *dos = (const IMAGE_DOS_HEADER *)buffer;
++    DWORD i, ret = UI_CONTEXT_DESKTOP;
++    PROCESS_BASIC_INFORMATION info;
++    const IMAGE_SECTION_HEADER *sec;
++    const IMAGE_NT_HEADERS32 *nt;
++    void *base;
++
++    if (!(process = OpenProcess( PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, GetProcessId( process )))) return ret;
++    if (!NtQueryInformationProcess( process, ProcessBasicInformation, &info, sizeof(info), NULL ) &&
++        ReadProcessMemory( process, &info.PebBaseAddress->ImageBaseAddress, &base, sizeof(base), NULL ) &&
++        ReadProcessMemory( process, base, buffer, sizeof(buffer), NULL ) &&
++        dos->e_magic == IMAGE_DOS_SIGNATURE && dos->e_lfanew < sizeof(buffer) - sizeof(IMAGE_NT_HEADERS64))
++    {
++        nt = (const IMAGE_NT_HEADERS32 *)(buffer + dos->e_lfanew);
++        /* DllCharacteristics is at the same place in both kinds of header */
++        if (nt->OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_APPCONTAINER) ret = UI_CONTEXT_IMMERSIVE;
++        else for (i = 0, sec = IMAGE_FIRST_SECTION( nt ); i < nt->FileHeader.NumberOfSections; i++, sec++)
++        {
++            if ((const char *)(sec + 1) > buffer + sizeof(buffer)) break;
++            if (!memcmp( sec->Name, ".imrsiv", 8 )) ret = UI_CONTEXT_IMMERSIVE_BROKER;
++        }
++    }
++    CloseHandle( process );
++    return ret;
++}
++
+ /***********************************************************************
+  *              GetProcessUIContextInformation   (USER32.2521)
+  */
+ BOOL WINAPI GetProcessUIContextInformation( HANDLE process, struct ui_context *info )
+ {
+-    /* a desktop program */
+-    info->context = info->flags = 0;
++    static LONG own = -1;
++
++    if (GetProcessId( process ) != GetCurrentProcessId()) info->context = get_ui_context( process );
++    else
++    {
++        if (own == -1) own = get_ui_context( process );
++        info->context = own;
++    }
++    info->flags = 0;
++    TRACE( "%p: %lu\n", process, info->context );
+     return TRUE;
+ }
+ 
+@@ -194,7 +315,7 @@ struct composition_attribute
+     SIZE_T size;
+ };
+ 
+-enum { WCA_CLOAK = 17, WCA_CLOAKED = 18, WCA_ACCENT_POLICY = 19 };
++enum { WCA_CLOAK = 17, WCA_CLOAKED = 18, WCA_ACCENT_POLICY = 19, WCA_ACCENT_MOVE = 20 };
+ 
+ /* What the compositor puts under a window, whose alpha then counts */
+ struct accent_policy
+@@ -205,6 +326,38 @@ struct accent_policy
+     DWORD animation;
+ };
+ 
++/* A window whose pictures dcomp puts together looks at its accent for each of them. */
++static void accent_changed( HWND hwnd )
++{
++    NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER |
++                        SWP_FRAMECHANGED );
++}
++
++/* In Windows 8 the states are 1 a colour, 2 and 3 a colour with a pattern; the flags are the pattern's number. */
++static BOOL set_accent_win8( HWND hwnd, const struct accent_policy *accent )
++{
++    if (!accent->state) RemovePropW( hwnd, L"Win4WineAccent" );
++    else
++    {
++        SetPropW( hwnd, L"Win4WineAccentColour", ULongToHandle( accent->colour ));
++        SetPropW( hwnd, L"Win4WineAccent", ULongToHandle( accent->state | (accent->flags & 0xffff) << 8 ));
++        /* it comes in from its first position */
++        if (accent->animation == 4 || accent->animation == 5) RemovePropW( hwnd, L"Win4WineAccentOffset" );
++    }
++    if (!GetPropW( hwnd, L"Win4WineComposed" )) return FALSE;
++    accent_changed( hwnd );
++    return TRUE;
++}
++
++static BOOL move_accent( HWND hwnd, const float *move )
++{
++    float offset = (INT)HandleToLong( GetPropW( hwnd, L"Win4WineAccentOffset" )) / 256.0f + *move;
++
++    SetPropW( hwnd, L"Win4WineAccentOffset", LongToHandle( (INT)(offset * 256) ));
++    accent_changed( hwnd );
++    return TRUE;
++}
++
+ static BOOL set_accent( HWND hwnd, const struct accent_policy *accent )
+ {
+     struct set_glass params = { .set = GLASS_SET_ACCENT };
+@@ -212,6 +365,8 @@ static BOOL set_accent( HWND hwnd, const struct accent_policy *accent )
+     INT ret;
+ 
+     TRACE( "%p state %lu flags %#lx colour %#lx\n", hwnd, accent->state, accent->flags, accent->colour );
++    if (NtCurrentTeb()->Peb->OSMajorVersion == 6 && NtCurrentTeb()->Peb->OSMinorVersion >= 2 && accent->state < 4 &&
++        set_accent_win8( hwnd, accent )) return TRUE;
+     if (!win4wine_composited()) return FALSE;
+     if (accent->state == 1) colour |= 0xff000000;
+     if (accent->state) params.blur = 1;
+@@ -234,14 +389,11 @@ BOOL WINAPI SetWindowCompositionAttribute( HWND hwnd, void *data )
+     const struct composition_attribute *info = data;
+ 
+     if (win4wine_external_shell() && info && info->attribute == WCA_CLOAK && info->data && info->size >= sizeof(BOOL))
+-    {
+-        /* a window that exists and is not shown: Windows 8's immersive windows while the desktop is up */
+-        if (*(const BOOL *)info->data) return SetPropW( hwnd, L"Win4WineCloaked", (HANDLE)1 );
+-        RemovePropW( hwnd, L"Win4WineCloaked" );
+-        return TRUE;
+-    }
++        return set_cloaked( hwnd, *(const BOOL *)info->data );
+     if (info && info->attribute == WCA_ACCENT_POLICY && info->data && info->size >= sizeof(struct accent_policy))
+         return set_accent( hwnd, info->data );
++    if (info && info->attribute == WCA_ACCENT_MOVE && info->data && info->size >= 2 * sizeof(float))
++        return move_accent( hwnd, info->data );
+     FIXME( "%p attribute %lu\n", hwnd, info ? info->attribute : 0 );
+     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
+     return FALSE;
+@@ -256,7 +408,7 @@ BOOL WINAPI GetWindowCompositionAttribute( HWND hwnd, void *data )
+ 
+     if (info && info->attribute == WCA_CLOAKED && info->data && info->size >= sizeof(DWORD))
+     {
+-        *(DWORD *)info->data = GetPropW( hwnd, L"Win4WineCloaked" ) != NULL;
++        *(DWORD *)info->data = HandleToUlong( GetPropW( hwnd, L"Win4WineCloaked" ));
+         return TRUE;
+     }
+     FIXME( "%p attribute %lu\n", hwnd, info ? info->attribute : 0 );
+@@ -264,9 +416,6 @@ BOOL WINAPI GetWindowCompositionAttribute( HWND hwnd, void *data )
+     return FALSE;
+ }
+ 
+-/* The immersive shell's window manager gets a key with which its process may
+- * do more to other programs' windows. Wine lets it anyway. */
+-
+ /***********************************************************************
+  *              AcquireIAMKey   (USER32.2509)
+  */
+@@ -281,7 +430,12 @@ BOOL WINAPI AcquireIAMKey( ULONG64 *key )
+  */
+ BOOL WINAPI EnableIAMAccess( ULONG64 key, BOOL enable )
+ {
+-    return TRUE;
++    if (iam_index == TLS_OUT_OF_INDEXES)
++    {
++        DWORD index = TlsAlloc();
++        if (InterlockedCompareExchange( (LONG *)&iam_index, index, TLS_OUT_OF_INDEXES ) != TLS_OUT_OF_INDEXES) TlsFree( index );
++    }
++    return TlsSetValue( iam_index, ULongToHandle( !!enable ) );
+ }
+ 
+ /***********************************************************************
+@@ -297,6 +451,7 @@ BOOL WINAPI SetFallbackForeground( HWND hwnd, BOOL enable )
+  */
+ BOOL WINAPI SetActiveProcessForMonitor( DWORD process )
+ {
++    TRACE( "%#lx\n", process );
+     return TRUE;
+ }
+ 
+@@ -358,10 +513,18 @@ BOOL WINAPI UpdateEdgy( UINT count, void *edges )
+ /***********************************************************************
+  *              CanBrokerForceForeground   (USER32.2533)
+  */
+-BOOL WINAPI CanBrokerForceForeground( DWORD *process )
++BOOL WINAPI CanBrokerForceForeground( BOOL *can )
+ {
+-    *process = 0;
+-    return FALSE;
++    struct ui_context info;
++
++    GetProcessUIContextInformation( GetCurrentProcess(), &info );
++    if (info.context != UI_CONTEXT_IMMERSIVE_BROKER)
++    {
++        SetLastError( ERROR_ACCESS_DENIED );
++        return FALSE;
++    }
++    *can = TRUE;
++    return TRUE;
+ }
+ 
+ /***********************************************************************
+@@ -387,10 +550,19 @@ BOOL WINAPI HoldWindowModule( HWND hwnd, BOOL hold )
+ 
+ /***********************************************************************
+  *              SendEventMessage   (USER32.2537)
++ *
++ * Its name isn't known. The window gets the message when its thread next looks
++ * for one, this thread's own windows too: the shell sends these with its locks held.
+  */
+ BOOL WINAPI SendEventMessage( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+ {
+-    return SendNotifyMessageW( hwnd, msg, wparam, lparam );
++    if (msg != 0x270 && msg != 0x271)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    /* without a function and with 1, a message is queued for any thread */
++    return SendMessageCallbackW( hwnd, msg, wparam, lparam, NULL, 1 );
+ }
+ 
+ /***********************************************************************
+@@ -571,3 +743,45 @@ BOOL WINAPI user32_2575( BOOL enable )
+     TRACE( "%d\n", enable );
+     return TRUE;
+ }
++
++/***********************************************************************
++ * What the libraries of touch input ask for. There is no touch input that they
++ * would have to turn into gestures or mouse input themselves.
++ */
++
++/* a frame of a pointer's movement after the finger has left */
++BOOL WINAPI user32_1502( void *device, UINT count, const void *frames )
++{
++    TRACE( "%p, %u, %p\n", device, count, frames );
++    SetLastError( ERROR_NOT_SUPPORTED );
++    return FALSE;
++}
++
++/* a gesture's WM_GESTURE */
++BOOL WINAPI user32_2506( HWND hwnd, const void *info, DWORD arg )
++{
++    TRACE( "%p, %p, %lu\n", hwnd, info, arg );
++    return FALSE;
++}
++
++/***********************************************************************
++ *              PromotePointer   (USER32.2508)
++ */
++BOOL WINAPI PromotePointer( UINT32 id, DWORD flags )
++{
++    TRACE( "%u, %#lx\n", id, flags );
++    return TRUE;
++}
++
++/* loads the "NaturalInputHandler" that the registry names */
++void WINAPI user32_2518(void)
++{
++    TRACE( "\n" );
++}
++
++/* the pointer is hidden, or not, while a finger is on a window */
++BOOL WINAPI user32_2534( HWND hwnd, BOOL hide )
++{
++    TRACE( "%p, %d\n", hwnd, hide );
++    return TRUE;
++}
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index c4aecbb..45af468 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -1,4 +1,4 @@
+-1502 stub @
++1502 stdcall -noname user32_1502(ptr long ptr)
+ # 1503 stub GetPointerFrameArrivalTimes
+ 
+ 1550 stub @
+@@ -18,9 +18,9 @@
+ 2503 stub DelegateInput  # NtUserDelegateInput
+ 2504 stub UndelegateInput  # NtUserUndelegateInput
+ 2505 stub HandleDelegatedInput  # NtUserHandleDelegatedInput
+-2506 stub @
++2506 stdcall -noname user32_2506(long ptr long)
+ 2507 stdcall -noname SetAutoRotation(long)
+-2508 stub -noname PromotePointer  # NtUserPromotePointer
++2508 stdcall -noname PromotePointer(long long)
+ 2509 stdcall -noname AcquireIAMKey(ptr)
+ 2510 stdcall -noname EnableIAMAccess(int64 long)
+ 2511 stdcall -noname SetFallbackForeground(long long)
+@@ -30,7 +30,7 @@
+ 2515 stdcall -noname UpdateEdgy(long ptr)
+ 2516 stub -noname DelegateCapturePointers  # NtUserDelegateCapturePointers
+ 2517 stdcall -noname GetTouchValidationStatus(ptr)  # NtUserGetTouchValidationStatus
+-2518 stub @
++2518 stdcall -noname user32_2518()
+ 2519 stdcall -noname EnableMouseInputForCursorSuppression(long)
+ 2520 stdcall -noname IsMouseInputEnabled()
+ 2521 stdcall GetProcessUIContextInformation(long ptr)
+@@ -46,7 +46,7 @@
+ 2531 stub -noname SetCalibrationData  # NtUserSetCalibrationData
+ 2532 stub -noname SetDisplayMapping  # NtUserSetDisplayMapping
+ 2533 stdcall -noname CanBrokerForceForeground(ptr)
+-2534 stub @
++2534 stdcall -noname user32_2534(long long)
+ 2535 stdcall -noname CancelImmersiveDrag()
+ 2536 stdcall -noname HoldWindowModule(long long)
+ 2537 stdcall -noname SendEventMessage(long long long long)
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index a61904f..7d92b97 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -576,7 +576,7 @@ static void sync_window_input_shape( struct x11drv_win_data *data )
+ 
+     if (!data->whole_window) return;
+ 
+-    if (ex_style & WS_EX_TRANSPARENT)
++    if ((ex_style & WS_EX_TRANSPARENT) || data->cloaked)
+     {
+         /* For transparent windows, set an empty input shape to allow mouse pass-through */
+         static XRectangle empty_rect;
+@@ -2528,6 +2528,35 @@ void make_window_embedded( struct x11drv_win_data *data )
+ }
+ 
+ 
++/* Whether a window that is visible for the programs is not to be seen, as Windows 8's Start screen
++ * while the desktop is up (DwmSetWindowAttribute's DWMWA_CLOAK) */
++static BOOL is_window_cloaked( HWND hwnd )
++{
++    static const WCHAR cloaked_prop[] = {'W','i','n','4','W','i','n','e','C','l','o','a','k','e','d',0};
++
++    return !!NtUserGetProp( hwnd, cloaked_prop );
++}
++
++
++/***********************************************************************
++ *		sync_window_cloak
++ *
++ * The compositor doesn't draw a cloaked window, but it has its picture for the thumbnails.
++ */
++static void sync_window_cloak( struct x11drv_win_data *data, BOOL cloaked )
++{
++    unsigned long value = 1;
++
++    if (data->cloaked == cloaked) return;
++    data->cloaked = cloaked;
++    if (!data->whole_window) return;
++    if (cloaked) XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_CLOAKED), XA_CARDINAL,
++                                  32, PropModeReplace, (unsigned char *)&value, 1 );
++    else XDeleteProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_CLOAKED) );
++    sync_window_input_shape( data );
++}
++
++
+ /***********************************************************************
+  *		sync_window_position
+  *
+@@ -2550,7 +2579,7 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+     {
+         /* find window that this one must be after */
+         HWND prev = NtUserGetWindowRelative( data->hwnd, GW_HWNDPREV );
+-        while (prev && !(NtUserGetWindowLongW( prev, GWL_STYLE ) & WS_VISIBLE))
++        while (prev && (!(NtUserGetWindowLongW( prev, GWL_STYLE ) & WS_VISIBLE) || is_window_cloaked( prev )))
+             prev = NtUserGetWindowRelative( prev, GW_HWNDPREV );
+         if (!prev) above = TRUE;  /* top child */
+         /* should use stack_mode Below but most window managers don't get it right */
+@@ -2940,7 +2969,12 @@ static void create_whole_window( struct x11drv_win_data *data )
+     /* set the window opacity */
+     if (!NtUserGetLayeredWindowAttributes( data->hwnd, &key, &alpha, &layered_flags )) layered_flags = 0;
+     sync_window_opacity( data->display, data->whole_window, alpha, layered_flags );
+-    sync_window_input_shape( data );
++    if (data->cloaked)  /* a new window for another visual */
++    {
++        data->cloaked = FALSE;
++        sync_window_cloak( data, TRUE );
++    }
++    else sync_window_input_shape( data );
+ 
+     XFlush( data->display );  /* make sure the window exists before we start painting to it */
+ 
+@@ -4328,6 +4362,13 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+         WARN( "win %p/%lx not yet hidden, delaying unmapping\n", hwnd, data->whole_window );
+         new_style |= WS_VISIBLE;
+     }
++    if (is_window_cloaked( hwnd ))
++    {
++        /* the preview in Windows 8's bottom left corner is that of a window that is never seen itself */
++        if (is_composited() && !data->managed && !data->embedded) sync_window_cloak( data, TRUE );
++        else new_style &= ~WS_VISIBLE;
++    }
++    else sync_window_cloak( data, FALSE );
+ 
+     /* layered windows are mapped only once their attributes are set */
+     if (data->pending_state.wm_state == WithdrawnState && (new_style & WS_VISIBLE) &&
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 3ba4fb5..d0626fd 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -593,6 +593,7 @@ enum x11drv_atoms
+     XATOM__NET_WM_WINDOW_OPACITY,
+     XATOM__WIN4WINE_BEHIND,
+     XATOM__WIN4WINE_CLIENT,
++    XATOM__WIN4WINE_CLOAKED,
+     XATOM__WIN4WINE_COMPOSITION,
+     XATOM__WIN4WINE_MAGNIFICATION,
+     XATOM__WIN4WINE_GLASS,
+@@ -745,6 +746,7 @@ struct x11drv_win_data
+     UINT        parent_invalid : 1; /* is the parent host window possibly invalid */
+     UINT        reparenting : 1; /* window is being reparented, likely from a decoration change */
+     UINT        is_resizable : 1; /* window is allowed to be resized by the window manager */
++    UINT        cloaked : 1;    /* mapped for the compositor's pictures of it only */
+     UINT        plain_alpha : 1; /* the compositor knows that the window has alpha but no glass */
+     UINT        behind;         /* one of the shell's windows behind all others: 1, or 2 for the lower one */
+     RECT        told_client;    /* the client area that the compositor knows */
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index 56dcbd4..3b6f5d5 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -156,6 +156,7 @@ const char * const X11DRV_atom_names[NB_XATOMS - FIRST_XATOM] =
+     "_NET_WM_WINDOW_OPACITY",
+     "_WIN4WINE_BEHIND",
+     "_WIN4WINE_CLIENT",
++    "_WIN4WINE_CLOAKED",
+     "_WIN4WINE_COMPOSITION",
+     "_WIN4WINE_MAGNIFICATION",
+     "_WIN4WINE_GLASS",
+diff --git a/include/wine/glass.h b/include/wine/glass.h
+index 7b1b6f5..30ca814 100644
+--- a/include/wine/glass.h
++++ b/include/wine/glass.h
+@@ -105,6 +105,10 @@ struct set_thumbnails
+ 
+ /* As a native window: the screen beneath the window, enlarged. PART is on the screen then. */
+ #define THUMBNAIL_SCREEN  1
++/* else CLIENT is: */
++#define THUMBNAIL_CLIENT  1  /* only the client area */
++#define THUMBNAIL_FRAMED  2  /* with a grey line round it */
++#define THUMBNAIL_OVER    4  /* a window of a small desktop: its glass shows what lies beneath */
+ #define THUMBNAIL_INVERT  1
+ #define THUMBNAIL_POINTER 2
+ 
+diff --git a/server/window.c b/server/window.c
+index 531514d..ce078c2 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -82,6 +82,7 @@ struct window
+     unsigned int     is_layered : 1;  /* has layered info been set? */
+     unsigned int     is_orphan : 1;   /* is window orphaned */
+     unsigned int     set_foreground : 1;/* has window been foreground once */
++    unsigned int     is_cloaked : 1;  /* visible for programs only, see user32's SetWindowCompositionAttribute */
+     unsigned int     color_key;       /* color key for a layered window */
+     unsigned int     alpha;           /* alpha value for a layered window */
+     unsigned int     layered_flags;   /* flags for a layered window */
+@@ -681,6 +682,7 @@ static struct window *create_window( struct window *parent, struct window *owner
+     win->is_layered     = 0;
+     win->is_orphan      = 0;
+     win->set_foreground = 0;
++    win->is_cloaked     = 0;
+     win->monitor_dpi    = USER_DEFAULT_SCREEN_DPI;
+     win->user_data      = 0;
+     win->text           = NULL;
+@@ -938,6 +940,7 @@ static int is_parent_composited( struct window *win )
+ static int is_point_in_window( struct window *win, int *x, int *y, unsigned int dpi )
+ {
+     if (!(win->style & WS_VISIBLE)) return 0; /* not visible */
++    if (win->is_cloaked) return 0;
+     if ((win->style & (WS_POPUP|WS_CHILD|WS_DISABLED)) == (WS_CHILD|WS_DISABLED))
+         return 0;  /* disabled child */
+     if ((win->ex_style & (WS_EX_LAYERED|WS_EX_TRANSPARENT)) == (WS_EX_LAYERED|WS_EX_TRANSPARENT))
+@@ -3127,6 +3130,14 @@ DECL_HANDLER(redraw_window)
+ }
+ 
+ 
++/* the window manager's flag of windows that are not shown */
++static int is_cloaked_name( const struct unicode_str *name )
++{
++    static const WCHAR cloakedW[] = {'W','i','n','4','W','i','n','e','C','l','o','a','k','e','d'};
++
++    return name->len == sizeof(cloakedW) && !memcmp( name->str, cloakedW, sizeof(cloakedW) );
++}
++
+ /* set a window property */
+ DECL_HANDLER(set_window_property)
+ {
+@@ -3142,6 +3153,7 @@ DECL_HANDLER(set_window_property)
+         if (atom)
+         {
+             set_property( win, atom, req->data, PROP_TYPE_STRING );
++            if (is_cloaked_name( &name )) win->is_cloaked = 1;
+             release_atom( table, atom );
+         }
+     }
+@@ -3160,6 +3172,7 @@ DECL_HANDLER(remove_window_property)
+     {
+         atom_t atom = name.len ? find_atom( table, &name ) : req->atom;
+         if (atom) reply->data = remove_property( win, atom );
++        if (is_cloaked_name( &name )) win->is_cloaked = 0;
+     }
+ }
+ 

@@ -1,0 +1,705 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: what Windows 8's Explorer asks of user32
+
+Purpose: Windows 8's desktop.
+Windows behavior: windows are in bands, the immersive ones above the desktop's.
+Explorer makes its desktop and fills its taskbar in stages, which the Start
+screen tells it (0x574); it takes the Start screen for shown until it is told
+otherwise (0x5ba), and has no Win+E, Win+D, Win+R and Show desktop meanwhile. A
+new wallpaper is told to the desktop with message 0x34.
+Wine before: the functions were missing, the taskbar and the desktop stayed
+empty, and the keys did nothing.
+Change: every window is in the desktop's band. SetShellWindowEx, which the
+desktop calls once it is made, sends the taskbar both messages.
+SPI_SETDESKWALLPAPER sends the desktop its message.
+SetWindowCompositionAttribute sets the accent.
+Evidence: desktop, taskbar buttons, wallpaper, the keys and the corner work.
+Scope: the messages with WIN4WINE_SHELL_VERSION=8; the functions always.
+---
+ dlls/user32/Makefile.in |   1 +
+ dlls/user32/bands.c     | 414 ++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/user32/sysparams.c |  10 ++
+ dlls/user32/user32.spec |  70 ++++----
+ dlls/user32/win.c       |  10 --
+ 5 files changed, 461 insertions(+), 44 deletions(-)
+ create mode 100644 dlls/user32/bands.c
+
+diff --git a/dlls/user32/Makefile.in b/dlls/user32/Makefile.in
+index 69e1fa2..74efee3 100644
+--- a/dlls/user32/Makefile.in
++++ b/dlls/user32/Makefile.in
+@@ -6,6 +6,7 @@ EXTRAINCL = $(PNG_PE_CFLAGS)
+ DELAYIMPORTS = imm32 combase
+ 
+ SOURCES = \
++	bands.c \
+ 	button.c \
+ 	class.c \
+ 	clipboard.c \
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+new file mode 100644
+index 0000000..bc92cd8
+--- /dev/null
++++ b/dlls/user32/bands.c
+@@ -0,0 +1,414 @@
++/*
++ * Window bands and what else Windows 8's shell asks of user32
++ *
++ * Windows 8 puts its immersive windows (the Start screen, the charms) in
++ * bands above those of the desktop. Here every window is in the desktop's
++ * band; a window made for a higher one is a topmost window.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include "user_private.h"
++#include "wine/debug.h"
++/* the header is for the modules above user32 */
++#define GetWindowDC NtUserGetWindowDC
++#define ReleaseDC NtUserReleaseDC
++#include "wine/glass.h"
++#undef GetWindowDC
++#undef ReleaseDC
++
++WINE_DEFAULT_DEBUG_CHANNEL(win);
++
++#define ZBID_DESKTOP 1
++
++struct ui_context { DWORD context, flags; };
++
++HWND WINAPI CreateWindowInBand( DWORD ex_style, const WCHAR *class, const WCHAR *title, DWORD style, int x, int y,
++                                int width, int height, HWND parent, HMENU menu, HINSTANCE instance, void *param,
++                                DWORD band )
++{
++    TRACE( "%s band %lu\n", debugstr_w(IS_INTRESOURCE(class) ? NULL : class), band );
++    if (band > ZBID_DESKTOP) ex_style |= WS_EX_TOPMOST;
++    return CreateWindowExW( ex_style, class, title, style, x, y, width, height, parent, menu, instance, param );
++}
++
++BOOL WINAPI GetWindowBand( HWND hwnd, DWORD *band )
++{
++    if (!IsWindow( hwnd ) || !band)
++    {
++        SetLastError( hwnd ? ERROR_INVALID_PARAMETER : ERROR_INVALID_WINDOW_HANDLE );
++        return FALSE;
++    }
++    *band = ZBID_DESKTOP;
++    return TRUE;
++}
++
++BOOL WINAPI SetWindowBand( HWND hwnd, HWND after, DWORD band )
++{
++    TRACE( "%p %p %lu\n", hwnd, after, band );
++    return IsWindow( hwnd );
++}
++
++HDWP WINAPI DeferWindowPosAndBand( HDWP hdwp, HWND hwnd, HWND after, int x, int y, int cx, int cy, UINT flags,
++                                   DWORD band, DWORD unknown )
++{
++    return DeferWindowPos( hdwp, hwnd, after, x, y, cx, cy, flags );
++}
++
++BOOL WINAPI EndDeferWindowPosEx( HDWP hdwp, BOOL async )
++{
++    return EndDeferWindowPos( hdwp );
++}
++
++BOOL WINAPI IsTopLevelWindow( HWND hwnd )
++{
++    return IsWindow( hwnd ) && NtUserGetAncestor( hwnd, GA_PARENT ) == GetDesktopWindow();
++}
++
++BOOL WINAPI IsThreadDesktopComposited(void)
++{
++    HMODULE dwmapi = GetModuleHandleW( L"dwmapi.dll" );
++    HRESULT (WINAPI *is_enabled)( BOOL * );
++    BOOL enabled = FALSE;
++
++    if (!dwmapi) dwmapi = LoadLibraryW( L"dwmapi.dll" );
++    if (dwmapi && (is_enabled = (void *)GetProcAddress( dwmapi, "DwmIsCompositionEnabled" ))) is_enabled( &enabled );
++    return enabled;
++}
++
++BOOL WINAPI IsWindowInDestroy( HWND hwnd )
++{
++    return FALSE;
++}
++
++BOOL WINAPI SetImmersiveBackgroundWindow( HWND hwnd )
++{
++    return TRUE;
++}
++
++BOOL WINAPI GetClipboardAccessToken( HANDLE *token, DWORD access )
++{
++    *token = NULL;
++    SetLastError( ERROR_NOT_FOUND );
++    return FALSE;
++}
++
++BOOL WINAPI CheckProcessForClipboardAccess( DWORD process, DWORD *access )
++{
++    if (access) *access = ~0u;
++    return TRUE;
++}
++
++/***********************************************************************
++ *              SetChildWindowNoActivate   (USER32.2005)
++ */
++BOOL WINAPI SetChildWindowNoActivate( HWND hwnd )
++{
++    TRACE( "%p\n", hwnd );
++    return TRUE;
++}
++
++/***********************************************************************
++ *              GetProcessUIContextInformation   (USER32.2521)
++ */
++BOOL WINAPI GetProcessUIContextInformation( HANDLE process, struct ui_context *info )
++{
++    /* a desktop program */
++    info->context = info->flags = 0;
++    return TRUE;
++}
++
++/***********************************************************************
++ *              SetBrokeredForeground   (USER32.2522)
++ */
++BOOL WINAPI SetBrokeredForeground( HWND hwnd )
++{
++    return NtUserSetForegroundWindow( hwnd );
++}
++
++/***********************************************************************
++ *              DisableImmersiveOwner   (USER32.2529)
++ */
++BOOL WINAPI DisableImmersiveOwner( HWND hwnd )
++{
++    return FALSE;
++}
++
++/***********************************************************************
++ *              WaitAvailableMessageEx   (USER32.2530)
++ */
++BOOL WINAPI WaitAvailableMessageEx( DWORD timeout, DWORD flags )
++{
++    return MsgWaitForMultipleObjectsEx( 0, NULL, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE | flags ) == WAIT_OBJECT_0;
++}
++
++/***********************************************************************
++ *              CreateWindowIndirect   (USER32.@)
++ */
++HWND WINAPI CreateWindowIndirect( const CREATESTRUCTW *cs )
++{
++    return CreateWindowExW( cs->dwExStyle, cs->lpszClass, cs->lpszName, cs->style, cs->x, cs->y, cs->cx, cs->cy,
++                            cs->hwndParent, cs->hMenu, cs->hInstance, cs->lpCreateParams );
++}
++
++struct composition_attribute
++{
++    DWORD attribute;
++    void *data;
++    SIZE_T size;
++};
++
++enum { WCA_CLOAK = 17, WCA_CLOAKED = 18, WCA_ACCENT_POLICY = 19 };
++
++/* What the compositor puts under a window, whose alpha then counts */
++struct accent_policy
++{
++    DWORD state;   /* 0 none, 1 an opaque colour, 2 a translucent one, 3 blur, 4 the windows' colour (the taskbar) */
++    DWORD flags;
++    DWORD colour;  /* ABGR */
++    DWORD animation;
++};
++
++static BOOL set_accent( HWND hwnd, const struct accent_policy *accent )
++{
++    struct set_glass params = { .set = GLASS_SET_ACCENT };
++    DWORD colour = accent->colour;
++    INT ret;
++
++    TRACE( "%p state %lu flags %#lx colour %#lx\n", hwnd, accent->state, accent->flags, accent->colour );
++    if (!win4wine_composited()) return FALSE;
++    if (accent->state == 1) colour |= 0xff000000;
++    if (accent->state) params.blur = 1;
++    if (accent->state == 4) params.tint = win4wine_premultiply( win4wine_colorization( NULL ), 100 );
++    else if (accent->state != 3)
++        params.tint = win4wine_premultiply( (colour & 0xff00ff00) | (colour & 0xff) << 16 | (colour >> 16 & 0xff), 100 );
++    ret = win4wine_set_glass( hwnd, &params, sizeof(params) );
++    TRACE( "-> %d\n", ret );
++    if (ret & 2)
++        NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN );
++    return TRUE;
++}
++
++/***********************************************************************
++ *              SetWindowCompositionAttribute   (USER32.@)
++ */
++BOOL WINAPI SetWindowCompositionAttribute( HWND hwnd, void *data )
++{
++    const struct composition_attribute *info = data;
++
++    if (win4wine_external_shell() && info && info->attribute == WCA_CLOAK && info->data && info->size >= sizeof(BOOL))
++    {
++        /* a window that exists and is not shown: Windows 8's immersive windows while the desktop is up */
++        if (*(const BOOL *)info->data) return SetPropW( hwnd, L"Win4WineCloaked", (HANDLE)1 );
++        RemovePropW( hwnd, L"Win4WineCloaked" );
++        return TRUE;
++    }
++    if (info && info->attribute == WCA_ACCENT_POLICY && info->data && info->size >= sizeof(struct accent_policy))
++        return set_accent( hwnd, info->data );
++    FIXME( "%p attribute %lu\n", hwnd, info ? info->attribute : 0 );
++    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
++    return FALSE;
++}
++
++/***********************************************************************
++ *              GetWindowCompositionAttribute   (USER32.@)
++ */
++BOOL WINAPI GetWindowCompositionAttribute( HWND hwnd, void *data )
++{
++    const struct composition_attribute *info = data;
++
++    if (info && info->attribute == WCA_CLOAKED && info->data && info->size >= sizeof(DWORD))
++    {
++        *(DWORD *)info->data = GetPropW( hwnd, L"Win4WineCloaked" ) != NULL;
++        return TRUE;
++    }
++    FIXME( "%p attribute %lu\n", hwnd, info ? info->attribute : 0 );
++    SetLastError( ERROR_INVALID_PARAMETER );
++    return FALSE;
++}
++
++/* The immersive shell's window manager gets a key with which its process may
++ * do more to other programs' windows. Wine lets it anyway. */
++
++/***********************************************************************
++ *              AcquireIAMKey   (USER32.2509)
++ */
++BOOL WINAPI AcquireIAMKey( ULONG64 *key )
++{
++    *key = GetCurrentProcessId();
++    return TRUE;
++}
++
++/***********************************************************************
++ *              EnableIAMAccess   (USER32.2510)
++ */
++BOOL WINAPI EnableIAMAccess( ULONG64 key, BOOL enable )
++{
++    return TRUE;
++}
++
++/***********************************************************************
++ *              SetFallbackForeground   (USER32.2511)
++ */
++BOOL WINAPI SetFallbackForeground( HWND hwnd, BOOL enable )
++{
++    return TRUE;
++}
++
++/***********************************************************************
++ *              SetActiveProcessForMonitor   (USER32.2513)
++ */
++BOOL WINAPI SetActiveProcessForMonitor( DWORD process )
++{
++    return TRUE;
++}
++
++/* Screens that turn */
++
++/***********************************************************************
++ *              SetAutoRotation   (USER32.2507)
++ */
++BOOL WINAPI SetAutoRotation( BOOL enable )
++{
++    SetLastError( ERROR_NOT_SUPPORTED );
++    return FALSE;
++}
++
++/***********************************************************************
++ *              GetDisplayAutoRotationPreferencesByProcessId   (USER32.2512)
++ */
++BOOL WINAPI GetDisplayAutoRotationPreferencesByProcessId( DWORD process, DWORD *preferences, BOOL *any )
++{
++    if (preferences) *preferences = 0;
++    if (any) *any = FALSE;
++    return TRUE;
++}
++
++/***********************************************************************
++ *              LayoutCompleted   (USER32.2538)
++ */
++BOOL WINAPI LayoutCompleted( HWND hwnd )
++{
++    return TRUE;
++}
++
++/***********************************************************************
++ *              SetCancelRotationDelayHintWindow   (USER32.2540)
++ */
++BOOL WINAPI SetCancelRotationDelayHintWindow( HWND hwnd )
++{
++    return TRUE;
++}
++
++/* Swipes from the edges of a touch screen: there are none */
++
++/***********************************************************************
++ *              RegisterEdgy   (USER32.2514)
++ */
++BOOL WINAPI RegisterEdgy( UINT count, void *edges )
++{
++    return TRUE;
++}
++
++/***********************************************************************
++ *              UpdateEdgy   (USER32.2515)
++ */
++BOOL WINAPI UpdateEdgy( UINT count, void *edges )
++{
++    return TRUE;
++}
++
++/***********************************************************************
++ *              CanBrokerForceForeground   (USER32.2533)
++ */
++BOOL WINAPI CanBrokerForceForeground( DWORD *process )
++{
++    *process = 0;
++    return FALSE;
++}
++
++/***********************************************************************
++ *              CancelImmersiveDrag   (USER32.2535)
++ */
++BOOL WINAPI CancelImmersiveDrag(void)
++{
++    return TRUE;
++}
++
++/***********************************************************************
++ *              IsImmersiveDragActive   (USER32.2536)
++ */
++BOOL WINAPI IsImmersiveDragActive( DWORD arg )
++{
++    return FALSE;
++}
++
++/***********************************************************************
++ *              SendEventMessage   (USER32.2537)
++ */
++BOOL WINAPI SendEventMessage( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    return SendNotifyMessageW( hwnd, msg, wparam, lparam );
++}
++
++/***********************************************************************
++ *              GetPointerDevice   (USER32.@)
++ */
++BOOL WINAPI GetPointerDevice( HANDLE device, POINTER_DEVICE_INFO *info )
++{
++    SetLastError( ERROR_INVALID_PARAMETER );
++    return FALSE;
++}
++
++/***********************************************************************
++ *              GetPointerInfoHistory   (USER32.@)
++ */
++BOOL WINAPI GetPointerInfoHistory( UINT32 id, UINT32 *count, POINTER_INFO *info )
++{
++    POINTER_INFO one;
++
++    /* the latest only */
++    if (!count || !GetPointerInfo( id, &one )) return FALSE;
++    if (info && *count) *info = one;
++    *count = 1;
++    return TRUE;
++}
++
++/***********************************************************************
++ *              SetShellWindowEx   (USER32.@)
++ *
++ * Windows 8's Explorer draws its desktop and fills its taskbar in stages:
++ * stage 1 comes when the Start screen has been shown, stage 2 when the user
++ * goes on to the desktop. The Start screen tells the taskbar with this
++ * message. It does not run here, so once the desktop is made, the user is on it.
++ */
++BOOL WINAPI SetShellWindowEx( HWND shell, HWND list_view )
++{
++    static const UINT WM_TRAY_STARTUP_STAGE = 0x574, WM_TRAY_LAUNCHER_VISIBLE = 0x5ba;
++    HWND tray;
++
++    if (!NtUserSetShellWindowEx( shell, list_view )) return FALSE;
++    if (win4wine_flat_glass() && (tray = FindWindowW( L"Shell_TrayWnd", NULL )))
++    {
++        PostMessageW( tray, WM_TRAY_STARTUP_STAGE, 2, 0 );
++        /* The taskbar takes the Start screen for shown, as it is after logon on
++         * Windows 8, until the immersive shell says otherwise, and leaves its
++         * keys (Win+E, Win+D, Win+R) and Show desktop alone until then. */
++        PostMessageW( tray, WM_TRAY_LAUNCHER_VISIBLE, FALSE, 0 );
++    }
++    return TRUE;
++}
++
++/***********************************************************************
++ *              GetTouchValidationStatus   (USER32.2517)
++ *
++ * 1 when the touch screen is one certified for Windows, for the System page.
++ */
++DWORD WINAPI GetTouchValidationStatus( HANDLE device )
++{
++    TRACE( "%p\n", device );
++    return 0;
++}
+diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
+index 2942d75..d8ec07d 100644
+--- a/dlls/user32/sysparams.c
++++ b/dlls/user32/sysparams.c
+@@ -25,6 +25,12 @@
+ #include "wine/asm.h"
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
++/* the header is for the modules above user32 */
++#define GetWindowDC NtUserGetWindowDC
++#define ReleaseDC NtUserReleaseDC
++#include "wine/glass.h"
++#undef GetWindowDC
++#undef ReleaseDC
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(system);
+ 
+@@ -213,6 +219,8 @@ void SYSPARAMS_Init(void)
+     }
+ }
+ 
++#define WM_SHELL_WALLPAPER 0x34
++
+ static BOOL update_desktop_wallpaper(void)
+ {
+     DWORD pid;
+@@ -228,6 +236,8 @@ static BOOL update_desktop_wallpaper(void)
+         }
+     }
+     else SendMessageW( GetDesktopWindow(), WM_SETTINGCHANGE, SPI_SETDESKWALLPAPER, 0 );
++    /* win4wine: Windows 8's desktop loads its picture when it is told so */
++    if (win4wine_flat_glass()) PostMessageW( GetShellWindow(), WM_SHELL_WALLPAPER, 4, 0 );
+     return TRUE;
+ }
+ 
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index e8de52c..ffec7a6 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -11,7 +11,7 @@
+ 2001 stdcall -noname User32Ordinal2001(ptr)
+ 2002 stub @
+ 
+-2005 stub -noname SetChildWindowNoActivate  # NtUserSetChildWindowNoActivate
++2005 stdcall -noname SetChildWindowNoActivate(long)
+ 
+ 2010 stub -noname SlicerControl  # NtUserSlicerControl
+ 
+@@ -19,40 +19,40 @@
+ 2504 stub UndelegateInput  # NtUserUndelegateInput
+ 2505 stub HandleDelegatedInput  # NtUserHandleDelegatedInput
+ 2506 stub @
+-2507 stub -noname SetAutoRotation  # NtUserSetAutoRotation
++2507 stdcall -noname SetAutoRotation(long)
+ 2508 stub -noname PromotePointer  # NtUserPromotePointer
+-2509 stub -noname AcquireIAMKey  # NtUserAcquireIAMKey
+-2510 stub @
+-2511 stub -noname SetFallbackForeground  # NtUserSetFallbackForeground
+-2512 stub -noname GetDisplayAutoRotationPreferencesByProcessId  # NtUserGetDisplayAutoRotationPreferencesByProcessId
+-2513 stub -noname SetActiveProcessForMonitor  # NtUserSetActiveProcessForMonitor
+-2514 stub @
+-2515 stub @
++2509 stdcall -noname AcquireIAMKey(ptr)
++2510 stdcall -noname EnableIAMAccess(int64 long)
++2511 stdcall -noname SetFallbackForeground(long long)
++2512 stdcall -noname GetDisplayAutoRotationPreferencesByProcessId(long ptr ptr)
++2513 stdcall -noname SetActiveProcessForMonitor(long)
++2514 stdcall -noname RegisterEdgy(long ptr)
++2515 stdcall -noname UpdateEdgy(long ptr)
+ 2516 stub -noname DelegateCapturePointers  # NtUserDelegateCapturePointers
+-2517 stub -noname GetTouchValidationStatus  # NtUserGetTouchValidationStatus
++2517 stdcall -noname GetTouchValidationStatus(ptr)  # NtUserGetTouchValidationStatus
+ 2518 stub @
+ 2519 stub -noname EnableMouseInputForCursorSuppression  # NtUserEnableMouseInputForCursorSuppression
+ 2520 stub -noname IsMouseInputEnabled  # NtUserIsMouseInputEnabled
+-2521 stub GetProcessUIContextInformation  # NtUserGetProcessUIContextInformation
+-2522 stub -noname SetBrokeredForeground  # NtUserSetBrokeredForeground
++2521 stdcall GetProcessUIContextInformation(long ptr)
++2522 stdcall -noname SetBrokeredForeground(long)
+ 2523 stub @
+ 2524 stub @
+ 2525 stub @
+ 2526 stub @
+ 2527 stub @
+ 2528 stub IsThreadMessageQueueAttached  # NtUserThreadMessageQueueAttached
+-2529 stub -noname DisableImmersiveOwner  # NtUserDisableImmersiveOwner
+-2530 stub -noname WaitAvailableMessageEx  # NtUserWaitAvailableMessageEx
++2529 stdcall -noname DisableImmersiveOwner(long)
++2530 stdcall -noname WaitAvailableMessageEx(long long)
+ 2531 stub -noname SetCalibrationData  # NtUserSetCalibrationData
+ 2532 stub -noname SetDisplayMapping  # NtUserSetDisplayMapping
+-2533 stub -noname CanBrokerForceForeground  # NtUserCanBrokerForceForeground
++2533 stdcall -noname CanBrokerForceForeground(ptr)
+ 2534 stub @
+-2535 stub @
+-2536 stub @
+-2537 stub -noname SendEventMessage  # NtUserSendEventMessage
+-2538 stub -noname LayoutCompleted  # NtUserLayoutCompleted
++2535 stdcall -noname CancelImmersiveDrag()
++2536 stdcall -noname IsImmersiveDragActive(long)
++2537 stdcall -noname SendEventMessage(long long long long)
++2538 stdcall -noname LayoutCompleted(long)
+ 2539 stub -noname HidePointerContactVisualization  # NtUserHidePointerContactVisualization
+-2540 stub -noname SetCancelRotationDelayHintWindow  # NtUserSetCancelRotationDelayHintWindow
++2540 stdcall -noname SetCancelRotationDelayHintWindow(long)
+ 2541 stub -noname GetQueueStatusReadonly  # NtUserGetQueueStatusReadonly
+ 2542 stub SetCoveredWindowStates  # NtUserSetCoveredWindowStates
+ 
+@@ -289,7 +289,7 @@
+ @ stdcall CheckDlgButton(long long long)
+ @ stdcall CheckMenuItem(long long long) NtUserCheckMenuItem
+ @ stdcall CheckMenuRadioItem(long long long long long)
+-# @ stub CheckProcessForClipboardAccess
++@ stdcall CheckProcessForClipboardAccess(long ptr)
+ # @ stub CheckProcessSession
+ @ stdcall CheckRadioButton(long long long long)
+ # @ stub CheckWindowThreadDesktop
+@@ -340,7 +340,8 @@
+ # @ stub CreateSystemThreads
+ @ stdcall CreateWindowExA(long str str long long long long long long long long ptr)
+ @ stdcall CreateWindowExW(long wstr wstr long long long long long long long long ptr)
+-# @ stub CreateWindowInBand
++@ stdcall CreateWindowIndirect(ptr)
++@ stdcall CreateWindowInBand(long wstr wstr long long long long long long long long ptr long)
+ # @ stub CreateWindowInBandEx
+ # @ stub CreateWindowIndirect
+ @ stdcall CreateWindowStationA(str long long ptr)
+@@ -390,7 +391,7 @@
+ @ stdcall DefWindowProcA(long long long long) NTDLL.NtdllDefWindowProc_A
+ @ stdcall DefWindowProcW(long long long long) NTDLL.NtdllDefWindowProc_W
+ @ stdcall DeferWindowPos(long long long long long long long long)
+-# @ stub DeferWindowPosAndBand
++@ stdcall DeferWindowPosAndBand(long long long long long long long long long long)
+ @ stdcall DeleteMenu(long long long) NtUserDeleteMenu
+ @ stdcall DeregisterShellHookWindow(long)
+ @ stdcall DestroyAcceleratorTable(long) NtUserDestroyAcceleratorTable
+@@ -460,7 +461,7 @@
+ # @ stub EnableSessionForMMCSS
+ @ stdcall EnableWindow(long long) NtUserEnableWindow
+ @ stdcall EndDeferWindowPos(long)
+-# @ stub EndDeferWindowPosEx
++@ stdcall EndDeferWindowPosEx(long long)
+ @ stdcall EndDialog(long long)
+ @ stdcall EndMenu() NtUserEndMenu
+ @ stdcall EndPaint(long ptr) NtUserEndPaint
+@@ -530,7 +531,7 @@
+ @ stdcall GetClassWord(long long)
+ @ stdcall GetClientRect(long long)
+ @ stdcall GetClipCursor(ptr) NtUserGetClipCursor
+-# @ stub GetClipboardAccessToken
++@ stdcall GetClipboardAccessToken(ptr long)
+ @ stdcall GetClipboardData(long)
+ @ stdcall GetClipboardFormatNameA(long ptr long)
+ @ stdcall GetClipboardFormatNameW(long ptr long) NtUserGetClipboardFormatName
+@@ -626,7 +627,7 @@
+ @ stdcall GetParent(long)
+ @ stdcall GetPhysicalCursorPos(ptr)
+ # @ stub GetPointerCursorId
+-# @ stub GetPointerDevice
++@ stdcall GetPointerDevice(ptr ptr)
+ # @ stub GetPointerDeviceCursors
+ # @ stub GetPointerDeviceInputSpace
+ # @ stub GetPointerDeviceOrientation
+@@ -641,7 +642,7 @@
+ # @ stub GetPointerFrameTouchInfo
+ # @ stub GetPointerFrameTouchInfoHistory
+ @ stdcall GetPointerInfo(long ptr)
+-# @ stub GetPointerInfoHistory
++@ stdcall GetPointerInfoHistory(long ptr ptr)
+ # @ stub GetPointerInputTransform
+ @ stdcall GetPointerPenInfo(long ptr)
+ # @ stub GetPointerPenInfoHistory
+@@ -697,8 +698,8 @@
+ @ stdcall GetUserObjectSecurity(long ptr ptr long ptr)
+ # @ stub GetWinStationInfo
+ @ stdcall GetWindow(long long)
+-# @ stub GetWindowBand
+-# @ stub GetWindowCompositionAttribute
++@ stdcall GetWindowBand(long ptr)
++@ stdcall GetWindowCompositionAttribute(ptr ptr)
+ # @ stub GetWindowCompositionInfo
+ @ stdcall GetWindowContextHelpId(long) NtUserGetWindowContextHelpId
+ @ stdcall GetWindowDC(long) NtUserGetWindowDC
+@@ -796,16 +797,16 @@
+ @ stdcall IsRectEmpty(ptr)
+ @ stdcall IsSETEnabled()
+ # @ stub IsServerSideWindow
+-# @ stub IsThreadDesktopComposited
++@ stdcall IsThreadDesktopComposited()
+ # @ stub IsThreadTSFEventAware
+-# @ stub IsTopLevelWindow
++@ stdcall IsTopLevelWindow(long)
+ @ stdcall IsTouchWindow(long ptr)
+ @ stdcall IsValidDpiAwarenessContext(long)
+ @ stdcall IsWinEventHookInstalled(long)
+ @ stdcall IsWindow(long)
+ @ stdcall IsWindowArranged(long)
+ @ stdcall IsWindowEnabled(long)
+-# @ stub IsWindowInDestroy
++@ stdcall IsWindowInDestroy(long)
+ @ stdcall IsWindowRedirectedForPrint(long)
+ @ stdcall IsWindowUnicode(long)
+ @ stdcall IsWindowVisible(long)
+@@ -1089,7 +1090,7 @@
+ @ stdcall SetScrollRange(long long long long long)
+ # @ stub SetShellChangeNotifyWindow
+ @ stdcall SetShellWindow(long)
+-@ stdcall SetShellWindowEx(long long) NtUserSetShellWindowEx
++@ stdcall SetShellWindowEx(long long)
+ @ stdcall SetSysColors(long ptr ptr) NtUserSetSysColors
+ @ stdcall SetSysColorsTemp(ptr ptr long)
+ @ stdcall SetSystemCursor(long long)
+@@ -1105,7 +1106,7 @@
+ @ stdcall SetUserObjectInformationW(long long ptr long) NtUserSetObjectInformation
+ @ stdcall SetUserObjectSecurity(long ptr ptr)
+ @ stdcall SetWinEventHook(long long long ptr long long long)
+-# @ stub SetWindowBand
++@ stdcall SetWindowBand(long long long)
+ @ stdcall SetWindowCompositionAttribute(ptr ptr)
+ # @ stub SetWindowCompositionTransition
+ @ stdcall SetWindowContextHelpId(long long) NtUserSetWindowContextHelpId
+@@ -1232,3 +1233,4 @@
+ @ varargs wsprintfW(wstr wstr)
+ @ stdcall wvsprintfA(ptr str ptr)
+ @ stdcall wvsprintfW(ptr wstr ptr)
++@ stdcall SetImmersiveBackgroundWindow(long)
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+index bd04574..b0f4915 100644
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -1683,16 +1683,6 @@ BOOL WINAPI SetWindowDisplayAffinity(HWND hwnd, DWORD affinity)
+     return FALSE;
+ }
+ 
+-/**********************************************************************
+- *              SetWindowCompositionAttribute (USER32.@)
+- */
+-BOOL WINAPI SetWindowCompositionAttribute(HWND hwnd, void *data)
+-{
+-    FIXME("(%p, %p): stub\n", hwnd, data);
+-    SetLastError(ERROR_CALL_NOT_IMPLEMENTED);
+-    return FALSE;
+-}
+-
+ /**********************************************************************
+  *              SetProcessLaunchForegroundPolicy (USER32.@)
+  */

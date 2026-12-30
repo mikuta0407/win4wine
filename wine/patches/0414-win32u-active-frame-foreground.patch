@@ -1,0 +1,33 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: draw the frame of a window that gets the foreground late
+
+Purpose: programs started by one that has given up the foreground.
+Windows behavior: a window that has the foreground has an active frame.
+Wine before: a new window becomes its thread's active one while the thread is
+not in the foreground, and its frame is drawn as inactive. When the thread got
+the foreground then, the window was the active one already, WM_NCACTIVATE was
+left out, and the frame stayed grey though the window had the keyboard.
+Change: WM_NCACTIVATE is sent then.
+Evidence: Notepad started from the Run dialog or the Start screen.
+Scope: external shell sessions.
+---
+ dlls/win32u/input.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 3ddbfce..6bcac6a 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2120,6 +2120,12 @@ BOOL set_active_window( HWND hwnd, HWND *prev, BOOL mouse, BOOL focus, DWORD new
+     if (previous == hwnd)
+     {
+         if (prev) *prev = hwnd;
++        /* win4wine: a window that was its thread's active one before the thread
++         * got the foreground (a program started by one without it) still has
++         * its frame drawn as an inactive one */
++        if (hwnd && win4wine_external_shell() && !(win_get_flags( hwnd ) & WIN_NCACTIVATED) &&
++            hwnd == NtUserGetForegroundWindow())
++            send_message( hwnd, WM_NCACTIVATE, TRUE, 0 );
+         goto done;
+     }
+ 

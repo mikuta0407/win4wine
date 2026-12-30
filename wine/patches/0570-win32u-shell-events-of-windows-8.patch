@@ -1,0 +1,287 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: what Windows 8 tells its taskbar of windows
+
+Purpose: the Start screen goes away when a window of the desktop comes to the front.
+Windows behavior: the kernel posts more of the shell hook's messages (shown, activated,
+hidden, for owned windows too) to the taskbar's window; Explorer hands them to the
+immersive shell. UOI_IO tells whether a desktop has the input. A hotkey counts as
+keyboard input. A window that only moves doesn't take the foreground from another
+program.
+Wine before: none of these.
+Change: they are posted to the window of SetTaskmanWindow, for a shell of Windows 8 or
+later; Explorer's desktop no longer ends the Start screen that came up before it. For
+the Windows key, its taskbar doesn't become the active window first: the shell would
+take it for the program to go back to.
+Evidence: the Windows key, the Desktop tile, Win+D, Win+E and Win+R from Start; the
+window that was active before Start has the keyboard again after it.
+Scope: messages for a taskbar whose process says that it is Windows 6.2 or later.
+---
+ dlls/win32u/input.c          |  3 ++-
+ dlls/win32u/message.c        | 58 ++++++++++++++++++++++++++++++++++++++++++--
+ dlls/win32u/ntuser_private.h |  1 +
+ dlls/win32u/win32u_private.h | 11 +++++++++
+ dlls/win32u/window.c         | 24 +++++++++++++++++-
+ dlls/win32u/winstation.c     | 29 ++++++++++++++++++++++
+ 6 files changed, 122 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 07d66da..9d367de 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2301,6 +2301,7 @@ done:
+     {
+         if (hwnd == NtUserGetForegroundWindow()) user_driver->pActivateWindow( hwnd, previous );
+         clip_fullscreen_window( hwnd, FALSE );
++        post_shell_event( SHELL_EVENT_ACTIVATED, hwnd );
+     }
+     return TRUE;
+ }
+@@ -2404,7 +2405,7 @@ HWND WINAPI NtUserSetFocus( HWND hwnd )
+  */
+ BOOL WINAPI NtUserSetForegroundWindow( HWND hwnd )
+ {
+-    return set_foreground_window( hwnd, FALSE, FALSE );
++    return set_foreground_window( hwnd, FALSE, allow_shell_foreground( 0 ));
+ }
+ 
+ /*******************************************************************
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 9f7bfbf..73fbbdb 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -339,6 +339,7 @@ struct send_message_info
+ };
+ 
+ static const INPUT_MESSAGE_SOURCE msg_source_unavailable = { IMDT_UNAVAILABLE, IMO_UNAVAILABLE };
++static const INPUT_MESSAGE_SOURCE msg_source_hotkey = { IMDT_KEYBOARD, IMO_HARDWARE };
+ 
+ /* flag for messages that contain pointers */
+ /* 32 messages per entry, messages 0..31 map to bits 0..31 */
+@@ -2629,6 +2630,59 @@ void post_shell_redraw( HWND hwnd )
+     for (i = 0; i < count; i++) NtUserPostMessage( hooks[i], message, HSHELL_REDRAW, (LPARAM)hwnd );
+ }
+ 
++/* Windows 8 tells the taskbar more of the top-level windows than its shell hook says, with the
++ * shell hook's message: Explorer passes it on to the immersive shell, which thus learns that
++ * its Start screen or an app is no longer in front. Only for a taskbar of Windows 8 (NtUserSetTaskmanWindow). */
++void post_shell_event( UINT code, HWND hwnd )
++{
++    static const WCHAR shellhookW[] = {'S','H','E','L','L','H','O','O','K',0};
++    static const WCHAR propW[] = {'W','i','n','4','W','i','n','e','S','h','e','l','l','E','v','e','n','t','s',0};
++    UNICODE_STRING name = RTL_CONSTANT_STRING( shellhookW );
++    HWND taskman = NtUserGetTaskmanWindow();
++    BOOL owned, tray;
++    UINT ex_style;
++
++    if (!taskman || !hwnd || hwnd == get_desktop_window() || !NtUserGetProp( taskman, propW )) return;
++    if (NtUserGetAncestor( hwnd, GA_PARENT ) != get_desktop_window()) return;
++    ex_style = get_window_long( hwnd, GWL_EXSTYLE );
++    owned = get_window_relative( hwnd, GW_OWNER ) != 0;
++    tray = (ex_style & WS_EX_APPWINDOW) || (!owned && !(ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)));
++    switch (code)
++    {
++    case SHELL_EVENT_SHOWN:
++        if (!tray && !owned) return;
++        if (!tray) code = SHELL_EVENT_OWNED_SHOWN;
++        break;
++    case SHELL_EVENT_ACTIVATED:
++        if (!is_window_visible( hwnd ) || hwnd != NtUserGetForegroundWindow()) return;
++        if (owned && !(ex_style & WS_EX_APPWINDOW)) code = SHELL_EVENT_OWNED_ACTIVATED;
++        break;
++    default:
++        if (!(win_get_flags( hwnd ) & WIN_SHELL_NOTIFIED)) return;
++        break;
++    }
++    if (is_current_process_window( hwnd ))
++        win_set_flags( hwnd, code == SHELL_EVENT_DESTROYED ? 0 : WIN_SHELL_NOTIFIED, WIN_SHELL_NOTIFIED );
++    TRACE( "%#x %p\n", code, hwnd );
++    NtUserPostMessage( taskman, NtUserRegisterWindowMessage( &name ), code, (LPARAM)hwnd );
++}
++
++/* Windows 8's shell remembers the active window when its Start screen opens and activates it again
++ * after that, so its taskbar must not become active in between: with a time, let the shell take the
++ * foreground for a moment instead. Without, tell whether this process is that shell and may do so. */
++BOOL allow_shell_foreground( DWORD time )
++{
++    static const WCHAR eventsW[] = {'W','i','n','4','W','i','n','e','S','h','e','l','l','E','v','e','n','t','s',0};
++    static const WCHAR foregroundW[] = {'W','i','n','4','W','i','n','e','F','o','r','e','g','r','o','u','n','d',0};
++    HWND taskman = NtUserGetTaskmanWindow();
++
++    if (!taskman || !NtUserGetProp( taskman, eventsW )) return FALSE;
++    if (time) return NtUserSetProp( taskman, foregroundW, (HANDLE)(ULONG_PTR)time );
++    if (!is_current_process_window( taskman )) return FALSE;
++    time = HandleToULong( NtUserGetProp( taskman, foregroundW ));
++    return time && NtGetTickCount() - time < 2000;
++}
++
+ static void post_task_list( BOOL foreground )
+ {
+     static const WCHAR shellhookW[] = {'S','H','E','L','L','H','O','O','K',0};
+@@ -2650,7 +2704,7 @@ static void post_task_list( BOOL foreground )
+     /* Windows lets the shell take the foreground for these keys. This process
+      * has the input, so it may hand the foreground over; the shell's own
+      * SetForegroundWindow for its Start menu would be refused otherwise. */
+-    i = foreground && NtUserSetForegroundWindow( root );
++    i = foreground && !allow_shell_foreground( NtGetTickCount() | 1 ) && NtUserSetForegroundWindow( root );
+     TRACE_(key)( "task list for %u shell hook windows, foreground %u\n", count, i );
+     for (i = 0; i < count; i++) NtUserPostMessage( hooks[i], message, HSHELL_TASKMAN, 0 );
+ }
+@@ -3448,7 +3502,7 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+             thread_info->client_info.message_pos   = MAKELONG( msg->pt.x, msg->pt.y );
+             thread_info->client_info.message_time  = info.msg.time;
+             thread_info->client_info.message_extra = 0;
+-            thread_info->client_info.msg_source = msg_source_unavailable;
++            thread_info->client_info.msg_source = info.msg.message == WM_HOTKEY ? msg_source_hotkey : msg_source_unavailable;
+             if (buffer != buffer_init) free( buffer );
+             call_hooks( WH_GETMESSAGE, HC_ACTION, flags & PM_REMOVE, (LPARAM)msg, sizeof(*msg) );
+             return 1;
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index 1dcb359..ea1341a 100644
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -89,6 +89,7 @@ typedef struct tagWND
+ #define WIN_CHILDREN_MOVED        0x0040 /* children may have moved, ignore stored positions */
+ #define WIN_HAS_IME_WIN           0x0080 /* the window has been registered with imm32 */
+ #define WIN_OTHER_PROCESS_CHILD   0x0100 /* win4wine: has had a child of another process */
++#define WIN_SHELL_NOTIFIED        0x0200 /* win4wine: Windows 8's shell has been told of it */
+ 
+ #define WND_OTHER_PROCESS ((WND *)1)  /* returned by get_win_ptr on unknown window handles */
+ #define WND_DESKTOP       ((WND *)2)  /* returned by get_win_ptr on the desktop window */
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index bb78979..04025ff 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -134,6 +134,17 @@ extern void track_menu_bar_hot_item( HWND hwnd, const POINT *pt );
+ 
+ /* message.c */
+ extern void post_shell_redraw( HWND hwnd );
++extern void post_shell_event( UINT code, HWND hwnd );
++extern BOOL allow_shell_foreground( DWORD time );
++enum
++{
++    SHELL_EVENT_SHOWN           = 0x11,
++    SHELL_EVENT_DESTROYED       = 0x12,
++    SHELL_EVENT_ACTIVATED       = 0x13,
++    SHELL_EVENT_OWNED_SHOWN     = 0x15,
++    SHELL_EVENT_HIDDEN          = 0x16,
++    SHELL_EVENT_OWNED_ACTIVATED = 0x17,
++};
+ extern NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam );
+ extern LRESULT send_internal_message_timeout( DWORD dest_pid, DWORD dest_tid, UINT msg, WPARAM wparam,
+                                               LPARAM lparam, UINT flags, UINT timeout,
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 180faa2..4d1de14 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -4658,6 +4658,17 @@ done:
+     return ret;
+ }
+ 
++/* Windows doesn't take the foreground from another program when a window is only moved. That Explorer
++ * lays out its desktop window must not end Windows 8's Start screen, which came up meanwhile. */
++static BOOL stays_behind_immersive( HWND hwnd )
++{
++    static const WCHAR bandW[] = {'W','i','n','4','W','i','n','e','B','a','n','d',0};
++    HWND foreground;
++
++    return hwnd == get_shell_window() && (foreground = NtUserGetForegroundWindow()) &&
++           NtUserGetProp( foreground, bandW ) && get_window_thread( foreground, NULL ) != GetCurrentThreadId();
++}
++
+ /* Erases what a moved window has left and tells the window */
+ static void notify_moved_window( struct moved_window *moved )
+ {
+@@ -4668,12 +4679,16 @@ static void notify_moved_window( struct moved_window *moved )
+     if (winpos->flags & SWP_HIDEWINDOW)
+     {
+         NtUserNotifyWinEvent( EVENT_OBJECT_HIDE, winpos->hwnd, 0, 0 );
++        post_shell_event( SHELL_EVENT_HIDDEN, winpos->hwnd );
+ 
+         NtUserHideCaret( winpos->hwnd );
+     }
+     else if (winpos->flags & SWP_SHOWWINDOW)
+     {
+         NtUserNotifyWinEvent( EVENT_OBJECT_SHOW, winpos->hwnd, 0, 0 );
++        post_shell_event( SHELL_EVENT_SHOWN, winpos->hwnd );
++        /* it may have got the foreground before it was shown */
++        post_shell_event( SHELL_EVENT_ACTIVATED, winpos->hwnd );
+ 
+         NtUserShowCaret( winpos->hwnd );
+     }
+@@ -4684,7 +4699,7 @@ static void notify_moved_window( struct moved_window *moved )
+         /* child windows get WM_CHILDACTIVATE message */
+         if ((style & (WS_CHILD | WS_POPUP)) == WS_CHILD)
+             send_message( winpos->hwnd, WM_CHILDACTIVATE, 0, 0 );
+-        else if (!(style & WS_MINIMIZE))
++        else if (!(style & WS_MINIMIZE) && !stays_behind_immersive( winpos->hwnd ))
+             set_foreground_window( winpos->hwnd, FALSE, FALSE );
+     }
+ 
+@@ -6102,6 +6117,7 @@ LRESULT destroy_window( HWND hwnd )
+     TRACE( "%p\n", hwnd );
+ 
+     unregister_imm_window( hwnd );
++    post_shell_event( SHELL_EVENT_DESTROYED, hwnd );
+ 
+     /* free child windows */
+     if ((children = list_window_children( hwnd )))
+@@ -7462,6 +7478,12 @@ HWND WINAPI NtUserSetTaskmanWindow( HWND hwnd )
+         if (wine_server_call_err( req )) hwnd = 0;
+     }
+     SERVER_END_REQ;
++    /* Windows 8's taskbar wants to know more (post_shell_event) */
++    if (hwnd && MAKEWORD( NtCurrentTeb()->Peb->OSMinorVersion, NtCurrentTeb()->Peb->OSMajorVersion ) >= 0x0602)
++    {
++        static const WCHAR propW[] = {'W','i','n','4','W','i','n','e','S','h','e','l','l','E','v','e','n','t','s',0};
++        NtUserSetProp( hwnd, propW, ULongToHandle( 1 ) );
++    }
+     return hwnd;
+ }
+ 
+diff --git a/dlls/win32u/winstation.c b/dlls/win32u/winstation.c
+index eaa5f40..916cec3 100644
+--- a/dlls/win32u/winstation.c
++++ b/dlls/win32u/winstation.c
+@@ -40,6 +40,10 @@
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(winstation);
++
++#ifndef UOI_IO
++#define UOI_IO 6
++#endif
+ WINE_DECLARE_DEBUG_CHANNEL(win);
+ 
+ 
+@@ -748,6 +752,31 @@ BOOL WINAPI NtUserGetObjectInformation( HANDLE handle, INT index, void *info,
+         }
+         return ret;
+ 
++    case UOI_IO:
++        {
++            WCHAR name[2][MAX_PATH];
++            HDESK input;
++            DWORD i, size;
++
++            if (needed) *needed = sizeof(BOOL);
++            if (len < sizeof(BOOL))
++            {
++                RtlSetLastWin32Error( ERROR_INSUFFICIENT_BUFFER );
++                return FALSE;
++            }
++            if (!NtUserGetObjectInformation( handle, UOI_NAME, name[0], sizeof(name[0]), NULL )) return FALSE;
++            *(BOOL *)info = FALSE;
++            if (!(input = NtUserOpenInputDesktop( 0, FALSE, 0 ))) return TRUE;
++            if (NtUserGetObjectInformation( input, UOI_NAME, name[1], sizeof(name[1]), &size ))
++            {
++                for (i = 0; i < size / sizeof(WCHAR); i++)
++                    if (name[0][i] != name[1][i]) break;
++                *(BOOL *)info = i == size / sizeof(WCHAR);
++            }
++            NtUserCloseDesktop( input );
++        }
++        return TRUE;
++
+     case UOI_USER_SID:
+         FIXME( "not supported index %d\n", index );
+         /* fall through */

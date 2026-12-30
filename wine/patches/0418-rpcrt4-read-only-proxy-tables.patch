@@ -1,0 +1,51 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rpcrt4: proxies with complete tables in read-only memory
+
+Purpose: Windows 8.1's proxy DLLs.
+Windows behavior: the proxies of Windows 8.1 have IUnknown's functions in their
+tables from the start, and the tables are in read-only memory.
+Wine before: it wrote the functions into every table, and the process ended
+with an access violation.
+Change: a table that has them, or cannot be written, is left as it is.
+Evidence: Windows 8.1's Explorer starts.
+Scope: always.
+---
+ dlls/rpcrt4/cstub.c | 18 +++++++++++++++---
+ 1 file changed, 15 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/rpcrt4/cstub.c b/dlls/rpcrt4/cstub.c
+index 719ee85..5ac0e14 100644
+--- a/dlls/rpcrt4/cstub.c
++++ b/dlls/rpcrt4/cstub.c
+@@ -103,6 +103,14 @@ HRESULT CStdStubBuffer_Construct(REFIID riid,
+ }
+ 
+ 
++static BOOL is_readonly(const void *table)
++{
++    MEMORY_BASIC_INFORMATION info;
++
++    if (!VirtualQuery( table, &info, sizeof(info) )) return FALSE;
++    return !(info.Protect & (PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY));
++}
++
+ BOOL fill_delegated_proxy_table(IUnknownVtbl *vtbl, DWORD num)
+ {
+     const void **entry = (const void **)(vtbl + 1);
+@@ -113,9 +121,13 @@ BOOL fill_delegated_proxy_table(IUnknownVtbl *vtbl, DWORD num)
+         FIXME( "%lu methods not supported\n", num );
+         return FALSE;
+     }
+-    vtbl->QueryInterface = IUnknown_QueryInterface_Proxy;
+-    vtbl->AddRef = IUnknown_AddRef_Proxy;
+-    vtbl->Release = IUnknown_Release_Proxy;
++    /* Windows 8.1's proxies have complete tables in read-only memory */
++    if (vtbl->QueryInterface != IUnknown_QueryInterface_Proxy && !is_readonly( vtbl ))
++    {
++        vtbl->QueryInterface = IUnknown_QueryInterface_Proxy;
++        vtbl->AddRef = IUnknown_AddRef_Proxy;
++        vtbl->Release = IUnknown_Release_Proxy;
++    }
+     for (i = 0; i < num - 3; i++)
+         if (!entry[i]) entry[i] = delegating_vtbl.methods[i];
+     return TRUE;

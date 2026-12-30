@@ -1,0 +1,50 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase: AppIDs without a surrogate, and marshalers that are handlers
+
+Purpose: Windows 8's and 8.1's shells.
+Windows behavior: only an AppID with a DllSurrogate value has its class run in
+dllhost.exe. The class that a custom marshaled object names may be registered
+as an InprocHandler32 only, as shcore's stream over shared memory is.
+Wine before: dllhost.exe was started for every class with an AppID; one that
+runs in a service of Windows never came, and the taskbar waited 30 seconds for
+it. The stream failed with REGDB_E_CLASSNOTREG, so that the process that makes
+thumbnails did not get the picture.
+Change: without the value the class is not registered; the marshaler may be a
+handler.
+Evidence: Windows 8.1's taskbar answers at once; thumbnails (0421).
+Scope: always.
+---
+ dlls/combase/marshal.c | 2 +-
+ dlls/combase/rpc.c     | 6 ++++++
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/combase/marshal.c b/dlls/combase/marshal.c
+index 975cc07..ea2365d 100644
+--- a/dlls/combase/marshal.c
++++ b/dlls/combase/marshal.c
+@@ -632,7 +632,7 @@ static HRESULT get_unmarshaler_from_stream(IStream *stream, IMarshal **marshal,
+         }
+         /* now create the marshaler specified in the stream */
+         hr = CoCreateInstance(&objref.u_objref.u_custom.clsid, NULL,
+-                              CLSCTX_INPROC_SERVER, &IID_IMarshal,
++                              CLSCTX_INPROC_SERVER | CLSCTX_INPROC_HANDLER, &IID_IMarshal,
+                               (LPVOID*)marshal);
+     }
+     else
+diff --git a/dlls/combase/rpc.c b/dlls/combase/rpc.c
+index 91b66a7..60a2adb 100644
+--- a/dlls/combase/rpc.c
++++ b/dlls/combase/rpc.c
+@@ -600,6 +600,12 @@ static HRESULT create_surrogate_server(REFCLSID rclsid, DWORD clscontext, HANDLE
+     size = (MAX_PATH + 1) * sizeof(WCHAR);
+     ret = RegQueryValueExW(key, L"DllSurrogate", NULL, NULL, (LPBYTE)command, &size);
+     RegCloseKey(key);
++    if (ret == ERROR_FILE_NOT_FOUND)
++    {
++        /* the AppID is that of a server of another kind */
++        TRACE("No DllSurrogate value\n");
++        return REGDB_E_CLASSNOTREG;
++    }
+     if (ret || !size || !command[0])
+     {
+         TRACE("No value for DllSurrogate key\n");

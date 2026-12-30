@@ -1,0 +1,40 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: the version that programs hear on Windows 8.1
+
+Purpose: Windows 8.1's own programs, which are not told an older version than
+their own.
+Windows behavior: GetVersionEx answers 6.2 to a program without a
+compatibility section for Windows 8.1, but not to those whose file header asks
+for a newer system version.
+Wine before: the exception held for Windows 10's programs only.
+Change: it also holds for a header that has the version of the system that is
+set.
+Evidence: GetVersionEx in programs with several headers on Windows 8.1 and 10.
+Scope: all processes.
+---
+ dlls/kernelbase/version.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/kernelbase/version.c b/dlls/kernelbase/version.c
+index 42ad978..d99e52f 100644
+--- a/dlls/kernelbase/version.c
++++ b/dlls/kernelbase/version.c
+@@ -239,7 +239,7 @@
+     HeapFree(GetProcessHeap(), 0, acci);
+ 
+ done:
+-    if (!have_os_compat_elements && current_version.dwMajorVersion >= 10
++    if (!have_os_compat_elements
+             && (nt = RtlImageNtHeader(NtCurrentTeb()->Peb->ImageBaseAddress))
+             && (nt->OptionalHeader.MajorOperatingSystemVersion > 6
+             || (nt->OptionalHeader.MajorOperatingSystemVersion == 6
+@@ -248,7 +248,8 @@
+         if (current_version.dwMajorVersion > 10)
+             FIXME("Unsupported current_version.dwMajorVersion %lu.\n", current_version.dwMajorVersion);
+ 
+-        ver = nt->OptionalHeader.MajorOperatingSystemVersion >= 10 ? NULL : &windows8_1_version_info;
++        ver = nt->OptionalHeader.MajorOperatingSystemVersion >= 10 || current_version.dwMajorVersion < 10
++              ? NULL : &windows8_1_version_info;
+     }
+ 
+     if (ver)

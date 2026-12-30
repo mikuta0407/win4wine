@@ -1,0 +1,59 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: a pace for asking for the licence policy again and again
+
+Purpose: Windows 8.1's shell.
+Windows behavior: NtQuerySystemInformation(SystemPolicyInformation) asks the
+kernel for the licence policy, encrypted. Windows 8.1's Explorer watches it in
+a thread that ends, and is started again, whenever the question fails.
+Wine before: the class is not implemented; Explorer started tens of thousands
+of threads and used a whole processor.
+Change: the answer stays the same, STATUS_INVALID_INFO_CLASS, so the shell
+treats Windows as not activated, with the limits that has. After 16 threads
+have asked, the first question of a new one is answered 2 seconds later.
+Evidence: Explorer is idle on the desktop.
+Scope: always, for this class only.
+---
+ dlls/ntdll/unix/system.c       | 17 +++++++++++++++++
+ dlls/ntdll/unix/unix_private.h |  1 +
+ 2 files changed, 18 insertions(+)
+
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+index 546122d..265b7fa 100644
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -3879,6 +3879,23 @@ NTSTATUS WINAPI NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class,
+         break;
+     }
+ 
++    case SystemPolicyInformation:  /* 134 */
++    {
++        /* The kernel's licence policy, which Wine does not have. Windows 8.1's
++         * Explorer asks in a thread that it starts again as soon as it ends:
++         * after a few of them, a new thread gets the same answer, but later. */
++        static LONG threads;
++        LARGE_INTEGER delay = {.QuadPart = -2 * (LONGLONG)TICKSPERSEC};
++
++        if (!ntdll_get_thread_data()->policy_asked)
++        {
++            ntdll_get_thread_data()->policy_asked = TRUE;
++            if (InterlockedIncrement( &threads ) == 1) FIXME( "SystemPolicyInformation not available\n" );
++            if (threads > 16) NtDelayExecution( FALSE, &delay );
++        }
++        return STATUS_INVALID_INFO_CLASS;
++    }
++
+     case SystemProcessorBrandString:  /* 105 */
+         if (!cpu_name[0]) return STATUS_NOT_SUPPORTED;
+         if ((ULONG_PTR)info & 3) return STATUS_DATATYPE_MISALIGNMENT;
+diff --git a/dlls/ntdll/unix/unix_private.h b/dlls/ntdll/unix/unix_private.h
+index 3932b17..730fecb 100644
+--- a/dlls/ntdll/unix/unix_private.h
++++ b/dlls/ntdll/unix/unix_private.h
+@@ -116,6 +116,7 @@ struct ntdll_thread_data
+     PRTL_THREAD_START_ROUTINE start;         /* thread entry point */
+     void                     *param;         /* thread entry point parameter */
+     void                     *jmp_buf;       /* setjmp buffer for exception handling */
++    BOOL                      policy_asked;  /* asked for SystemPolicyInformation */
+ };
+ 
+ C_ASSERT( sizeof(struct ntdll_thread_data) <= sizeof(((TEB *)0)->GdiTebBatch) );

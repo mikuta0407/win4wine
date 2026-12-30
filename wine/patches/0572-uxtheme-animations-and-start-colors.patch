@@ -1,0 +1,259 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: the animations and the Start screen's colours of Windows 8's themes
+
+Purpose: the entrance of the Start screen and of the charms.
+Windows behavior: aero.msstyles has a map of animations and their timing;
+GetThemeAnimationTransform and the functions beside it read it.
+Wine before: stubs.
+Change: they read the map.
+Evidence: the tiles come in and the charms slide as in a virtual machine.
+Scope: theme files that have an AMAP resource.
+---
+ dlls/uxtheme/immersive.c | 123 ++++++++++++++++++++++++++++++++++++++++++++---
+ dlls/uxtheme/msstyles.c  |  50 +++++++++++++++++++
+ dlls/uxtheme/msstyles.h  |   2 +
+ 3 files changed, 167 insertions(+), 8 deletions(-)
+
+diff --git a/dlls/uxtheme/immersive.c b/dlls/uxtheme/immersive.c
+index 33f651b..1ca67f2 100644
+--- a/dlls/uxtheme/immersive.c
++++ b/dlls/uxtheme/immersive.c
+@@ -16,6 +16,7 @@
+ #include "winerror.h"
+ #include "wingdi.h"
+ #include "uxtheme.h"
++#include "msstyles.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(uxtheme);
+@@ -277,28 +278,134 @@ HRESULT WINAPI GetPolicyColorPreference(COLORREF *start, COLORREF *accent)
+     return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
+ }
+ 
+-/* The animations that a Windows 8 theme describes: none, for which every
+- * caller goes to the last picture at once. */
++/* The animations that a theme of Windows 8 and later describes */
+ 
++#define ANIMATION       20000
++#define TIMING_FUNCTION 20100
++
++struct animation
++{
++    DWORD size;
++    DWORD properties;   /* offsets from the start of this structure */
++    DWORD transforms;
++};
++
++struct animation_properties
++{
++    int values[9];
++    int reserved;
++};
++
++static const void *find_animation(HTHEME theme, int id, int part, int state, DWORD *size, HRESULT *hr)
++{
++    PTHEME_CLASS class = MSSTYLES_GetActiveThemeClass(theme);
++    const void *data;
++
++    *hr = S_OK;
++    if (!class)
++    {
++        *hr = E_HANDLE;
++        return NULL;
++    }
++    if (!(data = MSSTYLES_FindAnimation(class, id, part, state, size))) *hr = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    return data;
++}
++
++static const struct animation *find_storyboard(HTHEME theme, int storyboard, int target, HRESULT *hr)
++{
++    const struct animation *animation;
++    DWORD size;
++
++    if (!(animation = find_animation(theme, ANIMATION, storyboard, target, &size, hr))) return NULL;
++    if (size >= sizeof(*animation) && animation->size <= size &&
++        animation->properties <= size - sizeof(struct animation_properties) &&
++        animation->transforms <= size && size >= sizeof(struct animation_properties)) return animation;
++    *hr = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    return NULL;
++}
++
++static HRESULT return_data(const void *data, DWORD needed, void *buffer, DWORD size, DWORD *ret)
++{
++    *ret = needed;
++    if (size < needed) return HRESULT_FROM_WIN32(ERROR_MORE_DATA);
++    memcpy(buffer, data, needed);
++    return S_OK;
++}
++
++/**********************************************************************
++ *      GetThemeAnimationProperty                         (UXTHEME.@)
++ */
+ HRESULT WINAPI GetThemeAnimationProperty(HTHEME theme, int storyboard, int target, int property, void *data,
+                                          DWORD size, DWORD *ret)
+ {
++    /* TAP_FLAGS, TAP_TRANSFORMCOUNT, TAP_STAGGERDELAY, TAP_STAGGERDELAYCAP,
++     * TAP_STAGGERDELAYFACTOR, TAP_ZORDER and three that are not documented */
++    static const int properties[] = {0, 1, 2, 3, 4, 5, 256, 257, 258};
++    const struct animation *animation;
++    const struct animation_properties *values;
++    HRESULT hr;
++    int i;
++
+     TRACE("%p %d %d %d\n", theme, storyboard, target, property);
+-    if (ret) *ret = 0;
+-    return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    if (!ret || !theme || (!data && size)) return E_INVALIDARG;
++    *ret = 0;
++    if (!(animation = find_storyboard(theme, storyboard, target, &hr))) return hr;
++    values = (const struct animation_properties *)((const BYTE *)animation + animation->properties);
++    for (i = 0; i < ARRAY_SIZE(properties); i++)
++        if (properties[i] == property) return return_data(&values->values[i], sizeof(int), data, size, ret);
++    return E_INVALIDARG;
+ }
+ 
++/**********************************************************************
++ *      GetThemeAnimationTransform                        (UXTHEME.@)
++ */
+ HRESULT WINAPI GetThemeAnimationTransform(HTHEME theme, int storyboard, int target, DWORD index, void *data,
+                                           DWORD size, DWORD *ret)
+ {
+-    if (ret) *ret = 0;
+-    return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    /* TATT_TRANSLATE_2D, TATT_SCALE_2D, TATT_OPACITY, TATT_CLIP and others */
++    static const struct { int type; DWORD size; } sizes[] =
++    {
++        {0, 44}, {1, 44}, {256, 44}, {257, 44}, {3, 52}, {2, 28}, {258, 56}, {259, 56}, {260, 56},
++    };
++    const struct animation *animation;
++    const struct animation_properties *values;
++    DWORD pos, i;
++    HRESULT hr;
++
++    TRACE("%p %d %d %lu\n", theme, storyboard, target, index);
++    if (!ret || !theme || (!data && size)) return E_INVALIDARG;
++    *ret = 0;
++    if (!(animation = find_storyboard(theme, storyboard, target, &hr))) return hr;
++    values = (const struct animation_properties *)((const BYTE *)animation + animation->properties);
++    if (index >= values->values[1]) return E_INVALIDARG;
++    for (pos = animation->transforms; pos + sizeof(int) <= animation->size;)
++    {
++        const BYTE *transform = (const BYTE *)animation + pos;
++
++        for (i = 0; i < ARRAY_SIZE(sizes) && sizes[i].type != *(const int *)transform; i++);
++        if (i == ARRAY_SIZE(sizes) || sizes[i].size > animation->size - pos) break;
++        if (!index--) return return_data(transform, sizes[i].size, data, size, ret);
++        pos += (sizes[i].size + 7) & ~7;
++    }
++    return E_INVALIDARG;
+ }
+ 
++/**********************************************************************
++ *      GetThemeTimingFunction                            (UXTHEME.@)
++ */
+ HRESULT WINAPI GetThemeTimingFunction(HTHEME theme, int id, void *data, DWORD size, DWORD *ret)
+ {
+-    if (ret) *ret = 0;
+-    return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    const int *function;
++    DWORD len;
++    HRESULT hr;
++
++    TRACE("%p %d\n", theme, id);
++    if (!ret || !theme || (!data && size)) return E_INVALIDARG;
++    *ret = 0;
++    if (!(function = find_animation(theme, TIMING_FUNCTION, id, 0, &len, &hr))) return hr;
++    /* TTFT_CUBIC_BEZIER, the only kind: four floats */
++    if (len < 20 || *function != 1) return E_INVALIDARG;
++    return return_data(function, 20, data, size, ret);
+ }
+ 
+ /* A window that moves when a finger pulls beyond its end */
+diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
+index d83a3df..eab99f1 100644
+--- a/dlls/uxtheme/msstyles.c
++++ b/dlls/uxtheme/msstyles.c
+@@ -2310,6 +2310,40 @@ BOOL MSSTYLES_GetDocumentationV4(PTHEME_FILE tf, int id, LPWSTR buffer, int coun
+     return FALSE;
+ }
+ 
++/* An animation (id 20000) or a timing function (20100) of a class. What a part
++ * or a state does not have is that of number 0. */
++const void *MSSTYLES_FindAnimation(PTHEME_CLASS tc, int id, int part, int state, DWORD *size)
++{
++    const struct v4_record *rec;
++    const BYTE *map, *p, *end, *found = NULL;
++    BOOL has_part = FALSE, exact = FALSE;
++    DWORD len;
++
++    if (!tc->animations || !(map = find_v4_resource(tc->tf->hTheme, L"AMAP", L"AMAP", &len))) return NULL;
++    end = map + len;
++    for (p = map; p + sizeof(*rec) <= end;)
++    {
++        const BYTE *data = p + sizeof(*rec);
++
++        rec = (const struct v4_record *)p;
++        if (rec->size < 0 || rec->size > end - data) break;
++        p = data + ((rec->size + 7) & ~7);
++        if (rec->class != tc->animations || rec->id != id) continue;
++        if (rec->part != part && (rec->part || has_part)) continue;
++        if (rec->part == part && !has_part)
++        {
++            has_part = TRUE;
++            found = NULL;
++            exact = FALSE;
++        }
++        if (rec->state != state && (rec->state || exact)) continue;
++        exact = rec->state == state;
++        found = data;
++        *size = rec->size;
++    }
++    return found;
++}
++
+ static void MSSTYLES_ParseThemeV4(PTHEME_FILE tf, BOOL setMetrics)
+ {
+     const BYTE *cmap, *variant, *bcmap, *p, *end;
+@@ -2394,6 +2428,22 @@ static void MSSTYLES_ParseThemeV4(PTHEME_FILE tf, BOOL setMetrics)
+     }
+     if (setMetrics) parse_apply_color(&colorState);
+ 
++    /* Since Windows 8 a map of its own holds the animations and their timing. */
++    if ((variant = find_v4_resource(tf->hTheme, L"AMAP", L"AMAP", &size)))
++    {
++        end = variant + size;
++        for (p = variant; p + sizeof(struct v4_record) <= end;)
++        {
++            const struct v4_record *rec = (const struct v4_record *)p;
++
++            p += sizeof(*rec);
++            if (!rec->resource) p += (rec->size + 7) & ~7;
++            if (rec->class <= 0 || rec->class >= count) continue;
++            parse_app_class_name(names[rec->class], app, name);
++            if ((cls = MSSTYLES_AddClass(tf, app, name))) cls->animations = rec->class;
++        }
++    }
++
+     /* An application's class takes what it lacks from the class of the same
+      * name, and every class from globals. */
+     globals = MSSTYLES_FindClass(tf, NULL, L"globals");
+diff --git a/dlls/uxtheme/msstyles.h b/dlls/uxtheme/msstyles.h
+index 1a3fc1b..0362fb4 100644
+--- a/dlls/uxtheme/msstyles.h
++++ b/dlls/uxtheme/msstyles.h
+@@ -79,6 +79,7 @@ typedef struct _THEME_CLASS {
+     UINT dpi;
+     PTHEME_PARTSTATE partstate;
+     struct _THEME_CLASS *overrides;
++    int animations;  /* format 4: the class index in the theme's animations, or 0 */
+ 
+     struct _THEME_CLASS *next;
+ } THEME_CLASS, *PTHEME_CLASS;
+@@ -129,6 +130,7 @@ BOOL MSSTYLES_LookupEnum(LPCWSTR pszValueName, int dwEnum, int *dwValue);
+ LPCWSTR MSSTYLES_LookupEnumName(int dwEnum, int dwValue);
+ BOOL MSSTYLES_LookupPartState(LPCWSTR pszClass, LPCWSTR pszPart, LPCWSTR pszState, int *iPartId, int *iStateId);
+ PUXINI_FILE MSSTYLES_GetThemeIni(PTHEME_FILE tf);
++const void *MSSTYLES_FindAnimation(PTHEME_CLASS tc, int id, int part, int state, DWORD *size);
+ BOOL MSSTYLES_GetDocumentationV4(PTHEME_FILE tf, int id, LPWSTR buffer, int count);
+ UINT MSSTYLES_GetThemeDPI(PTHEME_CLASS tc);
+ PTHEME_CLASS MSSTYLES_GetActiveThemeClass(HTHEME theme);

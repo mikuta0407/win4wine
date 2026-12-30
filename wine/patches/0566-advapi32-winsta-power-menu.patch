@@ -1,0 +1,158 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] advapi32, winsta: Windows 8's Power menu
+
+Purpose: Shut down and Restart of the Settings charm.
+Windows behavior: the menu asks how many users are logged on, and whether the session is
+locked, and calls InitiateShutdown.
+Wine before: a missing function, and a stub that did nothing.
+Change: one user, never locked behind a program's back; InitiateShutdown for this
+computer at once ends the session as ExitWindowsEx does.
+Evidence: both items end a test session with the command for them.
+Scope: calls with a delay or for another computer are stubs as before.
+---
+ dlls/advapi32/advapi.c  | 18 +++++++++++++++
+ dlls/winsta/main.c      | 58 +++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/winsta/winsta.spec |  3 ++-
+ 3 files changed, 78 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/advapi32/advapi.c b/dlls/advapi32/advapi.c
+index f9efc03..424b5f4 100644
+--- a/dlls/advapi32/advapi.c
++++ b/dlls/advapi32/advapi.c
+@@ -30,6 +30,7 @@
+ #include "winternl.h"
+ #include "winerror.h"
+ #include "wincred.h"
++#include "winuser.h"
+ #include "wct.h"
+ #include "perflib.h"
+ 
+@@ -219,6 +220,12 @@ BOOL WINAPI InitiateSystemShutdownW( LPWSTR lpMachineName, LPWSTR lpMessage, DWO
+                                       SHTDN_REASON_MAJOR_LEGACY_API );
+ }
+ 
++#define SHUTDOWN_FORCE_OTHERS  0x01
++#define SHUTDOWN_FORCE_SELF    0x02
++#define SHUTDOWN_RESTART       0x04
++#define SHUTDOWN_POWEROFF      0x08
++#define SHUTDOWN_NOREBOOT      0x10
++
+ /***********************************************************************
+  *     InitiateShutdownA [ADVAPI32.@]
+  */
+@@ -233,6 +240,17 @@ DWORD WINAPI InitiateShutdownA(char *name, char *message, DWORD seconds, DWORD f
+  */
+ DWORD WINAPI InitiateShutdownW(WCHAR *name, WCHAR *message, DWORD seconds, DWORD flags, DWORD reason)
+ {
++    /* Windows 8's Power menu: this computer, at once */
++    if ((!name || !*name) && !seconds && (flags & (SHUTDOWN_RESTART | SHUTDOWN_POWEROFF | SHUTDOWN_NOREBOOT)))
++    {
++        UINT exit = (flags & SHUTDOWN_RESTART) ? EWX_REBOOT :
++                    (flags & SHUTDOWN_POWEROFF) ? EWX_POWEROFF : EWX_SHUTDOWN;
++
++        TRACE("flags %#lx, reason %#lx\n", flags, reason);
++        if (flags & (SHUTDOWN_FORCE_SELF | SHUTDOWN_FORCE_OTHERS)) exit |= EWX_FORCEIFHUNG;
++        return ExitWindowsEx(exit, reason) ? ERROR_SUCCESS : GetLastError();
++    }
++
+     FIXME("%s, %s, %ld, %ld, %ld stub\n", debugstr_w(name), debugstr_w(message), seconds, flags, reason);
+     return ERROR_CALL_NOT_IMPLEMENTED;
+ }
+diff --git a/dlls/winsta/main.c b/dlls/winsta/main.c
+index 6f448b5..4caeb74 100644
+--- a/dlls/winsta/main.c
++++ b/dlls/winsta/main.c
+@@ -52,6 +52,18 @@ typedef struct
+ C_ASSERT( sizeof(station_information) == sizeof(WINSTATIONINFORMATIONW) );
+ C_ASSERT( offsetof(station_information, LogonId) == offsetof(WINSTATIONINFORMATIONW, LogonId) );
+ 
++/* the information class with whether the session is locked: a BOOL */
++#define WINSTATION_LOCKED_STATE 28
++
++/* TS_COUNTER of the Remote Desktop's administration documentation */
++typedef struct
++{
++    DWORD id;
++    BOOLEAN result;
++    DWORD value;
++    LARGE_INTEGER start;
++} TS_COUNTER;
++
+ /* win4wine: in Windows 7's shell, the session of the Linux user's, at the
+  * console: its User Accounts asks whether an account it deletes is logged on. */
+ static BOOL own_session( void )
+@@ -95,11 +107,57 @@ BOOLEAN WINAPI WinStationQueryInformationW( HANDLE server, ULONG logon_id, WINST
+         if (ret_len) *ret_len = sizeof(*station);
+         return TRUE;
+     }
++    if (own_session() && class == WINSTATION_LOCKED_STATE && info && len >= sizeof(BOOL))
++    {
++        /* win4wine: the lock screen covers the session, a program that asks is not behind it */
++        TRACE( "%p %lu locked state\n", server, logon_id );
++        *(BOOL *)info = FALSE;
++        if (ret_len) *ret_len = sizeof(BOOL);
++        return TRUE;
++    }
+     FIXME( "%p %lu %u %p %lu %p\n", server, logon_id, class, info, len, ret_len );
+     SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
+     return FALSE;
+ }
+ 
++/* win4wine: Windows 8's Power menu asks how many are logged on, before it warns of their work */
++BOOLEAN WINAPI WinStationGetTermSrvCountersValue( HANDLE server, ULONG count, TS_COUNTER *counters )
++{
++    ULONG i;
++
++    TRACE( "%p %lu %p\n", server, count, counters );
++    if (!counters)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    for (i = 0; i < count; i++)
++    {
++        counters[i].result = TRUE;
++        counters[i].start.QuadPart = 0;
++        switch (counters[i].id)
++        {
++        case 1:  /* sessions so far */
++        case 4:  /* active sessions */
++        case 7:  /* successful logons */
++        case 12: /* sessions of users */
++            counters[i].value = 1;
++            break;
++        default:
++            counters[i].value = 0;
++            break;
++        }
++    }
++    return TRUE;
++}
++
++BOOLEAN WINAPI WinStationGetChildSessionId( ULONG *session )
++{
++    TRACE( "%p\n", session );
++    SetLastError( ERROR_NOT_FOUND );
++    return FALSE;
++}
++
+ BOOLEAN WINAPI WinStationRegisterConsoleNotification( HANDLE server, HWND hwnd, ULONG flags )
+ {
+     FIXME( "%p %p 0x%lx\n", server, hwnd, flags );
+diff --git a/dlls/winsta/winsta.spec b/dlls/winsta/winsta.spec
+index 4abf2a6..a54c7bf 100644
+--- a/dlls/winsta/winsta.spec
++++ b/dlls/winsta/winsta.spec
+@@ -40,10 +40,11 @@
+ @ stub WinStationGetLanAdapterNameA
+ @ stub WinStationGetLanAdapterNameW
+ @ stub WinStationGetMachinePolicy
++@ stdcall WinStationGetChildSessionId(ptr)
+ @ stdcall WinStationGetProcessSid(ptr long int64 ptr ptr)
+-@ stub WinStationGetTermSrvCountersValue
+ @ stub WinStationInstallLicense
+ @ stub WinStationIsHelpAssistantSession
++@ stdcall WinStationGetTermSrvCountersValue(ptr long ptr)
+ @ stdcall WinStationIsSessionRemoteable(long long ptr)
+ @ stub WinStationNameFromLogonIdA
+ @ stub WinStationNameFromLogonIdW

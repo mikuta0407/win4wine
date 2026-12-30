@@ -1,0 +1,491 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dcomp: the picture of Windows 8.1's Start button
+
+Purpose: Windows 8.1's taskbar.
+Windows behavior: a class of twinui.dll draws the Start button's picture on a
+DirectComposition visual that Explorer makes for it (ordinal 1017), and the
+immersive shell takes the button's clicks.
+Wine before: there is no DirectComposition; the button was empty, and did
+nothing.
+Change: a class with the same interface paints the picture on the button.
+The device, target and visual only tell which window the button is. A click is
+sent to win4wine's Start screen (xp-explorer/helpers/startscreen.c), as the
+message Win4WineStart: a left one opens it, a right one its menu of tools.
+Evidence: tested in a nested session.
+Scope: the class is used where the prefix registers it, which w4w win81 does;
+64-bit programs only.
+---
+ dlls/dcomp/Makefile.in   |   2 +
+ dlls/dcomp/dcomp.spec    |   4 +-
+ dlls/dcomp/startbutton.c | 429 +++++++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 433 insertions(+), 2 deletions(-)
+ create mode 100644 dlls/dcomp/startbutton.c
+
+diff --git a/dlls/dcomp/Makefile.in b/dlls/dcomp/Makefile.in
+index d48b901..e169e40 100644
+--- a/dlls/dcomp/Makefile.in
++++ b/dlls/dcomp/Makefile.in
+@@ -1,7 +1,9 @@
+ MODULE    = dcomp.dll
++IMPORTS   = uuid comctl32 ole32 user32 gdi32 advapi32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+ SOURCES = \
+ 	device.c \
++	startbutton.c \
+ 	version.rc
+diff --git a/dlls/dcomp/dcomp.spec b/dlls/dcomp/dcomp.spec
+index 2120ce8..a1a9c97 100644
+--- a/dlls/dcomp/dcomp.spec
++++ b/dlls/dcomp/dcomp.spec
+@@ -1,4 +1,4 @@
+-1017 stub @
++1017 stdcall -noname DCompositionCreateDevice1017(ptr ptr ptr)
+ 1019 stub @
+ 1028 stub @
+ 1031 stub @
+@@ -20,7 +20,7 @@
+ @ stub DeserializeEffectDescription
+ @ stdcall -private DllCanUnloadNow()
+ @ stub DllGetActivationFactory
+-@ stub DllGetClassObject
++@ stdcall -private DllGetClassObject(ptr ptr ptr)
+ @ stub DwmEnableMMCSS
+ @ stub DwmFlush
+ @ stub DwmpEnableDDASupport
+diff --git a/dlls/dcomp/startbutton.c b/dlls/dcomp/startbutton.c
+new file mode 100644
+index 0000000..b74f8f4
+--- /dev/null
++++ b/dlls/dcomp/startbutton.c
+@@ -0,0 +1,429 @@
++/*
++ * The picture of the Start button on Windows 8.1's taskbar.
++ *
++ * Explorer has a class of twinui.dll draw it, on a DirectComposition visual:
++ * layers with animations, of the immersive shell. This one has the same
++ * interface and paints the picture on the button itself. The device, the
++ * target and the visual that Explorer makes for it (ordinal 1017) only tell
++ * which window the button is.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#include <stdarg.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "wingdi.h"
++#include "winuser.h"
++#include "winreg.h"
++#include "commctrl.h"
++#include "objbase.h"
++#include "initguid.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dcomp);
++
++HRESULT WINAPI DCompositionCreateDevice( void *dxgi_device, REFIID iid, void **device );
++
++/* Explorer is a 64-bit program; the tables' calls below take any arguments only there */
++#ifdef __x86_64__
++
++DEFINE_GUID(IID_IDCompositionDevice, 0xc37ea93a, 0xe7aa, 0x450d, 0xb1, 0x6f, 0x97, 0x46, 0xcb, 0x04, 0x07, 0xf3);
++DEFINE_GUID(IID_IDCompositionDevice2, 0x75f6468d, 0x1b8e, 0x447c, 0x9b, 0xc6, 0x75, 0xfe, 0xa8, 0x0b, 0x5b, 0x25);
++DEFINE_GUID(CLSID_StartPicture, 0x61625667, 0x893e, 0x4707, 0xb9, 0x25, 0xa8, 0x2b, 0x52, 0x8c, 0x00, 0xb8);
++DEFINE_GUID(IID_StartPicture, 0x22b3e85f, 0x7280, 0x49ee, 0xbe, 0x04, 0x99, 0x39, 0x4c, 0x5d, 0xf3, 0x67);
++
++struct object
++{
++    void *const *vtbl;
++    LONG refs;
++    HWND window;            /* the target's and the visual's */
++    /* the picture's */
++    CRITICAL_SECTION cs;
++    int state;              /* 1: under the mouse, 2: pressed */
++    BOOL contrast;
++    POINT offset;
++    SIZE size;
++};
++
++struct picture_values
++{
++    BOOL small_icons;
++    int dpi;
++    BOOL contrast;
++    int state;
++    POINT offset;
++    SIZE size;
++    DWORD mask;
++};
++
++static HRESULT create_object( void *const *vtbl, HWND window, void **out )
++{
++    struct object *object;
++
++    if (!(object = calloc( 1, sizeof(*object) ))) return E_OUTOFMEMORY;
++    object->vtbl = vtbl;
++    object->refs = 1;
++    object->window = window;
++    InitializeCriticalSection( &object->cs );
++    *out = object;
++    return S_OK;
++}
++
++static ULONG WINAPI object_AddRef( struct object *object )
++{
++    return InterlockedIncrement( &object->refs );
++}
++
++static ULONG WINAPI object_Release( struct object *object )
++{
++    ULONG refs = InterlockedDecrement( &object->refs );
++
++    if (!refs)
++    {
++        DeleteCriticalSection( &object->cs );
++        free( object );
++    }
++    return refs;
++}
++
++static HRESULT query( struct object *object, REFIID iid, const IID *own, const IID *own2, void **out )
++{
++    *out = NULL;
++    if (!IsEqualGUID( iid, &IID_IUnknown ) && !IsEqualGUID( iid, own ) && (!own2 || !IsEqualGUID( iid, own2 )))
++    {
++        WARN( "%s not supported\n", debugstr_guid( iid ) );
++        return E_NOINTERFACE;
++    }
++    object_AddRef( object );
++    *out = object;
++    return S_OK;
++}
++
++static HRESULT WINAPI device_QueryInterface( struct object *object, REFIID iid, void **out )
++{
++    return query( object, iid, &IID_IDCompositionDevice, &IID_IDCompositionDevice2, out );
++}
++
++static HRESULT WINAPI child_QueryInterface( struct object *object, REFIID iid, void **out )
++{
++    return query( object, iid, &IID_IUnknown, NULL, out );
++}
++
++static HRESULT WINAPI picture_QueryInterface( struct object *object, REFIID iid, void **out )
++{
++    return query( object, iid, &IID_StartPicture, NULL, out );
++}
++
++static HRESULT WINAPI succeed( struct object *object )
++{
++    return S_OK;
++}
++
++static HRESULT WINAPI not_implemented( struct object *object )
++{
++    FIXME( "%p\n", object );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI target_SetRoot( struct object *target, struct object *visual )
++{
++    if (visual) visual->window = target->window;
++    return S_OK;
++}
++
++static void *const target_vtbl[] = { child_QueryInterface, object_AddRef, object_Release, target_SetRoot };
++
++/* IDCompositionVisual has 17 methods of its own */
++static void *const visual_vtbl[] =
++{
++    child_QueryInterface, object_AddRef, object_Release,
++    succeed, succeed, succeed, succeed, succeed, succeed, succeed, succeed, succeed,
++    succeed, succeed, succeed, succeed, succeed, succeed, succeed, succeed,
++};
++
++static HRESULT WINAPI device_CreateTargetForHwnd( struct object *device, HWND window, BOOL topmost, void **target )
++{
++    TRACE( "%p\n", window );
++    return create_object( target_vtbl, window, target );
++}
++
++static HRESULT WINAPI device_CreateVisual( struct object *device, void **visual )
++{
++    return create_object( visual_vtbl, NULL, visual );
++}
++
++/* IDCompositionDevice */
++static void *const device_vtbl[] =
++{
++    device_QueryInterface, object_AddRef, object_Release,
++    succeed, /* Commit */
++    succeed, /* WaitForCommitCompletion */
++    not_implemented, /* GetFrameStatistics */
++    device_CreateTargetForHwnd,
++    device_CreateVisual,
++    not_implemented, not_implemented, not_implemented, not_implemented, not_implemented, not_implemented,
++    not_implemented, not_implemented, not_implemented, not_implemented, not_implemented, not_implemented,
++    not_implemented, not_implemented, not_implemented, not_implemented, not_implemented, not_implemented,
++};
++
++/* The session's Start screen stands in for the immersive shell's */
++static LRESULT CALLBACK button_proc( HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR id, DWORD_PTR data )
++{
++    HWND screen;
++    LRESULT ret;
++    RECT rect;
++    POINT pt;
++
++    if (message == WM_NCDESTROY) RemoveWindowSubclass( window, button_proc, id );
++    ret = DefSubclassProc( window, message, wparam, lparam );
++    if (message == WM_LBUTTONUP)
++    {
++        pt.x = (short)LOWORD( lparam );
++        pt.y = (short)HIWORD( lparam );
++        GetClientRect( window, &rect );
++        if (!PtInRect( &rect, pt )) return ret;
++    }
++    else if (message != WM_CONTEXTMENU && (message != WM_KEYDOWN || (wparam != VK_RETURN && wparam != VK_SPACE)))
++        return ret;
++    if ((screen = FindWindowW( L"Win4WineStartScreen", NULL )))
++    {
++        DWORD pid;
++
++        GetWindowThreadProcessId( screen, &pid );
++        AllowSetForegroundWindow( pid );
++        PostMessageW( screen, RegisterWindowMessageW( L"Win4WineStart" ), message == WM_CONTEXTMENU, 0 );
++    }
++    return ret;
++}
++
++static HRESULT WINAPI picture_Initialize( struct object *picture, DWORD kind, void *device, struct object *visual )
++{
++    TRACE( "%#lx %p %p\n", kind, device, visual );
++    if (visual->vtbl != visual_vtbl) return E_INVALIDARG;
++    picture->window = visual->window;
++    if (picture->window) SetWindowSubclass( picture->window, button_proc, 1, 0 );
++    return S_OK;
++}
++
++static HRESULT WINAPI picture_SetValues( struct object *picture, const struct picture_values *values )
++{
++    TRACE( "mask %#lx state %d contrast %d offset %s size %ldx%ld\n", values->mask, values->state, values->contrast,
++           wine_dbgstr_point( &values->offset ), values->size.cx, values->size.cy );
++    EnterCriticalSection( &picture->cs );
++    if (values->mask & 4) picture->contrast = values->contrast;
++    if (values->mask & 8) picture->state = values->state;
++    if (values->mask & 0x10)
++    {
++        picture->offset = values->offset;
++        picture->size = values->size;
++    }
++    LeaveCriticalSection( &picture->cs );
++    return S_OK;
++}
++
++/* The four panes of the logo, in a square of 88 */
++static const float panes[4][4][2] =
++{
++    {{ 0.0f, 12.4f }, { 35.7f, 7.5f }, { 35.7f, 42.0f }, { 0.0f, 42.2f }},
++    {{ 40.0f, 6.9f }, { 87.3f, 0.0f }, { 87.3f, 41.5f }, { 40.0f, 41.9f }},
++    {{ 0.0f, 45.7f }, { 35.7f, 45.9f }, { 35.7f, 80.4f }, { 0.0f, 75.5f }},
++    {{ 40.0f, 46.2f }, { 87.3f, 46.3f }, { 87.3f, 87.6f }, { 40.0f, 80.9f }},
++};
++
++static BOOL in_logo( float x, float y )
++{
++    float edge;
++    int i;
++
++    for (i = 0; i < 4; i++)
++    {
++        if (x < panes[i][0][0] || x >= panes[i][1][0]) continue;
++        edge = (x - panes[i][0][0]) / (panes[i][1][0] - panes[i][0][0]);
++        if (y >= panes[i][0][1] + edge * (panes[i][1][1] - panes[i][0][1]) &&
++            y < panes[i][3][1] + edge * (panes[i][2][1] - panes[i][3][1])) return TRUE;
++    }
++    return FALSE;
++}
++
++/* The colour that the user chose for windows */
++static COLORREF accent_color(void)
++{
++    DWORD color = 0xff2d89ef, size = sizeof(color);
++    int r, g, b, high;
++
++    RegGetValueW( HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", L"ColorizationColor", RRF_RT_REG_DWORD, NULL,
++                  &color, &size );
++    r = (color >> 16) & 0xff;
++    g = (color >> 8) & 0xff;
++    b = color & 0xff;
++    /* it has to stand out from the taskbar, which has that colour too */
++    high = max( max( r, g ), max( b, 1 ));
++    return RGB( r * 255 / high, g * 255 / high, b * 255 / high );
++}
++
++static HRESULT WINAPI picture_Paint( struct object *picture, HDC hdc )
++{
++    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
++    BITMAPINFO info = {{ sizeof(info.bmiHeader) }};
++    int side, x, y, i, state, count;
++    COLORREF color;
++    HBITMAP bitmap;
++    BOOL contrast;
++    POINT offset;
++    DWORD *bits;
++    HGDIOBJ old;
++    SIZE size;
++    HDC dc;
++
++    EnterCriticalSection( &picture->cs );
++    state = picture->state;
++    contrast = picture->contrast;
++    offset = picture->offset;
++    size = picture->size;
++    LeaveCriticalSection( &picture->cs );
++
++    if ((side = min( size.cx, size.cy ) * 21 / 40) <= 0) return S_OK;
++    if (contrast) color = GetSysColor( state ? COLOR_HIGHLIGHT : COLOR_BTNTEXT );
++    else color = state ? accent_color() : RGB( 255, 255, 255 );
++    if (state == 2 && !contrast) color = RGB( GetRValue( color ) * 3 / 4, GetGValue( color ) * 3 / 4, GetBValue( color ) * 3 / 4 );
++
++    info.bmiHeader.biWidth = side;
++    info.bmiHeader.biHeight = -side;
++    info.bmiHeader.biPlanes = 1;
++    info.bmiHeader.biBitCount = 32;
++    if (!(dc = CreateCompatibleDC( hdc ))) return E_OUTOFMEMORY;
++    if (!(bitmap = CreateDIBSection( dc, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0 )))
++    {
++        DeleteDC( dc );
++        return E_OUTOFMEMORY;
++    }
++    for (y = 0; y < side; y++)
++    {
++        for (x = 0; x < side; x++)
++        {
++            for (i = count = 0; i < 64; i++)
++                count += in_logo( (x + (i % 8 + 0.5f) / 8) * 88 / side, (y + (i / 8 + 0.5f) / 8) * 88 / side );
++            count = count * 255 / 64;
++            bits[y * side + x] = count << 24 | (GetRValue( color ) * count / 255) << 16 |
++                                 (GetGValue( color ) * count / 255) << 8 | (GetBValue( color ) * count / 255);
++        }
++    }
++    old = SelectObject( dc, bitmap );
++    GdiAlphaBlend( hdc, offset.x + (size.cx - side) / 2, offset.y + (size.cy - side) / 2, side, side, dc, 0, 0, side, side,
++                   blend );
++    SelectObject( dc, old );
++    DeleteObject( bitmap );
++    DeleteDC( dc );
++    return S_OK;
++}
++
++static HRESULT WINAPI picture_GetSize( struct object *picture, BOOL small_icons, int dpi, SIZE *size )
++{
++    /* twinui.dll's, for 96, 120, 144 and 192 dpi */
++    static const SIZE sizes[4][2] = {{{ 50, 40 }, { 40, 30 }}, {{ 60, 48 }, { 50, 35 }}, {{ 70, 56 }, { 56, 38 }}, {{ 90, 72 }, { 60, 45 }}};
++
++    *size = sizes[max( 0, min( dpi, 3 ))][!!small_icons];
++    return S_OK;
++}
++
++static void *const picture_vtbl[] =
++{
++    picture_QueryInterface, object_AddRef, object_Release,
++    picture_Initialize,
++    succeed, /* the end of its use */
++    picture_SetValues,
++    picture_Paint,
++    picture_GetSize,
++};
++
++static HRESULT WINAPI factory_QueryInterface( IClassFactory *iface, REFIID iid, void **out )
++{
++    *out = NULL;
++    if (!IsEqualGUID( iid, &IID_IUnknown ) && !IsEqualGUID( iid, &IID_IClassFactory )) return E_NOINTERFACE;
++    *out = iface;
++    return S_OK;
++}
++
++static ULONG WINAPI factory_AddRef( IClassFactory *iface )
++{
++    return 2;
++}
++
++static ULONG WINAPI factory_Release( IClassFactory *iface )
++{
++    return 1;
++}
++
++static HRESULT WINAPI factory_CreateInstance( IClassFactory *iface, IUnknown *outer, REFIID iid, void **out )
++{
++    struct object *picture;
++    HRESULT hr;
++
++    *out = NULL;
++    if (outer) return CLASS_E_NOAGGREGATION;
++    if (FAILED( hr = create_object( picture_vtbl, NULL, (void **)&picture ))) return hr;
++    hr = picture_QueryInterface( picture, iid, out );
++    object_Release( picture );
++    return hr;
++}
++
++static HRESULT WINAPI factory_LockServer( IClassFactory *iface, BOOL lock )
++{
++    return S_OK;
++}
++
++static const IClassFactoryVtbl factory_vtbl =
++{
++    factory_QueryInterface,
++    factory_AddRef,
++    factory_Release,
++    factory_CreateInstance,
++    factory_LockServer,
++};
++
++static IClassFactory factory = { &factory_vtbl };
++
++/***********************************************************************
++ *           DCompositionCreateDevice1017   (DCOMP.1017)
++ */
++HRESULT WINAPI DCompositionCreateDevice1017( void *dxgi_device, REFIID iid, void **device )
++{
++    struct object *object;
++    HRESULT hr;
++
++    TRACE( "%p %s %p\n", dxgi_device, debugstr_guid( iid ), device );
++    *device = NULL;
++    if (FAILED( hr = create_object( device_vtbl, NULL, (void **)&object ))) return hr;
++    hr = device_QueryInterface( object, iid, device );
++    object_Release( object );
++    return hr;
++}
++
++HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID iid, void **out )
++{
++    TRACE( "%s %s\n", debugstr_guid( clsid ), debugstr_guid( iid ) );
++    *out = NULL;
++    if (IsEqualGUID( clsid, &CLSID_StartPicture )) return IClassFactory_QueryInterface( &factory, iid, out );
++    return CLASS_E_CLASSNOTAVAILABLE;
++}
++
++#else
++
++HRESULT WINAPI DCompositionCreateDevice1017( void *dxgi_device, REFIID iid, void **device )
++{
++    return DCompositionCreateDevice( dxgi_device, iid, device );
++}
++
++HRESULT WINAPI DllGetClassObject( REFCLSID clsid, REFIID iid, void **out )
++{
++    *out = NULL;
++    return CLASS_E_CLASSNOTAVAILABLE;
++}
++
++#endif

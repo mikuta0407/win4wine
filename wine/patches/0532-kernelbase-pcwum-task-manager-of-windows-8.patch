@@ -1,0 +1,711 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase, pcwum: what the Task Manager of Windows 8 and later needs
+
+Purpose: Task Manager of Windows 8, 8.1 and 10, which did not start.
+Windows behavior: its Performance tab reads counter sets (PCW) of the kernel, the network
+adapters' names and the cycles of each processor; Details reads the compatibility
+settings of processes; the Services tab the names behind service tags.
+Wine before: pcwum.dll was missing and the rest were stubs, whose call ends the program.
+Change: those functions. "Processor Information" has real values, from /proc/stat, for
+each processor and for all. The sets of disks and network adapters have one instance of
+zeros: Task Manager checks no error and needs one.
+Evidence: calls of the three programs; all their tabs opened, the use of the processors
+in Processes and Performance next to a program that keeps one processor busy.
+Scope: all processes. Disk and network use stay 0.
+---
+ configure                       |   2 +
+ configure.ac                    |   1 +
+ dlls/advapi32/advapi.c          |   5 +
+ dlls/advapi32/advapi32.spec     |   2 +-
+ dlls/apphelp/apphelp.c          |   8 ++
+ dlls/apphelp/apphelp.spec       |   1 +
+ dlls/faultrep/faultrep.c        |  12 ++
+ dlls/faultrep/faultrep.spec     |   2 +-
+ dlls/iphlpapi/iphlpapi.spec     |   2 +-
+ dlls/iphlpapi/iphlpapi_main.c   |  28 ++++
+ dlls/kernel32/kernel32.spec     |   2 +-
+ dlls/kernelbase/kernelbase.spec |  14 +-
+ dlls/kernelbase/main.c          | 286 ++++++++++++++++++++++++++++++++++++++++
+ dlls/kernelbase/sync.c          |  31 +++++
+ dlls/ntdll/ntdll.spec           |   1 +
+ dlls/ntdll/rtlbitmap.c          |   8 ++
+ dlls/pcwum/Makefile.in          |   2 +
+ dlls/pcwum/pcwum.spec           |  17 +++
+ dlls/sechost/sechost.spec       |   2 +-
+ dlls/sechost/service.c          |  12 ++
+ 20 files changed, 426 insertions(+), 12 deletions(-)
+
+diff --git a/configure b/configure
+index a134bf2..fc1d1e7 100755
+--- a/configure
++++ b/configure
+@@ -1384,6 +1384,7 @@ enable_opencl
+ enable_opengl32
+ enable_osbaseln
+ enable_packager
++enable_pcwum
+ enable_pdh
+ enable_photometadatahandler
+ enable_pidgen
+@@ -22961,6 +22962,7 @@ wine_fn_config_makefile dlls/opengl32/tests enable_tests
+ wine_fn_config_makefile dlls/osbaseln enable_osbaseln
+ wine_fn_config_makefile dlls/packager enable_packager
+ wine_fn_config_makefile dlls/packager/tests enable_tests
++wine_fn_config_makefile dlls/pcwum enable_pcwum
+ wine_fn_config_makefile dlls/pdh enable_pdh
+ wine_fn_config_makefile dlls/pdh/tests enable_tests
+ wine_fn_config_makefile dlls/photometadatahandler enable_photometadatahandler
+diff --git a/configure.ac b/configure.ac
+index 79f6f06..56d9743 100644
+--- a/configure.ac
++++ b/configure.ac
+@@ -3086,6 +3086,7 @@ WINE_CONFIG_MAKEFILE(dlls/opengl32/tests)
+ WINE_CONFIG_MAKEFILE(dlls/osbaseln)
+ WINE_CONFIG_MAKEFILE(dlls/packager)
+ WINE_CONFIG_MAKEFILE(dlls/packager/tests)
++WINE_CONFIG_MAKEFILE(dlls/pcwum)
+ WINE_CONFIG_MAKEFILE(dlls/pdh)
+ WINE_CONFIG_MAKEFILE(dlls/pdh/tests)
+ WINE_CONFIG_MAKEFILE(dlls/photometadatahandler)
+diff --git a/dlls/advapi32/advapi.c b/dlls/advapi32/advapi.c
+index 2c218a5..f9efc03 100644
+--- a/dlls/advapi32/advapi.c
++++ b/dlls/advapi32/advapi.c
+@@ -331,6 +331,11 @@ HWCT WINAPI OpenThreadWaitChainSession(DWORD flags, PWAITCHAINCALLBACK callback)
+     return NULL;
+ }
+ 
++void WINAPI CloseThreadWaitChainSession(HWCT handle)
++{
++    TRACE("%p\n", handle);
++}
++
+ BOOL WINAPI GetThreadWaitChain(HWCT handle, DWORD_PTR ctx, DWORD flags, DWORD thread_id, DWORD *node_count,
+     WAITCHAIN_NODE_INFO *node_info_arr, BOOL *is_cycle)
+ {
+diff --git a/dlls/advapi32/advapi32.spec b/dlls/advapi32/advapi32.spec
+index 33b81b4..979b24d 100644
+--- a/dlls/advapi32/advapi32.spec
++++ b/dlls/advapi32/advapi32.spec
+@@ -101,7 +101,7 @@
+ @ stdcall CloseEncryptedFileRaw(ptr)
+ @ stdcall CloseEventLog (long)
+ @ stdcall -import CloseServiceHandle(long)
+-# @ stub CloseThreadWaitChainSession
++@ stdcall CloseThreadWaitChainSession(ptr)
+ @ stdcall -import CloseTrace(int64)
+ @ stdcall CommandLineFromMsiDescriptor(wstr ptr ptr)
+ # @ stub ComputeAccessTokenFromCodeAuthzLevel
+diff --git a/dlls/apphelp/apphelp.c b/dlls/apphelp/apphelp.c
+index a9deaf5..00f68ab 100644
+--- a/dlls/apphelp/apphelp.c
++++ b/dlls/apphelp/apphelp.c
+@@ -53,6 +53,14 @@ BOOL WINAPI ApphelpCheckExe( LPCWSTR path, BOOL apphelp, BOOL shim, BOOL use_mod
+     return TRUE;
+ }
+ 
++/* Windows 8's Task Manager asks this (by number; the name is made up) for the version of
++ * Windows that a process was written for: a column of its details, empty without an answer. */
++BOOL WINAPI QuerySwitchContext( HANDLE process, void *context, DWORD flags )
++{
++    TRACE("(%p, %p, %lx)\n", process, context, flags);
++    return FALSE;
++}
++
+ BOOL WINAPI ApphelpCheckMsiPackage( void* ptr, LPCWSTR path )
+ {
+     FIXME("stub: %p %s\n", ptr, debugstr_w(path));
+diff --git a/dlls/apphelp/apphelp.spec b/dlls/apphelp/apphelp.spec
+index 992bbec..5110efe 100644
+--- a/dlls/apphelp/apphelp.spec
++++ b/dlls/apphelp/apphelp.spec
+@@ -1,3 +1,4 @@
++26 stdcall -noname -private QuerySwitchContext(long ptr long)
+ @ stdcall AllowPermLayer(wstr)
+ @ stdcall ApphelpCheckExe(wstr long long long)
+ @ stdcall ApphelpCheckInstallShieldPackage(ptr wstr)
+diff --git a/dlls/faultrep/faultrep.c b/dlls/faultrep/faultrep.c
+index b920742..e69e847 100644
+--- a/dlls/faultrep/faultrep.c
++++ b/dlls/faultrep/faultrep.c
+@@ -103,3 +103,15 @@ EFaultRepRetVal WINAPI ReportFault(LPEXCEPTION_POINTERS pep, DWORD dwOpt)
+     FIXME("%p 0x%lx stub\n", pep, dwOpt);
+     return frrvOk;
+ }
++
++/*************************************************************************
++ * ReportHang  [FAULTREP.@]
++ *
++ * The question of Windows Error Reporting for a program that does not respond;
++ * returns an error code. Nothing is reported here.
++ */
++DWORD WINAPI ReportHang( HWND hwnd, DWORD flags )
++{
++    FIXME( "%p 0x%lx stub\n", hwnd, flags );
++    return ERROR_CALL_NOT_IMPLEMENTED;
++}
+diff --git a/dlls/faultrep/faultrep.spec b/dlls/faultrep/faultrep.spec
+index 77e543f..72b930b 100644
+--- a/dlls/faultrep/faultrep.spec
++++ b/dlls/faultrep/faultrep.spec
+@@ -8,7 +8,7 @@
+ @ stub ReportFaultDWM
+ @ stub ReportFaultFromQueue
+ @ stub ReportFaultToQueue
+-@ stub ReportHang
++@ stdcall ReportHang(long long)
+ @ stub ReportKernelFaultA
+ @ stub ReportKernelFaultDWW
+ @ stub ReportKernelFaultW
+diff --git a/dlls/iphlpapi/iphlpapi.spec b/dlls/iphlpapi/iphlpapi.spec
+index eab36ee..a779df4 100644
+--- a/dlls/iphlpapi/iphlpapi.spec
++++ b/dlls/iphlpapi/iphlpapi.spec
+@@ -230,7 +230,7 @@
+ #@ stub LookupPersistentUdpPortReservation
+ @ stub NhGetGuidFromInterfaceName
+ #@ stub NhGetInterfaceDescriptionFromGuid
+-#@ stub NhGetInterfaceNameFromDeviceGuid
++@ stdcall NhGetInterfaceNameFromDeviceGuid(ptr ptr ptr long long)
+ @ stub NhGetInterfaceNameFromGuid
+ @ stub NhpAllocateAndGetInterfaceInfoFromStack
+ @ stub NhpGetInterfaceIndexFromStack
+diff --git a/dlls/iphlpapi/iphlpapi_main.c b/dlls/iphlpapi/iphlpapi_main.c
+index 0106b83..60c4e75 100644
+--- a/dlls/iphlpapi/iphlpapi_main.c
++++ b/dlls/iphlpapi/iphlpapi_main.c
+@@ -5781,3 +5781,31 @@ DWORD WINAPI InternalCleanupPersistentStore( void *arg1, void *arg2 )
+     TRACE( "%p %p\n", arg1, arg2 );
+     return NO_ERROR;
+ }
++
++/******************************************************************
++ *    NhGetInterfaceNameFromDeviceGuid (IPHLPAPI.@)
++ *
++ * The connection's name ("Ethernet"); the size is in bytes.
++ */
++DWORD WINAPI NhGetInterfaceNameFromDeviceGuid( const GUID *guid, WCHAR *name, ULONG *size, BOOL cache, BOOL refresh )
++{
++    WCHAR alias[IF_MAX_STRING_SIZE + 1];
++    NET_LUID luid;
++    ULONG len;
++    DWORD err;
++
++    TRACE( "%s %p %p %d %d\n", debugstr_guid(guid), name, size, cache, refresh );
++
++    if (!guid || !size) return ERROR_INVALID_PARAMETER;
++    if ((err = ConvertInterfaceGuidToLuid( guid, &luid ))) return err;
++    if ((err = ConvertInterfaceLuidToAlias( &luid, alias, ARRAY_SIZE(alias) ))) return err;
++    len = (wcslen( alias ) + 1) * sizeof(WCHAR);
++    if (!name || *size < len)
++    {
++        *size = len;
++        return ERROR_INSUFFICIENT_BUFFER;
++    }
++    memcpy( name, alias, len );
++    *size = len;
++    return NO_ERROR;
++}
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 14dc107..4666ac0 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -815,7 +815,7 @@
+ @ stdcall -import GetProcessPreferredUILanguages(long ptr ptr ptr)
+ @ stdcall -import GetProcessPriorityBoost(long ptr)
+ @ stdcall -import GetProcessShutdownParameters(ptr ptr)
+-# @ stub GetProcessorSystemCycleTime
++@ stdcall -import GetProcessorSystemCycleTime(long ptr ptr)
+ @ stdcall -import GetProcessTimes(long ptr ptr ptr ptr)
+ # @ stub GetProcessUserModeExceptionPolicy
+ @ stdcall -import GetProcessVersion(long)
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 5a896ef..5e41a7e 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -80,7 +80,7 @@
+ @ stub BaseDumpAppcompatCache
+ @ stdcall BaseFlushAppcompatCache()
+ # @ stub BaseFormatObjectAttributes
+-# @ stub BaseFreeAppCompatDataForProcess
++@ stdcall BaseFreeAppCompatDataForProcess(ptr)
+ @ stdcall BaseGetNamedObjectDirectory(ptr)
+ @ stub BaseGetProcessDllPath
+ @ stub BaseGetProcessExePath
+@@ -89,7 +89,7 @@
+ @ stub BaseInvalidateProcessSearchPathCache
+ # @ stub BaseIsAppcompatInfrastructureDisabled
+ # @ stub BaseMarkFileForDelete
+-# @ stub BaseReadAppCompatDataForProcess
++@ stdcall BaseReadAppCompatDataForProcess(long ptr ptr)
+ @ stub BaseReleaseProcessDllPath
+ @ stub BaseReleaseProcessExePath
+ @ stub BaseUpdateAppcompatCache
+@@ -532,7 +532,7 @@
+ @ stdcall GetDiskSpaceInformationW(wstr ptr)
+ @ stdcall GetDriveTypeA(str)
+ @ stdcall GetDriveTypeW(wstr)
+-# @ stub GetDurationFormatEx
++@ stdcall GetDurationFormatEx(wstr long ptr int64 wstr ptr long) kernel32.GetDurationFormatEx
+ @ stdcall GetDynamicTimeZoneInformation(ptr)
+ @ stdcall GetDynamicTimeZoneInformationEffectiveYears(ptr ptr ptr)
+ # @ stub GetEffectivePackageStatusForUser
+@@ -686,7 +686,7 @@
+ @ stdcall GetProcessTimes(long ptr ptr ptr ptr)
+ @ stdcall GetProcessVersion(long)
+ @ stdcall GetProcessWorkingSetSizeEx(long ptr ptr ptr)
+-# @ stub GetProcessorSystemCycleTime
++@ stdcall GetProcessorSystemCycleTime(long ptr ptr)
+ @ stdcall GetProductInfo(long long long long ptr)
+ @ stub GetPtrCalData
+ @ stub GetPtrCalDataArray
+@@ -1176,12 +1176,12 @@
+ @ stdcall PathUnExpandEnvStringsW(wstr ptr long)
+ @ stdcall PathUnquoteSpacesA(str)
+ @ stdcall PathUnquoteSpacesW(wstr)
+-# @ stub PcwAddQueryItem
++@ stdcall PcwAddQueryItem(ptr ptr long ptr ptr long int64 ptr)
+ # @ stub PcwClearCounterSetSecurity
+-# @ stub PcwCollectData
++@ stdcall PcwCollectData(ptr ptr long ptr)
+ # @ stub PcwCompleteNotification
+ # @ stub PcwCreateNotifier
+-# @ stub PcwCreateQuery
++@ stdcall PcwCreateQuery(ptr ptr)
+ # @ stub PcwDisconnectCounterSet
+ # @ stub PcwEnumerateInstances
+ # @ stub PcwIsNotifierAlive
+diff --git a/dlls/kernelbase/main.c b/dlls/kernelbase/main.c
+index 0e19819..5e05887 100644
+--- a/dlls/kernelbase/main.c
++++ b/dlls/kernelbase/main.c
+@@ -178,6 +178,292 @@ static struct perf_provider *perf_provider_from_handle(HANDLE prov)
+     return (struct perf_provider *)prov;
+ }
+ 
++/***********************************************************************
++ *           BaseReadAppCompatDataForProcess   (KERNELBASE.@)
++ *
++ * The compatibility settings that a process was started with; none here
++ */
++LONG WINAPI BaseReadAppCompatDataForProcess( HANDLE process, void **data, ULONG *size )
++{
++    TRACE( "%p, %p, %p\n", process, data, size );
++    if (data) *data = NULL;
++    if (size) *size = 0;
++    return ERROR_NOT_FOUND;
++}
++
++
++/***********************************************************************
++ *           BaseFreeAppCompatDataForProcess   (KERNELBASE.@)
++ */
++void WINAPI BaseFreeAppCompatDataForProcess( void *data )
++{
++    TRACE( "%p\n", data );
++}
++
++
++/* The counter sets of the kernel and its drivers (PCW), as far as Windows 8's Task Manager
++ * and later ones need them. They take the use of the processors from "Processor Information";
++ * the other sets exist with one instance of zeros. These programs check no error, and leave
++ * empty what they cannot find. */
++
++enum pcw_set { PCW_PROCESSOR, PCW_DISK, PCW_NETWORK };
++
++static const WCHAR * const pcw_sets[] =
++{
++    L"Processor Information", L"FileSystem Disk Activity", L"Physical Network Interface Card Activity"
++};
++
++struct pcw_query
++{
++    struct list  entry;
++    HANDLE       handle;
++    enum pcw_set set;
++    ULONGLONG    mask;      /* the counters asked for, a bit for each id */
++};
++
++static struct list pcw_queries = LIST_INIT( pcw_queries );
++
++static CRITICAL_SECTION pcw_section;
++static CRITICAL_SECTION_DEBUG pcw_section_debug =
++{
++    0, 0, &pcw_section,
++    { &pcw_section_debug.ProcessLocksList, &pcw_section_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": pcw_section") }
++};
++static CRITICAL_SECTION pcw_section = { &pcw_section_debug, -1, 0, 0, 0, 0 };
++
++/* What PcwCollectData() returns; the offsets are each from the start of its own structure. */
++struct pcw_header
++{
++    ULONG count;            /* items */
++    ULONG item;
++};
++
++struct pcw_item
++{
++    ULONG size;             /* the offset of the next one */
++    ULONG instance;
++    ULONG count;
++    ULONG id;
++};
++
++struct pcw_instance
++{
++    ULONG size;
++    ULONG id;
++    ULONG counter;
++    ULONG count;
++    WCHAR name[12];
++};
++
++struct pcw_counter
++{
++    ULONG     size;
++    USHORT    id;
++    USHORT    length;       /* of the value */
++    ULONGLONG value;
++};
++
++static struct pcw_query *find_pcw_query( HANDLE handle )
++{
++    struct pcw_query *query;
++
++    LIST_FOR_EACH_ENTRY( query, &pcw_queries, struct pcw_query, entry )
++        if (query->handle == handle) return query;
++    return NULL;
++}
++
++/* A counter of "Processor Information". The utility ones are quotients of two counters. */
++static ULONGLONG processor_counter( const SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION *info, unsigned int id )
++{
++    ULONGLONG kernel = info->KernelTime.QuadPart, user = info->UserTime.QuadPart, idle = info->IdleTime.QuadPart;
++
++    switch (id)
++    {
++    case 0:                                                     /* % Processor Time, inverted */
++    case 8:  return idle;                                       /* % Idle Time */
++    case 1:  return user;                                       /* % User Time */
++    case 2:  return kernel - idle;                              /* % Privileged Time */
++    case 4:  return info->Reserved1[0].QuadPart;                /* % DPC Time */
++    case 5:  return info->Reserved1[1].QuadPart;                /* % Interrupt Time */
++    case 26: return (kernel + user - idle) / 100;               /* % Processor Utility */
++    case 28: return (kernel - idle) / 100;                      /* % Privileged Utility */
++    case 27:
++    case 29: return (ULONG)((kernel + user) / 10000);           /* what these two are divided by */
++    default: return 0;
++    }
++}
++
++static ULONG add_pcw_instance( char *buffer, ULONG pos, ULONG size, const struct pcw_query *query, ULONG id,
++                               const WCHAR *name, const SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION *info )
++{
++    struct pcw_instance *instance = (struct pcw_instance *)(buffer + pos);
++    struct pcw_counter *counter = (struct pcw_counter *)(instance + 1);
++    unsigned int i, count = 0;
++    ULONG len;
++
++    for (i = 0; i < 64; i++) if (query->mask >> i & 1) count++;
++    len = sizeof(*instance) + count * sizeof(*counter);
++    if (pos + len > size) return len;
++
++    memset( instance, 0, len );
++    instance->size = len;
++    instance->id = id;
++    instance->counter = sizeof(*instance);
++    instance->count = count;
++    lstrcpynW( instance->name, name, ARRAY_SIZE(instance->name) );
++    for (i = 0; i < 64; i++)
++    {
++        if (!(query->mask >> i & 1)) continue;
++        counter->size = sizeof(*counter);
++        counter->id = i;
++        counter->length = sizeof(ULONGLONG);
++        if (info)
++        {
++            /* the status, frequency and flags, and the divisors */
++            if ((i >= 16 && i <= 19) || i == 25 || i == 27 || i == 29) counter->length = sizeof(ULONG);
++            counter->value = processor_counter( info, i );
++        }
++        counter++;
++    }
++    return len;
++}
++
++/***********************************************************************
++ *           PcwAddQueryItem   (KERNELBASE.@)
++ */
++ULONG WINAPI PcwAddQueryItem( HANDLE *item, HANDLE query, BOOLEAN names, UNICODE_STRING *set,
++                              UNICODE_STRING *instance, ULONG id, ULONGLONG mask, void *data )
++{
++    struct pcw_query *entry;
++    UNICODE_STRING name;
++    unsigned int i;
++
++    TRACE( "%p, %p, %d, %s, %s, %ld, %s, %p\n", item, query, names,
++           set ? debugstr_wn(set->Buffer, set->Length / sizeof(WCHAR)) : "(null)",
++           instance ? debugstr_wn(instance->Buffer, instance->Length / sizeof(WCHAR)) : "(null)", id, wine_dbgstr_longlong(mask), data );
++
++    if (!item || !query || !set) return ERROR_INVALID_PARAMETER;
++    for (i = 0; i < ARRAY_SIZE(pcw_sets); i++)
++    {
++        RtlInitUnicodeString( &name, pcw_sets[i] );
++        if (RtlEqualUnicodeString( &name, set, TRUE )) break;
++    }
++    if (i == ARRAY_SIZE(pcw_sets))
++    {
++        WARN( "no counter set %s\n", debugstr_wn(set->Buffer, set->Length / sizeof(WCHAR)) );
++        return ERROR_NOT_FOUND;
++    }
++
++    RtlEnterCriticalSection( &pcw_section );
++    if ((entry = find_pcw_query( query )))
++    {
++        if (entry->mask) FIXME( "only the last item of a query is collected\n" );
++        entry->set = i;
++        entry->mask = mask;
++    }
++    RtlLeaveCriticalSection( &pcw_section );
++    if (!entry) return ERROR_INVALID_HANDLE;
++    return (*item = CreateEventW( NULL, TRUE, FALSE, NULL )) ? ERROR_SUCCESS : GetLastError();
++}
++
++
++/***********************************************************************
++ *           PcwCollectData   (KERNELBASE.@)
++ */
++NTSTATUS WINAPI PcwCollectData( HANDLE handle, void *buffer, ULONG size, ULONG *needed )
++{
++    SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION *info = NULL, total = {{{0}}};
++    struct pcw_header *header = buffer;
++    struct pcw_query *entry, query;
++    struct pcw_item *item = (struct pcw_item *)(header + 1);
++    ULONG i, count, len, pos = sizeof(*header) + sizeof(*item);
++    WCHAR name[12];
++
++    TRACE( "%p, %p, %lu, %p\n", handle, buffer, size, needed );
++
++    RtlEnterCriticalSection( &pcw_section );
++    if ((entry = find_pcw_query( handle ))) query = *entry;
++    RtlLeaveCriticalSection( &pcw_section );
++    if (!entry) return STATUS_INVALID_HANDLE;
++    if (!buffer) size = 0;
++
++    if (query.set == PCW_PROCESSOR)
++    {
++        len = NtCurrentTeb()->Peb->NumberOfProcessors * sizeof(*info);
++        if (!(info = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, len ))) return STATUS_NO_MEMORY;
++        if (NtQuerySystemInformation( SystemProcessorPerformanceInformation, info, len, &len )) len = 0;
++        count = len / sizeof(*info);
++        for (i = 0; i < count; i++)
++        {
++            total.IdleTime.QuadPart += info[i].IdleTime.QuadPart;
++            total.KernelTime.QuadPart += info[i].KernelTime.QuadPart;
++            total.UserTime.QuadPart += info[i].UserTime.QuadPart;
++            total.Reserved1[0].QuadPart += info[i].Reserved1[0].QuadPart;
++            total.Reserved1[1].QuadPart += info[i].Reserved1[1].QuadPart;
++            swprintf( name, ARRAY_SIZE(name), L"%u,%u", i / 64, i % 64 );
++            pos += add_pcw_instance( buffer, pos, size, &query, i, name, &info[i] );
++        }
++        if (count)
++        {
++            total.IdleTime.QuadPart /= count;
++            total.KernelTime.QuadPart /= count;
++            total.UserTime.QuadPart /= count;
++            total.Reserved1[0].QuadPart /= count;
++            total.Reserved1[1].QuadPart /= count;
++        }
++        if (count <= 64) pos += add_pcw_instance( buffer, pos, size, &query, count++, L"0,_Total", &total );
++        pos += add_pcw_instance( buffer, pos, size, &query, count++, L"_Total", &total );
++        HeapFree( GetProcessHeap(), 0, info );
++    }
++    else
++    {
++        pos += add_pcw_instance( buffer, pos, size, &query, 0, L"default", NULL );
++        count = 1;
++    }
++
++    if (needed) *needed = pos;
++    if (pos > size) return STATUS_BUFFER_OVERFLOW;
++    header->count = 1;
++    header->item = sizeof(*header);
++    item->size = pos - sizeof(*header);
++    item->instance = sizeof(*item);
++    item->count = count;
++    item->id = 0;
++    return STATUS_SUCCESS;
++}
++
++
++/***********************************************************************
++ *           PcwCreateQuery   (KERNELBASE.@)
++ */
++ULONG WINAPI PcwCreateQuery( HANDLE *query, SECURITY_ATTRIBUTES *attr )
++{
++    struct pcw_query *entry;
++
++    TRACE( "%p, %p\n", query, attr );
++    if (!query) return ERROR_INVALID_PARAMETER;
++    /* A handle that CloseHandle() can close: the entry of a closed one stays until the same
++     * handle comes again. */
++    if (!(*query = CreateEventW( attr, TRUE, FALSE, NULL ))) return GetLastError();
++    RtlEnterCriticalSection( &pcw_section );
++    if ((entry = find_pcw_query( *query )))
++    {
++        entry->mask = 0;
++    }
++    else if ((entry = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*entry) )))
++    {
++        entry->handle = *query;
++        list_add_tail( &pcw_queries, &entry->entry );
++    }
++    RtlLeaveCriticalSection( &pcw_section );
++    if (entry) return ERROR_SUCCESS;
++    CloseHandle( *query );
++    *query = NULL;
++    return ERROR_NOT_ENOUGH_MEMORY;
++}
++
++
+ /***********************************************************************
+  *           PerfCreateInstance   (KERNELBASE.@)
+  */
+diff --git a/dlls/kernelbase/sync.c b/dlls/kernelbase/sync.c
+index ad99066..1f06414 100644
+--- a/dlls/kernelbase/sync.c
++++ b/dlls/kernelbase/sync.c
+@@ -383,6 +383,37 @@ BOOL WINAPI QueryIdleProcessorCycleTimeEx( USHORT group_id, ULONG *size, ULONG64
+ }
+ 
+ 
++/***********************************************************************
++ *           GetProcessorSystemCycleTime  (kernelbase.@)
++ *
++ * The cycles of each processor of a group that went to interrupts: not known here, so 0
++ */
++BOOL WINAPI GetProcessorSystemCycleTime( USHORT group, ULONGLONG *times, DWORD *size )
++{
++    SYSTEM_BASIC_INFORMATION info;
++    DWORD needed;
++
++    TRACE( "%u %p %p\n", group, times, size );
++
++    NtQuerySystemInformation( SystemBasicInformation, &info, sizeof(info), NULL );
++    needed = info.NumberOfProcessors * sizeof(*times);
++    if (group || !size)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    if (!times || *size < needed)
++    {
++        *size = needed;
++        SetLastError( ERROR_INSUFFICIENT_BUFFER );
++        return FALSE;
++    }
++    memset( times, 0, needed );
++    *size = needed;
++    return TRUE;
++}
++
++
+ /***********************************************************************
+  *           ConvertAuxiliaryCounterToPerformanceCounter  (kernelbase.@)
+  */
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index b4f4a95..b1719f9 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -928,6 +928,7 @@
+ @ stdcall RtlNumberGenericTableElementsAvl(ptr)
+ @ stdcall RtlNumberOfClearBits(ptr)
+ @ stdcall RtlNumberOfSetBits(ptr)
++@ stdcall RtlNumberOfSetBitsUlongPtr(long)
+ @ stdcall RtlOemStringToUnicodeSize(ptr)
+ @ stdcall RtlOemStringToUnicodeString(ptr ptr long)
+ @ stdcall RtlOemToUnicodeN(ptr long ptr ptr long)
+diff --git a/dlls/ntdll/rtlbitmap.c b/dlls/ntdll/rtlbitmap.c
+index 4bf028f..e928d87 100644
+--- a/dlls/ntdll/rtlbitmap.c
++++ b/dlls/ntdll/rtlbitmap.c
+@@ -367,6 +367,14 @@ ULONG WINAPI RtlNumberOfSetBits( const RTL_BITMAP *bitmap )
+     return ret;
+ }
+ 
++/*************************************************************************
++ * RtlNumberOfSetBitsUlongPtr	[NTDLL.@]
++ */
++ULONG WINAPI RtlNumberOfSetBitsUlongPtr( ULONG_PTR value )
++{
++    return popcount( (ULONG)value ) + popcount( (ULONG)((ULONGLONG)value >> 32) );
++}
++
+ /*************************************************************************
+  * RtlNumberOfClearBits	[NTDLL.@]
+  *
+diff --git a/dlls/pcwum/Makefile.in b/dlls/pcwum/Makefile.in
+new file mode 100644
+index 0000000..38510fb
+--- /dev/null
++++ b/dlls/pcwum/Makefile.in
+@@ -0,0 +1,2 @@
++MODULE    = pcwum.dll
++IMPORTS   = kernelbase
+diff --git a/dlls/pcwum/pcwum.spec b/dlls/pcwum/pcwum.spec
+new file mode 100644
+index 0000000..ef3d7dc
+--- /dev/null
++++ b/dlls/pcwum/pcwum.spec
+@@ -0,0 +1,17 @@
++@ stdcall PcwAddQueryItem(ptr ptr long ptr ptr long int64 ptr) kernelbase.PcwAddQueryItem
++@ stub PcwClearCounterSetSecurity
++@ stdcall PcwCollectData(ptr ptr long ptr) kernelbase.PcwCollectData
++@ stub PcwCompleteNotification
++@ stub PcwCreateNotifier
++@ stdcall PcwCreateQuery(ptr ptr) kernelbase.PcwCreateQuery
++@ stub PcwDisconnectCounterSet
++@ stub PcwEnumerateInstances
++@ stub PcwIsNotifierAlive
++@ stub PcwQueryCounterSetSecurity
++@ stub PcwReadNotificationData
++@ stub PcwRegisterCounterSet
++@ stub PcwRemoveQueryItem
++@ stub PcwSendNotification
++@ stub PcwSendStatelessNotification
++@ stub PcwSetCounterSetSecurity
++@ stub PcwSetQueryItemUserData
+diff --git a/dlls/sechost/sechost.spec b/dlls/sechost/sechost.spec
+index 7759d83..dd09fa4 100644
+--- a/dlls/sechost/sechost.spec
++++ b/dlls/sechost/sechost.spec
+@@ -102,7 +102,7 @@
+ @ stdcall GetServiceDisplayNameW(ptr wstr ptr ptr)
+ @ stdcall GetServiceKeyNameW(long wstr ptr ptr)
+ @ stub GetServiceRegistryStateKey
+-@ stub I_QueryTagInformation
++@ stdcall I_QueryTagInformation(ptr long ptr)
+ @ stub I_RegisterSvchostNotificationCallback
+ @ stub I_ScBroadcastServiceControlMessage
+ @ stub I_ScIsSecurityProcess
+diff --git a/dlls/sechost/service.c b/dlls/sechost/service.c
+index 6f43c40..f4991c8 100644
+--- a/dlls/sechost/service.c
++++ b/dlls/sechost/service.c
+@@ -2439,3 +2439,15 @@ void WINAPI UnsubscribeServiceChangeNotifications( void *subscription )
+     }
+     free_subscription( sub );
+ }
++
++/******************************************************************************
++ *     I_QueryTagInformation   (sechost.@)
++ *
++ * Which service a thread works for, by the tag that the service host gave it. Task
++ * Manager asks this. No service host here gives its threads tags.
++ */
++DWORD WINAPI I_QueryTagInformation( const WCHAR *machine, DWORD level, void *info )
++{
++    TRACE( "%s, %lu, %p\n", debugstr_w(machine), level, info );
++    return ERROR_INVALID_PARAMETER;
++}

@@ -1,0 +1,159 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] windowscodecs: the headers of bitmap files as Windows writes them
+
+Purpose: thumbnails in Windows 8's and 8.1's folders.
+Windows behavior: the BMP encoder leaves biSizeImage 0, and counts the palette
+in bfSize. A picture with alpha gets a plain BITMAPINFOHEADER (BI_RGB); only
+with the option EnableV5Header32bppBGRA a BITMAPV5HEADER with the masks, and the
+three masks once more behind it.
+Wine before: biSizeImage was the size, the palette was not counted, and alpha
+always gave a BITMAPV4HEADER. The thumbnail cache keeps its pictures as such
+bitmaps and takes none whose biSizeImage is not 0: folders showed the plain
+icon of the file type for every picture.
+Change: the headers are Windows'.
+Evidence: the headers of six formats are the same as those that Windows 8.1's
+windowscodecs.dll writes for the same pictures. Folders show thumbnails.
+Scope: always.
+---
+ dlls/windowscodecs/bmpencode.c | 78 ++++++++++++++++++++++++++++++------------
+ 1 file changed, 57 insertions(+), 21 deletions(-)
+
+diff --git a/dlls/windowscodecs/bmpencode.c b/dlls/windowscodecs/bmpencode.c
+index 28da4a5..cc6a6c3 100644
+--- a/dlls/windowscodecs/bmpencode.c
++++ b/dlls/windowscodecs/bmpencode.c
+@@ -72,6 +72,7 @@ typedef struct BmpFrameEncode {
+     WICColor palette[256];
+     UINT colors;
+     BOOL committed;
++    BOOL v5header;
+ } BmpFrameEncode;
+ 
+ static inline BmpFrameEncode *impl_from_IWICBitmapFrameEncode(IWICBitmapFrameEncode *iface)
+@@ -138,7 +139,16 @@ static HRESULT WINAPI BmpFrameEncode_Initialize(IWICBitmapFrameEncode *iface,
+     if (This->initialized) return WINCODEC_ERR_WRONGSTATE;
+ 
+     if (pIEncoderOptions)
+-        WARN("ignoring encoder options.\n");
++    {
++        PROPBAG2 opt = { .pstrName = (LPOLESTR)L"EnableV5Header32bppBGRA", .vt = VT_BOOL };
++        HRESULT hr, item;
++        VARIANT value;
++
++        VariantInit(&value);
++        hr = IPropertyBag2_Read(pIEncoderOptions, 1, &opt, NULL, &value, &item);
++        if (SUCCEEDED(hr) && V_VT(&value) == VT_BOOL) This->v5header = !!V_BOOL(&value);
++        VariantClear(&value);
++    }
+ 
+     This->initialized = TRUE;
+ 
+@@ -320,8 +330,9 @@ static HRESULT WINAPI BmpFrameEncode_Commit(IWICBitmapFrameEncode *iface)
+ {
+     BmpFrameEncode *This = impl_from_IWICBitmapFrameEncode(iface);
+     BITMAPFILEHEADER bfh;
+-    BITMAPV5HEADER bih;
+-    UINT info_size;
++    BITMAPV5HEADER bih = {0};
++    DWORD masks[3];
++    UINT info_size, masks_size = 0, image_size, palette_size;
+     LARGE_INTEGER pos;
+     ULONG byteswritten;
+     HRESULT hr;
+@@ -341,28 +352,45 @@ static HRESULT WINAPI BmpFrameEncode_Commit(IWICBitmapFrameEncode *iface)
+     bih.bV5Planes = 1;
+     bih.bV5BitCount = This->format->bpp;
+     bih.bV5Compression = This->format->compression;
+-    bih.bV5SizeImage = This->stride*This->height;
++    /* bV5SizeImage stays 0, as Windows writes it: Windows 8's thumbnail cache
++     * takes no other bitmap. */
+     bih.bV5XPelsPerMeter = (This->xres+0.0127) / 0.0254;
+     bih.bV5YPelsPerMeter = (This->yres+0.0127) / 0.0254;
+     bih.bV5ClrUsed = (This->format->bpp <= 8) ? This->colors : 0;
+     bih.bV5ClrImportant = bih.bV5ClrUsed;
+ 
+-    if (This->format->compression == BI_BITFIELDS)
++    if (This->format->alphamask)
+     {
+-        if (This->format->alphamask)
+-            bih.bV5Size = info_size = sizeof(BITMAPV4HEADER);
++        /* The alpha channel is only described on request. */
++        if (This->v5header)
++        {
++            bih.bV5Size = info_size = sizeof(BITMAPV5HEADER);
++            bih.bV5RedMask = This->format->redmask;
++            bih.bV5GreenMask = This->format->greenmask;
++            bih.bV5BlueMask = This->format->bluemask;
++            bih.bV5AlphaMask = This->format->alphamask;
++            bih.bV5CSType = LCS_WINDOWS_COLOR_SPACE;
++            /* Windows has the masks after this header too, in this order. */
++            masks[0] = This->format->bluemask;
++            masks[1] = This->format->greenmask;
++            masks[2] = This->format->redmask;
++            masks_size = sizeof(masks);
++        }
+         else
+-            info_size = sizeof(BITMAPINFOHEADER)+12;
+-        bih.bV5RedMask = This->format->redmask;
+-        bih.bV5GreenMask = This->format->greenmask;
+-        bih.bV5BlueMask = This->format->bluemask;
+-        bih.bV5AlphaMask = This->format->alphamask;
+-        bih.bV5CSType = LCS_DEVICE_RGB;
++            bih.bV5Compression = BI_RGB;
++    }
++    else if (This->format->compression == BI_BITFIELDS)
++    {
++        masks[0] = This->format->redmask;
++        masks[1] = This->format->greenmask;
++        masks[2] = This->format->bluemask;
++        masks_size = sizeof(masks);
+     }
+ 
+-    bfh.bfSize = sizeof(BITMAPFILEHEADER) + info_size + bih.bV5SizeImage;
+-    bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + info_size;
+-    bfh.bfOffBits += bih.bV5ClrUsed * sizeof(WICColor);
++    image_size = This->stride * This->height;
++    palette_size = bih.bV5ClrUsed * sizeof(WICColor);
++    bfh.bfOffBits = sizeof(BITMAPFILEHEADER) + info_size + masks_size + palette_size;
++    bfh.bfSize = bfh.bfOffBits + image_size;
+ 
+     pos.QuadPart = 0;
+     hr = IStream_Seek(This->stream, pos, STREAM_SEEK_SET, NULL);
+@@ -376,17 +404,24 @@ static HRESULT WINAPI BmpFrameEncode_Commit(IWICBitmapFrameEncode *iface)
+     if (FAILED(hr)) return hr;
+     if (byteswritten != info_size) return E_FAIL;
+ 
++    if (masks_size)
++    {
++        hr = IStream_Write(This->stream, masks, masks_size, &byteswritten);
++        if (FAILED(hr)) return hr;
++        if (byteswritten != masks_size) return E_FAIL;
++    }
++
+     /* write the palette */
+-    if (This->format->colors)
++    if (palette_size)
+     {
+-        hr = IStream_Write(This->stream, This->palette, This->colors * sizeof(WICColor), &byteswritten);
++        hr = IStream_Write(This->stream, This->palette, palette_size, &byteswritten);
+         if (FAILED(hr)) return hr;
+-        if (byteswritten != This->colors * sizeof(WICColor)) return E_FAIL;
++        if (byteswritten != palette_size) return E_FAIL;
+     }
+ 
+-    hr = IStream_Write(This->stream, This->bits, bih.bV5SizeImage, &byteswritten);
++    hr = IStream_Write(This->stream, This->bits, image_size, &byteswritten);
+     if (FAILED(hr)) return hr;
+-    if (byteswritten != bih.bV5SizeImage) return E_FAIL;
++    if (byteswritten != image_size) return E_FAIL;
+ 
+     This->committed = TRUE;
+ 
+@@ -599,6 +634,7 @@ static HRESULT WINAPI BmpEncoder_CreateNewFrame(IWICBitmapEncoder *iface,
+     encode->lineswritten = 0;
+     encode->colors = 0;
+     encode->committed = FALSE;
++    encode->v5header = FALSE;
+ 
+     *ppIFrameEncode = &encode->IWICBitmapFrameEncode_iface;
+     This->frame = encode;

@@ -1,0 +1,162 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, server: FSCTL_REQUEST_OPLOCK
+
+Purpose: thumbnails in Windows 8's folders.
+Windows behavior: Windows 8's shell takes an oplock on a file before it makes
+the file's thumbnail. The request stays pending; when another program opens the
+file in a way that conflicts with the holder's sharing mode, the request
+completes, the holder closes the file, and the open goes on.
+Wine before: STATUS_NOT_SUPPORTED, and the shell did not start on a thumbnail.
+Change: the server keeps the request pending on the open file. An open that
+fails with a sharing violation completes the requests of the file's other
+opens, and the client tries the open again for up to a second.
+Evidence: thumbnails are made (0417 and 0421 are needed for them to show), and
+a file with one can be renamed and deleted while its folder is open.
+Scope: WIN4WINE_SHELL_VERSION=8. Other programs get the old answer. Only a
+sharing violation breaks the lock, not a write that the sharing mode allows.
+---
+ dlls/ntdll/unix/file.c | 30 ++++++++++++++++++++++++++++
+ server/fd.c            | 54 ++++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 84 insertions(+)
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index be0fefd..46c0267 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -4770,6 +4770,20 @@ NTSTATUS WINAPI NtCreateFile( HANDLE *handle, ACCESS_MASK access, OBJECT_ATTRIBU
+         name_hidden = is_hidden_file( unix_name );
+         status = open_unix_file( handle, unix_name, access, &new_attr, attributes,
+                                  sharing, disposition, options, ea_buffer, ea_length );
++        if (status == STATUS_OPLOCK_BREAK_IN_PROGRESS)
++        {
++            /* those with an oplock on the file were just told to close it */
++            unsigned int tries = 100;
++
++            do
++            {
++                usleep( 10000 );
++                status = open_unix_file( handle, unix_name, access, &new_attr, attributes,
++                                         sharing, disposition, options, ea_buffer, ea_length );
++            }
++            while (--tries && (status == STATUS_SHARING_VIOLATION || status == STATUS_OPLOCK_BREAK_IN_PROGRESS));
++            if (status == STATUS_OPLOCK_BREAK_IN_PROGRESS) status = STATUS_SHARING_VIOLATION;
++        }
+         /* A drive (\\.\X:) whose Unix device the user may not open, such as a
+          * disc image's loop device: mountmgr's device for the drive, which its
+          * DOS name links to, answers the requests made of the drive (eject). */
+@@ -6905,6 +6919,22 @@ NTSTATUS WINAPI NtFsControlFile( HANDLE handle, HANDLE event, PIO_APC_ROUTINE ap
+         }
+         return status;
+ 
++    case FSCTL_REQUEST_OPLOCK:
++    {
++        /* win4wine: Windows 8's shell takes one on a file before it makes the
++         * file's thumbnail, and gives up without. Other programs are told, as
++         * before, that there are none. */
++        const char *version = getenv( "WIN4WINE_SHELL_VERSION" );
++
++        if (!version || strcmp( version, "8" ))
++        {
++            status = STATUS_NOT_SUPPORTED;
++            break;
++        }
++        return server_ioctl_file( handle, event, apc, apc_context, io, code,
++                                  in_buffer, in_size, out_buffer, out_size );
++    }
++
+     case FSCTL_PIPE_IMPERSONATE:
+         FIXME("FSCTL_PIPE_IMPERSONATE: impersonating self\n");
+         return server_ioctl_file( handle, event, apc, apc_context, io, code,
+diff --git a/server/fd.c b/server/fd.c
+index 8523d6b..63681c2 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -157,6 +157,7 @@ struct fd
+     unsigned int         no_fd_status;/* status to return when unix_fd is -1 */
+     unsigned int         cacheable :1;/* can the fd be cached on the client side? */
+     unsigned int         fs_locks :1; /* can we use filesystem locks for this fd? */
++    unsigned int         oplock :1;   /* the pending waiter in wait_q is an oplock */
+     int                  poll_index;  /* index of fd in poll array */
+     struct async_queue   read_q;      /* async readers of this fd */
+     struct async_queue   write_q;     /* async writers of this fd */
+@@ -1689,6 +1690,28 @@ static unsigned int check_sharing( struct fd *fd, unsigned int access, unsigned
+     return 0;
+ }
+ 
++/* an open conflicts with the file's other opens: tell those with an oplock, who
++ * then close the file. Returns whether there were any. */
++static int break_oplocks( struct fd *fd )
++{
++    /* REQUEST_OPLOCK_OUTPUT_BUFFER, from read and handle caching to none */
++    static const unsigned int output[6] = { MAKELONG( 1, 24 ), 0x3 };
++    struct async *async;
++    struct fd *fd_ptr;
++    int ret = 0;
++
++    LIST_FOR_EACH_ENTRY( fd_ptr, &fd->inode->open, struct fd, inode_entry )
++    {
++        if (fd_ptr == fd || !fd_ptr->oplock) continue;
++        fd_ptr->oplock = 0;
++        if (!(async = find_pending_async( &fd_ptr->wait_q ))) continue;
++        async_request_complete_alloc( async, STATUS_SUCCESS, sizeof(output), sizeof(output), output );
++        release_object( async );
++        ret = 1;
++    }
++    return ret;
++}
++
+ /* set the events that select waits for on this fd */
+ void set_fd_events( struct fd *fd, int events )
+ {
+@@ -2078,6 +2101,8 @@ struct fd *open_fd( struct fd *root, const char *name, struct unicode_str nt_nam
+         }
+         if ((err = check_sharing( fd, access, sharing, flags, options )))
+         {
++            /* the client tries again while the holders close the file */
++            if (err == STATUS_SHARING_VIOLATION && break_oplocks( fd )) err = STATUS_OPLOCK_BREAK_IN_PROGRESS;
+             set_error( err );
+             goto error;
+         }
+@@ -3015,6 +3040,31 @@ void no_fd_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
+ }
+ 
+ /* default ioctl() routine */
++/* grant an oplock: the request stays pending until another open conflicts with
++ * the file's sharing mode, the request is cancelled or the file is closed */
++static void request_oplock( struct fd *fd, struct async *async )
++{
++    if (!fd->inode || fd->fd_ops->get_fd_type( fd ) != FD_TYPE_FILE)
++    {
++        set_error( STATUS_NOT_SUPPORTED );
++        return;
++    }
++    if (fd->oplock)
++    {
++        struct async *pending = find_pending_async( &fd->wait_q );
++
++        if (pending)
++        {
++            release_object( pending );
++            set_error( STATUS_OPLOCK_NOT_GRANTED );
++            return;
++        }
++    }
++    fd->oplock = 1;
++    fd_queue_async( fd, async, ASYNC_TYPE_WAIT );
++    set_error( STATUS_PENDING );
++}
++
+ void default_fd_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
+ {
+     switch(code)
+@@ -3035,6 +3085,10 @@ void default_fd_ioctl( struct fd *fd, ioctl_code_t code, struct async *async )
+         delete_reparse_point( fd, async );
+         break;
+ 
++    case FSCTL_REQUEST_OPLOCK:
++        request_oplock( fd, async );
++        break;
++
+     default:
+         set_error( STATUS_NOT_SUPPORTED );
+     }

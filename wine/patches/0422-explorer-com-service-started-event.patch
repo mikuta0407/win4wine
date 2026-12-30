@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] explorer: the event that says that the COM service has started
+
+Purpose: Windows NT 4.0's shell (--shell nt4).
+Windows behavior: the COM service sets the named event ScmCreatedEvent once it
+runs. shell32 of Windows NT 4.0 waits up to 60 seconds for it before its first
+use of COM.
+Wine before: nobody made the event, and the desktop came a minute late.
+Change: the desktop's process makes the event, set, and keeps it.
+Evidence: the desktop comes at once in a nested session.
+Scope: always; one named event.
+---
+ programs/explorer/desktop.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/programs/explorer/desktop.c b/programs/explorer/desktop.c
+index e92187e..05b1d7d 100644
+--- a/programs/explorer/desktop.c
++++ b/programs/explorer/desktop.c
+@@ -1276,6 +1276,11 @@ void manage_desktop( WCHAR *arg )
+ 
+     if (hwnd)
+     {
++        /* Windows' COM service sets this event once it has started, and
++         * Windows NT 4.0's shell32 waits for it. Kept open with the desktop. */
++        HANDLE event = CreateEventW( NULL, TRUE, TRUE, L"ScmCreatedEvent" );
++        if (event) SetEvent( event );
++
+         /* create the HWND_MESSAGE parent */
+         CreateWindowExW( 0, L"Message", NULL, WS_POPUP | WS_CLIPSIBLINGS | WS_CLIPCHILDREN,
+                          0, 0, 100, 100, 0, 0, 0, NULL );
