@@ -2753,7 +2753,7 @@ static void manage_window(xcb_window_t w, int iconic)
     client->hidden = 0;
     if (client->kind == KIND_NORMAL && client->owner && !client->hwnd && !client->placed)
     {
-        /* An owned Linux window has no frame; keep it inside the work area
+        /* Keep an owned Linux window (a dialog) inside the work area
          * (GTK's file chooser asks for a fixed size, larger than small screens),
          * centred on its owner unless it placed itself (GTK 4 does not). */
         int x = client->geometry[0], y = client->geometry[1], width, height;

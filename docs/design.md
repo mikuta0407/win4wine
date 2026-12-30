@@ -67,7 +67,7 @@ XP のシェルと同じ Wine、bridge、supervisor で、ほかの Windows 系�
 - **XP のタスクバーは Linux の窓を Win32 の窓として扱います。** そのために、proxy が窓ごとに代理の窓を持ちます。
 - **WM と proxy はイベントでだけ動きます。** 以前は周期的に確かめていて、枠の追従が遅れていました。X のイベントと
   inotify、Win32 の WinEvent で起きるようにして、遅れを約 11 ms にしました（「40. WM と proxy のイベント駆動化」）。
-- WM は Python のままです。言語を変えても遅れの原因（周期的な確認と、X への問い合わせ）は残るためです。
+- WM は C（libxcb）です。前の Python の WM は、窓のドラッグの 1 歩ごとに Atom N550 の CPU を約 5 ms 使っていました。
 - **枠と Linux の窓は WM が一緒に動かします。** proxy を通すと、ドラッグの 1 歩ごとに、枠が先に動いて空いた部分が
   黒く見えました。どちらかが動く要求を受けた WM が、同じ処理の中でもう一方も動かします。
 - **Wine の窓の中身は X サーバーに覚えさせます（Composite）。** 下の窓が見えたとき、その窓のプロセスが描き直すまで
@@ -93,7 +93,7 @@ XP のシェルと同じ Wine、bridge、supervisor で、ほかの Windows 系�
 
 ## ログイン画面
 
-- greeter は自作です（Python、GTK 3、cairo、Pango）。XP の logonui.exe と msgina.dll は動かさず、資源（画像と文字列）だけを読みます。
+- greeter は自作です（C、cairo、Pango）。XP の logonui.exe と msgina.dll は動かさず、資源（画像と文字列）だけを読みます。
   パスワードを扱う場所で Microsoft のコードを動かさないためです。
 - 文字は GDI の置き方をまねて描き、配置は実際の XP の画面で測った数値に合わせています（「ログイン画面（段階 9）」）。
 
