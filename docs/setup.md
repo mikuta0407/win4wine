@@ -276,6 +276,14 @@ docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
     -v /path/to/xp.iso:/media.iso:ro win4wine xp
 ```
 
+最初のセットアップでは、ISO の中身（Windows 7 では約 2.9 GB）をボリュームに一時的にコピーします。Linux では、ISO を先にマウントしてフォルダを渡すと、コピーしません。
+
+```sh
+sudo mount -o loop,ro /path/to/win7.iso /mnt
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
+    -v /mnt:/media.iso:ro win4wine win7
+```
+
 | `docker run` のオプション | 説明 |
 |---|---|
 | `-v win4wine:/home/user` | アプリとファイルを保存するボリューム。すべてのシェルで共通です。同時に使えるコンテナは 1 つです |

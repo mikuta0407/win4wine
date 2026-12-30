@@ -34,7 +34,8 @@ const description = `Extract the files of Windows 7's shell from a user supplied
 
   w4w extract-win7 ISO OUTPUT
 
-The ISO's sources/install.wim holds one image per edition; the shell's files
+ISO is the file, or the folder where it is mounted.
+Its sources/install.wim holds one image per edition; the shell's files
 are the same in all of them, and the Professional image is used when there is
 one (else the last). Only the files that the Windows 7 shell prefix uses are
 kept (w4w win7), with the MUI files of the image's language, and the
@@ -1318,8 +1319,8 @@ func zoneNames(mui string, ok bool) []any {
 	return out
 }
 
-func run(iso, output string) {
-	iso, err := pypath.ResolveStrict(iso)
+func run(source, output string) {
+	source, err := pypath.ResolveStrict(source)
 	extract.Must(err)
 	output, err = pypath.Resolve(output)
 	extract.Must(err)
@@ -1329,14 +1330,18 @@ func run(iso, output string) {
 	temp, err := os.MkdirTemp("", "win7-extract-")
 	extract.Must(err)
 	defer os.RemoveAll(temp)
-	extract.ExtractISO(temp, iso, "sources/install.wim", "sources/install.wim")
-	wimPath := extract.FindPath(temp, "sources/install.wim")
+	folder := source
+	if extract.IsFile(source) {
+		folder = temp
+		extract.ExtractISO(folder, source, "sources/install.wim", "sources/install.wim")
+	}
+	wimPath := extract.FindPath(folder, "sources/install.wim")
 	if !extract.IsFile(wimPath) {
-		panic(exit.Fail("%s: no sources/install.wim (not Windows 7 installation media)", iso))
+		panic(exit.Fail("%s: no sources/install.wim (not Windows 7 installation media)", source))
 	}
 	found := images(wimPath, temp)
 	if len(found) == 0 {
-		panic(exit.Fail("%s: no x64 image (only Windows 7 x64 is supported)", iso))
+		panic(exit.Fail("%s: no x64 image (only Windows 7 x64 is supported)", source))
 	}
 	chosen := found[len(found)-1]
 	for _, i := range found {

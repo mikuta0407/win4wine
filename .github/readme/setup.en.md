@@ -276,6 +276,14 @@ docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
     -v /path/to/xp.iso:/media.iso:ro win4wine xp
 ```
 
+The first setup copies the ISO's contents (about 2.9 GB for Windows 7) into the volume for a while. On Linux, mount the ISO first and give the folder, and it does not.
+
+```sh
+sudo mount -o loop,ro /path/to/win7.iso /mnt
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
+    -v /mnt:/media.iso:ro win4wine win7
+```
+
 | `docker run` option | Meaning |
 |---|---|
 | `-v win4wine:/home/user` | the volume that keeps your programs and files, shared by all shells. Use it in one container at a time |
