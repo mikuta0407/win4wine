@@ -572,15 +572,18 @@ build_packages() {
             dbus-devel systemd-devel cups-devel gstreamer1-devel gstreamer1-plugins-base-devel \
             libxcb-devel glib2-devel gdk-pixbuf2-devel pango-devel cairo-devel
     elif [[ $distro == solus ]]; then
-        solus_install gcc g++ make binutils glibc-devel linux-headers flex bison pkgconf gettext gettext-devel \
-            mingw-w64 mingw-w64-gcc mingw-w64-binutils mingw-w64-32bit \
+        # The component system.devel: Solus's basic development tools (gcc, make, flex, gettext, ...)
+        if [[ $(eopkg list-available -N -U -c system.devel) == *' - '* ]]; then
+            sudo eopkg install -y -c system.devel
+        fi
+        solus_install mingw-w64 mingw-w64-gcc mingw-w64-binutils mingw-w64-32bit \
             libx11-devel libxext-devel libxrender-devel libxrandr-devel libxi-devel libxcursor-devel \
             libxinerama-devel libxcomposite-devel libxfixes-devel \
             freetype2-devel fontconfig-devel libgnutls-devel libglvnd-devel alsa-lib-devel pulseaudio-devel \
-            dbus-devel systemd-devel cups-devel gstreamer-devel gstreamer-plugins-base-devel \
+            cups-devel gstreamer-devel gstreamer-plugins-base-devel \
             libxcb-devel glib2-devel gdk-pixbuf-devel pango-devel libcairo-devel wayland-devel
-        # Solus keeps MinGW's programs out of PATH.
-        export PATH=$PATH:/usr/share/mingw-w64/bin
+        # mingw-w64-binutils adds this folder to PATH, but only from the next login on.
+        [[ :$PATH: == *:/usr/share/mingw-w64/bin:* ]] || export PATH=$PATH:/usr/share/mingw-w64/bin
     else
         # (gettext: msgfmt, for Wine's own programs and dialogs in the session's
         # language; libxcomposite-dev: Direct3D and OpenGL drawn into child windows,
