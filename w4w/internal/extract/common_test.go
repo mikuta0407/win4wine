@@ -19,6 +19,22 @@ func TestSortPaths(t *testing.T) {
 	}
 }
 
+// A mounted CD's names, in lower case, come in the order of those that 7z extracts.
+func TestFilesOrderOfMountedCD(t *testing.T) {
+	for _, names := range [][]string{{"I386/A.EXE", "I386/A.EX_", "I386/A_B/C.DLL"}, {"i386/a.exe", "i386/a.ex_", "i386/a_b/c.dll"}} {
+		top := t.TempDir()
+		for _, name := range names {
+			MkdirAll(filepath.Dir(filepath.Join(top, name)))
+			WriteText(filepath.Join(top, name), "")
+		}
+		for i, p := range Files(top) {
+			if Rel(p, top) != names[i] {
+				t.Errorf("%d: %s, want %s", i, p, names[i])
+			}
+		}
+	}
+}
+
 func TestCompressed(t *testing.T) {
 	for name, want := range map[string]string{"shell32.dll": "shell32.dl_", "a.b.inf": "a.b.in_", "x.c": "x.c_"} {
 		if got := Compressed(name); got != want {
