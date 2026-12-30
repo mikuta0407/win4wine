@@ -3,27 +3,72 @@
 # (Arch Linux and its derivatives such as CachyOS: the packages come from pacman;
 # Fedora: from dnf).
 #
-#   scripts/setup.sh --media PATH [--greeter | --no-greeter] [--theme luna|classic]
+#   scripts/setup.sh --shell xp --media PATH [--greeter | --no-greeter] [--theme luna|classic]
 #                    [--dpi N] [--font-smoothing standard|cleartype] [--wayland]
 #                    [--wine-install DIR | --build-wine] [--jobs N] [--box64-libs DIR]
 #   scripts/setup.sh --shell reactos [--lang ja|en] [--theme T] [--greeter] [--dpi N]
 #                    [--wayland] [--wine-install DIR | --build-wine] [--jobs N]
-#   scripts/setup.sh --shell win7 --media ISO [--greeter] [--theme basic|classic] [--dpi N]
+#   scripts/setup.sh --shell win7 --media ISO [--greeter] [--theme aero|basic|classic] [--dpi N]
+#                    [--wine-install DIR | --build-wine] [--jobs N]
+#   scripts/setup.sh --shell vista --media ISO [--greeter] [--theme aero|basic|classic] [--dpi N]
+#                    [--wine-install DIR | --build-wine] [--jobs N]
+#   scripts/setup.sh --shell win8|win81|win10|win1507 --media ISO [--dpi N]
+#                    [--wine-install DIR | --build-wine] [--jobs N]
+#   scripts/setup.sh --shell nt4|winme|win98|win95|nt351|wfw311|win211|win101 --media ISO [--dpi N]
 #                    [--wine-install DIR | --build-wine] [--jobs N]
 #   scripts/setup.sh --shell win2k --media ISO [--greeter] [--dpi N] [--wayland]
 #                    [--wine-install DIR | --build-wine] [--jobs N]
 #
-#   --media PATH   the user's Windows XP SP3 (x86) ISO or Windows directory; with
-#                  --shell win7, the user's Windows 7 SP1 x64 ISO; with --shell win2k,
-#                  the user's Windows 2000 SP4 ISO or Windows directory
-#   --shell S      xp (the default), reactos, win7 or win2k. reactos: ReactOS's shell
+#   --media PATH   the user's Windows XP SP3 (x86) or XP x64 ISO, or Windows directory; with
+#                  --shell win7, the user's Windows 7 SP1 x64 ISO; with --shell vista,
+#                  the user's Windows Vista SP2 x64 ISO; with --shell win8, the user's
+#                  Windows 8 x64 ISO (8.0); with --shell win81, the user's
+#                  Windows 8.1 x64 ISO; with --shell win10, the user's Windows 10
+#                  Enterprise 2015 LTSB x64 ISO, or that of its version 1507 (Home, Pro) with
+#                  --shell win1507; with --shell win2k,
+#                  the user's Windows 2000 SP4 ISO or Windows directory; with
+#                  --shell nt4, the user's Windows NT Workstation 4.0 ISO (x86, English);
+#                  with --shell nt351, the user's Windows NT Workstation 3.51 ISO
+#                  (x86, English); with --shell winme, win98 or win95, the user's
+#                  Windows Me, 98 Second Edition or 95 CD (English); with --shell
+#                  wfw311, the user's Windows for Workgroups 3.11 CD or disks (English);
+#                  with --shell win211 or win101, a folder or an archive (7z, zip) with
+#                  the images of the user's Windows/386 2.11 or Windows 1.01 disks, or
+#                  one image of a disk with Windows 1.01 installed on it. Not needed
+#                  again when the files are in .local/assets-NAME already
+#   --shell S      xp (the default), reactos, win7, vista, win8, win81, win10, win1507,
+#                  win2k, nt4,
+#                  winme, win98, win95, nt351, wfw311, win211 or win101. reactos: ReactOS's shell
 #                  (classic look), downloaded from the ReactOS release, so no XP media
 #                  is needed. win7 (experimental): Windows 7's shell (Windows 7 Basic)
 #                  from the user's Windows 7 ISO, in the language of its media.
+#                  vista (experimental): Windows Vista's shell (Windows Vista Basic)
+#                  from the user's Windows Vista ISO, in the language of its media.
+#                  win8 (experimental): Windows 8's desktop from the user's Windows 8
+#                  ISO, in the language of its media, with win4wine's own Start screen;
+#                  X11 session only, without a logon screen of its own.
+#                  win81 (experimental): the same with Windows 8.1's desktop.
+#                  win10 (experimental): the same with the desktop of Windows 10
+#                  Enterprise 2015 LTSB; win1507: with that of Windows 10 version 1507
+#                  (Home, Pro) and its Calculator, Alarms and Voice Recorder.
 #                  win2k (experimental): Windows 2000's shell from the user's
 #                  Windows 2000 media, in its language.
+#                  nt4 (experimental): Windows NT 4.0's shell from the user's Windows
+#                  NT Workstation 4.0 CD; X11 session only, without a logon screen of
+#                  its own.
+#                  nt351 (experimental): the same with Windows NT 3.51's Program
+#                  Manager and File Manager.
+#                  winme, win98, win95 (experimental): the same with the desktops of
+#                  Windows Me, 98 and 95.
+#                  wfw311 (experimental): the same with Windows 3.11's Program Manager.
+#                  win211, win101 (experimental): the same with the MS-DOS Executive of
+#                  Windows 2.11 and, with tiled windows, of Windows 1.01.
 #                  Each is registered as its own session ("ReactOS Shell (Wine, X11)",
-#                  "Windows 7 Shell (Wine, X11)", "Windows 2000 Shell (Wine, X11)"),
+#                  "Windows 7 Shell (Wine, X11)", "Windows Vista Shell (Wine, X11)",
+#                  "Windows 8 Shell (Wine, X11)", "Windows 8.1 Shell (Wine, X11)",
+#                  "Windows 10 Shell (Wine, X11)",
+#                  "Windows 2000 Shell (Wine, X11)", "Windows NT 4.0 Shell (Wine, X11)",
+#                  "Windows NT 3.51 Shell (Wine, X11)", and so on),
 #                  beside the others that are set up
 #   --lang L       ja or en: the language of the ReactOS shell and its session
 #                  (default: ja when the current locale is Japanese, else en;
@@ -32,15 +77,18 @@
 #                  of XP's Welcome screen
 #   --greeter      also make LightDM show XP's Welcome screen (greeter/), with XP's
 #                  cursors; LightDM becomes the display manager. With --shell win7,
-#                  Windows 7's logon screen; with --shell win2k, Windows 2000's
+#                  Windows 7's logon screen; with --shell vista, Windows Vista's;
+#                  with --shell win2k, Windows 2000's
 #   --no-greeter   keep the display manager's own login screen (the default); XP's
 #                  cursors are still installed for the session
 #   --theme T      luna (XP's default, the default here, with XP's Start menu) or
 #                  classic (with the classic Start menu), for a new prefix; given
 #                  explicitly, it is applied to an existing prefix too. For the
 #                  ReactOS shell: classic (the default) or one of ReactOS's visual
-#                  styles, lautus, lunar or mizu. For the Windows 7 shell: basic
-#                  (Windows 7 Basic, the default) or classic (Windows Classic)
+#                  styles, lautus, lunar or mizu. For the Windows 7 and Vista shells:
+#                  aero (the default; its glass needs the X11 session), basic (Windows 7
+#                  or Vista Basic, without glass) or classic (Windows Classic).
+#                  Personalization in the Control Panel changes it later
 #   --dpi N        the screen's DPI as XP sets it (LogPixels): 96 (normal), 120 (large)
 #                  or any value from 19 to 480; for the XP shell, the Linux
 #                  applications in its session and the Welcome screen
@@ -76,6 +124,11 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 local=$root/.local
+# From a terminal in a win4wine session: the session's variables would make Wine
+# set up the new prefix as that session's shell (w4w drops them too).
+if [[ -n ${WIN4WINE_EXTERNAL_SHELL+x} ]]; then
+    unset "${!WIN4WINE_@}" WINEDLLOVERRIDES WINEPREFIX
+fi
 media=
 shell=xp
 lang=
@@ -90,10 +143,11 @@ prebuilt=
 build_wine=no
 box64_libs=
 shadowfb=yes
+shells='xp reactos win7 vista win8 win81 win10 win1507 win2k nt4 winme win98 win95 nt351 wfw311 win211 win101'
 while (($#)); do
     case $1 in
         --media) media=${2:?--media needs a path}; shift 2 ;;
-        --shell) shell=${2:?--shell needs xp, reactos, win7 or win2k}; shift 2 ;;
+        --shell) shell=${2:?--shell needs one of: ${shells// /, }}; shift 2 ;;
         --lang) lang=${2:?--lang needs ja or en}; shift 2 ;;
         --greeter) greeter=yes; shift ;;
         --no-greeter) greeter=no; shift ;;
@@ -110,19 +164,54 @@ while (($#)); do
         *) printf 'Unknown option %s (see --help)\n' "$1" >&2; exit 2 ;;
     esac
 done
-[[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
-    { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
-if [[ $shell == win2k ]]; then
-    [[ -n $media ]] || { printf 'Give the Windows 2000 ISO with --media (see --help)\n' >&2; exit 2; }
-    [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the Windows 2000 shell follows its media\n' >&2; exit 2; }
-    [[ $theme_given == no ]] || { printf -- '--theme is not available for the Windows 2000 shell\n' >&2; exit 2; }
+[[ " $shells " == *" $shell "* ]] || { printf -- '--shell is one of: %s\n' "${shells// /, }" >&2; exit 2; }
+# Windows Vista's, 8's, 8.1's and 10's shells are set up as Windows 7's, between them.
+# Those older than Windows 2000's are set up as it; only it has a logon screen
+# and a Wayland session (older).
+aero=no classic=no older=no glass=
+case $shell in
+    win7) aero=yes product='Windows 7' aero_session=windows7-shell ;;
+    vista) aero=yes product='Windows Vista' aero_session=windowsvista-shell ;;
+    win8) aero=yes product='Windows 8' aero_session=windows8-shell ;;
+    win81) aero=yes product='Windows 8.1' aero_session=windows81-shell ;;
+    win10) aero=yes product='Windows 10' aero_session=windows10-shell ;;
+    win1507) aero=yes product='Windows 10 1507' aero_session=windows1507-shell ;;
+    win2k) classic=yes product='Windows 2000' ;;
+    nt4) classic=yes older=yes product='Windows NT 4.0' ;;
+    winme) classic=yes older=yes product='Windows Me' ;;
+    win98) classic=yes older=yes product='Windows 98' ;;
+    win95) classic=yes older=yes product='Windows 95' ;;
+    nt351) classic=yes older=yes product='Windows NT 3.51' ;;
+    wfw311) classic=yes older=yes product='Windows for Workgroups 3.11' ;;
+    win211) classic=yes older=yes product='Windows 2.11' ;;
+    win101) classic=yes older=yes product='Windows 1.01' ;;
+esac
+if [[ $classic == yes ]]; then
+    [[ -n $media || -f $root/.local/assets-$shell/manifest.json ]] ||
+        { printf 'Give the %s ISO with --media (see --help)\n' "$product" >&2; exit 2; }
+    [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the %s shell follows its media\n' "$product" >&2; exit 2; }
+    [[ $theme_given == no ]] || { printf -- '--theme is not available for the %s shell\n' "$product" >&2; exit 2; }
     [[ -z $smoothing ]] || { printf -- '--font-smoothing is for the XP shell\n' >&2; exit 2; }
-elif [[ $shell == win7 ]]; then
-    [[ -n $media ]] || { printf 'Give the Windows 7 ISO with --media (see --help)\n' >&2; exit 2; }
-    [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the Windows 7 shell follows its media\n' >&2; exit 2; }
-    [[ $theme_given == yes ]] || theme=basic
-    [[ $theme == basic || $theme == classic ]] ||
-        { printf -- '--theme for the Windows 7 shell is basic or classic\n' >&2; exit 2; }
+    if [[ $older == yes ]]; then
+        [[ $greeter == no ]] || { printf -- '--greeter is not available for the %s shell; log in with another login screen\n' "$product" >&2; exit 2; }
+        [[ $wayland == no ]] || { printf -- '--wayland is not available for the %s shell\n' "$product" >&2; exit 2; }
+    fi
+elif [[ $aero == yes ]]; then
+    [[ -n $media || -f $root/.local/assets-$shell/manifest.json ]] ||
+        { printf 'Give the %s ISO with --media (see --help)\n' "$product" >&2; exit 2; }
+    [[ -z $lang ]] || { printf -- '--lang is for the ReactOS shell; the %s shell follows its media\n' "$product" >&2; exit 2; }
+    if [[ $shell == win8 || $shell == win81 || $shell == win10 || $shell == win1507 ]]; then
+        [[ $theme_given == no ]] || { printf -- '--theme is not available for the %s shell, which has one look\n' "$product" >&2; exit 2; }
+        [[ $greeter == no ]] || { printf -- '--greeter is not available for the %s shell; log in with another login screen\n' "$product" >&2; exit 2; }
+        [[ $wayland == no ]] || { printf -- '--wayland is not available for the %s shell, whose frames need the X11 compositor\n' "$product" >&2; exit 2; }
+    fi
+    [[ $theme_given == yes ]] || theme=aero
+    [[ $shell == win7 || $shell == vista ]] || theme=basic   # their one look
+    [[ $theme == aero || $theme == basic || $theme == classic ]] ||
+        { printf -- '--theme for the %s shell is aero, basic or classic\n' "$product" >&2; exit 2; }
+    # The X11 session always runs the compositor (bridge-wm/glass.c): the theme
+    # chosen here, or in Personalization, says whether there is glass.
+    glass=true
     [[ -z $smoothing ]] || { printf -- '--font-smoothing is for the XP shell\n' >&2; exit 2; }
 elif [[ $shell == reactos ]]; then
     [[ -z $media ]] || { printf -- '--media is for the XP shell; the ReactOS shell needs no media\n' >&2; exit 2; }
@@ -227,7 +316,7 @@ arch_packages() {
     packages=(
         # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
         base-devel flex bison pkgconf git ca-certificates gettext
-        libx11 libxext libxrender libxrandr libxi libxcursor libxinerama libxcomposite
+        libx11 libxext libxrender libxrandr libxi libxcursor libxinerama libxcomposite libxdamage libxpresent
         # (libpulse: Wine plays through PipeWire or PulseAudio and sets the system volume)
         freetype2 fontconfig gnutls libglvnd alsa-lib libpulse dbus systemd-libs libcups
         # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
@@ -278,6 +367,18 @@ arch_packages() {
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
     fi
+    # The Qt style (qt/build.sh), where Qt 5 or 6 is installed (with its headers, on Arch)
+    if pacman -Q qt5-base >/dev/null 2>&1 || pacman -Q qt6-base >/dev/null 2>&1; then
+        packages+=(cmake)
+    fi
+    # The GTK style (gtk/build.sh), whose GTK 3 library is built here
+    if pacman -Q gtk3 >/dev/null 2>&1; then
+        packages+=(meson ninja wayland-protocols)
+    fi
+    # GTK 2's library with the shell's file dialogs
+    if pacman -Q gtk2 >/dev/null 2>&1; then
+        packages+=(autoconf automake libtool gtk-doc)
+    fi
     mapfile -t missing < <(pacman -T "${packages[@]}" || true)
     if ((${#missing[@]})); then
         sudo pacman -S --needed --noconfirm "${missing[@]}"
@@ -306,9 +407,9 @@ fedora_install() {
 fedora_packages() {
     packages=(
         # Wine build (WoW64: 64-bit Unix libraries, i686 and x86_64 MinGW for the PE modules)
-        gcc gcc-c++ make flex bison pkgconf-pkg-config git ca-certificates gettext
+        gcc gcc-c++ glibc-static make flex bison pkgconf-pkg-config git ca-certificates gettext
         libX11-devel libXext-devel libXrender-devel libXrandr-devel libXi-devel libXcursor-devel
-        libXinerama-devel libXcomposite-devel
+        libXinerama-devel libXcomposite-devel libXdamage-devel libXpresent-devel
         # (pulseaudio-libs: Wine plays through PipeWire or PulseAudio and sets the system volume)
         freetype-devel fontconfig-devel gnutls-devel libglvnd-devel alsa-lib-devel pulseaudio-libs-devel
         dbus-devel systemd-devel cups-devel libunwind
@@ -383,6 +484,8 @@ else
         gettext
         # (libxcomposite-dev: Direct3D and OpenGL drawn into child windows, e.g. Windows 7's card games)
         libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxcomposite-dev
+        # (and libxdamage-dev and libxpresent-dev: the compositor of the Aero look, bridge-wm/glass.c)
+        libxdamage-dev libxpresent-dev
         # (libpulse-dev: Wine plays through PipeWire or PulseAudio and sets the system volume)
         libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev
         # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
@@ -391,14 +494,15 @@ else
         gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libav
         gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
         # extraction, prefix creation
-        cabextract p7zip-full xvfb xauth
+        cabextract xvfb xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
         # Mouse Properties' settings (xinput)
         xserver-xorg x11-xserver-utils x11-xkb-utils xinput xterm
         # the WM, the tray bridge, the session's programs, the lock screens, the
         # logon screens and the permission prompt, all in C (bridge-wm/*.c,
         # session/*.c, greeter/*.c)
-        libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev libxcb-randr0-dev
+        libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev libxcb-randr0-dev libxcb-res0-dev libxcb-xinput-dev
+        libxcb-present-dev libxcb-render0-dev libxcb-xfixes0-dev
         libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev librsvg2-common
         # w4w (w4w/: prefix creation and media extraction): a release's binary,
         # or built with Go (installed only then)
@@ -440,6 +544,8 @@ else
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
     fi
+    # 7z: newer releases have it in 7zip, which only provides p7zip-full
+    command -v 7z >/dev/null || packages+=(p7zip-full)
     # A sound server for Wine and the session's sounds and volume, where a
     # minimal system (a server or cloud image) has none
     command -v pipewire-pulse >/dev/null || command -v pulseaudio >/dev/null ||
@@ -485,12 +591,12 @@ fi
 # Windows 2000 shells' (w4w extras and w4w win2k register its provider): the
 # other shells leave Samba's configuration alone.
 usershares=$(stat -c %G /var/lib/samba/usershares 2>/dev/null) || usershares=
-if [[ ( $shell == xp || $shell == win2k ) && -n $usershares && $usershares != root ]] &&
+if [[ ( $shell == xp || $classic == yes ) && -n $usershares && $usershares != root ]] &&
         ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx "$usershares"; then
     sudo usermod -aG "$usershares" "$(id -un)"
 fi
 # SELinux (Fedora) keeps Samba out of home folders, where XP's shared folders are.
-if [[ ( $shell == xp || $shell == win2k ) && -f /etc/samba/smb.conf ]] && command -v getsebool >/dev/null &&
+if [[ ( $shell == xp || $classic == yes ) && -f /etc/samba/smb.conf ]] && command -v getsebool >/dev/null &&
         selinuxenabled 2>/dev/null && getsebool samba_enable_home_dirs 2>/dev/null | grep -q -- '--> off$'; then
     printf 'SELinux: letting Samba share folders in home folders (samba_enable_home_dirs)\n'
     sudo setsebool -P samba_enable_home_dirs on
@@ -598,14 +704,32 @@ w4w_release() {
     printf 'w4w: the %s release'"'"'s build\n' "$release_tag"
 }
 if ! w4w_release; then
-    if ! command -v go >/dev/null; then
+    # (w4w/build.sh --go: a Go as new as w4w/go.mod asks, in PATH or one of the
+    # distribution's versioned ones)
+    if ! "$root/w4w/build.sh" --go >/dev/null; then
         printf 'Installing Go to build w4w\n'
+        go_need=$(sed -n 's/^go \(1\.[0-9]*\).*/\1/p' "$root/w4w/go.mod")
         if [[ $distro == arch ]]; then
             sudo pacman -S --needed --noconfirm go
         elif [[ $distro == fedora ]]; then
             sudo dnf install -y golang
         else
-            sudo env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends golang-go
+            # Where golang-go is older (Ubuntu 24.04: 1.22; Debian 12: 1.19), the
+            # versioned package if the system has one (Ubuntu 24.04's updates)
+            go_package=golang-go
+            go_candidate=$(apt-cache policy golang-go | sed -n 's/^ *Candidate: \([0-9]*:\)\{0,1\}1\.\([0-9][0-9]*\).*/\2/p')
+            [[ -z $go_candidate ]] || ((go_candidate >= ${go_need#1.})) || go_package=golang-$go_need-go
+            # (waits for another apt, such as the unattended upgrades just after a boot)
+            sudo env DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=600 install -y \
+                --no-install-recommends "$go_package" ||
+                { printf 'Installing %s failed (see above); run this again when apt works\n' "$go_package" >&2; exit 1; }
+        fi
+        if ! "$root/w4w/build.sh" --go >/dev/null; then
+            printf 'Building w4w needs Go %s or later, which the packages of this system (%s) do not have.\n' \
+                "$go_need" "$(. /etc/os-release; echo "$PRETTY_NAME")" >&2
+            printf '  Either set up from a release, which has w4w built: git fetch --tags && git checkout vX.Y.Z\n' >&2
+            printf '  or install Go from https://go.dev/dl/ and put its bin directory in PATH, then run this again.\n' >&2
+            exit 1
         fi
     fi
     "$root/w4w/build.sh"
@@ -632,6 +756,29 @@ wine_built() {
     [[ -x $1/bin/wine ]] && [[ -f $1/lib/wine/x86_64-windows/win4wine-controls.dll ||
                                -f $1/lib/wine/i386-windows/win4wine-controls.dll ]]
 }
+# A session that runs keeps the Wine it runs from: a new one waits beside it,
+# as .local/wine-install.next, and the next login takes it (w4w wine-install).
+wine_next=$local/wine-install.next
+# in_use: a Wine runs in the prefix $prefix; one that is ending gets a few seconds
+in_use() {
+    local n
+    for n in 1 2 3 4 5 6; do
+        "$w4w" wine-install --prefix-in-use "$prefix" || return 1
+        sleep 1
+    done
+}
+# leave_settings: the theme, the DPI and the font smoothing cannot change under
+# a running session (only Windows 7's theme can)
+leave_settings() {
+    local left=()
+    [[ $theme_given == no || $shell == win7 ]] || left+=(--theme)
+    [[ -z $dpi ]] || left+=(--dpi)
+    [[ -z $smoothing ]] || left+=(--font-smoothing)
+    ((${#left[@]})) && in_use || return 0
+    printf 'The session is running, so %s changed nothing: log off and run this from a text console (see INSTALL.md)\n' "${left[*]}"
+    dpi= smoothing=
+    [[ $shell == win7 ]] || theme_given=no
+}
 # The release's Wine, built with this checkout's patches, as .local/wine-install
 wine_release() {
     local name=win4wine-wine-$release_tag archive unpack
@@ -657,9 +804,10 @@ wine_release() {
         rm -rf "$unpack"
         return 1
     fi
-    rm -rf "$local/wine-install"
-    mv "$unpack/$name" "$local/wine-install"
+    rm -rf "$wine_next"
+    mv "$unpack/$name" "$wine_next"
     rm -rf "$unpack" "$local/release-wine"
+    "$w4w" wine-install --take "$local/wine-install" || wine_waits=yes
     wine_downloaded=yes
 }
 # The patches of this checkout; a build records those it was made with.
@@ -670,11 +818,21 @@ box64_wine() {
     [[ $(uname -m) == aarch64 || $(uname -m) == arm64 ]] || return 0
     command -v box64 >/dev/null ||
         { printf 'Box64 runs Wine on ARM64: install box64 (see INSTALL.md) and run this again\n' >&2; exit 1; }
+    # Its programs name .local/wine-install, whichever Wine that is.
+    [[ $wine_waits == no || ! -x $local/wine-box64/bin/wine ]] || { wine=$local/wine-box64/bin/wine; return 0; }
     rm -rf "$local/wine-box64"
     "$root/scripts/box64-wine.sh" "$local/wine-install" "$local/wine-box64" \
         ${box64_libs:+--libs "$box64_libs"}
     wine=$local/wine-box64/bin/wine
 }
+# wine_current DIR: DIR is a Wine with this checkout's patches
+wine_current() { wine_built "$1" && [[ $(cat "$1/win4wine-patches" 2>/dev/null) == "$patches" ]]; }
+wine_waits=no
+if wine_current "$local/wine-install"; then
+    rm -rf "$wine_next"  # of another checkout
+elif wine_current "$wine_next"; then
+    "$w4w" wine-install --take "$local/wine-install" || wine_waits=yes
+fi
 if [[ -n $prebuilt ]]; then
     wine_built "$prebuilt" ||
         { printf '%s is not a Wine install built by wine/build.sh\n' "$prebuilt" >&2; exit 1; }
@@ -682,10 +840,11 @@ if [[ -n $prebuilt ]]; then
     printf 'Using %s: %s\n' "$prebuilt" "$("$wine" --version)"
     [[ $(cat "$prebuilt/win4wine-patches" 2>/dev/null) == "$patches" ]] ||
         printf 'Warning: %s was not built with the patches of this checkout\n' "$prebuilt" >&2
-elif wine_built "$local/wine-install" &&
-        [[ $(cat "$local/wine-install/win4wine-patches" 2>/dev/null) == "$patches" ]] || wine_release; then
+elif [[ $wine_waits == yes ]] || wine_current "$local/wine-install" || wine_release; then
     # Kept whatever its kind: a rebuild takes hours on a slow machine.
-    kind=$(cat "$local/wine-install/win4wine-build" 2>/dev/null || echo debug)
+    new=$local/wine-install
+    [[ $wine_waits == no ]] || new=$wine_next
+    kind=$(cat "$new/win4wine-build" 2>/dev/null || echo debug)
     box64_wine
     if [[ -n ${wine_downloaded:-} ]]; then
         printf 'Downloaded: %s (the %s release'"'"'s build)\n' "$("$wine" --version)" "$release_tag"
@@ -707,7 +866,11 @@ else
     # Optimised, without debug symbols (wine/build.sh)
     JOBS=$jobs WIN4WINE_RELEASE=1 "$w4w" progress "$local/wine-build.log" Wine -- "$root/wine/build.sh" ||
         { tail -20 "$local/wine-build.log" >&2; printf 'Wine build failed; see .local/wine-build.log\n' >&2; exit 1; }
+    "$w4w" wine-install --take "$local/wine-install" || wine_waits=yes
     "$wine" --version
+fi
+if [[ $wine_waits == yes ]]; then
+    printf 'Programs run from the present Wine (a session?): the next login after they end takes the new one\n'
 fi
 
 step 'Bridge'
@@ -717,7 +880,7 @@ printf 'Built .local/bridge\n'
 # Only folders shared from XP (and Windows 2000), visitors acting as an account of their own, and
 # the session may start and stop Samba (session/samba-setup.c; "--undo" takes
 # it back). Arch Linux's samba comes without an smb.conf: sharing stays off there.
-if [[ ( $shell == xp || $shell == win2k ) && -f /etc/samba/smb.conf ]] && ! sudo "$local/bridge/samba-setup" --user "$(id -un)" --check; then
+if [[ ( $shell == xp || $classic == yes ) && -f /etc/samba/smb.conf ]] && ! sudo "$local/bridge/samba-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/samba-setup" --user "$(id -un)"
 fi
 # XP's and Windows 7's User Accounts and Windows 2000's Users and Passwords
@@ -725,7 +888,7 @@ fi
 # and win4wine-network (session/account-root.c, session/network-root.c), which
 # polkit runs after an administrator's password. account-setup
 # (session/account-setup.c) installs them, now that they are built.
-if [[ $shell == xp || $shell == win7 || $shell == win2k ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
+if [[ $shell == xp || $aero == yes || $classic == yes ]] && ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/account-setup" --user "$(id -un)"
 fi
 # polkit 126 and later (Arch Linux) have no setuid helper; the permission prompt
@@ -792,6 +955,7 @@ if [[ $shell == xp ]]; then
         touch "$prefix/.theme-pending"
     fi
     [[ ! -f $prefix/.theme-pending ]] || theme_given=yes
+    leave_settings
     if [[ $theme_given == yes ]]; then
         WINEPREFIX=$prefix WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' \
             "$w4w" display --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)" \
@@ -820,101 +984,102 @@ if [[ $shell == xp ]]; then
     # left column and Regional and Language Options, whose input languages
     # start as the system's keyboard layout. Again when they change or after
     # a Wine build.
-    if ! "$w4w" extras "$prefix" --check "$wine"; then
+    # They need the prefix to themselves: under a running session, the next
+    # login adds them (additions_wait, below).
+    if [[ $wine_waits == no ]] && "$w4w" extras "$prefix" --check "$wine"; then
+        printf 'XP Explorer additions: up to date\n'
+    elif [[ $wine_waits == yes ]] || in_use; then
+        printf 'XP Explorer additions: the next login adds them\n'
+    else
         printf 'Adding the XP Explorer additions (log: .local/prefix.log)\n'
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -k 2>/dev/null || true
-        xvfb-run -a -s '-screen 0 1280x800x24' bash -c '
-            "$1/.local/bin/w4w" extras "$2" --wine "$3" &&
-            "$1/.local/bridge/linux-apps" "$2" --wine "$3" &&
-            "$1/.local/bin/w4w" pins "$2" --wine "$3"' _ "$root" "$prefix" "$wine" \
-            >> "$local/prefix.log" 2>&1 ||
-            { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -k 2>/dev/null || true
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
-        # The additions update the prefix after a Wine build, so XP's registry
-        # profile is outdated now. Write it here, as the login would (it takes
-        # minutes on a slow machine); their Wine has ended.
-        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" stage "$prefix" --wine "$wine" \
-            >> "$local/prefix.log" 2>&1 ||
+        "$root/scripts/xp-additions.sh" "$prefix" "$wine" >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
         printf 'Added\n'
-    else
-        printf 'XP Explorer additions: up to date\n'
     fi
-elif [[ $shell == win7 ]]; then
-    step 'Windows 7 files'
-    assets=$local/assets-win7
-    wanted=$("$w4w" extract-version win7)
+elif [[ $aero == yes ]]; then
+    step "$product files"
+    assets=$local/assets-$shell
+    wanted=$("$w4w" extract-version "$shell")
     have=$("$w4w" json-get "$assets/media.json" extract_version 1 2>/dev/null || echo 0)
     if [[ -f $assets/manifest.json && $have == "$wanted" ]]; then
         printf 'Extracted already: %s\n' "$assets"
     else
         # 7z needs room for install.wim; keep it out of a small /tmp.
+        [[ -n $media ]] || { printf 'The files in %s are of another version; give the %s ISO again with --media\n' "$assets" "$product" >&2; exit 2; }
         mkdir -p "$local/tmp"
         rm -rf "$assets.new"
-        TMPDIR=$local/tmp "$w4w" extract-win7 "$media" "$assets.new"
+        extract=("$w4w" "extract-$shell" "$media" "$assets.new")
+        # Windows 8.1's and 10's component manifests are compressed; a Windows program expands them.
+        [[ $shell != win81 && $shell != win10 && $shell != win1507 ]] || extract+=(--wine "$wine")
+        TMPDIR=$local/tmp "${extract[@]}"
         # An earlier extraction: replaced; the prefix's stage takes the new files.
         rm -rf "$assets"
         mv "$assets.new" "$assets"
     fi
     lang=$("$w4w" json-get "$assets/media.json" lang)
-    printf 'Windows 7 in %s\n' "$([[ $lang == ja ]] && echo Japanese || echo English)"
+    printf '%s in %s\n' "$product" "$([[ $lang == ja ]] && echo Japanese || echo English)"
     make_locale
 
-    step 'Windows 7 shell prefix'
-    prefix=$local/prefix-win7
-    if [[ -f $prefix/win7-shell.json && $theme_given == yes ]]; then
-        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" win7 theme "$prefix" "$theme" --wine "$wine" \
-            >> "$local/prefix-win7.log" 2>&1 ||
-            { tail -20 "$local/prefix-win7.log" >&2; printf 'Setting the theme failed; see .local/prefix-win7.log\n' >&2; exit 1; }
+    step "$product shell prefix"
+    prefix=$local/prefix-$shell
+    leave_settings
+    if [[ -f $prefix/$shell-shell.json && $theme_given == yes ]]; then
+        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" "$shell" theme "$prefix" "$theme" --wine "$wine" \
+            >> "$local/prefix-$shell.log" 2>&1 ||
+            { tail -20 "$local/prefix-$shell.log" >&2; printf 'Setting the theme failed; see .local/prefix-%s.log\n' "$shell" >&2; exit 1; }
         printf 'Theme: %s\n' "$theme"
-    elif [[ -f $prefix/win7-shell.json ]]; then
+    elif [[ -f $prefix/$shell-shell.json ]]; then
         printf 'Created already: %s\n' "$prefix"
     else
         [[ ! -e $prefix ]] || { printf '%s exists but is incomplete; move it away and run again\n' "$prefix" >&2; exit 1; }
-        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" win7 create "$assets" "$prefix" \
-            --home "$HOME" --wine "$wine" --theme "$theme" > "$local/prefix-win7.log" 2>&1 ||
-            { tail -20 "$local/prefix-win7.log" >&2; printf 'Prefix creation failed; see .local/prefix-win7.log\n' >&2; exit 1; }
+        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" "$shell" create "$assets" "$prefix" \
+            --home "$HOME" --wine "$wine" --theme "$theme" > "$local/prefix-$shell.log" 2>&1 ||
+            { tail -20 "$local/prefix-$shell.log" >&2; printf 'Prefix creation failed; see .local/prefix-%s.log\n' "$shell" >&2; exit 1; }
         printf 'Created %s\n' "$prefix"
     fi
     if [[ -n $dpi ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix-win7.log" 2>&1 ||
-            { tail -20 "$local/prefix-win7.log" >&2; printf 'Setting the DPI failed; see .local/prefix-win7.log\n' >&2; exit 1; }
+        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix-$shell.log" 2>&1 ||
+            { tail -20 "$local/prefix-$shell.log" >&2; printf 'Setting the DPI failed; see .local/prefix-%s.log\n' "$shell" >&2; exit 1; }
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
-elif [[ $shell == win2k ]]; then
-    step 'Windows 2000 files'
-    assets=$local/assets-win2k
-    wanted=$("$w4w" extract-version win2k)
+elif [[ $classic == yes ]]; then
+    step "$product files"
+    assets=$local/assets-$shell
+    wanted=$("$w4w" extract-version "$shell")
     have=$("$w4w" json-get "$assets/media.json" extract_version 1 2>/dev/null || echo 0)
     if [[ -f $assets/manifest.json && $have == "$wanted" ]]; then
         printf 'Extracted already: %s\n' "$assets"
     else
+        [[ -n $media ]] || { printf 'The files in %s are of another version; give the %s ISO again with --media\n' "$assets" "$product" >&2; exit 2; }
         mkdir -p "$local/tmp"
         rm -rf "$assets.new"
-        TMPDIR=$local/tmp "$w4w" extract-win2k "$media" "$assets.new"
+        TMPDIR=$local/tmp "$w4w" "extract-$shell" "$media" "$assets.new"
         rm -rf "$assets"
         mv "$assets.new" "$assets"
     fi
     lang=$("$w4w" json-get "$assets/media.json" lang)
-    printf 'Windows 2000 in %s\n' "$([[ $lang == ja ]] && echo Japanese || echo English)"
+    printf '%s in %s\n' "$product" "$([[ $lang == ja ]] && echo Japanese || echo English)"
     make_locale
 
-    step 'Windows 2000 shell prefix'
-    prefix=$local/prefix-win2k
-    if [[ -f $prefix/win2k-shell.json ]]; then
+    step "$product shell prefix"
+    prefix=$local/prefix-$shell
+    leave_settings
+    if [[ -f $prefix/$shell-shell.json ]]; then
         printf 'Created already: %s\n' "$prefix"
     else
         [[ ! -e $prefix ]] || { printf '%s exists but is incomplete; move it away and run again\n' "$prefix" >&2; exit 1; }
-        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" win2k create "$assets" "$prefix" \
-            --home "$HOME" --wine "$wine" --lang "$lang" > "$local/prefix-win2k.log" 2>&1 ||
-            { tail -20 "$local/prefix-win2k.log" >&2; printf 'Prefix creation failed; see .local/prefix-win2k.log\n' >&2; exit 1; }
+        # The older ones' media are English
+        language=(--lang "$lang")
+        [[ $older == no ]] || language=()
+        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" "$shell" create "$assets" "$prefix" \
+            --home "$HOME" --wine "$wine" "${language[@]}" > "$local/prefix-$shell.log" 2>&1 ||
+            { tail -20 "$local/prefix-$shell.log" >&2; printf 'Prefix creation failed; see .local/prefix-%s.log\n' "$shell" >&2; exit 1; }
         printf 'Created %s\n' "$prefix"
     fi
     if [[ -n $dpi ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix-win2k.log" 2>&1 ||
-            { tail -20 "$local/prefix-win2k.log" >&2; printf 'Setting the DPI failed; see .local/prefix-win2k.log\n' >&2; exit 1; }
+        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix-$shell.log" 2>&1 ||
+            { tail -20 "$local/prefix-$shell.log" >&2; printf 'Setting the DPI failed; see .local/prefix-%s.log\n' "$shell" >&2; exit 1; }
         WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
@@ -937,6 +1102,7 @@ else
 
     step 'ReactOS shell prefix'
     prefix=$local/prefix-reactos
+    leave_settings
     if [[ ! -f $prefix/reactos-shell.json ]]; then
         [[ ! -e $prefix ]] || { printf '%s exists but is incomplete; move it away and run again\n' "$prefix" >&2; exit 1; }
         xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" reactos create "$assets" "$prefix" \
@@ -959,31 +1125,41 @@ else
     fi
 fi
 
+# The XP prefix's additions for the Wine to come, whichever shell this run is
+# for: the login applies them where this file is (session/supervisor.c).
+additions_wait=no
+if [[ -f $local/prefix/xp-shell.json ]]; then
+    new=$wine
+    [[ $wine_waits == no ]] || new=$wine_next/bin/wine
+    if "$w4w" extras "$local/prefix" --check "$new"; then
+        rm -f "$local/prefix/.additions-pending"
+    else
+        touch "$local/prefix/.additions-pending"
+        additions_wait=yes
+    fi
+fi
+
 step 'Session'
-case $shell in
-    xp) config_name=session.json ;;
-    reactos) config_name=reactos-session.json ;;
-    win7) config_name=win7-session.json ;;
-    win2k) config_name=win2k-session.json ;;
-esac
+config_name=$shell-session.json
+[[ $shell != xp ]] || config_name=session.json
 config=${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/$config_name
 # Kept, with the Wine and the language of the prefix brought up to date (a
 # new prefix may be made with another Wine, or in another language); else new.
-"$w4w" session-config "$config" "$wine" "$prefix" "$shell" "$locale"
+"$w4w" session-config "$config" "$wine" "$prefix" "$shell" "$locale" $glass
 if [[ $wayland == yes && $shell == reactos ]]; then
     "$root/session/install.sh" --reactos --wayland "$labwc"
-elif [[ $wayland == yes && $shell == win7 ]]; then
-    "$root/session/install.sh" --win7 --wayland "$labwc"
-elif [[ $wayland == yes && $shell == win2k ]]; then
+elif [[ $wayland == yes && $aero == yes ]]; then
+    "$root/session/install.sh" "--$shell" --wayland "$labwc"
+elif [[ $wayland == yes && $classic == yes ]]; then
     "$root/session/install.sh" --win2k --wayland "$labwc"
 elif [[ $wayland == yes ]]; then
     "$root/session/install.sh" --wayland "$labwc"
 elif [[ $shell == reactos ]]; then
     "$root/session/install.sh" --reactos
-elif [[ $shell == win7 ]]; then
-    "$root/session/install.sh" --win7
-elif [[ $shell == win2k ]]; then
-    "$root/session/install.sh" --win2k
+elif [[ $aero == yes ]]; then
+    "$root/session/install.sh" "--$shell"
+elif [[ $classic == yes ]]; then
+    "$root/session/install.sh" "--$shell"
 else
     "$root/session/install.sh"
 fi
@@ -1026,33 +1202,39 @@ fi
 step 'Login screen and cursors'
 # A Python logon screen of an earlier version, whichever shell's, becomes the C one.
 "$root/greeter/install.sh" --update
-if [[ $shell == win7 ]]; then
-    # Windows 7's Aero cursors for the session (and the logon screen).
+if [[ $aero == yes ]]; then
+    # The Aero cursors of Windows 7, Vista or 8 for the session (and the logon screen).
     theme=$(mktemp -d)
-    "$local/bridge/cursor-theme" --win7 "$assets/cursors/user32.dll" "$assets/cursors" "$theme/win4wine-win7"
-    sudo rm -rf /usr/share/icons/win4wine-win7
-    sudo cp -r "$theme/win4wine-win7" /usr/share/icons/
-    sudo chmod -R a+rX /usr/share/icons/win4wine-win7
+    "$local/bridge/cursor-theme" --win7 "$assets/cursors/user32.dll" "$assets/cursors" "$theme/win4wine-$shell"
+    sudo rm -rf /usr/share/icons/win4wine-$shell
+    sudo cp -r "$theme/win4wine-$shell" /usr/share/icons/
+    sudo chmod -R a+rX /usr/share/icons/win4wine-$shell
     rm -rf "$theme"
-    printf 'Installed Windows 7 cursors\n'
+    printf 'Installed %s cursors\n' "$product"
     if [[ $greeter == yes ]]; then
-        "$root/greeter/install.sh" --win7 "$assets" \
-            "$([[ $wayland == yes ]] && echo windows7-shell-wayland || echo windows7-shell)"
+        "$root/greeter/install.sh" "--$shell" "$assets" \
+            "$([[ $wayland == yes ]] && echo "$aero_session-wayland" || echo "$aero_session")"
     fi
-elif [[ $shell == win2k ]]; then
-    # Windows 2000's cursors for the session: no shadow, as in Windows 2000 itself.
+elif [[ $classic == yes ]]; then
+    # Windows 2000's or an older one's cursors for the session: no shadow, as in Windows itself.
     theme=$(mktemp -d)
-    "$local/bridge/cursor-theme" "$assets/resources/user32.dll" "$theme/win4wine-win2k" --reactos
-    sudo rm -rf /usr/share/icons/win4wine-win2k
-    sudo cp -r "$theme/win4wine-win2k" /usr/share/icons/
-    sudo chmod -R a+rX /usr/share/icons/win4wine-win2k
+    case $shell in
+        nt351) cursors=resources/winsrv.dll ;;
+        winme|win98|win95) cursors=drive_c/win2k/res/user32-win2k.dll ;;
+        wfw311|win211|win101) cursors=resources/user32-win2k.dll ;;
+        *) cursors=resources/user32.dll ;;
+    esac
+    "$local/bridge/cursor-theme" "$assets/$cursors" "$theme/win4wine-$shell" --reactos
+    sudo rm -rf /usr/share/icons/win4wine-$shell
+    sudo cp -r "$theme/win4wine-$shell" /usr/share/icons/
+    sudo chmod -R a+rX /usr/share/icons/win4wine-$shell
     rm -rf "$theme"
     if [[ $greeter == yes ]]; then
-        printf 'Installed Windows 2000 cursors\n'
+        printf 'Installed %s cursors\n' "$product"
         "$root/greeter/install.sh" --win2k "$assets" \
             "$([[ $wayland == yes ]] && echo win2k-shell-wayland || echo win2k-shell)"
     else
-        printf 'Installed Windows 2000 cursors; the display manager keeps its login screen\n'
+        printf 'Installed %s cursors; the display manager keeps its login screen\n' "$product"
     fi
 elif [[ $shell == reactos ]]; then
     if [[ $greeter == yes ]]; then
@@ -1084,19 +1266,44 @@ else
     printf 'Installed XP cursors; the display manager keeps its login screen\n'
 fi
 
+step 'Desktops'
+# A prefix is updated at the first logon after Wine or win4wine changed, which
+# takes minutes. Do it now, for every shell that is set up; not for one that is
+# in use, which its next logon updates.
+in_use() {
+    local pid
+    for pid in $(pgrep -u "$EUID" -x wineserver); do
+        ! tr '\0' '\n' 2>/dev/null < "/proc/$pid/environ" | grep -qxF "WINEPREFIX=$1" || return 0
+    done
+    return 1
+}
+for key in $shells; do
+    other=$local/prefix-$key stage=("$key" stage)
+    [[ $key != xp ]] || { other=$local/prefix stage=(stage); }
+    [[ -f $other/$key-shell.json ]] || continue
+    if in_use "$other"; then
+        printf '%s: in use; its next logon updates it\n' "$key"
+    elif xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" "${stage[@]}" "$other" --wine "$wine" \
+        >> "$local/$(basename "$other").log" 2>&1; then
+        printf '%s: ready\n' "$key"
+    else
+        printf '%s: could not be updated; see .local/%s.log (its next logon tries again)\n' "$key" "$(basename "$other")" >&2
+    fi
+done
+
 step 'Done'
 if [[ $shell == reactos && $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the ReactOS logon screen logs in to the ReactOS shell.\n'
 elif [[ $shell == reactos ]]; then
     printf 'Restart the display manager (or reboot) and choose "ReactOS Shell (Wine, X11)" at the login screen.\n'
-elif [[ $shell == win7 && $greeter == yes ]]; then
-    printf 'Restart the display manager (or reboot): the Windows 7 logon screen logs in to the Windows 7 shell.\n'
-elif [[ $shell == win7 ]]; then
-    printf 'Restart the display manager (or reboot) and choose "Windows 7 Shell (Wine, X11)" at the login screen.\n'
-elif [[ $shell == win2k && $greeter == yes ]]; then
+elif [[ $aero == yes && $greeter == yes ]]; then
+    printf 'Restart the display manager (or reboot): the %s logon screen logs in to the %s shell.\n' "$product" "$product"
+elif [[ $aero == yes ]]; then
+    printf 'Restart the display manager (or reboot) and choose "%s Shell (Wine, X11)" at the login screen.\n' "$product"
+elif [[ $classic == yes && $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the Windows 2000 logon screen logs in to the Windows 2000 shell.\n'
-elif [[ $shell == win2k ]]; then
-    printf 'Restart the display manager (or reboot) and choose "Windows 2000 Shell (Wine, X11)" at the login screen.\n'
+elif [[ $classic == yes ]]; then
+    printf 'Restart the display manager (or reboot) and choose "%s Shell (Wine, X11)" at the login screen.\n' "$product"
 elif [[ $greeter == yes ]]; then
     printf 'Restart the display manager (or reboot): the XP Welcome screen logs in to the XP shell.\n'
 else
@@ -1104,11 +1311,18 @@ else
 fi
 if [[ $wayland == yes && $shell == reactos ]]; then
     printf 'The Wayland session is "ReactOS Shell (Wine, Wayland)"; outputs and scales: reactos-session.json "outputs".\n'
-elif [[ $wayland == yes && $shell == win7 ]]; then
-    printf 'The Wayland session is "Windows 7 Shell (Wine, Wayland)"; outputs and scales: win7-session.json "outputs".\n'
-elif [[ $wayland == yes && $shell == win2k ]]; then
+elif [[ $wayland == yes && $aero == yes ]]; then
+    printf 'The Wayland session is "%s Shell (Wine, Wayland)"; outputs and scales: %s-session.json "outputs".\n' "$product" "$shell"
+elif [[ $wayland == yes && $classic == yes ]]; then
     printf 'The Wayland session is "Windows 2000 Shell (Wine, Wayland)"; outputs and scales: win2k-session.json "outputs".\n'
 elif [[ $wayland == yes ]]; then
     printf 'The Wayland session is "XP Shell (Wine, Wayland)"; outputs and scales: session.json "outputs".\n'
 fi
 printf 'Logs of the session: ~/.local/state/win4wine/\n'
+# Last, so that it is not missed
+if [[ $wine_waits == yes || $additions_wait == yes ]]; then
+    printf '\n*** The next login%s takes longer than usual ***\n' "$([[ $wine_waits == yes ]] || echo ' to the XP shell')"
+    [[ $wine_waits == no ]] || printf 'The running session keeps its present Wine until you log out; the update finishes at the next login.\n'
+    printf 'That login shows its welcome screen for a minute or more, several minutes on a slow machine.\n'
+    printf 'Please wait, and do not turn the computer off. Later logins are as fast as before.\n'
+fi

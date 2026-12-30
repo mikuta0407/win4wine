@@ -45,7 +45,8 @@ cd "$build"
 extra=()
 for version in {24..43}; do extra+=("--disable-d3dx9_$version"); done
 for version in {33..43}; do extra+=("--disable-d3dx10_$version"); done
-for version in {33..42} 46 47; do extra+=("--disable-d3dcompiler_$version"); done
+# (Not 47: Direct2D needs it, and Windows 8's own apps need that.)
+for version in {33..42} 46; do extra+=("--disable-d3dcompiler_$version"); done
 # On x86_64, new WoW64: 64-bit Unix libraries only, with i386 and x86_64 PE
 # modules, so the host needs no i386 libraries and runs 32-bit and 64-bit
 # applications. On i386 (untested), a 32-bit Wine. ARM64 machines run the
@@ -80,16 +81,21 @@ if [[ -n ${WIN4WINE_PROGRESS:-} ]]; then
 else
     echo '>>> Compiling'
 fi
-# Make does not follow system headers: the two files that use ntsync are
-# compiled again when linux/ntsync.h changes (e.g. newer kernel headers).
-ntsync_stamp=$(sha256sum /usr/include/linux/ntsync.h 2>/dev/null || echo none)
-if [[ $(cat .win4wine-ntsync 2>/dev/null) != "$ntsync_stamp" ]]; then
-    rm -f dlls/ntdll/unix/sync.o server/inproc_sync.o
-    echo "$ntsync_stamp" > .win4wine-ntsync
-fi
 make -j"${JOBS:-6}"
 echo '>>> Installing'
-make install "${install_flags[@]}"
+if "$w4w" wine-install --in-use "$install"; then
+    # A session runs from it: the new one goes beside it, and the next login
+    # or scripts/setup.sh puts it in its place (w4w wine-install --take).
+    rm -rf "$install.next" "$install.next.tmp"
+    make install DESTDIR="$install.next.tmp" "${install_flags[@]}"
+    mv "$install.next.tmp$install" "$install.next.new"
+    rm -rf "$install.next.tmp"
+    waiting=$install.next
+    install=$install.next.new
+else
+    make install "${install_flags[@]}"
+    waiting=
+fi
 # Isolate Wine's themed controls from the XP common-control module. Since
 # Wine 11 they are in comctl32_v6; comctl32 is the version 5 module.
 # Every architecture: 64-bit applications in the session load it too.
@@ -98,7 +104,24 @@ for arch in "${archs[@]}"; do
     cp -p -- "$install/lib/wine/$arch-windows/comctl32_v6.dll" "$controls_tmp"
     mv -f -- "$controls_tmp" "$install/lib/wine/$arch-windows/win4wine-controls.dll"
 done
+# Every PE module needs the file alignment of a page (4096): Wine cannot map
+# another, and each program would read its own copy into memory. Stripping has
+# changed it before (patch 0447).
+echo '>>> Checking the alignment of the modules'
+unaligned=0
+for module in "$install"/lib/wine/*-windows/*; do
+    read -ra words < <(od -An -v -tu4 -w1024 -N1024 "$module")
+    (((words[0] & 0xffff) == 0x5a4d)) || continue  # MZ; not an import library
+    alignment=${words[(words[15] + 60) / 4]}
+    ((alignment >= 4096)) || { unaligned=$((unaligned + 1)); echo "$module: $alignment" >&2; }
+done
+((unaligned == 0)) || { echo "$unaligned modules would not be shared between programs" >&2; exit 1; }
 # The patches this install was built with, for scripts/setup.sh
 echo "$patches" > "$install/win4wine-patches"
 echo "$kind" > "$install/win4wine-build"  # no such file: made before releases, "debug"
+if [[ -n $waiting ]]; then
+    mv "$install" "$waiting"
+    install=$waiting
+    echo "Programs run from the present Wine; the new one is $waiting"
+fi
 "$install/bin/wine" --version

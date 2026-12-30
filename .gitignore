@@ -7,6 +7,7 @@ __pycache__/
 *.pyc
 # Microsoft media/assets and generated PE files belong only in ignored local zones.
 *.iso
+*.ISO
 *.cab
 *.exe
 *.dll
@@ -19,3 +20,6 @@ __pycache__/
 *.ex_
 *.tt_
 /devnotes/
+*.img
+*.IMG
+*.7z
