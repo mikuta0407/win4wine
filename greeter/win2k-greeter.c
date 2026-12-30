@@ -97,8 +97,13 @@ static void on_complete(void *data)
         return;
     }
     /* msgina: "The system could not log you on..." in a message box; the password is cleared. */
+    gboolean japanese = screen->assets->language == 0x411;
+    char *none = no_password_yet(screen->user->str)
+                     ? g_strconcat(NO_PASSWORD_TITLE(japanese), "\n", NO_PASSWORD_TEXT(japanese), NULL)
+                     : NULL;
     w2k_set_message(screen, w2k_string(screen->assets, W2K_IDS_LOGONTITLE),
-                    w2k_string(screen->assets, W2K_IDS_WRONG));
+                    none ? none : w2k_string(screen->assets, W2K_IDS_WRONG));
+    g_free(none);
     g_string_truncate(screen->password, 0);
     screen->focus = W2K_IDC_PASSWORD;
     refresh();

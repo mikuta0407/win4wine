@@ -3885,7 +3885,8 @@ static DWORD WINAPI watch_ctrl_alt_delete(void *unused)
 }
 
 /* Switch User in XP's Log Off dialog sets this event, on which XP's winlogon
- * shows the Welcome screen (seen in a trace of the calls under Wine). There is
+ * shows the Welcome screen (the name is from a WINEDEBUG=+relay trace of XP's
+ * own Explorer under Wine, at that button). There is
  * no winlogon here: the session's supervisor does it, asked in the file that
  * LockWorkStation writes too (Wine patch user32-lock-work-station-request). */
 static DWORD WINAPI watch_switch_user(void *unused)

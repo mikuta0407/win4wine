@@ -1,0 +1,290 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase, ole32: find the classes that are registered for the user
+
+Purpose: components that a program installed for one user alone can be used.
+Windows behavior: COM looks in HKEY_CLASSES_ROOT, where the classes of
+HKEY_CURRENT_USER\Software\Classes are on top of the computer's (documented
+under "HKEY_CLASSES_ROOT Key"). Since Windows Vista a process of an elevated
+administrator sees the computer's alone; that is not done here, where every
+process has the user's rights.
+Wine before: COM opened HKEY_LOCAL_MACHINE\Software\Classes itself, with a
+copy of what the registry functions did.
+Change: it calls the registry functions, which merge the user's classes since
+kernelbase-user-classes-root.
+Evidence: tests/classes-root.c, the lines after "== COM": Windows XP SP3 finds
+the user's class for an administrator.
+Scope: every program.
+---
+diff --git a/dlls/combase/combase.c b/dlls/combase/combase.c
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -174,131 +174,10 @@
+     return NULL;
+ }
+ 
+-static NTSTATUS create_key(HKEY *retkey, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr)
+-{
+-    NTSTATUS status = NtCreateKey((HANDLE *)retkey, access, attr, 0, NULL, 0, NULL);
+-
+-    if (status == STATUS_OBJECT_NAME_NOT_FOUND)
+-    {
+-        HANDLE subkey;
+-        WCHAR *buffer = attr->ObjectName->Buffer;
+-        DWORD pos = 0, i = 0, len = attr->ObjectName->Length / sizeof(WCHAR);
+-        UNICODE_STRING str;
+-        OBJECT_ATTRIBUTES attr2 = *attr;
+-
+-        while (i < len && buffer[i] != '\\') i++;
+-        if (i == len) return status;
+-
+-        attr2.ObjectName = &str;
+-
+-        while (i < len)
+-        {
+-            str.Buffer = buffer + pos;
+-            str.Length = (i - pos) * sizeof(WCHAR);
+-            status = NtCreateKey(&subkey, access, &attr2, 0, NULL, 0, NULL);
+-            if (attr2.RootDirectory != attr->RootDirectory) NtClose(attr2.RootDirectory);
+-            if (status) return status;
+-            attr2.RootDirectory = subkey;
+-            while (i < len && buffer[i] == '\\') i++;
+-            pos = i;
+-            while (i < len && buffer[i] != '\\') i++;
+-        }
+-        str.Buffer = buffer + pos;
+-        str.Length = (i - pos) * sizeof(WCHAR);
+-        status = NtCreateKey((HANDLE *)retkey, access, &attr2, 0, NULL, 0, NULL);
+-        if (attr2.RootDirectory != attr->RootDirectory) NtClose(attr2.RootDirectory);
+-    }
+-    return status;
+-}
+-
+-static HKEY classes_root_hkey;
+-
+-static HKEY create_classes_root_hkey(DWORD access)
+-{
+-    HKEY hkey, ret = 0;
+-    OBJECT_ATTRIBUTES attr;
+-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\Software\\Classes");
+-
+-    attr.Length = sizeof(attr);
+-    attr.RootDirectory = 0;
+-    attr.ObjectName = &name;
+-    attr.Attributes = 0;
+-    attr.SecurityDescriptor = NULL;
+-    attr.SecurityQualityOfService = NULL;
+-
+-    if (create_key( &hkey, access, &attr )) return 0;
+-    TRACE( "%s -> %p\n", debugstr_w(attr.ObjectName->Buffer), hkey );
+-
+-    if (!(access & KEY_WOW64_64KEY))
+-    {
+-        if (!(ret = InterlockedCompareExchangePointer( (void **)&classes_root_hkey, hkey, 0 )))
+-            ret = hkey;
+-        else
+-            NtClose( hkey );  /* somebody beat us to it */
+-    }
+-    else
+-        ret = hkey;
+-    return ret;
+-}
+-
+-static HKEY get_classes_root_hkey(HKEY hkey, REGSAM access);
+-
+-static LSTATUS create_classes_key(HKEY hkey, const WCHAR *name, REGSAM access, HKEY *retkey)
+-{
+-    OBJECT_ATTRIBUTES attr;
+-    UNICODE_STRING nameW;
+-
+-    if (!(hkey = get_classes_root_hkey(hkey, access)))
+-        return ERROR_INVALID_HANDLE;
+-
+-    attr.Length = sizeof(attr);
+-    attr.RootDirectory = hkey;
+-    attr.ObjectName = &nameW;
+-    attr.Attributes = 0;
+-    attr.SecurityDescriptor = NULL;
+-    attr.SecurityQualityOfService = NULL;
+-    RtlInitUnicodeString( &nameW, name );
+-
+-    return RtlNtStatusToDosError(create_key(retkey, access, &attr));
+-}
+-
+-static HKEY get_classes_root_hkey(HKEY hkey, REGSAM access)
+-{
+-    HKEY ret = hkey;
+-    const BOOL is_win64 = sizeof(void*) > sizeof(int);
+-    const BOOL force_wow32 = is_win64 && (access & KEY_WOW64_32KEY);
+-
+-    if (hkey == HKEY_CLASSES_ROOT &&
+-        ((access & KEY_WOW64_64KEY) || !(ret = classes_root_hkey)))
+-        ret = create_classes_root_hkey(MAXIMUM_ALLOWED | (access & KEY_WOW64_64KEY));
+-    if (force_wow32 && ret && ret == classes_root_hkey)
+-    {
+-        access &= ~KEY_WOW64_32KEY;
+-        if (create_classes_key(classes_root_hkey, L"Wow6432Node", access, &hkey))
+-            return 0;
+-        ret = hkey;
+-    }
+-
+-    return ret;
+-}
+-
++/* HKEY_CLASSES_ROOT has the classes of the user, too */
+ static LSTATUS open_classes_key(HKEY hkey, const WCHAR *name, REGSAM access, HKEY *retkey)
+ {
+-    OBJECT_ATTRIBUTES attr;
+-    UNICODE_STRING nameW;
+-
+-    if (!(hkey = get_classes_root_hkey(hkey, access)))
+-        return ERROR_INVALID_HANDLE;
+-
+-    attr.Length = sizeof(attr);
+-    attr.RootDirectory = hkey;
+-    attr.ObjectName = &nameW;
+-    attr.Attributes = 0;
+-    attr.SecurityDescriptor = NULL;
+-    attr.SecurityQualityOfService = NULL;
+-    RtlInitUnicodeString( &nameW, name );
+-
+-    return RtlNtStatusToDosError(NtOpenKey((HANDLE *)retkey, access, &attr));
++    return RegOpenKeyExW(hkey, name, 0, access, retkey);
+ }
+ 
+ HRESULT open_key_for_clsid(REFCLSID clsid, const WCHAR *keyname, REGSAM access, HKEY *subkey)
+diff --git a/dlls/ole32/compobj.c b/dlls/ole32/compobj.c
+--- a/dlls/ole32/compobj.c
++++ b/dlls/ole32/compobj.c
+@@ -206,129 +206,15 @@
+         return FALSE;
+ }
+ 
+-/* wrapper for NtCreateKey that creates the key recursively if necessary */
+-static NTSTATUS create_key( HKEY *retkey, ACCESS_MASK access, const OBJECT_ATTRIBUTES *attr )
+-{
+-    NTSTATUS status = NtCreateKey( (HANDLE *)retkey, access, attr, 0, NULL, 0, NULL );
+-
+-    if (status == STATUS_OBJECT_NAME_NOT_FOUND)
+-    {
+-        HANDLE subkey;
+-        WCHAR *buffer = attr->ObjectName->Buffer;
+-        DWORD pos = 0, i = 0, len = attr->ObjectName->Length / sizeof(WCHAR);
+-        UNICODE_STRING str;
+-        OBJECT_ATTRIBUTES attr2 = *attr;
+-
+-        while (i < len && buffer[i] != '\\') i++;
+-        if (i == len) return status;
+-
+-        attr2.ObjectName = &str;
+-
+-        while (i < len)
+-        {
+-            str.Buffer = buffer + pos;
+-            str.Length = (i - pos) * sizeof(WCHAR);
+-            status = NtCreateKey( &subkey, access, &attr2, 0, NULL, 0, NULL );
+-            if (attr2.RootDirectory != attr->RootDirectory) NtClose( attr2.RootDirectory );
+-            if (status) return status;
+-            attr2.RootDirectory = subkey;
+-            while (i < len && buffer[i] == '\\') i++;
+-            pos = i;
+-            while (i < len && buffer[i] != '\\') i++;
+-        }
+-        str.Buffer = buffer + pos;
+-        str.Length = (i - pos) * sizeof(WCHAR);
+-        status = NtCreateKey( (PHANDLE)retkey, access, &attr2, 0, NULL, 0, NULL );
+-        if (attr2.RootDirectory != attr->RootDirectory) NtClose( attr2.RootDirectory );
+-    }
+-    return status;
+-}
+-
+-static HKEY classes_root_hkey;
+-
+-/* create the special HKEY_CLASSES_ROOT key */
+-static HKEY create_classes_root_hkey(DWORD access)
+-{
+-    HKEY hkey, ret = 0;
+-    OBJECT_ATTRIBUTES attr;
+-    UNICODE_STRING name = RTL_CONSTANT_STRING(L"\\Registry\\Machine\\Software\\Classes");
+-
+-    attr.Length = sizeof(attr);
+-    attr.RootDirectory = 0;
+-    attr.ObjectName = &name;
+-    attr.Attributes = 0;
+-    attr.SecurityDescriptor = NULL;
+-    attr.SecurityQualityOfService = NULL;
+-    if (create_key( &hkey, access, &attr )) return 0;
+-    TRACE( "%s -> %p\n", debugstr_w(attr.ObjectName->Buffer), hkey );
+-
+-    if (!(access & KEY_WOW64_64KEY))
+-    {
+-        if (!(ret = InterlockedCompareExchangePointer( (void **)&classes_root_hkey, hkey, 0 )))
+-            ret = hkey;
+-        else
+-            NtClose( hkey );  /* somebody beat us to it */
+-    }
+-    else
+-        ret = hkey;
+-    return ret;
+-}
+-
+-/* map the hkey from special root to normal key if necessary */
+-static inline HKEY get_classes_root_hkey( HKEY hkey, REGSAM access )
+-{
+-    HKEY ret = hkey;
+-    const BOOL is_win64 = sizeof(void*) > sizeof(int);
+-    const BOOL force_wow32 = is_win64 && (access & KEY_WOW64_32KEY);
+-
+-    if (hkey == HKEY_CLASSES_ROOT &&
+-        ((access & KEY_WOW64_64KEY) || !(ret = classes_root_hkey)))
+-        ret = create_classes_root_hkey(MAXIMUM_ALLOWED | (access & KEY_WOW64_64KEY));
+-    if (force_wow32 && ret && ret == classes_root_hkey)
+-    {
+-        access &= ~KEY_WOW64_32KEY;
+-        if (create_classes_key(classes_root_hkey, L"Wow6432Node", access, &hkey))
+-            return 0;
+-        ret = hkey;
+-    }
+-
+-    return ret;
+-}
+-
++/* HKEY_CLASSES_ROOT has the classes of the user, too */
+ LSTATUS create_classes_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *retkey )
+ {
+-    OBJECT_ATTRIBUTES attr;
+-    UNICODE_STRING nameW;
+-
+-    if (!(hkey = get_classes_root_hkey( hkey, access ))) return ERROR_INVALID_HANDLE;
+-
+-    attr.Length = sizeof(attr);
+-    attr.RootDirectory = hkey;
+-    attr.ObjectName = &nameW;
+-    attr.Attributes = 0;
+-    attr.SecurityDescriptor = NULL;
+-    attr.SecurityQualityOfService = NULL;
+-    RtlInitUnicodeString( &nameW, name );
+-
+-    return RtlNtStatusToDosError( create_key( retkey, access, &attr ) );
++    return RegCreateKeyExW( hkey, name, 0, NULL, 0, access, NULL, retkey, NULL );
+ }
+ 
+ LSTATUS open_classes_key( HKEY hkey, const WCHAR *name, REGSAM access, HKEY *retkey )
+ {
+-    OBJECT_ATTRIBUTES attr;
+-    UNICODE_STRING nameW;
+-
+-    if (!(hkey = get_classes_root_hkey( hkey, access ))) return ERROR_INVALID_HANDLE;
+-
+-    attr.Length = sizeof(attr);
+-    attr.RootDirectory = hkey;
+-    attr.ObjectName = &nameW;
+-    attr.Attributes = 0;
+-    attr.SecurityDescriptor = NULL;
+-    attr.SecurityQualityOfService = NULL;
+-    RtlInitUnicodeString( &nameW, name );
+-
+-    return RtlNtStatusToDosError( NtOpenKey( (HANDLE *)retkey, access, &attr ) );
++    return RegOpenKeyExW( hkey, name, 0, access, retkey );
+ }
+ 
+ /******************************************************************************

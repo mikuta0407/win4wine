@@ -3,6 +3,7 @@
 | 文書 | 内容 |
 |---|---|
 | [setup.md](setup.md) | セットアップの詳細。マシンに加える変更、設定ファイル、日本語版と英語版の XP、ARM64 |
+| [nixos.md](nixos.md) | NixOS（実験的）。モジュールでの導入、更新、使えない機能、仕組み |
 | [architecture.md](architecture.md) | 仕組み。部品の役割、WM と proxy と IPC、Linux の窓の XP の枠、トレイ、セッション、ログイン画面、DPI |
 | [design.md](design.md) | 設計の要点。どの部品を XP のものにしたか、守っていることとその理由 |
 | [patches.md](patches.md) | Wine のパッチの一覧（分野のフォルダーごと）、opt-in の判定、書式、足し方 |

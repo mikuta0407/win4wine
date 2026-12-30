@@ -1,0 +1,188 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] quartz: Try a filter that did not fit one pin again for the next
+
+Purpose: Windows Media Player 9 shows the picture of a compressed AVI file.
+Windows behavior: intelligent connection makes the video renderer once. It
+does not take the compressed video, and is used after the decompressor.
+Wine before: it was made anew for the decompressor's pin. The player keeps the
+first renderer that it gets through IAMGraphBuilderCallback, so it gave the
+one in use no window, and played the file as sound only.
+Change: filters that failed are kept until the end of the connection or
+rendering, and used again without calling the callback.
+Evidence: tests/graph-callback.c on Windows XP SP3.
+Scope: all programs.
+---
+diff --git a/dlls/quartz/filtergraph.c b/dlls/quartz/filtergraph.c
+--- a/dlls/quartz/filtergraph.c
++++ b/dlls/quartz/filtergraph.c
+@@ -77,6 +77,14 @@
+     BOOL sorting;
+ };
+ 
++/* A filter that intelligent connection created but could not use so far */
++struct spare_filter
++{
++    struct list entry;
++    IMoniker *moniker;
++    IBaseFilter *filter;
++};
++
+ struct filter_graph
+ {
+     IUnknown IUnknown_inner;
+@@ -108,6 +116,7 @@
+     IUnknown *punkFilterMapper2;
+ 
+     struct list filters;
++    struct list spare_filters;
+     unsigned int name_index;
+ 
+     FILTER_STATE state;
+@@ -1278,6 +1287,52 @@
+     return hr;
+ }
+ 
++static IBaseFilter *take_spare_filter(struct filter_graph *graph, IMoniker *moniker)
++{
++    struct spare_filter *spare;
++    IBaseFilter *filter;
++
++    LIST_FOR_EACH_ENTRY(spare, &graph->spare_filters, struct spare_filter, entry)
++    {
++        if (IMoniker_IsEqual(spare->moniker, moniker) != S_OK)
++            continue;
++        filter = spare->filter;
++        list_remove(&spare->entry);
++        IMoniker_Release(spare->moniker);
++        free(spare);
++        return filter;
++    }
++    return NULL;
++}
++
++/* Takes over the reference to the filter. */
++static void add_spare_filter(struct filter_graph *graph, IMoniker *moniker, IBaseFilter *filter)
++{
++    struct spare_filter *spare;
++
++    if (!(spare = malloc(sizeof(*spare))))
++    {
++        IBaseFilter_Release(filter);
++        return;
++    }
++    IMoniker_AddRef(spare->moniker = moniker);
++    spare->filter = filter;
++    list_add_tail(&graph->spare_filters, &spare->entry);
++}
++
++static void release_spare_filters(struct filter_graph *graph)
++{
++    struct spare_filter *spare, *next;
++
++    LIST_FOR_EACH_ENTRY_SAFE(spare, next, &graph->spare_filters, struct spare_filter, entry)
++    {
++        list_remove(&spare->entry);
++        IMoniker_Release(spare->moniker);
++        IBaseFilter_Release(spare->filter);
++        free(spare);
++    }
++}
++
+ /* Common helper for IGraphBuilder::Connect() and IGraphBuilder::Render(), which
+  * share most of the same code. Render() calls this with a NULL sink. */
+ static HRESULT autoplug(struct filter_graph *graph, IPin *source, IPin *sink,
+@@ -1352,27 +1407,36 @@
+             continue;
+         }
+ 
+-        if (callback && FAILED(hr = IAMGraphBuilderCallback_SelectedFilter(callback, moniker)))
++        /* A filter that did not fit another pin is tried again for this one,
++         * without telling the application anew: Windows Media Player keeps the
++         * first video renderer that it is told about. */
++        if (!(filter = take_spare_filter(graph, moniker)))
+         {
+-            TRACE("Filter rejected by IAMGraphBuilderCallback::SelectedFilter(), hr %#lx.\n", hr);
+-            IMoniker_Release(moniker);
+-            continue;
+-        }
++            if (callback && FAILED(hr = IAMGraphBuilderCallback_SelectedFilter(callback, moniker)))
++            {
++                TRACE("Filter rejected by IAMGraphBuilderCallback::SelectedFilter(), hr %#lx.\n", hr);
++                VariantClear(&var);
++                IMoniker_Release(moniker);
++                continue;
++            }
+ 
+-        hr = create_filter(graph, moniker, &filter);
+-        IMoniker_Release(moniker);
+-        if (FAILED(hr))
+-        {
+-            ERR("Failed to create filter for %s, hr %#lx.\n", debugstr_w(V_BSTR(&var)), hr);
+-            VariantClear(&var);
+-            continue;
+-        }
++            hr = create_filter(graph, moniker, &filter);
++            if (FAILED(hr))
++            {
++                ERR("Failed to create filter for %s, hr %#lx.\n", debugstr_w(V_BSTR(&var)), hr);
++                VariantClear(&var);
++                IMoniker_Release(moniker);
++                continue;
++            }
+ 
+-        if (callback && FAILED(hr = IAMGraphBuilderCallback_CreatedFilter(callback, filter)))
+-        {
+-            TRACE("Filter rejected by IAMGraphBuilderCallback::CreatedFilter(), hr %#lx.\n", hr);
+-            IBaseFilter_Release(filter);
+-            continue;
++            if (callback && FAILED(hr = IAMGraphBuilderCallback_CreatedFilter(callback, filter)))
++            {
++                TRACE("Filter rejected by IAMGraphBuilderCallback::CreatedFilter(), hr %#lx.\n", hr);
++                VariantClear(&var);
++                IMoniker_Release(moniker);
++                IBaseFilter_Release(filter);
++                continue;
++            }
+         }
+ 
+         hr = IFilterGraph2_AddFilter(&graph->IFilterGraph2_iface, filter, V_BSTR(&var));
+@@ -1380,6 +1444,7 @@
+         if (FAILED(hr))
+         {
+             ERR("Failed to add filter, hr %#lx.\n", hr);
++            IMoniker_Release(moniker);
+             IBaseFilter_Release(filter);
+             continue;
+         }
+@@ -1387,12 +1452,14 @@
+         hr = autoplug_through_filter(graph, source, filter, sink, render_to_existing, recursion_depth);
+         if (SUCCEEDED(hr))
+         {
++            IMoniker_Release(moniker);
+             IBaseFilter_Release(filter);
+             goto out;
+         }
+ 
+         IFilterGraph2_RemoveFilter(&graph->IFilterGraph2_iface, filter);
+-        IBaseFilter_Release(filter);
++        add_spare_filter(graph, moniker, filter);
++        IMoniker_Release(moniker);
+     }
+     IEnumMoniker_Release(enummoniker);
+ 
+@@ -1400,6 +1467,7 @@
+ 
+ out:
+     free(types);
++    if (!recursion_depth) release_spare_filters(graph);
+     if (callback) IAMGraphBuilderCallback_Release(callback);
+     IFilterMapper2_Release(mapper);
+     return hr;
+@@ -5752,6 +5820,7 @@
+     object->media_event_handle = CreateEventW(NULL, TRUE, FALSE, NULL);
+     list_init(&object->media_events);
+     list_init(&object->filters);
++    list_init(&object->spare_filters);
+     object->HandleEcClockChanged = TRUE;
+     object->HandleEcComplete = TRUE;
+     object->HandleEcRepaint = TRUE;

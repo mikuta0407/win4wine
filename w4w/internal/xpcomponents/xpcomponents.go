@@ -112,8 +112,9 @@ var Native = []string{"notepad.exe", "cmd.exe", "taskmgr.exe", "wordpad.exe", "w
 // Briefcase (its folder is syncui.dll's), Sound Recorder's Wave Sound and
 // Media Player 5.1's media clips. Media Player checks its own (their
 // protocol keys) at every start, and without them asks whether to repair
-// "settings changed by another program".
-var Classes = []string{"Briefcase", `CLSID\{85BBD920-42A0-1069-A2E4-08002B30309D}`, "SoundRec",
+// "settings changed by another program". Unknown is a file of a type without
+// a program: opening it asks for one, and Notepad is in the list.
+var Classes = []string{"Unknown", `Applications\notepad.exe`, `*\OpenWithList\Notepad.exe`, "Briefcase", `CLSID\{85BBD920-42A0-1069-A2E4-08002B30309D}`, "SoundRec",
 	"MPlayer", "AVIFile", "MIDFile", `CLSID\{00022601-0000-0000-C000-000000000046}`,
 	`CLSID\{00022602-0000-0000-C000-000000000046}`, `CLSID\{00022603-0000-0000-C000-000000000046}`}
 

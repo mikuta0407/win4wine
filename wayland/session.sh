@@ -46,7 +46,7 @@ export WIN4WINE_LABWC_ENV=$labwc_config/environment
 # window buttons, as on X11: on Wayland GTK takes them from GSettings, whose
 # default is GNOME's (only close). Another default for this session alone; a
 # layout that the user has chosen still wins.
-schemas=/usr/share/glib-2.0/schemas
+schemas=${WIN4WINE_SCHEMAS:-/usr/share/glib-2.0/schemas}  # (NixOS has them elsewhere: nix/)
 if command -v glib-compile-schemas >/dev/null && mkdir "$ipc/schemas" &&
     cp "$schemas"/org.gnome.desktop.{enums.xml,wm.preferences.gschema.xml} "$ipc/schemas/" 2>/dev/null &&
     printf "[org.gnome.desktop.wm.preferences]\nbutton-layout='appmenu:minimize,maximize,close'\n" \

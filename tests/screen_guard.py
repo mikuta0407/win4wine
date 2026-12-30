@@ -108,8 +108,9 @@ class Guard(unittest.TestCase):
         return [sys.executable, str(self.root / 'fake.py'), role, str(self.root / 'fake')]
 
     def registry(self, active='1', saver=r'C:\\windows\\system32\\ssstars.scr', timeout='60', secure='0',
-                 scheme=None):
-        """SCHEME: (action, standby seconds, monitor seconds) of an active Power Options scheme, on AC."""
+                 scheme=None, batteries=None):
+        """SCHEME: (action, standby seconds, monitor seconds) of an active Power Options scheme, on AC;
+        BATTERIES: the same, running on batteries (none without)."""
         target = self.root / 'prefix/user.reg'
         temporary = target.with_name('user.tmp')
         power = ''
@@ -120,6 +121,11 @@ class Guard(unittest.TestCase):
             struct.pack_into('<I', data, 4, action)
             struct.pack_into('<I', data, 28, standby)
             struct.pack_into('<I', data, 56, video)
+            if batteries:
+                action, standby, video = batteries
+                struct.pack_into('<I', data, 16, action)
+                struct.pack_into('<I', data, 32, standby)
+                struct.pack_into('<I', data, 60, video)
             # Wine's long values go on over lines.
             hexes = ','.join(f'{b:02x}' for b in data)
             power = ('\n[Control Panel\\\\PowerCfg] 1\n"CurrentPowerPolicy"="3"\n\n'
@@ -130,7 +136,7 @@ class Guard(unittest.TestCase):
                              f'"ScreenSaveTimeOut"="{timeout}"\n"ScreenSaverIsSecure"="{secure}"\n' + power)
         temporary.replace(target)
 
-    def start(self, lock=True, logind=False, standby=False, agent=None, win7=False, **sounds):
+    def start(self, lock=True, logind=False, standby=False, agent=None, win7=False, power_supply=None, **sounds):
         if agent:
             (self.root / 'fake/agent.mode').write_text(agent)
         self.guard = screen.Screen(
@@ -139,7 +145,7 @@ class Guard(unittest.TestCase):
             lock_command=self.fake('lock') if lock else None,
             logind_command=self.fake('logind') if logind else None, dpms=0, standby=standby,
             agent_command=[sys.executable, str(self.root / 'agent.py'), str(self.root / 'fake')] if agent else None,
-            win7=win7, **sounds)
+            win7=win7, power_supply=power_supply, **sounds)
         self.guard.start()
         if agent and not agent.startswith('exit'):
             self.pump(lambda: self.read('agent.args'))
@@ -301,7 +307,7 @@ class Guard(unittest.TestCase):
         return ran.exists() and ran.read_text().split() == ['switch-to-greeter']
 
     def test_lock_with_fast_user_switching(self):
-        self.assertTrue(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json'))
+        self.assertTrue(self.lock_goes_to_logon(lock_switches=True))
 
     def test_xp_lock_is_black_before_the_logon_screen(self):
         """XP's own lock screen is told that the logon screen takes over, also one that waits."""
@@ -310,14 +316,18 @@ class Guard(unittest.TestCase):
         program.chmod(0o755)
         fake = self.fake
         self.fake = lambda role: [str(program)] + fake(role)[1:] if role == 'lock' else fake(role)
-        self.assertTrue(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json'))
+        self.assertTrue(self.lock_goes_to_logon(lock_switches=True))
         self.assertIn('--switch', ' '.join(self.read('lock.args')))
 
     def test_lock_without_fast_user_switching(self):
-        self.assertFalse(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json', no_switch=True))
+        self.assertFalse(self.lock_goes_to_logon(lock_switches=True, no_switch=True))
 
     def test_lock_of_the_other_shells(self):
         self.assertFalse(self.lock_goes_to_logon())
+
+    def test_lock_without_the_welcome_screen(self):
+        """XP's logon options are watched, but another logon screen is shown: Win+L only locks."""
+        self.assertFalse(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json'))
 
     def test_no_switching_only_locks(self):
         played = self.root / 'played'
@@ -650,6 +660,27 @@ class Guard(unittest.TestCase):
         self.pump(lambda: self.read('systemctl') == ['suspend', 'hibernate'])
         self.registry()  # the scheme is gone: the session's dpms, no sleep
         self.pump(lambda: self.read('idle.in')[7:] == ['dpms 0', 'sleep 0'])
+
+    def test_power_source_followed(self):
+        """Pulling the charger out applies the scheme's battery times at once, plugging it in the others."""
+        supplies = self.root / 'power_supply'
+        for name, kind in (('AC', 'Mains'), ('BAT0', 'Battery')):
+            (supplies / name).mkdir(parents=True)
+            (supplies / name / 'type').write_text(kind + '\n')
+        online = supplies / 'AC/online'
+        online.write_text('1\n')
+        self.registry(scheme=(2, 600, 1200), batteries=(2, 300, 120))
+        self.start(power_supply=supplies)
+        self.pump(lambda: self.read('idle.in') == ['dpms 1200', 'sleep 600', 'idle 60'])
+        online.write_text('0\n')
+        self.guard.power_changed()
+        self.pump(lambda: self.read('idle.in')[3:] == ['dpms 120', 'sleep 300'])
+        self.guard.power_changed()  # the battery's charge: nothing new
+        self.settle()
+        self.assertEqual(len(self.read('idle.in')), 5)
+        online.write_text('1\n')
+        self.guard.power_changed()
+        self.pump(lambda: self.read('idle.in')[5:] == ['dpms 1200', 'sleep 600'])
 
     def test_idle_watch_restarted(self):
         self.start()

@@ -27,9 +27,12 @@ typedef struct {
     gboolean *(*caret)(void);           /* the caret that blinks now, or NULL */
     /* A key by its X keysym name, with the character it types (0 for none). */
     void (*key)(const char *name, gunichar character, unsigned int state);
+    void (*shift)(gboolean down);       /* a Shift key; or NULL */
     gboolean (*motion)(int x, int y);   /* the pointer moved; whether it is now a hand. Or NULL */
     void (*press)(int x, int y);        /* the left button */
     void (*release)(int x, int y);
+    void (*wheel)(int step);            /* -1 up, 1 down; or NULL */
+    gboolean (*held)(void);             /* the left button stays down: whether to go on. Or NULL */
     void (*resized)(void);              /* or NULL */
     LdmCallbacks ldm;
 } GreeterScreen;
@@ -60,6 +63,15 @@ gboolean log_on(const char *user, const GString *password);
 /* Their LdmCallbacks: the password for LightDM's question, and its messages to the log. */
 void answer_prompt(const char *text, gboolean secret, void *data);
 void log_message(const char *text, void *data);
+
+/* Whether USER cannot log on because the account has no password yet
+ * (session/account-root.c lists these accounts), and what to say then, instead
+ * of that the password is wrong. */
+gboolean no_password_yet(const char *user);
+#define NO_PASSWORD_TITLE(japanese) \
+    ((japanese) ? "このアカウントにはまだパスワードがありません。" : "This account has no password yet.")
+#define NO_PASSWORD_TEXT(japanese) \
+    ((japanese) ? "[ユーザー アカウント] で設定してください。" : "Set one in User Accounts.")
 
 /* The session for USER (to be freed), by the one they last used; or NULL. */
 char *session_of(const char *user);

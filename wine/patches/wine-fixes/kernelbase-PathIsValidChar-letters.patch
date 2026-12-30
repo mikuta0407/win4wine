@@ -1,0 +1,47 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: PathIsValidCharA/W return TRUE for letters in every class
+
+Purpose: Windows 8.1's shell32.dll calls PathIsValidCharW(c, 484) for each
+character of a path and expects 1 for a letter.
+Windows behavior: on Windows 8.1 (build 9600, 64-bit), kernelbase's
+PathIsValidCharA and PathIsValidCharW return 1 for the letters A-Z and a-z
+with every class, class 0 included. Every other character returns class AND
+its character-class bits, the values that Wine's table already gives.
+Wine before: letters returned class AND 0xffffffff, which is the class
+itself (484 for 484, 0xffffffff for all bits), and 0 for class 0.
+Change: when a character's table entry is PATH_CHAR_CLASS_ANY (the 52
+letters, and nothing else), return TRUE before masking.
+Evidence: tests/path-valid-char.c (every character 0-126, and 127, 128, 200,
+255, 256 and 65535, with class 0 and all bits) prints the same 132 lines on
+Windows 8.1 and on Wine with this.
+Scope: all programs.
+---
+ dlls/kernelbase/path.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/dlls/kernelbase/path.c b/dlls/kernelbase/path.c
+index ece259e..63d4b70 100644
+--- a/dlls/kernelbase/path.c
++++ b/dlls/kernelbase/path.c
+@@ -2162,6 +2162,10 @@ BOOL WINAPI PathIsValidCharA(char c, DWORD class)
+     if ((unsigned)c > 0x7e)
+         return class & PATH_CHAR_CLASS_OTHER_VALID;
+ 
++    /* Letters are valid in every class, and give TRUE. */
++    if (path_charclass[(unsigned)c] == PATH_CHAR_CLASS_ANY)
++        return TRUE;
++
+     return class & path_charclass[(unsigned)c];
+ }
+ 
+@@ -2170,6 +2174,10 @@ BOOL WINAPI PathIsValidCharW(WCHAR c, DWORD class)
+     if (c > 0x7e)
+         return class & PATH_CHAR_CLASS_OTHER_VALID;
+ 
++    /* Letters are valid in every class, and give TRUE. */
++    if (path_charclass[c] == PATH_CHAR_CLASS_ANY)
++        return TRUE;
++
+     return class & path_charclass[c];
+ }
+ 

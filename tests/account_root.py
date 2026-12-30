@@ -38,13 +38,14 @@ COMMANDS = ('usr/sbin/useradd', 'usr/sbin/userdel', 'usr/sbin/usermod', 'usr/sbi
 
 # Every command of the machine: it notes its call in "calls" and changes the
 # machine's "passwd", "group" and "smb.json", or fails as "fail.json" says.
-COMMAND = r"""import json, os, sys
+COMMAND = r"""import json, os, shutil, sys
 from pathlib import Path
 here = Path(sys.argv[0]).resolve().parents[2]
 name, args = os.path.basename(sys.argv[0]), sys.argv[1:]
 assert dict(os.environ) == {'LC_ALL': 'C.UTF-8', 'PATH': '/usr/sbin:/usr/bin:/sbin:/bin'}, os.environ
+given = sys.stdin.read()
 with open(here / 'calls', 'a') as log:
-    log.write(json.dumps([sys.argv[0].removeprefix(str(here)), *args, sys.stdin.read()]) + '\n')
+    log.write(json.dumps([sys.argv[0].removeprefix(str(here)), *args, given]) + '\n')
 fail = json.loads((here / 'fail.json').read_text())
 if name in fail:
     print(fail[name][1], file=sys.stderr)
@@ -59,12 +60,31 @@ def members(group):
     return row, [member for member in row[3].split(',') if member]
 
 
+def shadow(user, password):
+    path = here / 'etc/shadow'
+    rows = [row.split(':', 2) for row in path.read_text().splitlines()]
+    rows = [row for row in rows if row[0] != user]
+    if password is not None:
+        rows.append([user, password, '19000:0:99999:7:::'])
+    path.write_text(''.join(':'.join(row) + '\n' for row in rows))
+
+
 if name == 'useradd':
-    passwd.append([args[-1], 'x', '1003', '1003', args[args.index('-c') + 1], '/home/' + args[-1],
-                   args[args.index('-s') + 1]])
+    home = args[args.index('-d') + 1]
+    passwd.append([args[-1], 'x', '1003', '1003', args[args.index('-c') + 1], home, args[args.index('-s') + 1]])
+    (here / home[1:]).mkdir(parents=True)
+    (here / home[1:] / 'made').write_text(args[-1])
+    shadow(args[-1], '!')
     row, names = members('users')
     row[3] = ','.join(names + [args[-1]])
+elif name == 'chpasswd':
+    shadow(given.split(':')[0], '$y$made-up')
+elif name == 'passwd':
+    shadow(args[-1], '')
 elif name == 'userdel':
+    if args[0] == '-r':
+        shutil.rmtree(here / next(row for row in passwd if row[0] == args[-1])[5][1:], ignore_errors=True)
+    shadow(args[-1], None)
     passwd = [row for row in passwd if row[0] != args[-1]]
     for row in groups:
         row[3] = ','.join(member for member in row[3].split(',') if member and member != args[-1])
@@ -116,12 +136,26 @@ class Machine:
         (self.dir / 'group').write_text(''.join(f'{name}:x:{gid}:{",".join(members)}\n'
                                                 for name, (gid, members) in GROUPS.items()))
         (self.dir / 'smb.json').write_text('{"accounts": [], "names": {}}')
+        (self.dir / 'etc/win4wine').mkdir(parents=True)
+        (self.dir / 'etc/shadow').write_text(''.join(f'{row[0]}:$y$made-up:19000:0:99999:7:::\n' for row in PASSWD))
         self.fail = FailTable(self.dir)
         for command in COMMANDS:
             path = self.dir / command
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f'#!{sys.executable}\n' + COMMAND)
             path.chmod(0o755)
+
+    def allow_no_password(self):
+        """As scripts/setup.sh --insecure-allow-no-password."""
+        (self.dir / 'etc/win4wine/allow-no-password').write_text('')
+
+    def locked(self):
+        """The accounts the logon screens are told have no password yet."""
+        return (self.dir / 'etc/win4wine/no-password-yet').read_text().split()
+
+    def password(self, name):
+        return next(line.split(':')[1] for line in (self.dir / 'etc/shadow').read_text().splitlines()
+                    if line.startswith(name + ':'))
 
     @property
     def calls(self):
@@ -174,7 +208,7 @@ class Accounts(unittest.TestCase):
     def test_add(self):
         self.assertEqual(self.answer(['add', 'anna', 'Anna Lee'], 'pw1\n'), ['ok', ''])
         self.assertIn('anna', self.names())
-        self.assertIn(('/usr/sbin/useradd', '-m', '-s', '/bin/bash', '-G', 'users', '-c', 'Anna Lee', 'anna'),
+        self.assertIn(('/usr/sbin/useradd', '-m', '-d', '/home/anna', '-s', '/bin/bash', '-G', 'users', '-c', 'Anna Lee', 'anna'),
                       [tuple(argv) for argv, _ in self.machine.calls])
         self.assertIn('anna', self.machine.smb)
         # It can log on to Linux.
@@ -182,19 +216,67 @@ class Accounts(unittest.TestCase):
         self.assertEqual(self.answer(['fullname', 'anna', 'Anna']), ['ok', ''])
 
     def test_add_without_password(self):
-        # XP's and Windows 7's User Accounts make an account without one: it logs on without.
+        # As useradd leaves it: locked, until it gets a password.
         self.assertEqual(self.answer(['add', 'anna', 'Anna'], '\n'), ['ok', ''])
         self.assertIn('anna', self.names())
+        self.assertEqual(self.machine.password('anna'), '!')
+        self.assertEqual([argv[0] for argv, _ in self.machine.calls], ['/usr/sbin/useradd'])
+        self.assertNotIn('anna', self.machine.smb)
+        self.assertEqual(self.machine.locked(), ['anna'])
+        self.assertEqual(self.answer(['password', 'anna'], 'pw\n'), ['ok', ''])
+        self.assertEqual(self.machine.password('anna'), '$y$made-up')
+        self.assertIn('anna', self.machine.smb)
+        self.assertEqual(self.machine.locked(), [])
+
+    def test_add_without_password_where_allowed(self):
+        # --insecure-allow-no-password: as on XP, it logs on without one.
+        self.machine.allow_no_password()
+        self.assertEqual(self.answer(['add', 'anna', 'Anna'], '\n'), ['ok', ''])
         self.assertEqual([argv for argv, _ in self.machine.calls][1:],
                          [['/usr/bin/passwd', '-d', 'anna'], ['/usr/bin/pdbedit', '-x', '-u', 'anna']])
+        self.assertEqual(self.machine.password('anna'), '')
         self.assertNotIn('anna', self.machine.smb)
+        self.assertEqual(self.machine.locked(), [])
 
     def test_half_made_add_without_password_is_undone(self):
+        self.machine.allow_no_password()
         self.machine.fail['passwd'] = (1, 'passwd: broken')
         self.assertEqual(self.answer(['add', 'anna', 'Anna'], '\n')[:2], ['error', str(UNEXP_NET_ERR)])
         self.assertNotIn('anna', self.names())
 
-    def test_no_password(self):
+    def test_list_of_locked_accounts(self):
+        # Not the system's, nor one whose password an administrator locked, nor one for sharing only.
+        shadow = self.machine.dir / 'etc/shadow'
+        rows = {'daemon': '!', 'visitor': '!$y$made-up', 'sharer': '!', 'tester': '*'}
+        shadow.write_text(''.join(f'{name}:{password}:1::::::\n' for name, password in rows.items()))
+        self.answer(['add', 'anna', 'Anna'], '\n')
+        self.assertEqual(self.machine.locked(), ['anna'])
+        listed = self.machine.dir / 'etc/win4wine/no-password-yet'
+        self.assertEqual(listed.stat().st_mode & 0o777, 0o644)
+        self.assertGreaterEqual(listed.stat().st_mtime_ns, shadow.stat().st_mtime_ns)
+        shadow.write_text(shadow.read_text().replace('anna:!:', 'anna:!!:'))   # Fedora's
+        self.answer(['fullname', 'anna', 'Anna Lee'])
+        self.assertEqual(self.machine.locked(), ['anna'])
+
+    def test_list_after_half_a_password(self):
+        self.answer(['add', 'anna', 'Anna'], '\n')
+        self.machine.fail['smbpasswd'] = (1, 'smbpasswd: broken')
+        self.assertEqual(self.answer(['password', 'anna'], 'pw\n')[0], 'error')
+        self.assertEqual(self.machine.locked(), [])
+
+    def test_no_password_refused(self):
+        self.answer(['add', 'anna', 'Anna'], 'pw\n')
+        calls = len(self.machine.calls)
+        self.assertEqual(self.answer(['nopassword', 'anna'])[:2], ['error', str(PASSWORD_TOO_SHORT)])
+        self.assertEqual(self.machine.password('anna'), '$y$made-up')
+        self.assertIn('anna', self.machine.smb)
+        self.assertEqual(len(self.machine.calls), calls)
+        # Only a file allows it, not a link that someone made.
+        (self.machine.dir / 'etc/win4wine/allow-no-password').symlink_to('/dev/null')
+        self.assertEqual(self.answer(['nopassword', 'anna'])[:2], ['error', str(PASSWORD_TOO_SHORT)])
+
+    def test_no_password_where_allowed(self):
+        self.machine.allow_no_password()
         self.answer(['add', 'anna', 'Anna'], 'pw\n')
         self.assertIn('anna', self.machine.smb)
         self.assertEqual(self.answer(['nopassword', 'anna']), ['ok', ''])
@@ -204,6 +286,37 @@ class Accounts(unittest.TestCase):
         for name in ('root', 'daemon', 'locked', 'nobody'):
             self.assertEqual(self.answer(['nopassword', name])[:2], ['error', str(USER_NOT_FOUND)], name)
         self.assertEqual(self.answer(['nopassword', 'anna'], uid=1001)[:2], ['error', str(ACCESS_DENIED)])
+
+    def test_kept_folder(self):
+        # "Keep Files": the folder is closed to the next account, which may get the same uid.
+        self.answer(['add', 'anna', 'Anna'], 'pw\n')
+        kept = self.machine.dir / 'home/anna'
+        kept.chmod(0o755)
+        self.assertEqual(self.answer(['delete', 'anna']), ['ok', ''])
+        self.assertEqual(kept.stat().st_mode & 0o777, 0o700)
+        # Another anna gets a folder of her own, and a failure deletes only that.
+        self.machine.fail['smbpasswd'] = (1, 'smbpasswd: broken')
+        self.assertEqual(self.answer(['add', 'anna', 'Anna'], 'pw\n')[0], 'error')
+        self.assertEqual((kept / 'made').read_text(), 'anna')
+        self.assertFalse((self.machine.dir / 'home/anna.000').exists())
+        self.assertEqual(self.answer(['add', 'anna', 'Anna'], '\n'), ['ok', ''])
+        self.assertEqual(next(row for row in self.machine.passwd() if row[0] == 'anna')[5], '/home/anna.000')
+        self.assertTrue((kept / 'made').exists())
+
+    def test_home_below_useradds_own(self):
+        (self.machine.dir / 'etc/default').mkdir()
+        (self.machine.dir / 'etc/default/useradd').write_text('# HOME=/no\nHOME=/srv/people\nSHELL=/bin/sh\n')
+        self.assertEqual(self.answer(['add', 'anna', 'Anna'], 'pw\n'), ['ok', ''])
+        self.assertEqual(next(row for row in self.machine.passwd() if row[0] == 'anna')[5], '/srv/people/anna')
+
+    def test_a_folder_that_is_not_a_home_stays_open(self):
+        # A link in the home folder's place is not followed.
+        other = self.machine.dir / 'other'
+        other.mkdir(mode=0o755)
+        (self.machine.dir / 'home').mkdir()
+        (self.machine.dir / 'home/visitor').symlink_to(other)
+        self.assertEqual(self.answer(['delete', 'visitor']), ['ok', ''])
+        self.assertEqual(other.stat().st_mode & 0o777, 0o755)
 
     def test_add_refusals(self):
         self.assertEqual(self.answer(['add', 'Bad Name', 'x'], 'pw\n')[:2], ['error', str(BAD_USERNAME)])
@@ -388,7 +501,6 @@ class LogonOptions(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.machine = Machine(Path(temporary.name).resolve())
         self.config = self.machine.dir / 'etc/win4wine/greeter.json'
-        self.config.parent.mkdir(parents=True)
         self.config.write_text('{"assets": "/a", "fallback": "x"}\n')
         self.greeter = self.machine.dir / 'usr/local/libexec/win4wine-xp-classic-greeter'
         self.greeter.parent.mkdir(parents=True)

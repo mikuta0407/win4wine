@@ -58,7 +58,10 @@ static void on_complete(void *data)
         return;
     }
     /* LogonUI: "The user name or password is incorrect." with OK, the password cleared. */
-    char *text = w7_string(screen->assets, W7_IDS_WRONG);
+    gboolean japanese = w7_japanese(screen->assets);
+    char *text = no_password_yet(screen->user)
+                     ? g_strconcat(NO_PASSWORD_TITLE(japanese), " ", NO_PASSWORD_TEXT(japanese), NULL)
+                     : w7_string(screen->assets, W7_IDS_WRONG);
     screen->busy = FALSE;
     w7_set_message(screen, text);
     g_free(text);
@@ -117,6 +120,7 @@ static void activate(const char *target)
     else if (!strcmp(target, "switch")) {
         cancel();
         w7_back_to_list(s);
+        w7_show_selected(s, width, height);
     } else if (!strcmp(target, "submit"))
         s->busy = log_on(s->user, s->password);
     else if (!strcmp(target, "ok")) {
@@ -134,9 +138,12 @@ static void activate(const char *target)
     refresh();
 }
 
+static int pointer_x = -1, pointer_y = -1;
+
 static gboolean motion(int x, int y)
 {
     W7Screen *s = screen;
+    pointer_x = x, pointer_y = y;
     if (s->menu) {
         int hover = w7_menu_hit(s, width, height, x, y);
         if (hover != s->menu_hover) {
@@ -144,6 +151,16 @@ static gboolean motion(int x, int y)
             refresh();
         }
         return FALSE;
+    }
+    if (s->listing && !s->message) {
+        ScrollArea area = w7_scroll_area(s, width, height);
+        ScrollPart part = scroll_part_at(&s->scroll, &area, x, y);
+        if (scroll_drag(&s->scroll, &area, y) || part != s->scroll.hover) {
+            s->scroll.hover = part;
+            refresh();
+        }
+        if (s->scroll.pressed != SCROLL_NONE)
+            return FALSE;
     }
     char hover[16];
     w7_hit(s, width, height, x, y, hover);
@@ -173,6 +190,13 @@ static void press(int x, int y)
         if (index >= 0 || !s->menu)
             return;
     }
+    if (s->listing && !s->message) {
+        ScrollArea area = w7_scroll_area(s, width, height);
+        if (scroll_press(&s->scroll, &area, x, y)) {
+            refresh();
+            return;
+        }
+    }
     w7_hit(s, width, height, x, y, target);
     if (g_str_has_prefix(target, "tile:")) {
         w7_set(s->focus, "tiles");
@@ -190,6 +214,11 @@ static void release(int x, int y)
 {
     W7Screen *s = screen;
     char pressed[16], target[16];
+    if (s->scroll.pressed != SCROLL_NONE) {
+        s->scroll.pressed = SCROLL_NONE;
+        refresh();
+        return;
+    }
     if (!*s->pressed)
         return;
     w7_set(pressed, s->pressed);
@@ -197,6 +226,24 @@ static void release(int x, int y)
     w7_hit(s, width, height, x, y, target);
     if (!strcmp(target, pressed))
         activate(pressed);
+    refresh();
+}
+
+static gboolean held(void)
+{
+    ScrollArea area = w7_scroll_area(screen, width, height);
+    if (scroll_repeat(&screen->scroll, &area, pointer_x, pointer_y))
+        refresh();
+    return screen->scroll.pressed != SCROLL_NONE;
+}
+
+static void wheel(int step)
+{
+    if (!screen->listing || screen->message || screen->menu)
+        return;
+    ScrollArea area = w7_scroll_area(screen, width, height);
+    scroll_to(&screen->scroll, &area, screen->scroll.offset + step * SCROLL_WHEEL);
+    motion(pointer_x, pointer_y);
     refresh();
 }
 
@@ -254,13 +301,19 @@ static void key(const char *name, gunichar character, unsigned int state)
         w7_set(s->focus, order[((current + step) % count + count) % count]);
     } else if (s->listing && !strcmp(s->focus, "tiles") &&
                (is(name, "Left", "Right") || is(name, "Up", "Down") || is(name, "Home", "End"))) {
-        int last = s->count - 1;
-        if (is(name, "Left", "Up"))
+        int last = s->count - 1, columns = w7_columns(s, width);
+        gboolean rows = s->count > columns;   /* Up and Down go to the next row */
+        if (rows && !strcmp(name, "Up"))
+            s->selected -= s->selected >= columns ? columns : 0;
+        else if (rows && !strcmp(name, "Down"))
+            s->selected = s->selected / columns < last / columns ? MIN(last, s->selected + columns) : s->selected;
+        else if (is(name, "Left", "Up"))
             s->selected = MAX(0, s->selected - 1);
         else if (is(name, "Right", "Down"))
             s->selected = MIN(last, s->selected + 1);
         else
             s->selected = !strcmp(name, "Home") ? 0 : last;
+        w7_show_selected(s, width, height);
     } else if (s->listing && !strcmp(s->focus, "tiles") && (is(name, "Return", "KP_Enter") || !strcmp(name, "space"))) {
         activate("tiles");
         return;
@@ -326,7 +379,8 @@ int main(int argc, char **argv)
         .name = "win7-greeter", .summary = "A LightDM greeter that looks like Windows 7's logon screen.",
         .config = W7_CONFIG, .unavailable = "the logon screen is not available", .cursor_theme = "win4wine-win7",
         .open = open_files, .begin = begin, .render = render, .caret = caret, .key = key, .motion = motion,
-        .press = press, .release = release, .ldm = {answer_prompt, log_message, on_complete},
+        .press = press, .release = release, .wheel = wheel, .held = held,
+        .ldm = {answer_prompt, log_message, on_complete},
     };
     return greeter_run(&win7, argc, argv);
 }

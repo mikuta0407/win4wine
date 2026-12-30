@@ -67,7 +67,7 @@ native() {
 # The X11 WM (wm.c), a native program: gcc and libxcb's headers. Not
 # -Werror: a compiler newer than the one it was written with may warn, and
 # the session has no other WM. A new inode: the running WM keeps its own.
-if ! command -v gcc >/dev/null || [ ! -f /usr/include/xcb/xcb.h ] || [ ! -f /usr/include/xcb/randr.h ]; then
+if ! command -v gcc >/dev/null || ! pkg-config --exists xcb xcb-randr; then
     printf 'The WM (bridge-wm/wm.c) needs gcc and libxcb'"'"'s headers (libxcb1-dev and libxcb-randr0-dev, or libxcb)\n' >&2
     exit 1
 fi
@@ -288,7 +288,7 @@ helper win4wine-wine session/wine.c glib-2.0 -I"$root/session" "$root/session/sh
     "$root/session/prefix-update.c" "$root/session/w4w.c" -lm
 # The screen savers' idle time (session/idle-watch.c), a native program too;
 # not -Werror, as the WM (GCC 15 with glibc 2.43's fortified read() warns).
-if command -v gcc >/dev/null && [ -f /usr/include/X11/extensions/sync.h ]; then
+if command -v gcc >/dev/null && pkg-config --exists xext x11; then
     job native idle-watch session/idle-watch.c "$root/session/idle-watch.c" -lXext -lX11
 else
     printf 'No gcc or libXext headers (libxext-dev): the session will have no screen saver\n' >&2

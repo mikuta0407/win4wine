@@ -1,0 +1,118 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] riched20: break lines between Chinese and Japanese characters
+
+Purpose: Japanese text fills its lines instead of moving to the next line at
+the last space, which left lines half empty.
+XP behavior: a line breaks before and after any Japanese character, but does not
+start with a closing mark, a small kana or a sound mark, nor end with an
+opening bracket; those take a character with them.
+Wine before: broke only at white space, and inside a word when the line had
+none.
+Change: look back from the place of the overflow for such a break first; white
+space met before it is still the break.
+Evidence: tests/richedit-lines.c: the starts of all lines of four texts at five
+widths equal those of Windows XP SP3 (Japanese) with its own riched20.dll.
+Wine's own riched20 tests (editor, richole) give the same results as before.
+Not covered: hanging punctuation and the Chinese and Korean rules, which were not
+measured. Hangul still breaks at spaces only.
+Scope: all programs; text with Chinese and Japanese characters.
+Upstream: good, with a probe.
+---
+ dlls/riched20/wrap.c | 77
+ 1 files changed, 77 insertions(+), 0 deletions(-)
+
+diff --git a/dlls/riched20/wrap.c b/dlls/riched20/wrap.c
+index 5096b4e1..c6709551 100644
+--- a/dlls/riched20/wrap.c
++++ b/dlls/riched20/wrap.c
+@@ -503,6 +503,82 @@ static ME_Run *ME_MaximizeSplit( ME_WrapContext *wc, ME_Run *run, int i )
+   }
+ }
+ 
++/* Chinese and Japanese characters: a line can break before and after each */
++static BOOL is_ideographic( WCHAR ch )
++{
++  return (ch >= 0x2e80 && ch <= 0x312f) ||   /* radicals, punctuation, kana, bopomofo */
++         (ch >= 0x3190 && ch <= 0x9fff) ||   /* kana extensions, ideographs */
++         (ch >= 0xd840 && ch <= 0xd87f) ||   /* the supplementary ideographs' high surrogates */
++         (ch >= 0xf900 && ch <= 0xfaff) ||   /* compatibility ideographs */
++         (ch >= 0xff00 && ch <= 0xff9f) ||   /* full-width and half-width forms */
++         (ch >= 0xffe0 && ch <= 0xffe6);
++}
++
++/* The Japanese rules of line breaking: what no line starts with, and what no
++ * line ends with. */
++static BOOL is_no_line_start( WCHAR ch )
++{
++  static const WCHAR chars[] =
++      L"!%),.:;?]}\xa2\xb0\x2019\x201d\x2030\x2032\x2033\x2103"
++      L"\x3001\x3002\x3005\x3009\x300b\x300d\x300f\x3011\x3015\x309b\x309c\x309d\x309e"
++      L"\x3041\x3043\x3045\x3047\x3049\x3063\x3083\x3085\x3087\x308e"
++      L"\x30a1\x30a3\x30a5\x30a7\x30a9\x30c3\x30e3\x30e5\x30e7\x30ee\x30f5\x30f6"
++      L"\x30fb\x30fc\x30fd\x30fe"
++      L"\xff01\xff05\xff09\xff0c\xff0e\xff1a\xff1b\xff1f\xff3d\xff5d"
++      L"\xff61\xff63\xff64\xff65\xff67\xff68\xff69\xff6a\xff6b\xff6c\xff6d\xff6e\xff6f\xff70"
++      L"\xff9e\xff9f\xffe0";
++  return ch && wcschr( chars, ch );
++}
++
++static BOOL is_no_line_end( WCHAR ch )
++{
++  static const WCHAR chars[] =
++      L"$([{\xa3\xa5\x2018\x201c\x3008\x300a\x300c\x300e\x3010\x3014"
++      L"\xff04\xff08\xff3b\xff5b\xff62\xffe1\xffe5";
++  return ch && wcschr( chars, ch );
++}
++
++static BOOL can_break_between( WCHAR before, WCHAR after )
++{
++  if (!is_ideographic( before ) && !is_ideographic( after )) return FALSE;
++  if (after >= 0xdc00 && after <= 0xdfff) return FALSE;
++  return !is_no_line_end( before ) && !is_no_line_start( after );
++}
++
++/* Find the last place of the row, at or before the character POS of RUN,
++ * where Chinese or Japanese text can break. NULL if white space comes first
++ * or there is none: words break the row then. */
++static ME_Run *split_ideographic( ME_WrapContext *wc, ME_Run *run, int pos )
++{
++  for (;;)
++  {
++    ME_Run *prev = NULL;
++    WCHAR before;
++
++    if (run->nFlags & (MERF_GRAPHICS | MERF_TAB | MERF_ENDCELL | MERF_ENDROW)) return NULL;
++    if (pos) before = *get_text( run, pos - 1 );
++    else
++    {
++      if (run == wc->pRowStart || !(prev = run_prev( run )) || !prev->len) return NULL;
++      before = *get_text( prev, prev->len - 1 );
++    }
++    if (ME_IsWSpace( before )) return NULL;
++    if (can_break_between( before, *get_text( run, pos ) ))
++    {
++      if (pos) run = split_run_extents( wc, run, pos );
++      wc->pt = run->pt;
++      wc->bOverflown = TRUE;
++      return run;
++    }
++    if (pos) pos--;
++    else
++    {
++      run = prev;
++      pos = run->len - 1;
++    }
++  }
++}
++
+ static ME_Run *ME_SplitByBacktracking( ME_WrapContext *wc, ME_Run *run, int loc )
+ {
+   ME_Run *new_run;
+@@ -512,6 +588,7 @@ static ME_Run *ME_SplitByBacktracking( ME_WrapContext *wc, ME_Run *run, int loc
+   len = run->len;
+   assert( len > 0 );
+   assert( i < len );
++  if ((new_run = split_ideographic( wc, run, i ))) return new_run;
+   if (i)
+   {
+     /* don't split words */

@@ -1,0 +1,66 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Tell of a new foreground window that was its thread's active one
+
+Purpose: the session's proxy, which follows EVENT_SYSTEM_FOREGROUND, learns of
+every change of the foreground window.
+Windows behavior: EVENT_SYSTEM_FOREGROUND is sent when the foreground window
+has changed, "even if the foreground window has changed to another window in
+the same thread" (Event Constants, Microsoft Learn).
+Wine before: only set_active_window sent it, when the thread's active window
+changed. A window that was still its thread's active one and got the
+foreground back from another program sent none.
+Change: send it in that case too, where a thread takes the foreground for its
+window and where it learns that another thread gave it.
+Evidence: Windows 2000's shell, a click on a folder window: in the log of the
+proxy the folder was the top window and no event had come. Show Desktop then
+used the order from before the click, in 3 of 80 rounds (real input); 0 of
+100 with this.
+Scope: the external shells.
+---
+ dlls/win32u/input.c   | 6 ++++++
+ dlls/win32u/message.c | 5 +++++
+ 2 files changed, 11 insertions(+)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 759e355..5e366a5 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2435,8 +2435,14 @@ BOOL set_foreground_window( HWND hwnd, BOOL mouse, BOOL internal )
+                                0, NtUserSendNotifyMessage, FALSE );
+         else  /* new window belongs to us */
+         {
++            BOOL active = get_active_window() == hwnd;
++
+             ret = set_active_window( hwnd, NULL, mouse, TRUE, 0 );
+             get_user_thread_info()->foreground_time = changed;
++            /* win4wine: it was the thread's active window already, but not the foreground
++             * window: set_active_window sent no event then */
++            if (ret && active && hwnd && win4wine_external_shell())
++                NtUserNotifyWinEvent( EVENT_SYSTEM_FOREGROUND, hwnd, 0, 0 );
+         }
+     }
+     return ret;
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 3c177a4..ed13608 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2210,6 +2210,7 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+     case WM_WINE_SETACTIVEWINDOW:
+     {
+         HWND prev;
++        BOOL active;
+ 
+         if (!wparam && NtUserGetForegroundWindow() == hwnd) return 0;
+         /* win4wine: the window lost the foreground to another window of this thread
+@@ -2231,7 +2232,11 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+             TRACE( "%p: the thread made another window the foreground window since\n", (HWND)wparam );
+             return 0;
+         }
++        active = wparam && get_active_window() == (HWND)wparam;
+         if (!set_active_window( (HWND)wparam, &prev, FALSE, TRUE, wparam ? 0 : lparam )) return 0;
++        /* win4wine: the thread's active window got the foreground: as in set_foreground_window */
++        if (active && win4wine_external_shell() && (HWND)wparam == NtUserGetForegroundWindow())
++            NtUserNotifyWinEvent( EVENT_SYSTEM_FOREGROUND, (HWND)wparam, 0, 0 );
+         return (LRESULT)prev;
+     }
+     case WM_WINE_KEYBOARD_LL_HOOK:

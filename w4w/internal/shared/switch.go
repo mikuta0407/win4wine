@@ -819,6 +819,7 @@ func Main(args []string) int {
 	if !shellprefix.IsFile(filepath.Join(template, "system.reg")) {
 		panic(exit.Fail("%s is not a prefix", template))
 	}
+	forgetAssociations(dataHome(), filepath.Dir(p.Dir))
 	switch {
 	case args[0] == "use" && len(args) == 4:
 		check(p.ready(shell, p.Use(shell, template)))

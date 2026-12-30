@@ -1,0 +1,438 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wbemprox: The services that a service depends on, and those that depend on it
+
+Purpose: the Dependencies tab of a service in Windows 7's Services console
+(servdeps.dll).
+Windows behavior: the tab connects to WMI in one thread and asks in another,
+with "Associators of {Win32_BaseService.Name=...} where Role=...
+AssocClass=Win32_DependentService".
+Wine before: IWbemServices could not be given to another thread, so both lists
+stayed empty; there was no Win32_DependentService, and the conditions of
+ASSOCIATORS OF were ignored.
+Change: IWbemServices has the free-threaded marshaler. Win32_DependentService
+comes from the service manager. AssocClass, ResultClass and Role are followed,
+and an object can have more than one associated object. Win32_Service has
+CreationClassName, by which the tab chooses the icon.
+Not done: load ordering groups (Win32_LoadOrderGroup).
+Evidence: a +wbemprox trace of the console; the tab on Windows 7 SP1 for the
+same services; dlls/wbemprox/tests.
+Scope: all programs.
+---
+diff --git a/dlls/wbemprox/builtin.c b/dlls/wbemprox/builtin.c
+--- a/dlls/wbemprox/builtin.c
++++ b/dlls/wbemprox/builtin.c
+@@ -133,6 +133,11 @@
+     { L"Name",    CIM_STRING|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
+     { L"Version", CIM_STRING|COL_FLAG_DYNAMIC },
+ };
++static const struct column col_dependentservice[] =
++{
++    { L"Antecedent", CIM_REFERENCE|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
++    { L"Dependent",  CIM_REFERENCE|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
++};
+ static const struct column col_desktopmonitor[] =
+ {
+     { L"Name",                  CIM_STRING },
+@@ -468,6 +473,7 @@
+ {
+     { L"AcceptPause",   CIM_BOOLEAN },
+     { L"AcceptStop",    CIM_BOOLEAN },
++    { L"CreationClassName", CIM_STRING },
+     { L"DisplayName",   CIM_STRING|COL_FLAG_DYNAMIC },
+     { L"Name",          CIM_STRING|COL_FLAG_DYNAMIC|COL_FLAG_KEY },
+     { L"ProcessID",     CIM_UINT32 },
+@@ -712,6 +718,11 @@
+     const WCHAR *name;
+     const WCHAR *version;
+ };
++struct record_dependentservice
++{
++    const WCHAR *antecedent;
++    const WCHAR *dependent;
++};
+ struct record_desktopmonitor
+ {
+     const WCHAR *name;
+@@ -1047,6 +1058,7 @@
+ {
+     int          accept_pause;
+     int          accept_stop;
++    const WCHAR *creationclassname;
+     const WCHAR *displayname;
+     const WCHAR *name;
+     UINT32       process_id;
+@@ -1208,6 +1220,7 @@
+ 
+ static const struct record_associator data_associator[] =
+ {
++    { L"Win32_DependentService", L"Win32_Service", L"Win32_Service" },
+     { L"Win32_DiskDriveToDiskPartition", L"Win32_DiskPartition", L"Win32_DiskDrive" },
+     { L"Win32_LogicalDiskToPartition", L"Win32_LogicalDisk", L"Win32_DiskPartition" },
+ };
+@@ -4384,6 +4397,7 @@
+         rec = (struct record_service *)(table->data + offset);
+         rec->accept_pause   = (status->dwControlsAccepted & SERVICE_ACCEPT_PAUSE_CONTINUE) ? -1 : 0;
+         rec->accept_stop    = (status->dwControlsAccepted & SERVICE_ACCEPT_STOP) ? -1 : 0;
++        rec->creationclassname = (status->dwServiceType & SERVICE_DRIVER) ? L"Win32_SystemDriver" : L"Win32_Service";
+         rec->displayname    = wcsdup( services[i].lpDisplayName );
+         rec->name           = wcsdup( services[i].lpServiceName );
+         rec->process_id     = status->dwProcessId;
+@@ -4414,6 +4428,79 @@
+     return fill_status;
+ }
+ 
++static WCHAR *get_service_path( const WCHAR *name )
++{
++    static const WCHAR fmtW[] = L"\\\\%s\\ROOT\\CIMV2:Win32_Service.Name=\"%s\"";
++    WCHAR server[MAX_COMPUTERNAME_LENGTH + 1], *ret;
++    DWORD len = ARRAY_SIZE( server );
++
++    if (!GetComputerNameW( server, &len )) return NULL;
++    wcsupr( server );
++    len += wcslen( name ) + ARRAY_SIZE( fmtW );
++    if ((ret = malloc( len * sizeof(WCHAR) ))) swprintf( ret, len, fmtW, server, name );
++    return ret;
++}
++
++static enum fill_status fill_dependentservice( struct table *table, const struct expr *cond )
++{
++    struct record_dependentservice *rec;
++    ENUM_SERVICE_STATUSW *services = NULL, *tmp;
++    DWORD size = 0, needed = 0, count = 0;
++    UINT i, j, row = 0;
++    enum fill_status status = FILL_STATUS_FAILED;
++    SC_HANDLE manager;
++
++    if (!(manager = OpenSCManagerW( NULL, NULL, SC_MANAGER_ENUMERATE_SERVICE ))) return FILL_STATUS_FAILED;
++    while (!EnumServicesStatusW( manager, SERVICE_TYPE_ALL, SERVICE_STATE_ALL, services, size, &needed, &count, NULL ))
++    {
++        if (GetLastError() != ERROR_MORE_DATA) goto done;
++        size += needed;
++        if (!(tmp = realloc( services, size ))) goto done;
++        services = tmp;
++    }
++
++    status = FILL_STATUS_UNFILTERED;
++    for (i = 0; i < count; i++)
++    {
++        QUERY_SERVICE_CONFIGW *config;
++        const WCHAR *name;
++
++        if (!(config = query_service_config( manager, services[i].lpServiceName ))) continue;
++        for (name = config->lpDependencies; name && *name; name += wcslen( name ) + 1)
++        {
++            /* groups have a '+' in front, and are not found */
++            for (j = 0; j < count; j++) if (!wcsicmp( name, services[j].lpServiceName )) break;
++            if (j == count) continue;
++
++            if (!resize_table( table, row + 1, sizeof(*rec) ))
++            {
++                free( config );
++                table->num_rows = row;
++                status = FILL_STATUS_FAILED;
++                goto done;
++            }
++            rec = (struct record_dependentservice *)(table->data + row * sizeof(*rec));
++            rec->antecedent = get_service_path( services[j].lpServiceName );
++            rec->dependent  = get_service_path( services[i].lpServiceName );
++            if (!match_row( table, row, cond, &status ))
++            {
++                free_row_values( table, row );
++                continue;
++            }
++            row++;
++        }
++        free( config );
++    }
++
++    TRACE("created %u rows\n", row);
++    table->num_rows = row;
++
++done:
++    CloseServiceHandle( manager );
++    free( services );
++    return status;
++}
++
+ static WCHAR *get_accountname( LSA_TRANSLATED_NAME *name )
+ {
+     if (!name || !name->Name.Buffer) return NULL;
+@@ -4917,6 +5004,7 @@
+     { L"Win32_CDROMDrive", C(col_cdromdrive), 0, 0, NULL, fill_cdromdrive },
+     { L"Win32_ComputerSystem", C(col_compsys), 0, 0, NULL, fill_compsys },
+     { L"Win32_ComputerSystemProduct", C(col_compsysproduct), 0, 0, NULL, fill_compsysproduct },
++    { L"Win32_DependentService", C(col_dependentservice), 0, 0, NULL, fill_dependentservice },
+     { L"Win32_DesktopMonitor", C(col_desktopmonitor), 0, 0, NULL, fill_desktopmonitor },
+     { L"Win32_Directory", C(col_directory), 0, 0, NULL, fill_directory },
+     { L"Win32_DiskDrive", C(col_diskdrive), 0, 0, NULL, fill_diskdrive },
+diff --git a/dlls/wbemprox/query.c b/dlls/wbemprox/query.c
+--- a/dlls/wbemprox/query.c
++++ b/dlls/wbemprox/query.c
+@@ -506,14 +506,15 @@
+     return hr;
+ }
+ 
+-static WCHAR *build_antecedent_query( const WCHAR *assocclass, const WCHAR *dependent )
++static WCHAR *build_reference_query( const WCHAR *assocclass, const WCHAR *role, const WCHAR *result_role,
++                                     const WCHAR *path )
+ {
+-    static const WCHAR fmtW[] = L"SELECT Antecedent FROM %s WHERE Dependent='%s'";
+-    UINT len = lstrlenW(assocclass) + lstrlenW(dependent) + ARRAY_SIZE(fmtW);
++    static const WCHAR fmtW[] = L"SELECT %s FROM %s WHERE %s='%s'";
++    UINT len = lstrlenW(result_role) + lstrlenW(assocclass) + lstrlenW(role) + lstrlenW(path) + ARRAY_SIZE(fmtW);
+     WCHAR *ret;
+ 
+     if (!(ret = malloc( len * sizeof(WCHAR) ))) return NULL;
+-    swprintf( ret, len, fmtW, assocclass, dependent );
++    swprintf( ret, len, fmtW, result_role, assocclass, role, path );
+     return ret;
+ }
+ 
+@@ -562,38 +563,6 @@
+     return ret;
+ }
+ 
+-static HRESULT get_antecedent( enum wbm_namespace ns, const WCHAR *assocclass, const WCHAR *dependent, BSTR *ret )
+-{
+-    WCHAR *fullpath, *str;
+-    IEnumWbemClassObject *iter = NULL;
+-    IWbemClassObject *obj;
+-    HRESULT hr = E_OUTOFMEMORY;
+-    ULONG count;
+-    VARIANT var;
+-
+-    if (!(fullpath = build_canonical_path( dependent ))) return E_OUTOFMEMORY;
+-    if (!(str = build_antecedent_query( assocclass, fullpath ))) goto done;
+-    if ((hr = exec_query( ns, str, &iter )) != S_OK) goto done;
+-
+-    IEnumWbemClassObject_Next( iter, WBEM_INFINITE, 1, &obj, &count );
+-    if (!count)
+-    {
+-        *ret = NULL;
+-        goto done;
+-    }
+-
+-    hr = IWbemClassObject_Get( obj, L"Antecedent", 0, &var, NULL, NULL );
+-    IWbemClassObject_Release( obj );
+-    if (hr != S_OK) goto done;
+-    *ret = V_BSTR( &var );
+-
+-done:
+-    if (iter) IEnumWbemClassObject_Release( iter );
+-    free( str );
+-    free( fullpath );
+-    return hr;
+-}
+-
+ static HRESULT do_query( enum wbm_namespace ns, const WCHAR *str, struct query **ret_query )
+ {
+     struct query *query;
+@@ -609,76 +578,129 @@
+     return S_OK;
+ }
+ 
+-static HRESULT get_antecedent_table( enum wbm_namespace ns, const WCHAR *assocclass, const WCHAR *dependent,
+-                                     struct table **table )
++static HRESULT append_object( struct view *view, const WCHAR *object )
+ {
+-    BSTR antecedent = NULL;
+     struct path *path = NULL;
+     WCHAR *str = NULL;
+     struct query *query = NULL;
++    struct table *table;
+     HRESULT hr;
+ 
+-    if ((hr = get_antecedent( ns, assocclass, dependent, &antecedent )) != S_OK) return hr;
+-    if (!antecedent)
+-    {
+-        *table = NULL;
+-        return S_OK;
+-    }
+-    if ((hr = parse_path( antecedent, &path )) != S_OK) goto done;
++    if ((hr = parse_path( object, &path )) != S_OK) return hr;
+     if (!(str = query_from_path( path )))
+     {
+         hr = E_OUTOFMEMORY;
+         goto done;
+     }
+ 
+-    if ((hr = do_query( ns, str, &query )) != S_OK) goto done;
+-    if (query->view->table_count) *table = grab_table( query->view->table[0] );
+-    else *table = NULL;
++    if ((hr = do_query( view->ns, str, &query )) != S_OK) goto done;
++    if (query->view->table_count && query->view->result_count)
++    {
++        table = grab_table( query->view->table[0] );
++        if ((hr = append_table( view, table )) != S_OK) release_table( table );
++    }
+ 
+ done:
+     if (query) release_query( query );
+     free_path( path );
+-    SysFreeString( antecedent );
+     free( str );
+     return hr;
+ }
+ 
++/* Add the objects that ASSOCCLASS has as RESULT_ROLE where the object PATH is ROLE. */
++static HRESULT append_associated_objects( struct view *view, const WCHAR *assocclass, const WCHAR *role,
++                                          const WCHAR *result_role, const WCHAR *path )
++{
++    IEnumWbemClassObject *iter = NULL;
++    IWbemClassObject *obj;
++    HRESULT hr;
++    ULONG count;
++    VARIANT var;
++    WCHAR *str;
++
++    if (!(str = build_reference_query( assocclass, role, result_role, path ))) return E_OUTOFMEMORY;
++    hr = exec_query( view->ns, str, &iter );
++    free( str );
++    if (hr != S_OK) return hr;
++
++    for (;;)
++    {
++        IEnumWbemClassObject_Next( iter, WBEM_INFINITE, 1, &obj, &count );
++        if (!count) break;
++        hr = IWbemClassObject_Get( obj, result_role, 0, &var, NULL, NULL );
++        IWbemClassObject_Release( obj );
++        if (hr != S_OK) break;
++        hr = append_object( view, V_BSTR( &var ) );
++        VariantClear( &var );
++        if (hr != S_OK) break;
++    }
++    IEnumWbemClassObject_Release( iter );
++    return hr;
++}
++
++static BOOL match_keyword( const struct view *view, const WCHAR *name, const WCHAR *value )
++{
++    const struct keyword *keyword;
++
++    for (keyword = view->keywordlist; keyword; keyword = keyword->next)
++        if (!wcsicmp( keyword->name, name )) return keyword->value && !wcsicmp( keyword->value, value );
++    return TRUE;
++}
++
+ static HRESULT exec_assoc_view( struct view *view )
+ {
+     IEnumWbemClassObject *iter = NULL;
++    const struct keyword *keyword;
++    WCHAR *relpath = NULL, *fullpath = NULL;
++    const WCHAR *class;
+     struct path *path;
+     HRESULT hr;
++    UINT len;
++
++    for (keyword = view->keywordlist; keyword; keyword = keyword->next)
++        if (wcsicmp( keyword->name, L"AssocClass" ) && wcsicmp( keyword->name, L"ResultClass" ) &&
++            wcsicmp( keyword->name, L"Role" )) FIXME( "ignoring keyword %s\n", debugstr_w(keyword->name) );
+ 
+-    if (view->keywordlist) FIXME( "ignoring keywords\n" );
+     if ((hr = parse_path( view->path, &path )) != S_OK) return hr;
+ 
+-    if ((hr = create_assoc_enum( view->ns, path->class, path->class_len, &iter )) != S_OK) goto done;
+-    for (;;)
++    /* the class that Win32_Service is derived from */
++    class = wcsicmp( path->class, L"Win32_BaseService" ) ? path->class : L"Win32_Service";
++    if (path->filter)
++    {
++        hr = E_OUTOFMEMORY;
++        len = lstrlenW( class ) + path->filter_len + 2;
++        if (!(relpath = malloc( len * sizeof(WCHAR) ))) goto done;
++        swprintf( relpath, len, L"%s.%s", class, path->filter );
++        if (!(fullpath = build_canonical_path( relpath ))) goto done;
++    }
++
++    if ((hr = create_assoc_enum( view->ns, class, lstrlenW( class ), &iter )) != S_OK) goto done;
++    while (fullpath)
+     {
+         ULONG count;
+         IWbemClassObject *obj;
+-        struct table *table;
+-        VARIANT var;
++        VARIANT var, associator;
+ 
+         IEnumWbemClassObject_Next( iter, WBEM_INFINITE, 1, &obj, &count );
+         if (!count) break;
+ 
+-        if ((hr = IWbemClassObject_Get( obj, L"AssocClass", 0, &var, NULL, NULL )) != S_OK)
+-        {
+-            IWbemClassObject_Release( obj );
+-            goto done;
+-        }
++        hr = IWbemClassObject_Get( obj, L"AssocClass", 0, &var, NULL, NULL );
++        if (hr == S_OK && (hr = IWbemClassObject_Get( obj, L"Associator", 0, &associator, NULL, NULL )) != S_OK)
++            VariantClear( &var );
+         IWbemClassObject_Release( obj );
+-
+-        hr = get_antecedent_table( view->ns, V_BSTR(&var), view->path, &table );
+-        VariantClear( &var );
+         if (hr != S_OK) goto done;
+ 
+-        if (table && (hr = append_table( view, table )) != S_OK)
++        if (match_keyword( view, L"AssocClass", V_BSTR(&var) ) &&
++            match_keyword( view, L"ResultClass", V_BSTR(&associator) ))
+         {
+-            release_table( table );
+-            goto done;
++            if (match_keyword( view, L"Role", L"Dependent" ))
++                hr = append_associated_objects( view, V_BSTR(&var), L"Dependent", L"Antecedent", fullpath );
++            if (hr == S_OK && match_keyword( view, L"Role", L"Antecedent" ))
++                hr = append_associated_objects( view, V_BSTR(&var), L"Antecedent", L"Dependent", fullpath );
+         }
++        VariantClear( &var );
++        VariantClear( &associator );
++        if (hr != S_OK) goto done;
+     }
+ 
+     if (view->table_count)
+@@ -689,6 +711,8 @@
+ 
+ done:
+     if (iter) IEnumWbemClassObject_Release( iter );
++    free( fullpath );
++    free( relpath );
+     free_path( path );
+     return hr;
+ }
+diff --git a/dlls/wbemprox/services.c b/dlls/wbemprox/services.c
+--- a/dlls/wbemprox/services.c
++++ b/dlls/wbemprox/services.c
+@@ -212,6 +212,7 @@
+     enum wbm_namespace ns;
+     struct async_header *async;
+     IWbemContext *context;
++    IUnknown *marshal;
+ };
+ 
+ static inline struct wbem_services *impl_from_IWbemServices( IWbemServices *iface )
+@@ -247,6 +248,8 @@
+         DeleteCriticalSection( &ws->cs );
+         if (ws->context)
+             IWbemContext_Release( ws->context );
++        if (ws->marshal)
++            IUnknown_Release( ws->marshal );
+         free( ws );
+     }
+     return refs;
+@@ -271,6 +274,11 @@
+         *ppvObject = &client_security;
+         return S_OK;
+     }
++    else if ( IsEqualGUID( riid, &IID_IMarshal ) && ws->marshal )
++    {
++        /* The methods can be called from any thread. */
++        return IUnknown_QueryInterface( ws->marshal, riid, ppvObject );
++    }
+     else
+     {
+         FIXME("interface %s not implemented\n", debugstr_guid(riid));
+@@ -996,6 +1004,7 @@
+     ws->cs.DebugInfo->Spare[0] = (DWORD_PTR)(__FILE__ ": wbemprox_services.cs");
+     if (context)
+         IWbemContext_Clone( context, &ws->context );
++    CoCreateFreeThreadedMarshaler( (IUnknown *)&ws->IWbemServices_iface, &ws->marshal );
+ 
+     *ppObj = &ws->IWbemServices_iface;
+ 

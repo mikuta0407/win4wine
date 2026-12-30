@@ -31,6 +31,8 @@ typedef struct W7Assets W7Assets;
 W7Assets *w7_assets_open(const char *root, const char *cache, char **problem);
 /* String NUMBER of authui's MUI file; "" without it (never NULL). */
 char *w7_string(const W7Assets *assets, guint32 number);
+/* Whether they are Japanese. */
+gboolean w7_japanese(const W7Assets *assets);
 /* A file of the screen's files (FOLDER/NAME where they were extracted), or NULL. */
 char *w7_file(const W7Assets *assets, const char *name);
 /* A bitmap of authui.dll (alpha kept), or of basebrd.dll. */
@@ -60,6 +62,7 @@ typedef struct {
     char *user, *picture;     /* the chosen user (picture: NULL for Windows 7's default) */
     gboolean listing;         /* the users to choose from */
     int selected;             /* the listed user with the selection */
+    Scroll scroll;            /* the list's */
     GString *password;
     char focus[16], hover[16], pressed[16];
     gboolean caret;
@@ -87,6 +90,10 @@ void w7_set(char target[16], const char *name);
 void w7_hit(W7Screen *screen, int width, int height, int x, int y, char target[16]);
 /* A target's rectangle; FALSE when the screen has none. */
 gboolean w7_rect(W7Screen *screen, int width, int height, const char *name, Rect *rect);
+/* The list's scroll bar, its users in a row, and showing the selected one. */
+ScrollArea w7_scroll_area(W7Screen *screen, int width, int height);
+int w7_columns(const W7Screen *screen, int width);
+void w7_show_selected(W7Screen *screen, int width, int height);
 /* The menu's item at the point, or -1. */
 int w7_menu_hit(W7Screen *screen, int width, int height, int x, int y);
 cairo_surface_t *w7_render(W7Screen *screen, int width, int height);

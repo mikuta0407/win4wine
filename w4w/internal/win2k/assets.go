@@ -14,6 +14,7 @@ import (
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/textenc"
+	"win4wine/w4w/internal/xputil"
 )
 
 // jsonRepr is repr() of a JSON value as Python holds it.
@@ -385,6 +386,7 @@ func stageComponents(dest, assets string) {
 		mkdirs(filepath.Dir(j.target))
 		copyFile(j.source, j.target)
 	}
+	must(xputil.StageHelp(assets+"/help", root))
 	// Register the folder as the shell namespace implemented by occache.dll.
 	dpf := filepath.Join(root, "windows/Downloaded Program Files")
 	mkdirs(dpf)

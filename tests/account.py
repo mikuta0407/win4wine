@@ -58,7 +58,7 @@ class Pkexec(unittest.TestCase):
         (self.dir / 'run').mkdir()
         (self.dir / 'run').chmod(0o755)
         self.env = dict(os.environ, PATH=f'{fake.parent}:{os.environ.get("PATH", "")}', RECORD=str(self.record),
-                        XDG_RUNTIME_DIR=str(self.dir / 'run'))
+                        XDG_RUNTIME_DIR=str(self.dir / 'run'), WIN4WINE_ACCOUNT_ALLOW=str(self.dir / 'allow'))
         self.log = ''
 
     def run_request(self, request, mode=''):
@@ -87,6 +87,7 @@ class Pkexec(unittest.TestCase):
         self.assertEqual(self.stdin(), '')
         self.run_request({'op': 'delete', 'name': 'anna', 'files': 'delete'})
         self.assertEqual(self.argv()[-3:], ['delete', 'anna', 'files'])
+        (self.dir / 'allow').write_text('')
         self.run_request({'op': 'nopassword', 'name': 'Anna'})
         self.assertEqual(self.argv()[-2:], ['nopassword', 'anna'])
         self.assertEqual(self.stdin(), '')
@@ -101,6 +102,10 @@ class Pkexec(unittest.TestCase):
         self.assertEqual(self.argv()[-3:], ['picture', 'anna', '/home/x/a b.bmp'])
         self.run_request({'op': 'cad', 'wanted': 'on'})
         self.assertEqual(self.argv()[-2:], ['cad', 'on'])
+
+    def test_no_password_refused_before_the_prompt(self):
+        self.assertEqual(self.run_request({'op': 'nopassword', 'name': 'anna'})[:2], ['error', '2245'])
+        self.assertFalse(self.record.with_name('record.argv').exists())
 
     def test_names_in_lower_case(self):
         # XP's names have no case: "Anna" in the wizard is the Linux user anna.

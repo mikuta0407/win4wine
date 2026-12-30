@@ -130,6 +130,15 @@ func session() []string {
 	return env
 }
 
+// nix says that NixOS made this checkout (nix/sync.sh): the configuration of
+// the system updates it, and win4wine-setup adds shells.
+func (t *Tool) nix() bool { return t.exists(filepath.Join(t.Root, ".win4wine-nix")) }
+
+func (t *Tool) nixText(w words) string {
+	return w.say("NixOS では、更新はシステムの構成(nixos-rebuild)で、シェルの追加は端末の win4wine-setup で行います。",
+		"On NixOS, the configuration of the system (nixos-rebuild) updates win4wine, and win4wine-setup in a terminal adds a shell.")
+}
+
 func (t *Tool) state(name string) string { return filepath.Join(t.Root, ".local/setup-tool", name) }
 
 func (t *Tool) command(name string, args ...string) *exec.Cmd {
@@ -214,7 +223,7 @@ func flag(b bool) int {
 // installed says whether the shell can be logged in to.
 func (t *Tool) installed(s *shell) bool {
 	_, err := os.Stat(filepath.Join(t.Config, s.config))
-	return err == nil && t.exists("/usr/share/xsessions/"+s.session+".desktop")
+	return err == nil && (t.nix() || t.exists("/usr/share/xsessions/"+s.session+".desktop"))
 }
 
 // language is "ja" or "en" (or the media's own), "" for a shell that is not there.
@@ -279,7 +288,15 @@ func onWayland() bool { return os.Getenv("XDG_SESSION_TYPE") == "wayland" }
 
 // hasWayland tells whether SH has a Wayland session beside its X11 one.
 func (t *Tool) hasWayland(sh *shell) bool {
-	return t.exists("/usr/share/wayland-sessions/" + sh.session + "-wayland.desktop")
+	file := "wayland-sessions/" + sh.session + "-wayland.desktop"
+	if t.nix() { // a folder of the display manager's, which the session has in its data folders
+		for _, dir := range filepath.SplitList(os.Getenv("XDG_DATA_DIRS")) {
+			if t.exists(filepath.Join(dir, file)) {
+				return true
+			}
+		}
+	}
+	return t.exists("/usr/share/" + file)
 }
 
 func display(wayland bool) string {
@@ -535,7 +552,7 @@ func (t *Tool) serveFile(path string) int {
 // daily looks for a newer version once a day and has the window tell of it,
 // each version once a day at most.
 func (t *Tool) daily() int {
-	if !t.settings().Daily || t.busy() {
+	if t.nix() || !t.settings().Daily || t.busy() {
 		return 0
 	}
 	var last struct {

@@ -6,7 +6,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <X11/Xlib.h>
+#include <X11/keysym.h>
 
 #include "welcome.h"
 #include "xwin.h"
@@ -89,6 +91,20 @@ static gboolean blink(gpointer unused)
     return G_SOURCE_CONTINUE;
 }
 
+/* The left button stays down (on a scroll bar's arrow): again after a while, then quickly. */
+enum { HELD_FIRST = 400, HELD_NEXT = 50 };
+static guint held_timer;
+
+static gboolean held(gpointer first)
+{
+    gboolean more = screen->held();
+    draw();
+    if (more && !first)
+        return G_SOURCE_CONTINUE;
+    held_timer = more ? g_timeout_add(HELD_NEXT, held, NULL) : 0;
+    return G_SOURCE_REMOVE;
+}
+
 static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
 {
     if (condition & (G_IO_HUP | G_IO_ERR))
@@ -96,21 +112,35 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
     while (XPending(d)) {
         XEvent e;
         XNextEvent(d, &e);
+        if ((e.type == KeyPress || e.type == KeyRelease) && screen->shift) {
+            KeySym symbol = XLookupKeysym(&e.xkey, 0);
+            if (symbol == XK_Shift_L || symbol == XK_Shift_R)
+                screen->shift(e.type == KeyPress);
+        }
         if (e.type == KeyPress) {
             unsigned int character;
             const char *name = xwin_key(d, &e.xkey, &character);
             screen->key(name, character, e.xkey.state);
         } else if (e.type == MotionNotify) {
-            /* Only the last of the motions that wait. */
-            while (XCheckTypedWindowEvent(d, window, MotionNotify, &e))
-                ;
+            /* Only the last of the motions that wait, up to a button's event. */
+            XEvent next;
+            while (XPending(d) && (XPeekEvent(d, &next), next.type == MotionNotify))
+                XNextEvent(d, &e);
             if (screen->motion(e.xmotion.x, e.xmotion.y) != hand) {
                 hand = !hand;
                 XDefineCursor(d, window, cursors[hand]);
             }
         } else if (e.type == ButtonPress && e.xbutton.button == 1) {
             screen->press(e.xbutton.x, e.xbutton.y);
+            if (screen->held && !held_timer)
+                held_timer = g_timeout_add(HELD_FIRST, held, GINT_TO_POINTER(TRUE));
+        } else if (e.type == ButtonPress && (e.xbutton.button == 4 || e.xbutton.button == 5)) {
+            if (screen->wheel)
+                screen->wheel(e.xbutton.button == 4 ? -1 : 1);
         } else if (e.type == ButtonRelease && e.xbutton.button == 1) {
+            if (held_timer)
+                g_source_remove(held_timer);
+            held_timer = 0;
             screen->release(e.xbutton.x, e.xbutton.y);
         } else if (e.type == ConfigureNotify && e.xconfigure.window == DefaultRootWindow(d) &&
                    (e.xconfigure.width != width || e.xconfigure.height != height)) {
@@ -168,6 +198,30 @@ void answer_prompt(const char *text, gboolean secret, void *data)
 void log_message(const char *text, void *data)
 {
     log_line("message: %s", text);
+}
+
+gboolean no_password_yet(const char *user)
+{
+    /* For tests, with LightDM's stand-in only: another folder than /etc. */
+    const char *etc = g_getenv("WIN4WINE_GREETER_FAKE") ? g_getenv("WIN4WINE_GREETER_ETC") : NULL;
+    char *list = g_build_filename(etc ? etc : "/etc", "win4wine/no-password-yet", NULL);
+    char *shadow = g_build_filename(etc ? etc : "/etc", "shadow", NULL), *text = NULL;
+    struct stat listed, changed;
+    gboolean found = FALSE;
+
+    /* A password set without the root helper is newer than its list. */
+    if (user && !stat(list, &listed) && !stat(shadow, &changed) &&
+        (listed.st_mtim.tv_sec > changed.st_mtim.tv_sec ||
+         (listed.st_mtim.tv_sec == changed.st_mtim.tv_sec && listed.st_mtim.tv_nsec >= changed.st_mtim.tv_nsec)) &&
+        g_file_get_contents(list, &text, NULL, NULL)) {
+        char **names = g_strsplit(text, "\n", -1);
+        found = *user && g_strv_contains((const char *const *)names, user);
+        g_strfreev(names);
+    }
+    g_free(text);
+    g_free(shadow);
+    g_free(list);
+    return found;
 }
 
 char *session_of(const char *user)
@@ -259,7 +313,7 @@ int greeter_run(const GreeterScreen *given_screen, int argc, char **argv)
         ldm_fallback(screen->name, screen->config, "cannot start (LightDM lists no users)");
     screen->begin();
 
-    window = xwin_cover(d, KeyPressMask | ButtonPressMask | ButtonReleaseMask |
+    window = xwin_cover(d, KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
                            (screen->motion ? PointerMotionMask : 0), &width, &height);
     xwin_cursors(d, &cursors[0], &cursors[1]);
     XDefineCursor(d, window, cursors[0]);

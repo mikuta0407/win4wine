@@ -1,0 +1,66 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ddraw: SetSurfaceDesc() works for formats that cannot be drawn from
+
+Purpose: Windows Media Player 9 shows its visual effects.
+Wine before: the player gives a surface in system memory its own memory with 8
+bits per pixel. Wine makes a second texture, for drawing with Direct3D, for
+such surfaces, and SetSurfaceDesc() failed when that was not possible.
+Change: go on without that texture, as when a surface is created with such a
+format.
+Evidence: a +ddraw,+d3d trace of the player (P8_UINT "cannot be used for
+texturing"); creating a surface with the format succeeds.
+Scope: all programs.
+---
+diff --git a/dlls/ddraw/surface.c b/dlls/ddraw/surface.c
+--- a/dlls/ddraw/surface.c
++++ b/dlls/ddraw/surface.c
+@@ -4918,10 +4918,10 @@
+             if (FAILED(hr = wined3d_texture_create(ddraw->wined3d_device, &wined3d_desc, 1, 1,
+                     0, NULL, NULL, &ddraw_null_wined3d_parent_ops, &new_draw_texture)))
+             {
+-                ERR("Failed to create draw texture, hr %#lx.\n", hr);
+-                wined3d_texture_decref(new_texture);
+-                wined3d_mutex_unlock();
+-                return hr_ddraw_from_wined3d(hr);
++                /* Some formats (e.g. P8) cannot be drawn from. As when a surface
++                 * is created with such a format, go on without the texture. */
++                WARN("Failed to create draw texture, hr %#lx.\n", hr);
++                new_draw_texture = NULL;
+             }
+         }
+ 
+@@ -4929,12 +4929,15 @@
+                 NULL, &ddraw_null_wined3d_parent_ops);
+         wined3d_texture_set_sub_resource_parent(old_texture, 0, NULL, &ddraw_null_wined3d_parent_ops);
+ 
+-        if (surface->draw_texture)
++        if (old_draw_texture)
+         {
+             wined3d_resource_set_parent(wined3d_texture_get_resource(old_draw_texture),
+                     NULL, &ddraw_null_wined3d_parent_ops);
+             wined3d_texture_set_sub_resource_parent(old_draw_texture, 0, NULL, &ddraw_null_wined3d_parent_ops);
++        }
+ 
++        if (new_draw_texture)
++        {
+             wined3d_resource_set_parent(wined3d_texture_get_resource(new_draw_texture),
+                     ddraw_texture, &ddraw_texture_wined3d_parent_ops);
+             wined3d_resource_set_parent(wined3d_texture_get_resource(new_texture),
+@@ -4942,8 +4945,6 @@
+ 
+             wined3d_texture_set_sub_resource_parent(new_draw_texture, 0, surface, &ddraw_surface_wined3d_parent_ops);
+             wined3d_texture_set_sub_resource_parent(new_texture, 0, surface, &ddraw_null_wined3d_parent_ops);
+-
+-            wined3d_texture_decref(old_draw_texture);
+         }
+         else
+         {
+@@ -4956,6 +4957,8 @@
+         surface->wined3d_texture = new_texture;
+         surface->draw_texture = new_draw_texture;
+ 
++        if (old_draw_texture)
++            wined3d_texture_decref(old_draw_texture);
+         wined3d_texture_decref(old_texture);
+ 
+         /* Don't try to replace existing bound textures. Testing implies that
