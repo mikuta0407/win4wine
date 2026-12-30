@@ -1,0 +1,136 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winspool: a program that starts sees CUPS's changed queues, also while others use winspool
+
+Purpose: a queue added or deleted in CUPS shows, or goes, at the next start of
+a program that prints, also while Notepad is open or after Printers and Faxes
+has been opened once.
+Windows behavior: the spooler knows its printers at any time; every program
+sees a new one.
+Wine before: the first program that loads winspool.drv imports CUPS's queues;
+the others found the event it keeps ("somebody has loaded them") and imported
+nothing, as long as any program with winspool.drv lived. Explorer has it from
+the first look into Printers and Faxes to the log-off.
+Change: a program that finds the printers loaded asks CUPS for the hash of its
+own queues (winspool-no-network-look-at-start), which CUPS answers from memory, and imports them when it is
+not the one of the last import. A thread asks and the program waits for it half
+a second at most: a CUPS that does not answer holds nobody up for the seconds
+that the connection is allowed; the list then stays as it is. As with
+winspool-load-printers-outside-dllmain none of this is in DllMain.
+Difference: a program that runs already sees the change when any other program
+has imported it, or Printers and Faxes is open; it does not look itself.
+Evidence: tests/print-list.c on the bench, Notepad open: a queue added with
+lpadmin shows at the next start and a deleted one goes, also after Printers and
+Faxes was opened and closed (before: neither). Loading takes 21-23 ms as before
+and the whole probe 68-73 ms as before; 1.1 s when a change is imported (the
+second is libcups' look into the network). With a CUPS that takes the
+connection and stays silent: loading 16 ms, the whole probe 0.56 s. Notepad
+prints to the PDF queue.
+Scope: every program that loads winspool.drv.
+Upstream: maybe: right for every program, but it is built on the import of the other winspool patches
+---
+ dlls/winspool.drv/info.c | 85 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 85 insertions(+)
+
+diff --git a/dlls/winspool.drv/info.c b/dlls/winspool.drv/info.c
+index 310ce9e..d7ea3b6 100644
+--- a/dlls/winspool.drv/info.c
++++ b/dlls/winspool.drv/info.c
+@@ -1464,6 +1464,90 @@ static void start_import_refresh(void)
+     else FreeLibrary( module );
+ }
+ 
++/* A question to CUPS that is waited for only so long */
++#define LOCAL_HASH_WAIT_MS 500
++
++struct local_hash_question
++{
++    LONG         ref;
++    HANDLE       answered;
++    HMODULE      module;
++    BOOL         ok;
++    unsigned int hash[2];
++};
++
++static void release_local_hash_question( struct local_hash_question *question )
++{
++    if (InterlockedDecrement( &question->ref )) return;
++    CloseHandle( question->answered );
++    free( question );
++}
++
++static DWORD WINAPI local_hash_proc( void *arg )
++{
++    struct local_hash_question *question = arg;
++    HMODULE module = question->module;
++
++    question->ok = get_local_hash( question->hash );
++    SetEvent( question->answered );
++    release_local_hash_question( question );
++    FreeLibraryAndExitThread( module, 0 );
++}
++
++/* get_local_hash, but a CUPS that does not answer holds the program up for LOCAL_HASH_WAIT_MS only,
++ * not for the seconds that the connection allows it. */
++static BOOL get_local_hash_soon( unsigned int hash[2] )
++{
++    struct local_hash_question *question;
++    HANDLE thread;
++    BOOL ret = FALSE;
++
++    if (!(question = calloc( 1, sizeof(*question) ))) return FALSE;
++    question->ref = 2;
++    if (!(question->answered = CreateEventW( NULL, TRUE, FALSE, NULL )))
++    {
++        free( question );
++        return FALSE;
++    }
++    /* the DLL stays while the thread runs */
++    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)local_hash_proc,
++                             &question->module ))
++        question->module = NULL;
++    if (question->module && (thread = CreateThread( NULL, 0, local_hash_proc, question, 0, NULL )))
++    {
++        CloseHandle( thread );
++        if (!WaitForSingleObject( question->answered, LOCAL_HASH_WAIT_MS ) && question->ok)
++        {
++            memcpy( hash, question->hash, sizeof(question->hash) );
++            ret = TRUE;
++        }
++    }
++    else
++    {
++        if (question->module) FreeLibrary( question->module );
++        question->ref = 1;
++    }
++    release_local_hash_question( question );
++    return ret;
++}
++
++/* Another program has loaded the printers, maybe hours ago: they are imported again if CUPS's own
++ * queues have changed since. */
++static void update_system_printers(void)
++{
++    struct import_state state;
++    unsigned int hash[2];
++
++    if (!get_local_hash_soon( hash )) return;
++    WaitForSingleObject( init_mutex, INFINITE );
++    if (!get_import_state( &state ) || memcmp( hash, state.local_hash, sizeof(hash) ))
++    {
++        TRACE( "CUPS's printers have changed\n" );
++        import_printers( FALSE, NULL, NULL, 0, FALSE );
++    }
++    ReleaseMutex( init_mutex );
++}
++
+ /* Makes the registry's printers those of the system, once for the programs that have winspool in
+  * use together.  This waits for init_mutex, which another process may hold for as long as CUPS
+  * takes, and asks CUPS itself: so it is never called from DllMain, where the loader lock would be
+@@ -1489,6 +1573,7 @@ static void load_system_printers(void)
+     {
+         ReleaseMutex( init_mutex );
+         TRACE( "Init already done\n" );
++        update_system_printers();
+         return;
+     }
+ 

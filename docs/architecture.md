@@ -20,7 +20,7 @@ win4wine がどの部品でできていて、どうつながっているかの�
 
 | 部品 | 役割 |
 |---|---|
-| `w4w extract` | ISO（または XP の Windows ディレクトリ）から、必要なファイルだけを `.local/assets` に取り出します。ネットワークは使いません。XP の言語（日本語か英語）は `w4w media` が shell32.dll のリソースの言語から判断し、英語版では英語版にだけある字体も取り出します。ほかの言語の XP は英語版として扱います（試していません）。 |
+| `w4w extract` | ISO（または XP の Windows ディレクトリ）から、必要なファイルだけを `.local/assets` に取り出します。ネットワークは使いません。XP の SP3 でないメディアは、explorer.exe と shell32.dll のファイルの版で見分けて、何も書かずに止まります（`w4w media --check` も同じ）。XP の言語（日本語か英語）は `w4w media` が shell32.dll のリソースの言語から判断し、英語版では英語版にだけある字体も取り出します。ほかの言語の XP は英語版として扱います（試していません）。 |
 | `wine/build.sh` | Wine 11.0 を取得し、`wine/patches/` を当ててビルドします（[patches.md](patches.md)）。 |
 | `w4w create`、`w4w stage` | XP 用の Wine の prefix を作り、XP の DLL と COM の登録、レジストリの設定（registry profile）を入れます。設定は XP の言語に合わせます（日本語版は MS UI Gothic の字体の profile とコンソールの MS ゴシック、英語版はクラシックの Tahoma、MS Shell Dlg の Microsoft Sans Serif、コンソールの Terminal）。言語は `xp-shell.json` の `language` に記録します。 |
 | `bridge-wm/build.sh` | ウィンドウマネージャー、supervisor などの Linux のプログラムと、proxy.exe などの Win32 の補助プログラムをビルドします（`.local/bridge`）。作ったときのソースの印を `win4wine-sources` に残し、`setup.sh` は同じなら作り直しません。リリースには `scripts/bridge-package.sh` がまとめたもの（Debian 13、amd64 と arm64）を付け、そのタグの `setup.sh` は、ライブラリがそろうことを `ldd` で確かめてそれを使います。 |
@@ -152,6 +152,8 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
    見えません）。proxy はループの間は `geometry` コマンドを書かず、終わったときに 1 度だけ書きます。WM がまだ合わせられない
    とき（ドラッグの初めに最大化していた窓）の分です。WM が既に合わせた位置の、遅れて届いたコマンドは使いません。
    Linux の窓が自分で動いたとき（GTK のヘッダーバーのドラッグなど）も、WM がその要求を受けた処理の中で枠を動かします。
+   自分では動かず、WM に頼むプログラム（Firefox の自前のタイトル バー。`_NET_WM_MOVERESIZE`）の窓は、ボタンを離すまで WM が動かすか、大きさを変えます。
+   Windows のプログラムの窓は、これを使いません（パッチ `winex11-external-own-move-loop`）。
    Wine は X の窓の新しい位置を、ほかの WM が動かしたときと同じく受け取ります。そのあと WM が `geometry.tsv` を書き、
    proxy が枠の位置を確かめます。
 
@@ -406,7 +408,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   利用者の HIVEDEF.INF と HIVESFT.INF から入れます）、選んだ電源設定の「モニタの電源を切る」と「システム スタンバイ」を
   セッション（`session/screen.c`）が idle-watch に渡します。モニタは X の DPMS が消し、スタンバイは `systemctl suspend`
   （休止状態は `hibernate`）で、logind がその前に画面をロックさせます。電池で動いているときは「バッテリ使用」の値を使います
-  （電源設定を変えたときに判断します）。電源設定が無ければ、`session.json` の `dpms` のままでスタンバイにしません。
+  （電源設定を変えたときと、充電器を抜き差ししたとき〔カーネルの uevent〕に判断します）。電源設定が無ければ、`session.json` の `dpms` のままでスタンバイにしません。
   スタンバイと休止状態は、Linux ができるとき（`/sys/power/state`、休止状態はスワップも）だけ画面に出ます。
   XP の「コンピュータの電源を切る」のスタンバイも logind に頼みます。
 - サウンドとオーディオ デバイス（XP の mmsys.cpl と mmdriver.inf）とボリューム コントロール（XP の sndvol32.exe）:
@@ -674,6 +676,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   矢印キー。800x600、15 人の実機で測りました）。入らない名前は「...」で切ります。
 - ログオン画面の休止状態は、logind ができると答えたときに出ます。XP は実機と同じく「コンピュータの電源を切る」で
   Shift を押している間「スタンバイ」が「休止状態」になり（スタンバイができなければ最初から）、H キーでも選べます。
+- 同じ所（X のリソース）で、xterm に Ctrl+Shift+C（コピー）と Ctrl+Shift+V・Shift+Insert（貼り付け）を足します。xterm は X の PRIMARY しか
+  使わず、Windows のプログラムとやり取りできなかったためです。利用者が自分で決めた `XTerm*VT100.translations` があれば、そちらが優先されます。
 - ようこそ画面の DPI は `/etc/win4wine/greeter.json` の `dpi` で決めます（XP でもマシン全体の設定です）。
 
 ## フォントのスムージング（ClearType）

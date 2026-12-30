@@ -526,6 +526,18 @@ func (x *extractor) copyAccessories() {
 	}
 }
 
+// checkMedia ends the extraction unless the media is Windows XP with SP3, before anything
+// is written to the output. SP2 looks the same up to here, but lacks files that the prefix
+// needs: it would fail much later, or give a desktop that does not work.
+func (x *extractor) checkMedia(source string) {
+	probe := *x
+	probe.output, probe.manifest = filepath.Join(x.root, "check"), nil
+	probe.copyOne("explorer.exe", "windows")
+	probe.copyOne("shell32.dll", "system32")
+	Must(media.CheckShell(source, filepath.Join(probe.output, "windows/explorer.exe"),
+		filepath.Join(probe.output, "system32/shell32.dll")))
+}
+
 func run(source, output string, only []string) {
 	source, err := pypath.ResolveStrict(source)
 	Must(err)
@@ -551,13 +563,19 @@ func run(source, output string, only []string) {
 	for i, p := range x.paths {
 		x.lower[i] = pystr.Lower(Name(p))
 	}
+	x.sources = SetupSources(x.paths)
+	x.checkMedia(source)
+	final := output
 	if len(only) > 0 {
 		MkdirAll(output)
 	} else {
-		Must(os.MkdirAll(filepath.Dir(output), 0o777))
-		Must(os.Mkdir(output, 0o777))
+		// Under another name until it is complete: an extraction that failed or was
+		// interrupted is not in the way of the next one.
+		output += ".partial"
+		x.output = output
+		Must(os.RemoveAll(output))
+		MkdirAll(output)
 	}
-	x.sources = SetupSources(x.paths)
 	sounds := mediaFiles(x.paths)
 	for k, v := range sounds.All() {
 		x.renamed.Set(k, v)
@@ -732,6 +750,7 @@ func run(source, output string, only []string) {
 	if len(missing) > 0 {
 		panic(exit.Fail("Incomplete XP assets: %s", strings.Join(missing, ", ")))
 	}
+	Must(media.CheckControls(output))
 	language, err := media.Language(output)
 	Must(err)
 	x.copy(languageFiles[language])
@@ -742,7 +761,8 @@ func run(source, output string, only []string) {
 		panic(exit.Fail("Only x86 XP media is supported"))
 	}
 	WriteText(filepath.Join(output, "manifest.json"), Manifest(x.manifest))
-	fmt.Printf("Extracted %d files (%s) to %s\n", len(x.manifest), language, output)
+	Must(os.Rename(output, final))
+	fmt.Printf("Extracted %d files (%s) to %s\n", len(x.manifest), language, final)
 }
 
 // IsX86 is pe[offset:offset+6] == b'PE\0\0\x4c\x01' with offset from

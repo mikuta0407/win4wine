@@ -1,0 +1,43 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: Windows programs keep Win32's move and size loop when the WM offers its own
+
+Purpose: the session's WM can offer _NET_WM_MOVERESIZE, which Linux
+programs that draw their own title bar need to be dragged (Firefox),
+without taking the drags of Windows programs' windows over.
+Windows behavior: DefWindowProc moves and sizes a window in its own modal
+loop.
+Wine before: X11DRV_SysCommand hands SC_MOVE and SC_SIZE to any window
+manager that lists _NET_WM_MOVERESIZE in _NET_SUPPORTED. The loop in
+win32u then does not run, and with it win32u-external-window-snap and
+the proxy's frames, which move in step with their Linux client.
+Change: with the opt-in, X11DRV_SysCommand leaves moving and sizing to
+win32u's loop whatever the window manager offers.
+Evidence: on the bench, with the atom in _NET_SUPPORTED, a press on
+Notepad's caption sent _NET_WM_MOVERESIZE to the root window before; now
+nothing is sent, and a drag by 40,20 moves the window by 40,20 and one of
+its right edge by -60 makes it 60 narrower.
+Scope: only with WIN4WINE_EXTERNAL_SHELL and without WAYLAND_DISPLAY: the
+Wayland session's labwc goes on moving Wine's windows itself.
+Upstream: no: behind the opt-in; elsewhere the window manager's own move
+is what users expect.
+---
+ dlls/winex11.drv/window.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index d3d700c..940637b 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -4290,6 +4290,12 @@ LRESULT X11DRV_SysCommand( HWND hwnd, WPARAM wparam, LPARAM lparam, const POINT
+     if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MAXIMIZE) goto failed;
+     if (is_external_taskbar( hwnd )) goto failed;
+ 
++    /* win4wine: the session's window manager offers this for Linux programs that draw
++     * their own title bar. Windows programs, and the bridge's frames, keep Win32's loop,
++     * which snaps them and moves a frame together with its client. The Wayland session's
++     * compositor moves them itself. */
++    if (win4wine_external_shell() && !getenv( "WAYLAND_DISPLAY" )) goto failed;
++
+     if (!is_net_supported( x11drv_atom(_NET_WM_MOVERESIZE) ))
+     {
+         TRACE( "_NET_WM_MOVERESIZE not supported\n" );
