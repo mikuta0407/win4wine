@@ -181,6 +181,17 @@ try:
     a.set_wm_protocols([atom('WM_DELETE_WINDOW')])
     a.map()
     dump('native a')
+    # One icon only, larger than what the proxy gets, as Electron applications have. In
+    # parts, as python-xlib sends no large requests; the WM sees it whole.
+    large = net_icon([(1024, 0xff305070)])
+    d.grab_server()
+    for at in range(0, len(large), 60000):
+        a.change_property(atom('_NET_WM_ICON'), Xatom.CARDINAL, 32, large[at:at + 60000],
+                          X.PropModeAppend if at else X.PropModeReplace)
+    d.ungrab_server()
+    dump('native a with a large icon only')
+    a.change_property(atom('_NET_WM_ICON'), Xatom.CARDINAL, 32, net_icon([(16, 0xff102030), (48, 0x80405060)]))
+    settle()
 
     b = make('native-b', 100, 100, 300, 200, mapped=False)
     b.set_wm_name('Latin \xe9 name')

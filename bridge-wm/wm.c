@@ -3248,7 +3248,10 @@ static void write_geometry(void)
 /* ---- Icons -------------------------------------------------------------- */
 
 #define MAX_SIDE 256
-#define MAX_WORDS 262144
+/* What a client may offer: Electron applications often have a single icon of
+ * 512 or 1024 pixels, which is shrunk to MAX_SIDE. */
+#define MAX_OFFERED_SIDE 1024
+#define MAX_WORDS 2097152
 
 struct image
 {
@@ -3283,7 +3286,7 @@ static int net_icon(xcb_window_t w, int side, struct image *out)
         height = values[offset + 1];
         offset += 2;
         if (!width || !height || (uint64_t)width * height > (uint64_t)(count - offset)) goto fail;
-        if (width <= MAX_SIDE && height <= MAX_SIDE)
+        if (width <= MAX_OFFERED_SIDE && height <= MAX_OFFERED_SIDE)
         {
             long distance = labs((long)(width > height ? width : height) - side), size = (long)width * height;
             if (best_offset < 0 || distance < best_distance ||
@@ -3550,6 +3553,7 @@ static struct icon_data payload(xcb_window_t w, int side, struct image *hints, i
     }
     if (!have) return result;
     if (side < 32 && (image.width > side || image.height > side)) shrink(&image, side);
+    else if (image.width > MAX_SIDE || image.height > MAX_SIDE) shrink(&image, MAX_SIDE);
     result.size = 12 + 4 * (size_t)image.width * image.height;
     result.data = xmalloc(result.size);
     memcpy(result.data, "W4I1", 4);
