@@ -805,6 +805,12 @@ if [[ $shell == xp ]]; then
     fi
     # Files that XP Explorer's additions brought, for an extraction made before them.
     read -r -a added <<< "$("$w4w" extract --missing "$assets")"
+    # Only the boot screens need the kernel.
+    if [[ -z $media && $boot_screen != on && $boot_palettes == no ]]; then
+        for i in "${!added[@]}"; do
+            [[ ${added[i]} != boot ]] || unset "added[i]"
+        done
+    fi
     if [[ -z $media && ${added[*]} == help ]]; then
         printf 'The help of the dialogs ("What'"'"'s This?") needs the ISO: give it with --media to add it\n'
     elif ((${#added[@]})); then
@@ -1561,7 +1567,7 @@ if [[ $distro != nixos ]] && head=$(git -C "$root" rev-parse HEAD 2>/dev/null); 
 fi
 printf 'Logs of the session: ~/.local/state/win4wine/\n'
 [[ $boot_failed == no ]] ||
-    printf '*** The startup and shutdown screens were not changed: see "Startup and shutdown screens" above ***\n' >&2
+    printf '*** Changing the startup and shutdown screens failed: see "Startup and shutdown screens" above ***\n' >&2
 # Last, so that it is not missed
 if [[ $wine_waits == yes || $additions_wait == yes || $import_waits == yes ]]; then
     printf '\n*** The next login%s takes longer than usual ***\n' "$([[ $wine_waits == yes || $import_waits == yes ]] || echo ' to the XP shell')"
