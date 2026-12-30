@@ -5,3 +5,4 @@
 #define IDC_NO_TOUCHPAD 103
 #define IDC_MOUSE 104
 #define IDC_MOUSE_HINT 105
+#define IDC_TAP 106

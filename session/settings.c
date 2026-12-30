@@ -3,8 +3,9 @@
  *   settings time SECONDS        set the clock (seconds since 1970, UTC)
  *   settings timezone KEY        set the time zone, by its Windows key name
  *   settings input NAME=VALUE... the mouse and the keyboard, as Windows has them
- *   settings scroll touchpad=0|1 mouse=0|1  the scrolling direction, 1 reversed (one or both)
- *   settings scroll-status FILE  the direction now, touchpad= and mouse= (0, 1 or none) into FILE
+ *   settings scroll touchpad=0|1 mouse=0|1 tap=0|1  the scrolling direction, 1 reversed, and
+ *                                whether a touchpad's taps click (one or more)
+ *   settings scroll-status FILE  the same now, touchpad=, mouse= and tap= (0, 1 or none) into FILE
  *   settings input-prefix PREFIX all of these from the prefix's registry (at logon)
  *   settings input-again         all of these once more, for devices connected since (X)
  *   settings sleep ACTION        suspend or hibernate the system now
@@ -50,8 +51,9 @@
  * The page keeps the values in the registry (Software\win4wine\Input); a kind
  * without one is left as the Linux system has it.
  *
- * Taps of a touchpad click: libinput has them off, labwc turns them on by
- * itself. On X they are turned on at logon and with input-again.
+ * The page's "Tap to click" is kept there too (TapToClick). Without a value taps
+ * click: labwc has them on by itself; libinput has them off, so on X they are
+ * turned on at logon and with input-again.
  *
  * On X a device that is connected later has the X server's defaults: what was
  * applied last is kept in the user's runtime directory, and the supervisor
@@ -180,8 +182,9 @@ static const char USAGE[] =
     "  settings time SECONDS        set the clock (seconds since 1970, UTC)\n"
     "  settings timezone KEY        set the time zone, by its Windows key name\n"
     "  settings input NAME=VALUE... the mouse and the keyboard, as Windows has them\n"
-    "  settings scroll touchpad=0|1 mouse=0|1  the scrolling direction, 1 reversed (one or both)\n"
-    "  settings scroll-status FILE  the direction now, touchpad= and mouse= (0, 1 or none) into FILE\n"
+    "  settings scroll touchpad=0|1 mouse=0|1 tap=0|1  the scrolling direction, 1 reversed, and\n"
+    "                               whether a touchpad's taps click (one or more)\n"
+    "  settings scroll-status FILE  the same now, touchpad=, mouse= and tap= (0, 1 or none) into FILE\n"
     "  settings input-prefix PREFIX all of these from the prefix's registry (at logon)\n"
     "  settings input-again         all of these once more, for devices connected since (X)\n"
     "  settings sleep ACTION        suspend or hibernate the system now\n"
@@ -555,13 +558,14 @@ typedef struct {
 
 static const Input INPUT_DEFAULTS = { 10, 1, 0, 1, 31, 0 };
 
-/* The scrolling direction of each kind of device: 1 reversed, 0 not, -1 not
- * set (it stays as it is). */
+/* The Scrolling page. The scrolling direction of each kind of device: 1
+ * reversed, 0 not, -1 not set (it stays as it is). And whether a touchpad's
+ * taps click: 1, 0, or -1 not set (they do). */
 typedef struct {
-    long touchpad, mouse;
+    long touchpad, mouse, tap;
 } Scroll;
 
-static const Scroll SCROLL_UNSET = { -1, -1 };
+static const Scroll SCROLL_UNSET = { -1, -1, -1 };
 
 static long *input_field(Input *v, const char *name)
 {
@@ -596,14 +600,15 @@ static bool input_values(char **arguments, int count, Input *values)
     return true;
 }
 
-/* touchpad=0|1 and mouse=0|1, one or both; false if one is wrong. */
+/* touchpad=0|1, mouse=0|1 and tap=0|1, one or more; false if one is wrong. */
 static bool scroll_values(char **arguments, int count, Scroll *values)
 {
     *values = SCROLL_UNSET;
     for (int i = 0; i < count; i++) {
         const char *a = arguments[i];
         long *field = g_str_has_prefix(a, "touchpad=") ? &values->touchpad
-                    : g_str_has_prefix(a, "mouse=")    ? &values->mouse : NULL;
+                    : g_str_has_prefix(a, "mouse=")    ? &values->mouse
+                    : g_str_has_prefix(a, "tap=")      ? &values->tap : NULL;
         const char *value = field ? strchr(a, '=') + 1 : "";
         if (strcmp(value, "0") && strcmp(value, "1"))
             return false;
@@ -730,9 +735,9 @@ static bool x_input(const Input *v, const Scroll *scroll)
         const long *natural = scroll_field(found, &wanted);
         if (natural && *natural >= 0)
             g_ptr_array_add(changes, strv_new(NATURAL, *natural ? "1" : "0", NULL));
-        /* Both: at logon, or for a device connected since; not at each change. */
-        if (v && scroll && g_hash_table_contains(found, TAPPING))
-            g_ptr_array_add(changes, strv_new(TAPPING, "1", NULL));
+        /* Not set, they are turned on at logon and for a device connected since (both V and SCROLL). */
+        if (scroll && (v || scroll->tap >= 0) && g_hash_table_contains(found, TAPPING))
+            g_ptr_array_add(changes, strv_new(TAPPING, scroll->tap ? "1" : "0", NULL));
         for (guint i = 0; i < changes->len; i++) {
             char **change = changes->pdata[i];
             char **argv = strv_new("xinput", "set-prop", *d, NULL);
@@ -763,7 +768,7 @@ static bool x_input(const Input *v, const Scroll *scroll)
     return ok;
 }
 
-/* The direction that the X server's devices have; -1 for a kind that is not there. */
+/* What the X server's devices have; -1 for a kind that is not there. */
 static Scroll x_scroll(void)
 {
     Scroll now = SCROLL_UNSET;
@@ -776,6 +781,9 @@ static Scroll x_scroll(void)
         /* Several of a kind: reversed when all are. */
         if (field && *field)
             *field = !g_strcmp0(((char **)g_hash_table_lookup(found, NATURAL))[0], "1");
+        char **tapping = g_hash_table_lookup(found, TAPPING);
+        if (tapping && now.tap)
+            now.tap = !g_strcmp0(tapping[0], "1");
         g_hash_table_destroy(found);
     }
     g_strfreev(devices);
@@ -1016,6 +1024,9 @@ static bool labwc_input(const Input *v, const Scroll *scroll, const char *rc)
     if (scroll && scroll->mouse >= 0)
         set_text(child(child(libinput, "device", "category", LABWC_MOUSE), "naturalScroll", NULL, NULL),
                  scroll->mouse ? "yes" : "no");
+    if (scroll && scroll->tap >= 0)
+        set_text(child(child(libinput, "device", "category", LABWC_TOUCHPAD), "tap", NULL, NULL),
+                 scroll->tap ? "yes" : "no");
     /* A device takes one category only, not the default's settings with it. */
     static const char *const categories[] = { LABWC_TOUCHPAD, LABWC_MOUSE };
     static const char *const common[] = { "pointerSpeed", "accelProfile", "leftHanded" };
@@ -1073,9 +1084,11 @@ static Scroll labwc_scroll(const char *rc)
     Scroll now = SCROLL_UNSET;
     Node *root, *document = labwc_config(rc, &root);
     Node *libinput = document ? find_child(root, "libinput", NULL, NULL) : NULL;
-    if (udev_input("ID_INPUT_TOUCHPAD"))
-        now.touchpad = libinput && !g_strcmp0(child_text(find_child(libinput, "device", "category", LABWC_TOUCHPAD),
-                                                         "naturalScroll"), "yes");
+    if (udev_input("ID_INPUT_TOUCHPAD")) {
+        Node *touchpad = libinput ? find_child(libinput, "device", "category", LABWC_TOUCHPAD) : NULL;
+        now.touchpad = !g_strcmp0(child_text(touchpad, "naturalScroll"), "yes");
+        now.tap = g_strcmp0(child_text(touchpad, "tap"), "no") != 0; /* labwc's default is yes */
+    }
     if (udev_input("ID_INPUT_MOUSE"))
         now.mouse = libinput && !g_strcmp0(child_text(find_child(libinput, "device", "category", LABWC_MOUSE),
                                                       "naturalScroll"), "yes");
@@ -1090,7 +1103,8 @@ static bool scroll_status(const char *path)
     const char *rc = g_getenv("WIN4WINE_LABWC_RC");
     Scroll now = rc && *rc ? labwc_scroll(rc) : x_scroll();
     static const char *const words[] = { "none", "0", "1" };
-    char *text = g_strdup_printf("touchpad=%s\nmouse=%s\n", words[now.touchpad + 1], words[now.mouse + 1]);
+    char *text = g_strdup_printf("touchpad=%s\nmouse=%s\ntap=%s\n", words[now.touchpad + 1], words[now.mouse + 1],
+                                 words[now.tap + 1]);
     GError *error = NULL;
     bool ok = g_file_set_contents(path, text, -1, &error);
     if (!ok) {
@@ -1113,9 +1127,11 @@ static bool last_input(Input *v, Scroll *scroll)
 {
     char *path = input_file("last"), *text = NULL;
     *v = INPUT_DEFAULTS;
+    *scroll = SCROLL_UNSET;
     bool ok = g_file_get_contents(path, &text, NULL, NULL) &&
-              sscanf(text, "speed=%ld accel=%ld swap=%ld delay=%ld rate=%ld touchpad=%ld mouse=%ld", &v->speed,
-                     &v->accel, &v->swap, &v->delay, &v->rate, &scroll->touchpad, &scroll->mouse) == 7;
+              sscanf(text, "speed=%ld accel=%ld swap=%ld delay=%ld rate=%ld touchpad=%ld mouse=%ld tap=%ld",
+                     &v->speed, &v->accel, &v->swap, &v->delay, &v->rate, &scroll->touchpad, &scroll->mouse,
+                     &scroll->tap) >= 7; /* (7: from before tap) */
     g_free(text);
     g_free(path);
     return ok;
@@ -1134,13 +1150,16 @@ static void note_input(const Input *v, const Scroll *scroll)
             both.touchpad = scroll->touchpad;
         if (scroll && scroll->mouse >= 0)
             both.mouse = scroll->mouse;
+        if (scroll && scroll->tap >= 0)
+            both.tap = scroll->tap;
     } else
         both = *scroll;
     if (v)
         all = *v;
     char *path = input_file("last");
-    char *text = g_strdup_printf("speed=%ld accel=%ld swap=%ld delay=%ld rate=%ld touchpad=%ld mouse=%ld\n", all.speed,
-                                 all.accel, all.swap, all.delay, all.rate, both.touchpad, both.mouse);
+    char *text = g_strdup_printf("speed=%ld accel=%ld swap=%ld delay=%ld rate=%ld touchpad=%ld mouse=%ld tap=%ld\n",
+                                 all.speed, all.accel, all.swap, all.delay, all.rate, both.touchpad, both.mouse,
+                                 both.tap);
     if (!write_atomic(path, text, NULL))
         log_("%s: %s", path, strerror(errno));
     g_free(text);
@@ -1213,6 +1232,8 @@ static Input prefix_input(const char *prefix, Scroll *scroll)
     const RegValue *mouse = reg_find(own, "Software\\win4wine\\Input", "NaturalScrollMouse");
     scroll->touchpad = touchpad && touchpad->type == REG_DWORD_V ? touchpad->dword != 0 : -1;
     scroll->mouse = mouse && mouse->type == REG_DWORD_V ? mouse->dword != 0 : -1;
+    const RegValue *tap = reg_find(own, "Software\\win4wine\\Input", "TapToClick");
+    scroll->tap = tap && tap->type == REG_DWORD_V ? tap->dword != 0 : -1;
     reg_keys_free(own);
     GPtrArray *keys = reg_read(hive, "Control Panel", true);
     g_free(hive);
