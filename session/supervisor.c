@@ -2064,8 +2064,10 @@ static void run(void)
         g_free(helper);
         watch_monitors();
     }
-    Proc *frames = start_frames();
     show_welcome("logon");
+    if (S.tear_free)
+        wait_welcome(1); /* until then the logon screen's picture may move on the root window */
+    Proc *frames = start_frames();
     if (!S.compositor) {
         start_wm();
         wait_wm(3);

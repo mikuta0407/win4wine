@@ -63,6 +63,10 @@ static const xcb_render_query_pict_formats_reply_t *formats;
 static uint8_t damage_event, shape_event, present_opcode;
 static int width, height;
 static uint32_t serial;
+static xcb_atom_t root_pixmap;       /* _XROOTPMAP_ID: names the picture on the root window */
+static xcb_render_picture_t behind; /* that picture; XCB_NONE without one */
+static xcb_atom_t cover_atom;        /* _WIN4WINE_COVER, on the session's splash (greeter/splash.c) */
+static xcb_window_t cover;          /* drawn above all others, whatever is raised over it meanwhile */
 static bool waiting;                /* a picture is on its way to the monitor */
 static bool dirty;                  /* something changed since the last one */
 
@@ -149,6 +153,13 @@ static void map(struct window *w)
 {
     if (w->mapped) return;
     w->mapped = true;
+    if (!cover && w->width >= width && w->height >= height)
+    {
+        xcb_get_property_reply_t *r = xcb_get_property_reply(
+            conn, xcb_get_property(conn, 0, w->id, cover_atom, XCB_GET_PROPERTY_TYPE_ANY, 0, 1), NULL);
+        if (r && r->type != XCB_ATOM_NONE) cover = w->id;
+        free(r);
+    }
     w->damage = xcb_generate_id(conn);
     xcb_damage_create(conn, w->damage, w->id, XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
     w->damaged = false;
@@ -160,6 +171,7 @@ static void unmap(struct window *w, bool destroyed)
 {
     if (!w->mapped) return;
     w->mapped = false;
+    if (w->id == cover) cover = XCB_NONE;
     changed(w->region);
     drop_pixmap(w);
     if (!destroyed) xcb_damage_destroy(conn, w->damage); /* a destroyed window's went with it */
@@ -249,6 +261,33 @@ static void configure(const xcb_configure_notify_event_t *e)
 
 /* Pictures ------------------------------------------------------------------- */
 
+/* The picture on the root window: the logon screen's until the session has a window, and
+ * the wallpaper when the shell's desktop is gone. X does not give a window's background, so
+ * it is the one that _XROOTPMAP_ID names, as for other compositing programs. */
+static void read_background(void)
+{
+    if (behind) xcb_render_free_picture(conn, behind);
+    behind = XCB_NONE;
+    xcb_get_property_reply_t *r = xcb_get_property_reply(
+        conn, xcb_get_property(conn, 0, screen->root, root_pixmap, XCB_ATOM_PIXMAP, 0, 1), NULL);
+    if (r && r->format == 32 && xcb_get_property_value_length(r) == 4)
+    {
+        xcb_pixmap_t pixmap = *(xcb_pixmap_t *)xcb_get_property_value(r);
+        /* It may be gone, or not be the screen's */
+        xcb_get_geometry_reply_t *g = xcb_get_geometry_reply(conn, xcb_get_geometry(conn, pixmap), NULL);
+        if (g && g->depth == screen->root_depth)
+        {
+            uint32_t repeat = XCB_RENDER_REPEAT_NORMAL;
+            behind = xcb_generate_id(conn);
+            xcb_render_create_picture(conn, behind, pixmap, visual_format(screen->root_visual), XCB_RENDER_CP_REPEAT,
+                                      &repeat);
+        }
+        free(g);
+    }
+    free(r);
+    everything_changed();
+}
+
 static void free_buffers(void)
 {
     for (int i = 0; i < BUFFERS; i++)
@@ -310,6 +349,25 @@ static bool hold_server(void)
     return true;
 }
 
+/* W into B, where nothing above it is; what it covers is done. */
+static void draw_window(struct buffer *b, struct window *w)
+{
+    if (!w->picture)
+    {
+        uint32_t mode = XCB_SUBWINDOW_MODE_INCLUDE_INFERIORS;
+        w->pixmap = xcb_generate_id(conn);
+        xcb_composite_name_window_pixmap(conn, w->id, w->pixmap);
+        w->picture = xcb_generate_id(conn);
+        xcb_render_create_picture(conn, w->picture, w->pixmap, visual_format(w->visual),
+                                  XCB_RENDER_CP_SUBWINDOW_MODE, &mode);
+    }
+    xcb_xfixes_intersect_region(conn, b->stale, w->region, clip);
+    xcb_xfixes_set_picture_clip_region(conn, b->picture, clip, 0, 0);
+    xcb_render_composite(conn, XCB_RENDER_PICT_OP_SRC, w->picture, XCB_NONE, b->picture, 0, 0, 0, 0, w->x, w->y,
+                         w->width + 2 * w->border, w->height + 2 * w->border);
+    xcb_xfixes_subtract_region(conn, b->stale, w->region, b->stale);
+}
+
 /* Draws what changed into a free buffer and shows it. */
 static void show(void)
 {
@@ -323,30 +381,20 @@ static void show(void)
         return;
     }
     collect_damage();
-    /* From the top to the bottom; what a window covers is done. */
+    /* From the top to the bottom, the splash before all */
+    struct window *splash = cover ? find(cover) : NULL;
+    if (splash) draw_window(b, splash);
     for (struct window *w = top; w; w = w->below)
-    {
-        if (!w->mapped) continue;
-        if (!w->picture)
-        {
-            uint32_t mode = XCB_SUBWINDOW_MODE_INCLUDE_INFERIORS;
-            w->pixmap = xcb_generate_id(conn);
-            xcb_composite_name_window_pixmap(conn, w->id, w->pixmap);
-            w->picture = xcb_generate_id(conn);
-            xcb_render_create_picture(conn, w->picture, w->pixmap, visual_format(w->visual),
-                                      XCB_RENDER_CP_SUBWINDOW_MODE, &mode);
-        }
-        xcb_xfixes_intersect_region(conn, b->stale, w->region, clip);
-        xcb_xfixes_set_picture_clip_region(conn, b->picture, clip, 0, 0);
-        xcb_render_composite(conn, XCB_RENDER_PICT_OP_SRC, w->picture, XCB_NONE, b->picture, 0, 0, 0, 0, w->x, w->y,
-                             w->width + 2 * w->border, w->height + 2 * w->border);
-        xcb_xfixes_subtract_region(conn, b->stale, w->region, b->stale);
-    }
+        if (w->mapped && w != splash) draw_window(b, w);
     /* Where no window is */
     xcb_render_color_t black = {0, 0, 0, 0xffff};
     xcb_rectangle_t all = {0, 0, width, height};
     xcb_xfixes_set_picture_clip_region(conn, b->picture, b->stale, 0, 0);
-    xcb_render_fill_rectangles(conn, XCB_RENDER_PICT_OP_SRC, b->picture, black, 1, &all);
+    if (behind)
+        xcb_render_composite(conn, XCB_RENDER_PICT_OP_SRC, behind, XCB_NONE, b->picture, 0, 0, 0, 0, 0, 0, width,
+                             height);
+    else
+        xcb_render_fill_rectangles(conn, XCB_RENDER_PICT_OP_SRC, b->picture, black, 1, &all);
     xcb_xfixes_set_region(conn, b->stale, 0, NULL);
     xcb_present_pixmap(conn, overlay, b->pixmap, ++serial, XCB_NONE, XCB_NONE, 0, 0, XCB_NONE, XCB_NONE, XCB_NONE,
                        XCB_PRESENT_OPTION_NONE, 0, 0, 0, 0, NULL);
@@ -422,6 +470,12 @@ static void handle(const xcb_generic_event_t *event)
         if ((w = find(e->window))) restack(w, e->place == XCB_PLACE_ON_TOP && top != w ? top->id : XCB_NONE);
         break;
     }
+    case XCB_PROPERTY_NOTIFY:
+    {
+        const xcb_property_notify_event_t *e = (const void *)event;
+        if (e->window == screen->root && e->atom == root_pixmap) read_background();
+        break;
+    }
     case XCB_CONFIGURE_NOTIFY:
     {
         const xcb_configure_notify_event_t *e = (const void *)event;
@@ -481,15 +535,17 @@ int main(void)
     formats = xcb_render_query_pict_formats_reply(conn, xcb_render_query_pict_formats(conn), NULL);
     if (!formats || !visual_format(screen->root_visual)) return unavailable("no picture format for the screen");
 
-    /* Only one program can do this. */
-    xcb_generic_error_t *error = xcb_request_check(conn, xcb_composite_redirect_subwindows_checked(
-        conn, screen->root, XCB_COMPOSITE_REDIRECT_MANUAL));
-    if (error) return unavailable("another program already composes the screen");
+    /* First: it keeps what the screen shows until there is a picture of this program's.
+     * Without it the windows would go for a moment, as the next request takes them off. */
     xcb_composite_get_overlay_window_reply_t *o =
         xcb_composite_get_overlay_window_reply(conn, xcb_composite_get_overlay_window(conn, screen->root), NULL);
     if (!o) return unavailable("no overlay window");
     overlay = o->overlay_win;
     free(o);
+    /* Only one program can do this. */
+    xcb_generic_error_t *error = xcb_request_check(conn, xcb_composite_redirect_subwindows_checked(
+        conn, screen->root, XCB_COMPOSITE_REDIRECT_MANUAL));
+    if (error) return unavailable("another program already composes the screen");
     work = new_region();
     clip = new_region();
     /* The mouse goes through the overlay to the windows. */
@@ -498,11 +554,20 @@ int main(void)
                              XCB_PRESENT_EVENT_MASK_COMPLETE_NOTIFY | XCB_PRESENT_EVENT_MASK_IDLE_NOTIFY);
 
     /* The windows, and every change from here on */
-    uint32_t events = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_STRUCTURE_NOTIFY;
+    uint32_t events =
+        XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY | XCB_EVENT_MASK_STRUCTURE_NOTIFY | XCB_EVENT_MASK_PROPERTY_CHANGE;
+    xcb_intern_atom_reply_t *a =
+        xcb_intern_atom_reply(conn, xcb_intern_atom(conn, 0, strlen("_XROOTPMAP_ID"), "_XROOTPMAP_ID"), NULL);
+    if (a) root_pixmap = a->atom;
+    free(a);
+    a = xcb_intern_atom_reply(conn, xcb_intern_atom(conn, 0, strlen("_WIN4WINE_COVER"), "_WIN4WINE_COVER"), NULL);
+    if (a) cover_atom = a->atom;
+    free(a);
     xcb_grab_server(conn);
     xcb_change_window_attributes(conn, screen->root, XCB_CW_EVENT_MASK, &events);
     xcb_query_tree_reply_t *t = xcb_query_tree_reply(conn, xcb_query_tree(conn, screen->root), NULL);
     make_buffers();
+    read_background();
     for (int i = 0; t && i < xcb_query_tree_children_length(t); i++) add(xcb_query_tree_children(t)[i]);
     free(t);
     xcb_ungrab_server(conn);
