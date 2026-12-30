@@ -139,6 +139,9 @@ Bitmap *bitmap_decode(const guint8 *data, gsize size, int key, gboolean alpha, g
                 const guint8 *p = pixels + (gsize)row * line;
                 if (p + line > data + size) {
                     r = g = bl = 0;
+                } else if (bits < 8) {   /* 1 or 4 bits (NT 3.51's msgina), the left pixel's highest */
+                    int i = p[x * bits / 8] >> (8 - bits - x * bits % 8) & ((1 << bits) - 1);
+                    r = palette[i][0], g = palette[i][1], bl = palette[i][2];
                 } else if (bits == 8) {
                     r = palette[p[x]][0], g = palette[p[x]][1], bl = palette[p[x]][2];
                 } else {

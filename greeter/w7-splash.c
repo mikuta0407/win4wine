@@ -178,7 +178,7 @@ int main(int argc, char **argv)
     char *assets_option = NULL, *render_file = NULL, *render_size = NULL, *render_word = NULL;
     GOptionEntry entries[] = {
         {"dpi", 0, 0, G_OPTION_ARG_INT, &dpi, "the shell's LogPixels", "N"},
-        {"assets", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &assets_option, NULL, NULL},
+        {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets_option, "the shell's extracted files; without it, the greeter's", "DIR"},
         {"render", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &render_file, NULL, NULL},
         {"size", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_size, NULL, NULL},
         {"word", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_word, NULL, NULL},
@@ -198,10 +198,10 @@ int main(int argc, char **argv)
 
     /* The logon screen's files; without them the session runs without this. */
     char *config = NULL, *root = NULL, *problem = NULL;
-    if (g_file_get_contents(W7_CONFIG, &config, NULL, NULL))
-        root = json_value(config, "assets");
-    else if (assets_option)
+    if (assets_option)
         root = g_strdup(assets_option);
+    else if (g_file_get_contents(W7_CONFIG, &config, NULL, NULL))
+        root = json_value(config, "assets");
     const char *xdg = g_getenv("XDG_CACHE_HOME");
     char *cache = xdg && *xdg ? g_build_filename(xdg, "win4wine/w7logon", NULL)
                               : g_build_filename(g_get_home_dir(), ".cache/win4wine/w7logon", NULL);

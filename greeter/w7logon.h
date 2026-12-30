@@ -15,6 +15,8 @@ enum {
     W7_IDS_PASSWORD = 13001, W7_IDS_WRONG = 11601, W7_IDS_OK = 12125, W7_IDS_SWITCH_USER = 12123,
     W7_IDS_LOCKED = 13019,
     /* The shutdown options' menu: authui's names of the actions */
+    /* The security options of Ctrl+Alt+Del */
+    W7_IDS_LOCK = 12113, W7_IDS_LOGOFF = 12114, W7_IDS_CHANGE = 12115, W7_IDS_TASK_MANAGER = 12116, W7_IDS_CANCEL = 12124,
     W7_IDS_RESTART = 3012, W7_IDS_SLEEP = 3016, W7_IDS_HIBERNATE = 3022, W7_IDS_POWER_OFF = 3008,
     /* authui's fonts */
     W7_FONT_SMALL = 11800, W7_FONT_BUTTON = 11802, W7_FONT_MESSAGE = 11803, W7_FONT_LARGE = 11804,
@@ -68,6 +70,8 @@ typedef struct {
     W7Item *menu;             /* the shutdown options' menu, or NULL */
     int menu_count, menu_hover;   /* menu_hover: an item's index, or -1 */
     gboolean subpixel;
+    gboolean security;        /* the security options in place of a user: "option:N" and "cancel" */
+    int security_first;       /* the first of them that there is */
     gboolean locked;          /* the locked computer: Switch User always, no shutdown buttons */
 } W7Screen;
 

@@ -299,24 +299,28 @@ static char *field(const guint8 *data, gsize size, gsize *position, guint32 *num
 
 ResDialog *res_dialog(const Resources *r, ResName name, guint32 language)
 {
-    gsize size, position = 26;
+    gsize size;
     const guint8 *data = res_find_in(r, RES_NUMBER(RT_DIALOG), name, language, &size);
-    if (!data || size < 26 || le16(data + 2) != 0xffff)
+    if (!data || size < 26)
         return NULL;
+    /* DLGTEMPLATEEX, or NT 4.0's plain DLGTEMPLATE: no signature before the
+     * style, no weight with the font, controls of 18 bytes with 16-bit ids. */
+    gboolean extended = le16(data + 2) == 0xffff;
+    gsize position = extended ? 26 : 18, item = extended ? 24 : 18, box = extended ? 12 : 8;
     ResDialog *dialog = g_new0(ResDialog, 1);
-    guint32 style = le32(data + 12);
-    int count = le16(data + 16);
-    dialog->width = (gint16)le16(data + 22);
-    dialog->height = le16(data + 24);
+    guint32 style = le32(data + (extended ? 12 : 0));
+    int count = le16(data + (extended ? 16 : 8));
+    dialog->width = (gint16)le16(data + (extended ? 22 : 14));
+    dialog->height = le16(data + (extended ? 24 : 16));
     g_free(field(data, size, &position, NULL, NULL));   /* menu */
     g_free(field(data, size, &position, NULL, NULL));   /* class */
     dialog->caption = field(data, size, &position, NULL, NULL);
     if (style & 0x48) {   /* DS_SETFONT / DS_SHELLFONT */
         if (position + 6 <= size) {
             dialog->size = le16(data + position);
-            dialog->weight = le16(data + position + 2);
+            dialog->weight = extended ? le16(data + position + 2) : 0;
         }
-        position += 6;
+        position += extended ? 6 : 2;
         dialog->face = field(data, size, &position, NULL, NULL);
     }
     dialog->controls = g_new0(ResControl, count ? count : 1);
@@ -326,15 +330,15 @@ ResDialog *res_dialog(const Resources *r, ResName name, guint32 language)
         guint32 class_number;
         gboolean class_is_number;
         position = (position + 3) & ~(gsize)3;
-        if (position + 24 > size)
+        if (position + item > size)
             break;
-        c->style = le32(data + position + 8);
-        c->x = (gint16)le16(data + position + 12);
-        c->y = (gint16)le16(data + position + 14);
-        c->width = (gint16)le16(data + position + 16);
-        c->height = (gint16)le16(data + position + 18);
-        c->id = le32(data + position + 20);
-        position += 24;
+        c->style = le32(data + position + (extended ? 8 : 0));
+        c->x = (gint16)le16(data + position + box);
+        c->y = (gint16)le16(data + position + box + 2);
+        c->width = (gint16)le16(data + position + box + 4);
+        c->height = (gint16)le16(data + position + box + 6);
+        c->id = extended ? le32(data + position + 20) : le16(data + position + 16);
+        position += item;
         c->kind = field(data, size, &position, &class_number, &class_is_number);
         if (class_is_number) {
             g_free(c->kind);

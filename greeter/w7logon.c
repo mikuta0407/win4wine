@@ -56,9 +56,39 @@ enum { SWITCH_SHIFT = -15 };
  * chosen user's layout with Switch User, the tile and the name 18 higher,
  * "Locked" between the name and the password field (its glyphs 33 below the
  * name's), and no shutdown buttons. */
+enum { SECURITY_X = -95, SECURITY_Y = -48, SECURITY_W = 190, SECURITY_H = 31, SECURITY_STEP = 37, SECURITY_COUNT = 5 };
 enum { LOCKED_Y = 36, LOCKED_SHIFT = -18, LIST_NAME_Y = 0 };
 
+/* The security options (SecurityCommandLink; measured on Windows 7 SP1 at
+ * 1904x944): normal, focused, hot, hot and focused, pressed. */
+static const guint32 LINK_ARROW[5] = {12227, 12224, 12225, 12225, 12226};
+static const guint32 LINK_FRAME[5] = {0, 12228, 12229, 12229, 12230};
+static const guint32 LINK_TEXT[SECURITY_COUNT] = {W7_IDS_LOCK, W7_IDS_SWITCH_USER, W7_IDS_LOGOFF, W7_IDS_CHANGE,
+                                                  W7_IDS_TASK_MANAGER};
+
+/* Windows Vista's logon screen (UIFILE 11000 of its authui.dll) is laid out as
+ * Windows 7's, with the same sizes; its pictures, and some of its strings, have
+ * numbers of their own. */
+static const struct {
+    guint32 win7, vista;
+} VISTA[] = {
+    {TILE_FRAME, 11142}, {EDIT_NORMAL, 11114}, {EDIT_HOT, 11113},
+    {SUBMIT_NORMAL, 11153}, {SUBMIT_HOT, 11151}, {SUBMIT_PRESSED, 11152},
+    {12263, 11123}, {12259, 11119}, {12260, 11120}, {12261, 11121}, {12262, 11122}, /* OPTION */
+    {12296, 11129}, {12293, 11126}, {12294, 11127}, {12292, 11124}, {12295, 11128}, /* SHUTDOWN */
+    {12302, 11136}, {12299, 11133}, {12300, 11134}, {12298, 11131}, {12301, 11135}, /* MORE */
+    {ACCESSIBILITY_GLYPH, 11118}, {SHUTDOWN_GLYPH, 11125}, {MORE_GLYPH, 11132},
+    {LIST_NORMAL, 11141}, {LIST_HOT, 11137}, {LIST_SELECTED, 11138}, {LIST_SELECTEDHOT, 11139},
+    {W7_IDS_OK, 11415}, {W7_IDS_SWITCH_USER, 11413},
+    {W7_IDS_LOCK, 11402}, {W7_IDS_LOGOFF, 11403}, {W7_IDS_CHANGE, 11404}, {W7_IDS_TASK_MANAGER, 11405},
+    {W7_IDS_CANCEL, 11414},
+    {12224, 11143}, {12225, 11144}, {12226, 11145}, {12227, 11146}, /* LINK_ARROW */
+    {12228, 11147}, {12229, 11148}, {12230, 11149},                 /* LINK_FRAME */
+    {W7_FONT_BUTTON, 11801}, {W7_FONT_MESSAGE, 11802}, {W7_FONT_LARGE, 11803},
+};
+
 struct W7Assets {
+    gboolean vista;
     char *root;
     gboolean extracted;
     Resources *authui, *strings, *imageres, *basebrd;
@@ -153,6 +183,8 @@ W7Assets *w7_assets_open(const char *root, const char *cache, char **problem)
         *problem = g_strdup("authui.dll, imageres.dll or basebrd.dll is no PE file");
         return NULL;
     }
+    gsize size;
+    a->vista = !res_find(a->authui, RT_BITMAP, TILE_FRAME, &size);
     a->bitmaps = g_hash_table_new(g_direct_hash, g_direct_equal);
     a->pictures = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     char *fonts = g_build_filename(root, "fonts", NULL), *file = welcome_fontconfig(fonts, cache, FALSE);
@@ -162,9 +194,18 @@ W7Assets *w7_assets_open(const char *root, const char *cache, char **problem)
     return a;
 }
 
+/* What the files call Windows 7's authui.dll NUMBER. */
+static guint32 own_number(const W7Assets *a, guint32 number)
+{
+    for (gsize i = 0; a->vista && i < G_N_ELEMENTS(VISTA); i++)
+        if (VISTA[i].win7 == number)
+            return VISTA[i].vista;
+    return number;
+}
+
 char *w7_string(const W7Assets *a, guint32 number)
 {
-    return res_string(a->strings, number);
+    return res_string(a->strings, own_number(a, number));
 }
 
 char *w7_file(const W7Assets *a, const char *name)
@@ -196,7 +237,7 @@ static Bitmap *cached_bitmap(W7Assets *a, const Resources *resources, guint32 nu
 
 Bitmap *w7_bitmap(W7Assets *a, guint32 number, gboolean basebrd)
 {
-    return cached_bitmap(a, basebrd ? a->basebrd : a->authui, number, basebrd ? 1 : 0);
+    return cached_bitmap(a, basebrd ? a->basebrd : a->authui, basebrd ? number : own_number(a, number), basebrd ? 1 : 0);
 }
 
 Bitmap *w7_imageres_bitmap(W7Assets *a, guint32 number)
@@ -574,7 +615,17 @@ static int places(W7Screen *s, int width, int height, Place **out)
     Rect shutdown = {more.x - SHUTDOWN_W, oy, SHUTDOWN_W, SHUTDOWN_H};
     Place p;
 #define ADD(n, r) (w7_set(p.name, (n)), p.rect = (r), g_array_append_val(list, p))
-    if (s->listing) {
+    if (s->security) {
+        for (int i = s->security_first; i < SECURITY_COUNT; i++) {
+            char name[16];
+            g_snprintf(name, sizeof(name), "option:%d", i);
+            ADD(name, ((Rect){cx + SECURITY_X, cy + SECURITY_Y + (i - s->security_first) * SECURITY_STEP, SECURITY_W, SECURITY_H}));
+        }
+        ADD("cancel", ((Rect){cx - OK_W / 2, cy + OK_Y + 1, OK_W, 28}));
+        ADD("accessibility", accessibility);
+        ADD("shutdown", shutdown);
+        ADD("more", more);
+    } else if (s->listing) {
         Rect *frames = g_new(Rect, s->count);
         list_rects(s, width, height, frames);
         for (int i = 0; i < s->count; i++) {
@@ -862,6 +913,29 @@ static void draw_message(W7Screen *s, cairo_t *cr, int width, int height)
     g_free(ok);
 }
 
+/* Ctrl+Alt+Del's list: an arrow and a text each, in a frame when chosen; and Cancel. */
+static void draw_security(W7Screen *s, cairo_t *cr, Place *list, int count)
+{
+    for (int i = 0; i < count && g_str_has_prefix(list[i].name, "option:"); i++) {
+        Rect r = list[i].rect;
+        int state = state_of(s, list[i].name);
+        if (LINK_FRAME[state])
+            nine_grid(cr, w7_bitmap(s->assets, LINK_FRAME[state], FALSE), r.x, r.y, r.w, r.h, 5, 5, 5, 4);
+        Bitmap *arrow = w7_bitmap(s->assets, LINK_ARROW[state], FALSE);
+        if (arrow)
+            paint(cr, arrow->surface, r.x + 6, r.y + 6);
+        char *label = button_label(s, LINK_TEXT[s->security_first + i]);
+        w7_text(s, cr, label, W7_FONT_BUTTON, r.x + 28, r.y + 5, NULL, -1, -1);
+        g_free(label);
+    }
+    Rect cancel;
+    if (find(list, count, "cancel", &cancel)) {
+        char *label = button_label(s, W7_IDS_CANCEL);
+        generic_button(s, cr, cancel, label, "cancel");
+        g_free(label);
+    }
+}
+
 cairo_surface_t *w7_render(W7Screen *s, int width, int height)
 {
     static const double black[3] = {0, 0, 0}, cue[3] = {0x6d / 255.0, 0x6d / 255.0, 0x6d / 255.0};
@@ -874,6 +948,8 @@ cairo_surface_t *w7_render(W7Screen *s, int width, int height)
     paint(cr, w7_background(s->assets, width, height), 0, 0);
     if (s->message)
         draw_message(s, cr, width, height);
+    else if (s->security)
+        draw_security(s, cr, list, count);
     else if (s->listing)
         draw_list(s, cr, width, height);
     else {

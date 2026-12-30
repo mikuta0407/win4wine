@@ -25,7 +25,7 @@
 #define PICTURE "pictures/user.bmp"   /* Windows 7's default user picture */
 #define ACCOUNTS "/var/lib/AccountsService/icons"
 enum { SHIELD = 78, ERROR_ICON = 98, PROGRAM = 15 };   /* imageres.dll's icon groups (15: a program without an icon) */
-enum { FRAME = 12222, FRAME_SIZE = 80, FRAME_INSET = 16, PICTURE_SIZE = 48 };   /* authui: a selected user's picture */
+enum { FRAME = 12222, VISTA_FRAME = 11141, FRAME_SIZE = 80, FRAME_INSET = 16, PICTURE_SIZE = 48 };   /* authui: a selected user's picture */
 #define DIM (80 / 255.0)   /* the secure desktop: the screen at this brightness */
 
 /* Measured on Windows 7 SP1 at 96 DPI. The Basic frame of a dialog: */
@@ -379,6 +379,8 @@ Dialog *w7_dialog(const char *assets, int dpi, char **problem)
     g_free(imageres);
     resources = res_open(authui);
     data = resources ? res_find(resources, RT_BITMAP, FRAME, &size_of) : NULL;
+    if (resources && !data)
+        data = res_find(resources, RT_BITMAP, VISTA_FRAME, &size_of);
     w->frame = data ? bitmap_decode(data, size_of, KEY_NONE, TRUE, FALSE) : NULL;
     if (!w->frame) {
         *problem = g_strdup_printf("%s: no bitmap %d", authui, FRAME);

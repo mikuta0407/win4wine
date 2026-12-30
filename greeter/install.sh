@@ -11,14 +11,20 @@
 #   greeter/install.sh --win7 ASSETS [SESSION]
 #                                Windows 7's logon screen (greeter/win7-greeter.c) from
 #                                w4w extract-win7's output; SESSION defaults to windows7-shell
+#   greeter/install.sh --vista ASSETS [SESSION]
+#                                Windows Vista's logon screen, which the same greeter draws
+#                                from w4w extract-vista's output; SESSION defaults to
+#                                windowsvista-shell
 #   greeter/install.sh --win2k ASSETS [SESSION]
 #                                Windows 2000's logon screen (greeter/win2k-greeter.c) from
 #                                w4w extract-win2k's output, in its media's language; SESSION
 #                                defaults to win2k-shell
+#   greeter/install.sh --lock    only what the sessions' lock screens need, below
+#                                (session/install.sh runs this)
 #   greeter/install.sh --remove  go back to the greeter LightDM used before
 #   greeter/install.sh --update  replace the Python greeter an earlier version (before 0.18)
 #                                installed with the C one, with the files it has already
-# With any of them the session can also lock the screen (/etc/pam.d/win4wine-lock).
+# With any of them, or with --lock, the session can also lock the screen (/etc/pam.d/win4wine-lock).
 # Restart LightDM afterwards. Without the XP files the greeter starts lightdm-gtk-greeter.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -36,6 +42,10 @@ install_lock_pam() {
             sudo install -Dm644 /dev/stdin /etc/pam.d/win4wine-lock
     fi
 }
+if [[ ${1:-} == --lock ]]; then
+    install_lock_pam
+    exit 0
+fi
 if [[ ${1:-} == --remove ]]; then
     sudo rm -f "$seat" /etc/pam.d/win4wine-lock
     printf 'Removed %s; LightDM uses its previous greeter after a restart.\n' "$seat"
@@ -59,34 +69,36 @@ if [[ ${1:-} == --update ]]; then
     sudo rm -rf "$share/code"
     exit 0
 fi
-if [[ ${1:-} == --win7 ]]; then
-    assets=${2:?Usage: greeter/install.sh --win7 ASSETS [SESSION]}
+if [[ ${1:-} == --win7 || ${1:-} == --vista ]]; then
+    assets=${2:?Usage: greeter/install.sh --win7|--vista ASSETS [SESSION]}
+    kind=${1#--}
+    if [[ $kind == vista ]]; then name='Windows Vista' session=windowsvista-shell; else name='Windows 7' session=windows7-shell; fi
     ui=$("$("$root/w4w/build.sh" --path)" json-get "$assets/media.json" ui_language)
     for f in system32/authui.dll "system32/$ui/authui.dll.mui" system32/imageres.dll branding/basebrd.dll pictures/user.bmp; do
-        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with w4w extract-win7\n' "$assets/$f" >&2; exit 1; }
+        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with w4w extract-%s\n' "$assets/$f" "$kind" >&2; exit 1; }
     done
     [[ -x $root/.local/bridge/win7-greeter ]] ||
         { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/win7-greeter" >&2; exit 1; }
-    sudo rm -rf "$share/win7"
-    sudo install -d -m755 "$share/win7/$ui" "$share/win7/fonts"
+    sudo rm -rf "$share/$kind"
+    sudo install -d -m755 "$share/$kind/$ui" "$share/$kind/fonts"
     # The greeter itself, where LightDM's user can run it; an earlier version's scripts go.
     sudo install -Dm755 "$root/.local/bridge/win7-greeter" /usr/local/libexec/win4wine-win7-greeter
     sudo rm -rf "$share/code"
     # The session's lock screen checks the password with this.
     install_lock_pam
     sudo install -m644 "$assets"/system32/{authui,imageres}.dll "$assets/branding/basebrd.dll" "$assets/pictures/user.bmp" \
-        "$share/win7/"
-    sudo install -m644 "$assets/system32/$ui/authui.dll.mui" "$share/win7/$ui/"
+        "$share/$kind/"
+    sudo install -m644 "$assets/system32/$ui/authui.dll.mui" "$share/$kind/$ui/"
     # The session's Welcome and log-off screens (greeter/w7-splash.c); extracted since EXTRACT_VERSION 5
     for f in winlogon.exe.mui wininit.exe.mui; do
-        [[ ! -f $assets/system32/$ui/$f ]] || sudo install -m644 "$assets/system32/$ui/$f" "$share/win7/$ui/"
+        [[ ! -f $assets/system32/$ui/$f ]] || sudo install -m644 "$assets/system32/$ui/$f" "$share/$kind/$ui/"
     done
-    sudo install -m644 "$assets"/fonts/* "$share/win7/fonts/"
-    printf '{"assets": "%s/win7", "fallback": "lightdm-gtk-greeter"}\n' "$share" |
+    sudo install -m644 "$assets"/fonts/* "$share/$kind/fonts/"
+    printf '{"assets": "%s/%s", "fallback": "lightdm-gtk-greeter", "cursor_theme": "win4wine-%s"}\n' "$share" "$kind" "$kind" |
         sudo install -Dm644 /dev/stdin /etc/win4wine/win7-greeter.json
     sudo install -Dm644 "$root/greeter/win7-greeter.desktop" /usr/share/xgreeters/win7-greeter.desktop
-    printf '[Seat:*]\ngreeter-session=win7-greeter\nuser-session=%s\n' "${3:-windows7-shell}" | sudo install -Dm644 /dev/stdin "$seat"
-    printf 'Installed the Windows 7 logon screen as %s. Settings: /etc/win4wine/win7-greeter.json\n' "$seat"
+    printf '[Seat:*]\ngreeter-session=win7-greeter\nuser-session=%s\n' "${3:-$session}" | sudo install -Dm644 /dev/stdin "$seat"
+    printf 'Installed the %s logon screen as %s. Settings: /etc/win4wine/win7-greeter.json\n' "$name" "$seat"
     exit 0
 fi
 if [[ ${1:-} == --win2k ]]; then

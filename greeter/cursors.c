@@ -4,7 +4,8 @@
  *   cursor-theme --win7 USER32.DLL CURSORS_DIRECTORY THEME_DIRECTORY
  *
  * With --reactos the user32.dll is ReactOS's: its cursors get no shadow, as in
- * ReactOS and Windows 2000. With --win7 the cursors are Windows 7's Aero
+ * ReactOS and Windows 2000 (NT 3.51's winsrv.dll, which has them by their
+ * OCR_ numbers, is read too). With --win7 the cursors are Windows 7's Aero
  * scheme: the .cur and .ani files of its Windows\Cursors (w4w extract-win7),
  * with the I-beam and the crosshair, which the scheme leaves to user32, from
  * Windows 7's user32.dll. Their images carry their own soft shadow in their
@@ -363,6 +364,14 @@ static Image *cursor_resource(const Resources *r, guint32 number)
     return data && size >= 4 ? decode(le16(data), le16(data + 2), data + 4, size - 4) : NULL;
 }
 
+/* The OCR_ number (winuser.h) of a cursor of NAMES, or 0. */
+static guint32 ocr_number(guint32 number)
+{
+    static const guint32 numbers[] = {32512, 32513, 32514, 32515, 32516, 32642, 32643, 32644, 32645, 32646, 32648,
+                                      32650, 32651};
+    return number >= 100 && number - 100 < G_N_ELEMENTS(numbers) ? numbers[number - 100] : 0;
+}
+
 static void write_theme(const char *user32, const char *directory, gboolean reactos)
 {
     Resources *r = res_open(user32);
@@ -372,6 +381,8 @@ static void write_theme(const char *user32, const char *directory, gboolean reac
     for (gsize n = 0; n < G_N_ELEMENTS(NAMES); n++) {
         gsize size;
         const guint8 *group = res_find(r, RT_GROUP_CURSOR, NAMES[n].number, &size);
+        if (!group && ocr_number(NAMES[n].number))
+            group = res_find(r, RT_GROUP_CURSOR, ocr_number(NAMES[n].number), &size);
         if (!group)
             continue;
         GArray *entries = group_entries(group, size);
@@ -638,7 +649,12 @@ static void write_theme_win7(const char *user32, const char *cursor_files, const
     g_byte_array_unref(data);
     g_ptr_array_free(frames, TRUE);
     g_free(pen);
-    write_index(directory, "[Icon Theme]\nName=win4wine-win7\nComment=Windows 7 cursors from the user's media\n");
+    /* The theme has its directory's name: Windows Vista's cursors are this scheme too. */
+    char *name = g_path_get_basename(directory);
+    char *index = g_strdup_printf("[Icon Theme]\nName=%s\nComment=Aero cursors from the user's media\n", name);
+    write_index(directory, index);
+    g_free(index);
+    g_free(name);
 }
 
 int main(int argc, char **argv)

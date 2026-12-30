@@ -5,7 +5,8 @@
  *   win2k-security --ipc DIR [--logon-time SECONDS]
  *
  * The WM (bridge-wm/wm.c) runs it for Ctrl+Alt+Delete when the session's shell
- * is Windows 2000's; the other shells' Ctrl+Alt+Delete stays Task Manager.
+ * is Windows 2000's; Windows Vista's and later's is greeter/w7-security.c, the
+ * other shells' Ctrl+Alt+Delete stays Task Manager.
  * msgina's dialog 1800 (greeter/w2kdialog.c) over the winlogon desktop's
  * colour, with who is logged on and since when (DIR's WM started with the
  * session: its --logon-time). Its buttons:
@@ -25,6 +26,10 @@
  * prefix's (win2k-shell.json's "assets" and "lang"). For tests: --assets DIR
  * [--lang LANG] stands for them, and --render OUT.png --size WxH [--page
  * security|logoff|shutdown] draws the dialog without a display.
+ *
+ * Windows NT 4.0's session has the same with its own dialogs ("Windows NT
+ * Security", 1650) where the prefix's marker is nt4-shell.json, and Windows
+ * NT 3.51's (1000, with its Task List) where it is nt351-shell.json.
  *
  * bridge-wm/build.sh builds it into .local/bridge/win2k-security. */
 #define _GNU_SOURCE
@@ -179,7 +184,7 @@ static void key(const char *name, gunichar character, unsigned int state)
         activate(s->focus);
     else if (!strcmp(name, "Escape"))
         activate(W2K_IDCANCEL);
-    else if (s->page == W2K_SHUTDOWN && s->focus == W2K_IDC_ACTION &&
+    else if (s->page == W2K_SHUTDOWN && !s->assets->nt4 && s->focus == W2K_IDC_ACTION &&
              (!strcmp(name, "F4") || (alt && is(name, "Down", "Up")))) {
         s->combo_open = TRUE;
         s->combo_highlight = s->action;
@@ -188,7 +193,7 @@ static void key(const char *name, gunichar character, unsigned int state)
     else if (character) {
         /* The buttons' mnemonics, with or without Alt as in a dialog. */
         guint32 id = w2k_mnemonic(s, character);
-        if (id)
+        if (id && !w2k_choose(s, id))
             activate(id);
     }
 }
@@ -212,7 +217,9 @@ static void press(int x, int y)
         }
     }
     guint32 target = w2k_hit(s, width, height, x, y);
-    if (target)
+    if (w2k_choose(s, target))
+        s->focus = W2K_IDC_ACTION;
+    else if (target)
         s->focus = s->pressed = target;
 }
 
@@ -348,7 +355,7 @@ int main(int argc, char **argv)
     }
     screen = w2k_screen_new(assets, g_get_user_name(), NULL);
     /* The session's choices: Log Off first, Shut Down chosen (as Windows 2000 does). */
-    w2k_set_actions(screen, TRUE, FALSE, FALSE);
+    w2k_set_actions(screen, !assets->nt4, FALSE, FALSE);   /* NT 4.0's has Shutdown and Restart only */
     logged_on(since ? (time_t)since : time(NULL));
     go(W2K_SECURITY, W2K_IDC_LOCK);
 

@@ -48,8 +48,9 @@ enum {
     W2K_IDB_SHUTDOWN = 101, W2K_IDB_STRIP = 103, W2K_IDB_LOGON = 107,
 };
 
-/* The winlogon desktop's colour: the "Windows Standard" scheme's Background. */
-extern const guint8 W2K_DESKTOP[3];
+/* The winlogon desktop's colour: the "Windows Standard" scheme's Background
+ * (NT 4.0's, once its files are open). */
+extern guint8 W2K_DESKTOP[3];
 
 /* A run of the tagline under the banner ("Built on <B>NT</B> Technology"). */
 typedef struct {
@@ -61,6 +62,8 @@ typedef struct {
 typedef struct {
     char *root;
     guint32 language;
+    gboolean nt4;                   /* Windows NT 4.0's files (w4w extract-nt4) */
+    gboolean nt351;                 /* and Windows NT 3.51's (w4w extract-nt351), whose nt4 is set too */
     Resources *msgina, *winlogon;   /* winlogon: NULL without it (the status lines) */
     Bitmap *banner_logon, *banner_shutdown, *strip;
     W2kRun *tagline;
@@ -77,7 +80,8 @@ W2kAssets *w2k_assets_open(const char *root, const char *lang, const char *cache
 const char *w2k_string(W2kAssets *assets, guint32 number);
 /* String NUMBER of winlogon.exe; "" without it (to be freed). */
 char *w2k_winlogon_string(W2kAssets *assets, guint32 number);
-/* "lang" and "assets" of the Windows 2000 prefix's marker (win2k-shell.json)
+/* "lang" and "assets" of the Windows 2000 prefix's marker (win2k-shell.json, NT 4.0's nt4-shell.json
+ * or NT 3.51's nt351-shell.json)
  * of the user's session, for the session's own screens without the logon
  * screen's configuration; FALSE without one. */
 gboolean w2k_session_assets(char **root, char **lang);
@@ -137,6 +141,8 @@ guint32 w2k_mnemonic(W2kScreen *screen, gunichar character);
 gboolean w2k_message_ok_hit(W2kScreen *screen, int width, int height, int x, int y);
 /* What a point hits of Shut Down's choice: -1 nothing, -2 the field, or an
  * item of the open list. */
+/* NT 4.0's Shut Down has option buttons instead: choose the one with ID, or FALSE. */
+gboolean w2k_choose(W2kScreen *screen, guint32 id);
 int w2k_combo_target(W2kScreen *screen, int width, int height, int x, int y);
 
 /* msgina's status dialog ("Please wait...") with LINE, on the desktop's colour,

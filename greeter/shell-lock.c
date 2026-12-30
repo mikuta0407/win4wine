@@ -1,4 +1,4 @@
-/* Lock the Windows 7, the ReactOS or the Windows 2000 session behind that shell's own locked screen.
+/* Lock the Windows 7 (to 10), the ReactOS or the Windows 2000 session behind that shell's own locked screen.
  *
  *   shell-lock --shell win7|reactos|win2k --assets DIR [--lang ja|en] [--grace SECONDS] [--behind]
  *   shell-lock --shell win7|reactos|win2k --assets DIR --render OUT.png [--size WxH] [--state STATE]
@@ -14,6 +14,9 @@
  *   tile with "Locked", the password field and Switch User, as Win+L shows
  *   them. Switch User shows the display manager's logon screen beside the
  *   session (dm-tool switch-to-greeter), and this one stays locked.
+ *   Windows 8, 8.1 and 10 (greeter/w8logon.c; also --shell win7, told apart by
+ *   the prefix's marker or --kind): the lock screen's picture with the clock,
+ *   which a key, a click or a drag slides away, then the password.
  *   ReactOS (greeter/rosdialog.c, from w4w extract-reactos's files): msgina's
  *   "Computer Locked", then after Ctrl+Alt+Delete "Unlock Computer" with the
  *   user's name and the password.
@@ -57,6 +60,7 @@
 #include "rosdialog.h"
 #include "w2kdialog.h"
 #include "w7logon.h"
+#include "w8logon.h"
 #include "xwin.h"
 
 #define NAME "win4wine-lock"
@@ -135,9 +139,10 @@ struct Shell {
     gboolean (*motion)(int width, int height, int x, int y);   /* whether the screen changed */
     Action (*key)(const char *name, gunichar character, gboolean ctrl, gboolean alt, gboolean shift);
     const char *(*secret)(void);
+    gboolean (*moving)(void);   /* whether it draws itself anew at once; or NULL */
 };
 
-static const char *user;
+static const char *user, *kind = "win7";
 
 /* The user's picture, as Linux keeps it (AccountsService, ~/.face), or NULL. */
 static char *user_picture(void)
@@ -151,6 +156,15 @@ static char *user_picture(void)
         g_free(paths[i]);
     }
     return found;
+}
+
+/* The user's full name (the first field of the password entry's comment), or "". */
+static char *full_name(void)
+{
+    struct passwd *entry = getpwnam(user);
+    char *name = g_strdup(entry && entry->pw_gecos ? entry->pw_gecos : "");
+    name[strcspn(name, ",")] = 0;
+    return name;
 }
 
 /* Windows 7's locked computer (greeter/w7logon.c). */
@@ -283,7 +297,7 @@ static const char *w7_secret(void)
 }
 
 static const Shell WINDOWS7 = {w7_caret_shown, w7_set_caret, w7_caret, w7_draw, w7_checking, w7_wrong,
-                               w7_reset, w7_press, w7_release, w7_motion, w7_key, w7_secret};
+                               w7_reset, w7_press, w7_release, w7_motion, w7_key, w7_secret, NULL};
 
 /* ReactOS's "Computer Locked" and "Unlock Computer" (greeter/rosdialog.c). */
 static RosScreen *ros;
@@ -412,7 +426,7 @@ static const char *ros_secret(void)
 }
 
 static const Shell REACTOS = {ros_caret_shown, ros_set_caret, ros_caret, ros_draw, ros_checking, ros_wrong,
-                              ros_reset, ros_press, ros_release, ros_motion, ros_key, ros_secret};
+                              ros_reset, ros_press, ros_release, ros_motion, ros_key, ros_secret, NULL};
 
 /* Windows 2000's "Computer Locked" and "Unlock Computer" (greeter/w2kdialog.c). */
 static W2kScreen *w2k;
@@ -477,14 +491,116 @@ static void w2k_press(int width, int height, int x, int y)
     }
 }
 
-/* The user's full name (the first field of the password entry's comment), or "". */
-static char *full_name(void)
+/* Windows 8's, 8.1's and 10's lock screen (greeter/w8logon.c). */
+static W8Screen *w8;
+
+static gboolean w8_caret_shown(void)
 {
-    struct passwd *entry = getpwnam(user);
-    char *name = g_strdup(entry && entry->pw_gecos ? entry->pw_gecos : "");
-    name[strcspn(name, ",")] = 0;
-    return name;
+    return w8->front ? w8_clock_changed(w8) : !w8->wrong && !w8->busy;
 }
+
+static void w8_set_caret(gboolean on)
+{
+    w8->caret = on;
+}
+
+static gboolean w8_caret(void)
+{
+    return w8->caret;
+}
+
+static cairo_surface_t *w8_draw(int width, int height)
+{
+    return w8_render(w8, width, height);
+}
+
+static void w8_checking(gboolean busy)
+{
+    w8->busy = busy;
+}
+
+static void w8_wrong(void)
+{
+    g_string_truncate(w8->password, 0);
+    w8->wrong = TRUE;
+}
+
+static void w8_reset(void)
+{
+    g_string_truncate(w8->password, 0);
+    w8->wrong = w8->busy = FALSE;
+    w8->front = TRUE;
+    w8->slide = 0;
+}
+
+static void w8_press(int width, int height, int x, int y)
+{
+    w8_open(w8);
+    w8_hit(w8, width, height, x, y, w8->pressed);
+}
+
+static Action w8_release(int width, int height, int x, int y)
+{
+    char target[16];
+    Action action = NOTHING;
+    w8_hit(w8, width, height, x, y, target);
+    if (*target && !strcmp(target, w8->pressed)) {
+        if (!strcmp(target, "ok"))
+            w8->wrong = FALSE;
+        else if (!strcmp(target, "submit"))
+            action = CHECK;
+        else if (!strcmp(target, "others"))
+            action = SWITCH;
+    }
+    w7_set(w8->pressed, "");
+    return action;
+}
+
+static gboolean w8_motion(int width, int height, int x, int y)
+{
+    char target[16];
+    w8_hit(w8, width, height, x, y, target);
+    if (!strcmp(target, w8->hover))
+        return FALSE;
+    w7_set(w8->hover, target);
+    return TRUE;
+}
+
+static Action w8_key(const char *name, gunichar character, gboolean ctrl, gboolean alt, gboolean shift)
+{
+    (void)shift;
+    if (w8->front) {
+        w8_open(w8);   /* The first key only opens it, as in Windows */
+        return NOTHING;
+    }
+    if (w8->wrong) {
+        if (is(name, "Return", "KP_Enter") || is(name, "space", "Escape"))
+            w8->wrong = FALSE;
+        return NOTHING;
+    }
+    if (is(name, "Return", "KP_Enter"))
+        return CHECK;
+    if (!strcmp(name, "Escape"))
+        w8_reset();
+    else {
+        edit(w8->password, name, character, ctrl, alt);
+        w8->caret = TRUE;
+    }
+    return NOTHING;
+}
+
+static const char *w8_secret(void)
+{
+    return w8->password->str;
+}
+
+static gboolean w8_moving(void)
+{
+    return w8_sliding(w8);
+}
+
+static const Shell WINDOWS8 = {w8_caret_shown, w8_set_caret, w8_caret, w8_draw, w8_checking, w8_wrong, w8_reset,
+                               w8_press, w8_release, w8_motion, w8_key, w8_secret, w8_moving};
 
 /* msgina's string NUMBER with its %s filled in: the computer's name, the
  * user's name, and the full name where the string has room for it. */
@@ -585,7 +701,7 @@ static const char *w2k_secret(void)
 }
 
 static const Shell WINDOWS2000 = {w2k_caret_shown, w2k_set_caret, w2k_caret, w2k_draw, w2k_checking, w2k_wrong,
-                                  w2k_reset, w2k_press, w2k_release, w2k_motion, w2k_key, w2k_secret};
+                                  w2k_reset, w2k_press, w2k_release, w2k_motion, w2k_key, w2k_secret, NULL};
 
 /* msgina's IDS_LOCKMSG with the computer's and the user's names for its two %s. */
 static char *lock_message(const char *format, const char *domain)
@@ -613,10 +729,20 @@ static const Shell *load(const char *name, const char *assets, const char *lang,
         W7Assets *a = w7_assets_open(assets, cache, problem);
         if (a) {
             char *picture = user_picture();
-            w7 = w7_screen_new(a, user, picture, NULL, 0);
-            w7->locked = TRUE;
+            const W8Look *look = w8_look(kind);
+            if (look) {
+                char *full = full_name(), *tool = g_find_program_in_path("dm-tool");
+                w8 = w8_screen_new(a, look, assets, *full ? full : user, picture);
+                w8->others = tool != NULL;
+                g_free(tool);
+                g_free(full);
+                shell = &WINDOWS8;
+            } else {
+                w7 = w7_screen_new(a, user, picture, NULL, 0);
+                w7->locked = TRUE;
+                shell = &WINDOWS7;
+            }
             g_free(picture);
-            shell = &WINDOWS7;
         }
     } else if (!strcmp(name, "win2k")) {
         W2kAssets *a = w2k_assets_open(assets, lang, cache, problem);
@@ -819,6 +945,9 @@ static int run(gboolean start_behind)
                 return 0;
         }
         double now = monotonic();
+        gboolean moving = shown && shell->moving && shell->moving();
+        if (moving)
+            draw();
         if (shown && now >= caret_at) {
             caret_at = now + CARET_BLINK;
             if (shell->caret_shown()) {
@@ -829,6 +958,8 @@ static int run(gboolean start_behind)
         double wait = MAX(0.0, caret_at - now);
         if (shown && !grabbed)
             wait = MIN(wait, GRAB_RETRY);
+        if (moving)
+            wait = MIN(wait, 0.01);
         struct pollfd fds[3] = {{ConnectionNumber(d), POLLIN, 0}, {signal_pipe[0], POLLIN, 0}, {input, POLLIN, 0}};
         int ready = poll(fds, input >= 0 ? 3 : 2, (int)ceil(wait * 1000));
         if (ready < 0 && errno != EINTR)
@@ -880,7 +1011,7 @@ static int run(gboolean start_behind)
 int main(int argc, char **argv)
 {
     char *shell_name = NULL, *assets = NULL, *lang = NULL, *render_file = NULL, *size = NULL, *state = NULL,
-         *user_option = NULL, *problem = NULL;
+         *user_option = NULL, *kind_option = NULL, *problem = NULL;
     int dpi = 96;
     gboolean start_behind = FALSE;
     GOptionEntry entries[] = {
@@ -893,6 +1024,7 @@ int main(int argc, char **argv)
         {"render", 0, 0, G_OPTION_ARG_FILENAME, &render_file, "draw STATE into a PNG file", "OUT.png"},
         {"size", 0, 0, G_OPTION_ARG_STRING, &size, "the size to draw (1024x768)", "WxH"},
         {"state", 0, 0, G_OPTION_ARG_STRING, &state, "locked, unlock or wrong", "STATE"},
+        {"kind", 0, 0, G_OPTION_ARG_STRING, &kind_option, "win7's: vista, win7, win8, win81 or win10", "KIND"},
         {"user", 0, 0, G_OPTION_ARG_FILENAME, &user_option, "the user's name", "NAME"},
         {NULL, 0, 0, 0, NULL, NULL, NULL},
     };
@@ -900,7 +1032,7 @@ int main(int argc, char **argv)
     setlocale(LC_CTYPE, "");
     GOptionContext *context = g_option_context_new(NULL);
     GError *error = NULL;
-    g_option_context_set_summary(context, "Lock the Windows 7, the ReactOS or the Windows 2000 session behind that "
+    g_option_context_set_summary(context, "Lock the Windows 7 (to 10), the ReactOS or the Windows 2000 session behind that "
                                           "shell's own locked screen.");
     g_option_context_add_main_entries(context, entries, NULL);
     if (!g_option_context_parse(context, &argc, &argv, &error) || argc != 1 || !shell_name || !assets ||
@@ -913,6 +1045,9 @@ int main(int argc, char **argv)
     struct passwd *entry = getpwuid(getuid());
     user = user_option ? user_option : entry ? entry->pw_name : "?";
 
+    g_free(w8_session(&kind));
+    if (kind_option)
+        kind = kind_option;
     shell = load(shell_name, assets, lang ? lang : "en", &problem);
     if (!shell) {
         log_line("cannot draw the lock screen: %s", problem ? problem : "?");
@@ -922,7 +1057,9 @@ int main(int argc, char **argv)
         int w = 1024, h = 768;
         if (size && sscanf(size, "%dx%d", &w, &h) != 2)
             return 2;
-        if (state && strcmp(state, "locked"))
+        if (state && strcmp(state, "locked") && w8)
+            w8->front = FALSE;
+        else if (state && strcmp(state, "locked"))
             shell->key("Delete", 0, TRUE, TRUE, FALSE);
         if (state && !strcmp(state, "wrong"))
             shell->wrong();

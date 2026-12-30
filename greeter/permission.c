@@ -1220,6 +1220,22 @@ static void wake(int number)
     }
 }
 
+/* The fonts of Windows 95's, 98's and Me's files, or of those before (3.11,
+ * 2.11, 1.01); NULL for all others'. */
+static char *older_fonts(const char *assets)
+{
+    static const char *const files[][2] = {{"drive_c/win2k/res/user32-win2k.dll", "drive_c/windows/Fonts"},
+                                           {"resources/user32-win2k.dll", "fonts"}};
+    for (gsize i = 0; i < G_N_ELEMENTS(files); i++) {
+        char *file = g_build_filename(assets, files[i][0], NULL);
+        gboolean there = g_file_test(file, G_FILE_TEST_IS_REGULAR);
+        g_free(file);
+        if (there)
+            return g_build_filename(assets, files[i][1], NULL);
+    }
+    return NULL;
+}
+
 /* Whose files ASSETS are: "reactos" (w4w extract-reactos's manifest names it),
  * "win7" (w4w extract-win7's, with aero.msstyles) or "xp". */
 static const char *shell_of(const char *assets)
@@ -1242,6 +1258,11 @@ static const char *shell_of(const char *assets)
     if (!strcmp(shell, "xp") && g_file_test(msgina, G_FILE_TEST_IS_REGULAR) &&
         !g_file_test(logonui, G_FILE_TEST_IS_REGULAR))
         shell = "win2k";
+    /* The older ones' files have neither (w4w extract-winme, extract-wfw311, ...). */
+    char *older = older_fonts(assets);
+    if (!strcmp(shell, "xp") && older)
+        shell = "win2k";
+    g_free(older);
     g_free(msgina);
     g_free(logonui);
     g_free(text);
@@ -1314,6 +1335,11 @@ int main(int argc, char **argv)
         char *cache = g_build_filename(g_get_user_cache_dir(), "win4wine", "welcome", NULL);
         Resources *resources = res_open(logonui);
         gboolean english = TRUE;
+        char *older = older_fonts(assets);
+        if (older) {
+            g_free(fonts);
+            fonts = older;
+        }
         if (!strcmp(shell, "win2k")) {
             /* Windows 2000's Tahoma and MS UI Gothic; its msgina's strings tell the media's language. */
             char *msgina = g_build_filename(assets, "system32/msgina.dll", NULL);
