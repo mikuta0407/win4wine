@@ -1,0 +1,46 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Start button edge, minimize rectangle
+
+Purpose: Vista's Start button has its soft edge, and the animation of a minimized window
+is not left out while the taskbar is busy.
+
+Change: pixels of layered windows with little alpha are left out only without a
+compositor; bridge-wm/glass.c (WIN4WINE_COMPOSITION) blends them, as the Wayland
+session's does.
+
+The taskbar has 300 ms to say where a window's button is, and the last known place is
+kept when it does not answer.
+
+Origin: win4wine.
+---
+ dlls/win32u/window.c | 9 ++++++---
+ 1 file changed, 6 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 71cefc4..fe5cee5 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -3290,7 +3290,7 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
+                                    background );
+         }
+         else if (ret && (flags & ULW_ALPHA) && blend && (blend->AlphaFormat & AC_SRC_ALPHA) &&
+-                 win4wine_external_shell() && !getenv( "WIN4WINE_COMPOSITED" ))
++                 win4wine_external_shell() && !getenv( "WIN4WINE_COMPOSITED" ) && !getenv( "WIN4WINE_COMPOSITION" ))
+             leave_out_translucent_edge( surface, &rect );
+         window_surface_unlock( surface );
+         if (overlay_bits) save_shell_overlay( tray, surface, &rect, &new_rects.window, overlay_bits );
+@@ -5568,9 +5568,12 @@ static void update_minimize_rect( HWND hwnd )
+     if (!composited || (get_window_long( hwnd, GWL_STYLE ) & (WS_CAPTION | WS_CHILD)) != WS_CAPTION) return;
+     if ((window = NtUserGetProp( get_desktop_window(), windowW )))
+     {
+-        at = send_message_timeout( window, WM_USER, (WPARAM)hwnd, 0, SMTO_ABORTIFHUNG, 100, FALSE );
+-        size = send_message_timeout( window, WM_USER, (WPARAM)hwnd, 1, SMTO_ABORTIFHUNG, 100, FALSE );
++        /* the taskbar can be busy with the click that this is for */
++        if ((at = send_message_timeout( window, WM_USER, (WPARAM)hwnd, 0, SMTO_ABORTIFHUNG, 300, FALSE )))
++            size = send_message_timeout( window, WM_USER, (WPARAM)hwnd, 1, SMTO_ABORTIFHUNG, 100, FALSE );
+     }
++    /* a busy taskbar: where the button was the last time */
++    if (!size && NtUserGetProp( hwnd, sizeW )) return;
+     NtUserSetProp( hwnd, atW, LongToHandle( at ));
+     NtUserSetProp( hwnd, sizeW, LongToHandle( size ));
+ }

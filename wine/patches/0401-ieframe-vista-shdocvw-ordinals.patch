@@ -1,0 +1,108 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ieframe: add the ordinals that Vista's shdocvw forwards to
+
+Purpose: Windows Vista's shell32.dll and browseui.dll, which import these
+functions from shdocvw.dll by ordinal; Vista's shdocvw forwards them to
+ieframe.
+Windows behavior: 141 IEInvalidateImageList, 142
+IEMapPIDLToSystemImageListIndex, 160 SHIsRestricted2W, 165 URLSubstitution,
+167 IsIEDefaultBrowser.
+Wine before: ieframe had none of them, and folder windows did not open.
+Change: the image list index comes from SHMapPIDLToSystemImageListIndex, the
+restriction from SHRestricted2W (without its message); a URL is copied as it
+is ({SUB_...} words write a FIXME); Internet Explorer is not the default
+browser, so web addresses go to the default one.
+Evidence: Vista's Computer, Documents and Control Panel open.
+Scope: programs that import these ordinals.
+---
+ dlls/ieframe/ieframe.spec   |  5 ++++
+ dlls/ieframe/ieframe_main.c | 59 +++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 64 insertions(+)
+
+diff --git a/dlls/ieframe/ieframe.spec b/dlls/ieframe/ieframe.spec
+index 107e734..feb354f 100644
+--- a/dlls/ieframe/ieframe.spec
++++ b/dlls/ieframe/ieframe.spec
+@@ -1,7 +1,12 @@
+ # ordinal exports
+ 101 stdcall -noname IEWinMain(wstr long)
++141 stdcall -noname IEInvalidateImageList()
++142 stdcall -noname IEMapPIDLToSystemImageListIndex(ptr ptr ptr)
+ 158 stdcall -noname SHRestricted2A(long str long)
+ 159 stdcall -noname SHRestricted2W(long wstr long)
++160 stdcall -noname SHIsRestricted2W(ptr long wstr long)
++165 stdcall -noname URLSubstitution(wstr ptr long long)
++167 stdcall -noname IsIEDefaultBrowser()
+ 
+ @ stdcall -private DllCanUnloadNow()
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+diff --git a/dlls/ieframe/ieframe_main.c b/dlls/ieframe/ieframe_main.c
+index 8af51fb..6254048 100644
+--- a/dlls/ieframe/ieframe_main.c
++++ b/dlls/ieframe/ieframe_main.c
+@@ -288,6 +288,65 @@ DWORD WINAPI SHRestricted2A(DWORD restriction, const char *url, DWORD reserved)
+     return 0;
+ }
+ 
++/***********************************************************************
++ *          IEInvalidateImageList (ieframe.141)
++ *
++ * Vista's shdocvw forwards this and the following ones here, for its
++ * shell32 and browseui. Forgets the image list indices that
++ * IEMapPIDLToSystemImageListIndex keeps; there are none here.
++ */
++void WINAPI IEInvalidateImageList(void)
++{
++    TRACE("\n");
++}
++
++/***********************************************************************
++ *          IEMapPIDLToSystemImageListIndex (ieframe.142)
++ */
++int WINAPI IEMapPIDLToSystemImageListIndex(IShellFolder *folder, const ITEMIDLIST *pidl, int *open_index)
++{
++    TRACE("(%p %p %p)\n", folder, pidl, open_index);
++    return SHMapPIDLToSystemImageListIndex(folder, pidl, open_index);
++}
++
++/***********************************************************************
++ *          SHIsRestricted2W (ieframe.160)
++ *
++ * Tells the user when RESTRICTION is in force.
++ */
++BOOL WINAPI SHIsRestricted2W(HWND hwnd, DWORD restriction, const WCHAR *url, DWORD reserved)
++{
++    TRACE("(%p %#lx %s %ld)\n", hwnd, restriction, debugstr_w(url), reserved);
++    return SHRestricted2W(restriction, url, reserved) != 0;
++}
++
++/***********************************************************************
++ *          URLSubstitution (ieframe.165)
++ *
++ * Replaces the {SUB_...} words (language, version) of a URL; a URL without
++ * them, as the shell's own strings have, stays as it is.
++ */
++HRESULT WINAPI URLSubstitution(const WCHAR *url, WCHAR *out, DWORD len, DWORD flags)
++{
++    TRACE("(%s %p %lu %#lx)\n", debugstr_w(url), out, len, flags);
++
++    if (!len) return HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
++    if (wcsstr(url, L"{SUB_")) FIXME("not substituting in %s\n", debugstr_w(url));
++    lstrcpynW(out, url, len);
++    return lstrlenW(url) < len ? S_OK : HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER);
++}
++
++/***********************************************************************
++ *          IsIEDefaultBrowser (ieframe.167)
++ *
++ * Folder windows open web addresses themselves when it is, else in the default browser.
++ */
++BOOL WINAPI IsIEDefaultBrowser(void)
++{
++    TRACE("\n");
++    return FALSE;
++}
++
+ /***********************************************************************
+  *          SetQueryNetSessionCount (ieframe.@)
+  */

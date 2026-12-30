@@ -1,0 +1,29 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] control: open the Control Panel's home page in the Windows 7 and Vista sessions
+
+Purpose: control.exe without arguments, as the Start menu and programs run
+it, in the Windows 7 and Vista sessions.
+Windows behavior: it opens the shell's Control Panel at its home page
+({26EE0668-A00A-44D7-9371-BEB064C98683}).
+Wine before: Wine's own window with a list of its applets opened.
+Change: with WIN4WINE_SHELL=win7 (Windows 7's and Vista's sessions) the home
+page opens in the shell; where that fails, Wine's window as before.
+Evidence: control.exe opens Vista's Control Panel home.
+Scope: those two sessions, without arguments.
+---
+ programs/control/control.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/programs/control/control.c b/programs/control/control.c
+index eda0fe6..9b0ccf7 100644
+--- a/programs/control/control.c
++++ b/programs/control/control.c
+@@ -189,6 +189,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nC
+     /* no parameters - pop up whole "Control Panel" by default */
+     if (!*lpszCmdLine) {
+         if (shell_folders()) launch_folder(CONTROL_PANEL);
++        /* Windows Vista's and 7's: the Control Panel's home page */
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7) launch_folder(L"shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}");
+         launch(lpszCmdLine);
+     }
+ 

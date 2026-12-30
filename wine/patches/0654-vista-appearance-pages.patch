@@ -1,0 +1,222 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwmapi, shell32: Windows Vista's color and theme pages
+
+Purpose: "Window Color and Appearance" of Windows Vista has "Enable transparency" and its
+note, and marks the chosen color; "Theme Settings" shows the sample windows.
+
+Change: dwmapi's function 107 gives Vista's page the state of the compositor: the page
+hid the check box and marked no color without it. Later versions of Windows still get
+E_NOTIMPL, which is what they were given before.
+
+shell32 has the "Background Thumbnail Generator", which themeui.dll needs for its
+preview window. Its own pictures themeui.dll makes itself; GetBitmap() is a stub.
+IActiveDesktop::GetWallpaper() and GetWallpaperOptions() answer.
+
+Origin: win4wine.
+---
+ dlls/dwmapi/dwmapi.spec       |  2 +-
+ dlls/dwmapi/dwmapi_main.c     | 23 +++++++++--
+ dlls/shell32/shellole.c       | 89 +++++++++++++++++++++++++++++++++++++++++++
+ dlls/shell32/shfldr_desktop.c | 19 +++++++--
+ 4 files changed, 124 insertions(+), 9 deletions(-)
+
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index 9cdb632..4f6fbb9 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -7,7 +7,7 @@
+ 104 stub -noname -arch=win32 DwmpSetColorizationColor
+ 105 stdcall -noname DwmpStartOrStopFlip3D()
+ 106 stdcall -noname DwmpIsCompositionCapable(ptr ptr)
+-107 stdcall -noname -arch=win64 DwmpGetGlobalState()
++107 stdcall -noname -arch=win64 DwmpGetGlobalState(ptr)
+ 107 stub -noname -arch=win32 DwmpGetGlobalState
+ 108 stub -noname DwmpEnableRedirection
+ 109 stub -noname DwmpOpenGraphicsStream
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index 192afce..5de826d 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -988,13 +988,28 @@ HRESULT WINAPI DwmpStartOrStopFlip3D(void)
+ /**********************************************************************
+  *           DwmpGetGlobalState         (DWMAPI.107)
+  *
+- * There is no state to give.
++ * Windows Vista's "Window Color and Appearance" has "Enable transparency" and marks
++ * the chosen color where the first two of the values are set, and says that
++ * transparency can make the computer slower unless the third one is 2. Later
++ * versions of Windows get no state.
+  */
++struct dwm_global_state
++{
++    DWORD size;
++    DWORD mask;     /* which values are asked for */
++    DWORD values[3];
++};
+ 
+-HRESULT WINAPI DwmpGetGlobalState(void)
++HRESULT WINAPI DwmpGetGlobalState(void *arg)
+ {
+-    TRACE( "\n" );
+-    return E_NOTIMPL;
++    struct dwm_global_state *state = arg;
++
++    TRACE( "%p\n", state );
++    if (!win4wine_vista_glass()) return E_NOTIMPL;
++    if (!state || state->size < sizeof(*state)) return E_INVALIDARG;
++    state->values[0] = state->values[1] = win4wine_composited();
++    state->values[2] = 1;
++    return S_OK;
+ }
+ 
+ /**********************************************************************
+diff --git a/dlls/shell32/shellole.c b/dlls/shell32/shellole.c
+index f0ab794..514ee5c 100644
+--- a/dlls/shell32/shellole.c
++++ b/dlls/shell32/shellole.c
+@@ -58,6 +58,9 @@ static IClassFactory * IDefClF_fnConstructor(LPFNCREATEINSTANCE lpfnCI, PLONG pc
+ static const CLSID CLSID_DisplayHtmlExtensions = {0x3fc0b520, 0x68a9, 0x11d0, {0x8d, 0x77, 0x00, 0xc0, 0x4f, 0xd7, 0x08, 0x22}};
+ static const CLSID CLSID_OpenControlPanel = {0x06622d85, 0x6856, 0x4460, {0x8d, 0xe1, 0xa8, 0x19, 0x21, 0xb4, 0x1c, 0x4b}};
+ 
++static const CLSID CLSID_Thumbnail = {0x7487cd30, 0xf71a, 0x11d0, {0x9e, 0xa7, 0x00, 0x80, 0x5f, 0x71, 0x47, 0x72}};
++static HRESULT WINAPI Thumbnail_Constructor(IUnknown *outer, REFIID riid, void **obj);
++
+ static const struct {
+ 	REFIID			clsid;
+ 	LPFNCREATEINSTANCE	lpfnCI;
+@@ -92,6 +95,7 @@ static const struct {
+ 	{&CLSID_ActiveDesktop, ActiveDesktop_Constructor},
+ 	{&CLSID_DisplayHtmlExtensions, DisplayHtmlExtensions_Constructor},
+ 	{&CLSID_OpenControlPanel, OpenControlPanel_Constructor},
++	{&CLSID_Thumbnail, Thumbnail_Constructor},
+ 	{&CLSID_EnumerableObjectCollection, EnumerableObjectCollection_Constructor},
+ 	{NULL, NULL}
+ };
+@@ -1344,3 +1348,88 @@ HRESULT WINAPI ShellImageDataFactory_Constructor(IUnknown *outer, REFIID riid, v
+ 
+     return IShellImageDataFactory_QueryInterface(&ShellImageDataFactory, riid, obj);
+ }
++
++/**************************************************************************
++ * The "Background Thumbnail Generator". The theme preview of Windows Vista's
++ * themeui.dll is only made with one; its pictures it makes itself.
++ */
++static const IID IID_IThumbnail = {0x6d45a930, 0xf71a, 0x11d0, {0x9e, 0xa7, 0x00, 0x80, 0x5f, 0x71, 0x47, 0x72}};
++
++struct thumbnail_vtbl;
++struct thumbnail
++{
++    const struct thumbnail_vtbl *vtbl;
++    LONG ref;
++    HWND hwnd;
++    UINT msg;
++};
++
++struct thumbnail_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)(struct thumbnail *, REFIID, void **);
++    ULONG (WINAPI *AddRef)(struct thumbnail *);
++    ULONG (WINAPI *Release)(struct thumbnail *);
++    HRESULT (WINAPI *Init)(struct thumbnail *, HWND, UINT);
++    HRESULT (WINAPI *GetBitmap)(struct thumbnail *, const WCHAR *, DWORD, LONG, LONG);
++};
++
++static HRESULT WINAPI thumbnail_QueryInterface(struct thumbnail *This, REFIID riid, void **obj)
++{
++    if (!IsEqualIID(riid, &IID_IUnknown) && !IsEqualIID(riid, &IID_IThumbnail))
++    {
++        *obj = NULL;
++        return E_NOINTERFACE;
++    }
++    *obj = This;
++    InterlockedIncrement(&This->ref);
++    return S_OK;
++}
++
++static ULONG WINAPI thumbnail_AddRef(struct thumbnail *This)
++{
++    return InterlockedIncrement(&This->ref);
++}
++
++static ULONG WINAPI thumbnail_Release(struct thumbnail *This)
++{
++    ULONG ref = InterlockedDecrement(&This->ref);
++    if (!ref) free(This);
++    return ref;
++}
++
++static HRESULT WINAPI thumbnail_Init(struct thumbnail *This, HWND hwnd, UINT msg)
++{
++    TRACE("%p, %p, %#x\n", This, hwnd, msg);
++    This->hwnd = hwnd;
++    This->msg = msg;
++    return S_OK;
++}
++
++static HRESULT WINAPI thumbnail_GetBitmap(struct thumbnail *This, const WCHAR *file, DWORD item, LONG width, LONG height)
++{
++    FIXME("%p, %s, %lu, %ld, %ld: stub\n", This, debugstr_w(file), item, width, height);
++    return E_NOTIMPL;
++}
++
++static const struct thumbnail_vtbl thumbnail_vtbl =
++{
++    thumbnail_QueryInterface,
++    thumbnail_AddRef,
++    thumbnail_Release,
++    thumbnail_Init,
++    thumbnail_GetBitmap,
++};
++
++static HRESULT WINAPI Thumbnail_Constructor(IUnknown *outer, REFIID riid, void **obj)
++{
++    struct thumbnail *This;
++    HRESULT hr;
++
++    if (outer) return CLASS_E_NOAGGREGATION;
++    if (!(This = calloc(1, sizeof(*This)))) return E_OUTOFMEMORY;
++    This->vtbl = &thumbnail_vtbl;
++    This->ref = 1;
++    hr = thumbnail_QueryInterface(This, riid, obj);
++    thumbnail_Release(This);
++    return hr;
++}
+diff --git a/dlls/shell32/shfldr_desktop.c b/dlls/shell32/shfldr_desktop.c
+index 7d26f3f..14908e1 100644
+--- a/dlls/shell32/shfldr_desktop.c
++++ b/dlls/shell32/shfldr_desktop.c
+@@ -1012,9 +1012,11 @@ static HRESULT WINAPI active_desktop_ApplyChanges(IActiveDesktop *iface, DWORD f
+ 
+ static HRESULT WINAPI active_desktop_GetWallpaper(IActiveDesktop *iface, PWSTR wallpaper, UINT length, DWORD flags)
+ {
+-    FIXME("%p, %p, %u, %#lx.\n", iface, wallpaper, length, flags);
++    TRACE("%p, %p, %u, %#lx.\n", iface, wallpaper, length, flags);
+ 
+-    return E_NOTIMPL;
++    if (!wallpaper || !length) return E_INVALIDARG;
++    wallpaper[0] = 0;
++    return SystemParametersInfoW(SPI_GETDESKWALLPAPER, length, wallpaper, 0) ? S_OK : HRESULT_FROM_WIN32(GetLastError());
+ }
+ 
+ static HRESULT WINAPI active_desktop_SetWallpaper(IActiveDesktop *iface, PCWSTR wallpaper, DWORD reserved)
+@@ -1026,9 +1028,18 @@ static HRESULT WINAPI active_desktop_SetWallpaper(IActiveDesktop *iface, PCWSTR
+ 
+ static HRESULT WINAPI active_desktop_GetWallpaperOptions(IActiveDesktop *iface, LPWALLPAPEROPT options, DWORD reserved)
+ {
+-    FIXME("%p, %p, %#lx.\n", iface, options, reserved);
++    static const WCHAR desktop[] = L"Control Panel\\Desktop";
++    WCHAR style[12], tile[12];
++    DWORD size = sizeof(style);
+ 
+-    return E_NOTIMPL;
++    TRACE("%p, %p, %#lx.\n", iface, options, reserved);
++
++    if (!options || options->dwSize != sizeof(*options)) return E_INVALIDARG;
++    if (RegGetValueW(HKEY_CURRENT_USER, desktop, L"WallpaperStyle", RRF_RT_REG_SZ, NULL, style, &size)) style[0] = 0;
++    size = sizeof(tile);
++    if (RegGetValueW(HKEY_CURRENT_USER, desktop, L"TileWallpaper", RRF_RT_REG_SZ, NULL, tile, &size)) tile[0] = 0;
++    options->dwStyle = wcstol(tile, NULL, 10) ? 1 /* WPSTYLE_TILE */ : wcstol(style, NULL, 10);
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI active_desktop_SetWallpaperOptions(IActiveDesktop *iface, LPCWALLPAPEROPT options, DWORD reserved)

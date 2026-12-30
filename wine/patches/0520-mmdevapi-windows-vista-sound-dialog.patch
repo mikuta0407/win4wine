@@ -1,0 +1,119 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mmdevapi: the interface that Windows Vista's Sound dialog asks a device for
+
+Purpose: "Playback devices", which ended the program that showed it.
+Windows behavior: Vista's devices have an undocumented interface
+({84087c38-1b58-422b-bf7e-55d2e3364199}). The Sound dialog asks for it and uses
+it without a check. Its 4th and 5th methods give the state of the device, the 6th
+opens the store with its effects, or returns ERROR_FILE_NOT_FOUND.
+Wine before: E_NOINTERFACE, and the dialog called a null pointer.
+Change: the interface with those three methods; the last three say that they are
+not implemented.
+Evidence: the calls of mmsys.cpl, and what they return on Windows Vista SP2 x64;
+the dialog's pages opened here.
+Scope: Windows Vista and later shells, 64-bit programs.
+---
+ dlls/mmdevapi/devenum.c          | 56 ++++++++++++++++++++++++++++++++++++++++
+ dlls/mmdevapi/mmdevapi_private.h |  1 +
+ 2 files changed, 57 insertions(+)
+
+diff --git a/dlls/mmdevapi/devenum.c b/dlls/mmdevapi/devenum.c
+index cd99512..f183918 100644
+--- a/dlls/mmdevapi/devenum.c
++++ b/dlls/mmdevapi/devenum.c
+@@ -70,6 +70,7 @@ static const IPropertyStoreVtbl MMDevPropVtbl;
+ static const IMMEndpointVtbl MMEndpointVtbl;
+ #ifdef _WIN64
+ static const void *win7_device_vtbl[19];
++static const void *vista_device_vtbl[9];
+ #endif
+ 
+ static MMDevEnumImpl enumerator;
+@@ -483,6 +484,7 @@ static MMDevice *MMDevice_Create(const WCHAR *name, GUID *id, EDataFlow flow, DW
+         cur->IMMEndpoint_iface.lpVtbl = &MMEndpointVtbl;
+ #ifdef _WIN64
+         cur->win7_iface.lpVtbl = (void *)win7_device_vtbl;
++        cur->vista_iface.lpVtbl = (void *)vista_device_vtbl;
+ #endif
+ 
+         list_add_tail(&device_list, &cur->entry);
+@@ -809,6 +811,58 @@ static const void *win7_device_vtbl[19] =
+     win7_device_method, win7_device_method, win7_device_method, win7_device_method,
+     win7_device_method, win7_device_method, win7_device_method, win7_device_method,
+ };
++
++/* Windows Vista's Sound dialog asks for an earlier interface of that kind, and
++ * calls it without a check. On Windows Vista SP2 the 4th and the 5th methods
++ * write a DWORD, 1 for the active endpoints (the state), and the 6th opens the
++ * store with the device's effects, with ERROR_FILE_NOT_FOUND for a device that
++ * has none, as all of Wine's. */
++static const GUID IID_vista_sound_device = {0x84087c38,0x1b58,0x422b,{0xbf,0x7e,0x55,0xd2,0xe3,0x36,0x41,0x99}};
++
++static MMDevice *impl_from_vista_iface(IUnknown *iface)
++{
++    return CONTAINING_RECORD(iface, MMDevice, vista_iface);
++}
++
++static HRESULT WINAPI vista_device_QueryInterface(IUnknown *iface, REFIID riid, void **ppv)
++{
++    return IMMDevice_QueryInterface(&impl_from_vista_iface(iface)->IMMDevice_iface, riid, ppv);
++}
++
++static ULONG WINAPI vista_device_AddRef(IUnknown *iface)
++{
++    return IMMDevice_AddRef(&impl_from_vista_iface(iface)->IMMDevice_iface);
++}
++
++static ULONG WINAPI vista_device_Release(IUnknown *iface)
++{
++    return IMMDevice_Release(&impl_from_vista_iface(iface)->IMMDevice_iface);
++}
++
++static HRESULT WINAPI vista_device_state(IUnknown *iface, DWORD *state)
++{
++    MMDevice *This = impl_from_vista_iface(iface);
++    TRACE("(%p, %p) %#lx\n", iface, state, This->state);
++    if (!state) return E_POINTER;
++    *state = This->state;
++    return S_OK;
++}
++
++static HRESULT WINAPI vista_device_open_effects(IUnknown *iface, DWORD access, IPropertyStore **store)
++{
++    TRACE("(%p, %#lx, %p)\n", iface, access, store);
++    if (!store) return E_POINTER;
++    *store = NULL;
++    return HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND);
++}
++
++/* the last three, which the dialog does not use, are not known */
++static const void *vista_device_vtbl[9] =
++{
++    vista_device_QueryInterface, vista_device_AddRef, vista_device_Release,
++    vista_device_state, vista_device_state, vista_device_open_effects,
++    win7_device_method, win7_device_method, win7_device_method,
++};
+ #endif
+ 
+ static HRESULT WINAPI MMDevice_QueryInterface(IMMDevice *iface, REFIID riid, void **ppv)
+@@ -827,6 +881,8 @@ static HRESULT WINAPI MMDevice_QueryInterface(IMMDevice *iface, REFIID riid, voi
+ #ifdef _WIN64
+     else if (IsEqualIID(riid, &IID_win7_sound_device) && win4wine_shell() == WIN4WINE_SHELL_WIN7)
+         *ppv = &This->win7_iface;
++    else if (IsEqualIID(riid, &IID_vista_sound_device) && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        *ppv = &This->vista_iface;
+ #endif
+     if (*ppv)
+     {
+diff --git a/dlls/mmdevapi/mmdevapi_private.h b/dlls/mmdevapi/mmdevapi_private.h
+index 667eade..c4cd3b8 100644
+--- a/dlls/mmdevapi/mmdevapi_private.h
++++ b/dlls/mmdevapi/mmdevapi_private.h
+@@ -105,6 +105,7 @@ typedef struct MMDevice {
+     IMMDevice IMMDevice_iface;
+     IMMEndpoint IMMEndpoint_iface;
+     IUnknown win7_iface;
++    IUnknown vista_iface;
+     LONG ref;
+ 
+     EDataFlow flow;

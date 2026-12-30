@@ -398,8 +398,10 @@
 0398-user32-external-xp-x64-comctl32-classes.patch
 0399-userenv-public-and-programdata-folders.patch
 0400-bthprops-authentication-agent.patch
+0401-ieframe-vista-shdocvw-ordinals.patch
 0402-uxtheme-class-without-base.patch
 0403-shlwapi-unexpand-env-strings-for-user.patch
+0404-control-vista-control-panel-home.patch
 0405-slwga-ndfapi-new-dlls.patch
 0406-winex11-glass.patch
 0407-dwmapi-composition.patch
@@ -481,6 +483,7 @@
 0517-server-win32u-hooks-between-32-and-64-bit.patch
 0518-infosoft-word-breaker-reference-count.patch
 0519-ntdll-registered-waits-start-over.patch
+0520-mmdevapi-windows-vista-sound-dialog.patch
 0521-winex11-lock-for-input-methods.patch
 0522-comctl32-v6-edit-without-a-filling.patch
 0523-comctl32-property-sheet-shell-font.patch
@@ -540,3 +543,5 @@
 0651-second-taskbar-and-layered-glass.patch
 0652-hidden-tabs.patch
 0653-uri-proxies.patch
+0654-vista-appearance-pages.patch
+0655-minimize-and-start-button-edge.patch
