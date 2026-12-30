@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows 8 Shell (Wine, X11)
+Comment=Windows 8's desktop on Wine with native X11 applications (experimental)
+Exec=/usr/local/bin/windows8-shell-session
+TryExec=/usr/local/bin/windows8-shell-session
+Type=Application
+DesktopNames=Windows8-Shell;
