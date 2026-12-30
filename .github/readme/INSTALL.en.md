@@ -97,7 +97,7 @@ Start → All Programs → Settings → "win4wine Settings" → "Update"
 
 - It updates all installed shells.
 - **Keep the Windows ISO where it was.** A new version may use more files from it. If the ISO is not there, the update changes nothing and says where to put it.
-- You can go on working. The new version is used from the next login.
+- You can go on working. The new version is used from the next login. The computer may be a little slower until the update has finished.
 - If your version has no win4wine Settings, update from a terminal as below.
 
 ### From a terminal
@@ -114,7 +114,7 @@ scripts/setup.sh --shell xp --greeter   # the options you used the first time; -
 - git reports a "detached HEAD". That is fine.
 
 > [!IMPORTANT]
-> The first login after an update can take several minutes. Please do not turn the computer off.
+> The first login after an update can take longer than usual. Please do not turn the computer off.
 
 ### From a version with separate environments
 
