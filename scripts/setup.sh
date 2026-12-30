@@ -905,14 +905,35 @@ in_use() {
         sleep 1
     done
 }
-# prepare_template COMMAND...: what the login does to a shell's prefix after an
-# update, now, where a new Wine does not wait for the login
+# choose_template_wine: the Wine for what is done to $prefix from here on. A new
+# one that waits for the session to end already works on the template, in which
+# no session runs, from the place where it waits. The present one would take the
+# template back to its own version. template_ready=no: all of it is the login's.
+choose_template_wine() {
+    template_wine=$wine template_ready=yes gently=()
+    [[ -n $template ]] || template_ready=no
+    [[ $wine_waits == yes ]] || return 0
+    # On ARM64 Box64's Wine names .local/wine-install; --wine-install gives a Wine of its own.
+    if [[ -z $template || $arm64 == yes || -n $prebuilt ]] || in_use "$template"; then
+        template_ready=no
+        return 0
+    fi
+    template_wine=$wine_next/bin/wine
+    gently=(nice -n 10)  # the user goes on working
+}
+# prepare_template COMMAND...: what the login does to a shell's prefix after an update, now
 prepare_template() {
-    [[ -n $template && $wine_waits == no ]] || return 0
+    [[ $template_ready == yes ]] || return 0
     printf 'Preparing the shell (log: %s)\n' "$prefix_log"
-    WIN4WINE_LOCALE=$locale xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" "$@" "$prefix" --wine "$wine" >> "$prefix_log" 2>&1 ||
+    WIN4WINE_LOCALE=$locale "${gently[@]}" xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" "$@" "$prefix" --wine "$template_wine" >> "$prefix_log" 2>&1 ||
         { tail -20 "$prefix_log" >&2; printf 'Preparing the shell failed; see %s\n' "$prefix_log" >&2; exit 1; }
-    WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+    WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
+}
+# template_outdated PREFIX WINE: the login still has to update PREFIX for WINE
+template_outdated() {
+    local time
+    time=$(stat -c %Y "$(dirname "$(dirname "$2")")/share/wine/wine.inf" 2>/dev/null) || return 1
+    [[ $(cat "$1/.update-timestamp" 2>/dev/null) != "$time" ]]
 }
 # leave_settings: the theme, the DPI and the font smoothing cannot change under
 # a running session (only Windows 7's theme can); a new template, in which none
@@ -1159,26 +1180,27 @@ if [[ $shell == xp ]]; then
     fi
     [[ ! -f $prefix/.theme-pending ]] || theme_given=yes
     leave_settings
+    choose_template_wine
     if [[ $theme_given == yes ]]; then
-        WINEPREFIX=$prefix WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' \
+        WINEPREFIX=$prefix WINE=$template_wine xvfb-run -a -s '-screen 0 1280x800x24' \
             "$w4w" display --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)" \
             >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'Setting the theme failed; see .local/prefix.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         rm -f "$prefix/.theme-pending"
         printf 'Theme: %s\n' "$theme"
     fi
     if [[ -n $dpi ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix.log" 2>&1 ||
+        WINEPREFIX=$prefix WINE=$template_wine "$w4w" display --dpi "$dpi" >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'Setting the DPI failed; see .local/prefix.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
     if [[ -n $smoothing ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --font-smoothing "$smoothing" \
+        WINEPREFIX=$prefix WINE=$template_wine "$w4w" display --font-smoothing "$smoothing" \
             >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'Setting the font smoothing failed; see .local/prefix.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         printf 'Font smoothing: %s\n' "$smoothing"
     fi
     # XP Explorer's additions (w4w extras): the notification area's
@@ -1187,15 +1209,16 @@ if [[ $shell == xp ]]; then
     # left column and Regional and Language Options, whose input languages
     # start as the system's keyboard layout. Again when they change or after
     # a Wine build.
-    # They need the prefix to themselves: under a running session, the next
+    # They need the prefix to themselves: where a session runs in it, the next
     # login adds them (additions_wait, below).
-    if [[ $wine_waits == no ]] && "$w4w" extras "$prefix" --check "$wine"; then
+    if [[ $wine_waits == no || $template_ready == yes ]] && "$w4w" extras "$prefix" --check "$template_wine"; then
         printf 'XP Explorer additions: up to date\n'
-    elif [[ $wine_waits == yes ]] || in_use "$prefix"; then
+    elif [[ $wine_waits == yes && $template_ready == no ]] || in_use "$prefix"; then
         printf 'XP Explorer additions: the next login adds them\n'
     else
         printf 'Adding the XP Explorer additions (log: .local/prefix.log)\n'
-        "$root/scripts/xp-additions.sh" "$prefix" "$wine" >> "$local/prefix.log" 2>&1 ||
+        touch "$prefix/.additions-pending"  # should this be cut off
+        "${gently[@]}" "$root/scripts/xp-additions.sh" "$prefix" "$template_wine" >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
         printf 'Added\n'
     fi
@@ -1225,8 +1248,9 @@ elif [[ $shell == win7 ]]; then
     choose_prefix win7 "$local/prefix-win7" win7-shell.json
     prefix_log=$local/prefix-win7.log
     leave_settings
+    choose_template_wine
     if [[ -f $prefix/win7-shell.json && $theme_given == yes ]]; then
-        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" win7 theme "$prefix" "$theme" --wine "$wine" \
+        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" win7 theme "$prefix" "$theme" --wine "$template_wine" \
             >> "$local/prefix-win7.log" 2>&1 ||
             { tail -20 "$local/prefix-win7.log" >&2; printf 'Setting the theme failed; see .local/prefix-win7.log\n' >&2; exit 1; }
         printf 'Theme: %s\n' "$theme"
@@ -1240,9 +1264,9 @@ elif [[ $shell == win7 ]]; then
         printf 'Created %s\n' "$prefix"
     fi
     if [[ -n $dpi ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix-win7.log" 2>&1 ||
+        WINEPREFIX=$prefix WINE=$template_wine "$w4w" display --dpi "$dpi" >> "$local/prefix-win7.log" 2>&1 ||
             { tail -20 "$local/prefix-win7.log" >&2; printf 'Setting the DPI failed; see .local/prefix-win7.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
     prepare_template win7 stage
@@ -1272,6 +1296,7 @@ elif [[ $shell == win2k ]]; then
     choose_prefix win2k "$local/prefix-win2k" win2k-shell.json
     prefix_log=$local/prefix-win2k.log
     leave_settings
+    choose_template_wine
     if [[ -f $prefix/win2k-shell.json ]]; then
         printf 'Created already: %s\n' "$prefix"
     else
@@ -1282,9 +1307,9 @@ elif [[ $shell == win2k ]]; then
         printf 'Created %s\n' "$prefix"
     fi
     if [[ -n $dpi ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix-win2k.log" 2>&1 ||
+        WINEPREFIX=$prefix WINE=$template_wine "$w4w" display --dpi "$dpi" >> "$local/prefix-win2k.log" 2>&1 ||
             { tail -20 "$local/prefix-win2k.log" >&2; printf 'Setting the DPI failed; see .local/prefix-win2k.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
     prepare_template win2k stage
@@ -1309,6 +1334,7 @@ else
     choose_prefix reactos "$local/prefix-reactos" reactos-shell.json
     prefix_log=$local/prefix-reactos.log
     leave_settings
+    choose_template_wine
     if [[ ! -f $prefix/reactos-shell.json ]]; then
         [[ ! -e $prefix ]] || { printf '%s exists but is incomplete; move it away and run again\n' "$prefix" >&2; exit 1; }
         xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" reactos create "$assets" "$prefix" \
@@ -1316,7 +1342,7 @@ else
             { tail -20 "$local/prefix-reactos.log" >&2; printf 'Prefix creation failed; see .local/prefix-reactos.log\n' >&2; exit 1; }
         printf 'Created %s\n' "$prefix"
     elif [[ $theme_given == yes ]]; then
-        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" reactos theme "$prefix" "$theme" --wine "$wine" \
+        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" reactos theme "$prefix" "$theme" --wine "$template_wine" \
             >> "$local/prefix-reactos.log" 2>&1 ||
             { tail -20 "$local/prefix-reactos.log" >&2; printf 'Setting the theme failed; see .local/prefix-reactos.log\n' >&2; exit 1; }
         printf 'Theme: %s\n' "$theme"
@@ -1324,9 +1350,9 @@ else
         printf 'Created already: %s\n' "$prefix"
     fi
     if [[ -n $dpi ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix-reactos.log" 2>&1 ||
+        WINEPREFIX=$prefix WINE=$template_wine "$w4w" display --dpi "$dpi" >> "$local/prefix-reactos.log" 2>&1 ||
             { tail -20 "$local/prefix-reactos.log" >&2; printf 'Setting the DPI failed; see .local/prefix-reactos.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
     prepare_template reactos stage
@@ -1562,10 +1588,23 @@ if [[ $distro != nixos ]] && head=$(git -C "$root" rev-parse HEAD 2>/dev/null); 
     printf '%s\n' "$head" > "$local/setup-tool/installed"
 fi
 printf 'Logs of the session: ~/.local/state/win4wine/\n'
+# The shells whose next login updates their prefix: those that this run was not
+# for, and the ones it had to leave
+waiting=()
+new=$wine
+[[ $wine_waits == no || -n $prebuilt ]] || new=$wine_next/bin/wine
+for name in xp win7 win2k reactos; do
+    [[ -f $local/shells/$name/$name-shell.json ]] || continue
+    case $name in xp) title=XP ;; win7) title='Windows 7' ;; win2k) title='Windows 2000' ;; reactos) title=ReactOS ;; esac
+    if template_outdated "$local/shells/$name" "$new" || [[ $name == xp && $additions_wait == yes ]]; then
+        waiting+=("$title")
+    fi
+done
+[[ $wine_waits == no ]] || printf 'The running session keeps its present Wine until you log out.\n'
 # Last, so that it is not missed
-if [[ $wine_waits == yes || $additions_wait == yes || $import_waits == yes ]]; then
-    printf '\n*** The next login%s takes longer than usual ***\n' "$([[ $wine_waits == yes || $import_waits == yes ]] || echo ' to the XP shell')"
-    [[ $wine_waits == no ]] || printf 'The running session keeps its present Wine until you log out; the update finishes at the next login.\n'
+if [[ ${#waiting[@]} -gt 0 || $import_waits == yes || ( -z $template && ( $wine_waits == yes || $additions_wait == yes ) ) ]]; then
+    printf '\n*** The next login%s takes longer than usual ***\n' \
+        "$([[ ${#waiting[@]} -eq 0 || $import_waits == yes || -z $template ]] || { printf ' to the shell of '; printf '%s\n' "${waiting[@]}" | paste -sd, | sed 's/,/, /g'; })"
     printf 'That login shows its welcome screen for a minute or more, several minutes on a slow machine.\n'
     printf 'Please wait, and do not turn the computer off. Later logins are as fast as before.\n'
 fi

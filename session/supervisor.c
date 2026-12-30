@@ -2213,6 +2213,9 @@ static void run(void)
     strv_append(&command, "--wine");
     strv_append(&command, S.wine);
     add_additions();
+    /* The template is ready for the Wine that still waits (scripts/setup.sh):
+     * the present one would take it back to its own version. */
+    bool ahead = S.wine_waits && S.template && prefix_update(S.wine, S.template) == PREFIX_OUTDATED;
     /* The locale the shell will run in, which need not be the prefix's. */
     const char *locale = json_str(S.config, "locale", NULL);
     if (!locale || !*locale)
@@ -2220,7 +2223,9 @@ static void run(void)
     if (!locale || !*locale)
         locale = getenv("LANG");
     char **stage_env = g_environ_setenv(g_get_environ(), "WIN4WINE_LOCALE", locale ? locale : "", TRUE);
-    int staged = run_command(command, stage_env, NULL, false, -1);
+    int staged = ahead ? 0 : run_command(command, stage_env, NULL, false, -1);
+    if (ahead)
+        say("%s is for the new Wine already: left as it is", S.template);
     g_strfreev(stage_env);
     g_strfreev(command);
     g_free(w4w);
