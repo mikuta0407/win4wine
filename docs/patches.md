@@ -309,6 +309,7 @@ XP と ReactOS のテーマ（形式 3）では挙動は変わりません。
 | `uxtheme-external-caption-region` | uxtheme: caption の形で窓の形を決める | あり |
 | `uxtheme-external-partial-frame-repaint` | uxtheme, user32: Luna の枠を必要な部分だけ描き直す | あり |
 | `uxtheme-external-caption-help-button` | user32, uxtheme: caption のヘルプボタンを出して追う | あり |
+| `win32u-user32-external-classic-caption-help-button` | win32u・user32: クラシックの見た目のダイアログにも「?」ボタンを描き、押せるようにする | あり |
 | `uxtheme-external-image-resize` | uxtheme: テーマ画像の拡大縮小、配置、選び方を XP に合わせる（拡大縮小は部品を 32 bpp に 1 回写し、画素を拾う）。XP のセッションでは、余白の間に元の画像の行が無い部品を余白より大きく描くとき、XP と同じく余白を比率で広げる（シルバーの最大化したタイトル バーが、120 DPI や大きいフォントで帯のように透けていた。tslmy さんの PR #46、#43）。縮めるとき、境目にかかった画素は XP と同じく右の列（行は上の行）を取る（ダイアログの 3 px の枠が 1 列違っていた） | あり |
 | `uxtheme-external-premultiply` | uxtheme: テーマ画像のアルファの乗算を XP に合わせる | あり |
 | `uxtheme-external-set-window-theme-change` | uxtheme: SetWindowTheme で窓ごとのテーマの変更番号を送る | あり |
