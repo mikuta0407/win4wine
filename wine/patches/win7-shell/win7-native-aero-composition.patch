@@ -1,15 +1,47 @@
-From: PastorCatto <builder@rgds-winxp.local>
+From: PastorCatto <pastorcatto@users.noreply.github.com>
 Subject: [PATCH] win7: native X11 Aero Glass composition via dwmapi, winex11.drv, and uxtheme
 
 Purpose: Enable native 32-bit ARGB Windows 7 Aero Glass composition under X11
 when WIN4WINE_COMPOSITED=1 (controlled by win7-session.json "aero_glass").
 
+Windows behavior / Sources:
+- Public DWM APIs (DwmIsCompositionEnabled, DwmGetColorizationColor,
+  DwmEnableBlurBehindWindow, DwmExtendFrameIntoClientArea) and uxtheme
+  IsCompositionActive: documented on Microsoft Learn (MSDN).
+- DwmpGetColorizationParameters (ordinal 127) & DwmpSetColorizationParameters
+  (ordinal 131): ordinal 127 is already declared in upstream Wine's
+  dlls/dwmapi/dwmapi.spec; the 7-DWORD DWMCOLORIZATIONPARAMS layout
+  (ColorizationColor, ColorizationAfterglow, ColorizationColorBalance,
+  ColorizationAfterglowBalance, ColorizationBlurBalance,
+  ColorizationGlassReflectionIntensity, ColorizationOpaqueBlend) comes from
+  public Windows 7 DWM documentation / P/Invoke references (e.g.
+  https://stackoverflow.com/questions/3560890/vista-7-how-to-get-glass-color)
+  and matches the HKCU\Software\Microsoft\Windows\DWM registry values;
+  suggested by Google Gemini from those public references.
+- DwmpSetColorizationColor (ordinal 104): already named in upstream Wine's
+  dlls/dwmapi/dwmapi.spec; 3-argument signature (DWORD color, DWORD opaque,
+  DWORD flags) suggested by Google Gemini from public Windows 7 DWM
+  colorization references (e.g. public DwmSetColorizationColor P/Invoke and
+  Within Windows / Aero colorization articles).
+- DWMWindow theme class part numbers, margins, and caption button metrics in
+  dlls/uxtheme/window.c: read directly from aero.msstyles theme resources
+  (DWMWindow CMAP/VARIANT/ATLASRECT/CONTENTMARGINS/SIZINGMARGINS tables) and
+  verified visually against screenshots.
+- Note: DwmpGetGlobalState (ordinal 107) is intentionally left as a stub in
+  this patch.
+
+Wine before: DwmIsCompositionEnabled() and IsCompositionActive() always
+returned FALSE, non-client frames rendered opaque Windows 7 Basic chrome, and
+winex11.drv did not expose 32-bit ARGB visuals or DWM blur/margin X11
+properties for composited windows.
+
 Change:
 - include/wine/win4wine.h: add win4wine_composited() helper and DWM sync message IDs.
 - dlls/dwmapi: return DwmIsCompositionEnabled=TRUE when WIN4WINE_COMPOSITED=1,
-  wire DwmGetColorizationColor / DwmpGetColorizationParameters /
-  DwmpSetColorizationParameters to HKCU\Software\Microsoft\Windows\DWM, and
-  publish DwmEnableBlurBehindWindow + DwmExtendFrameIntoClientArea regions.
+  wire DwmGetColorizationColor / DwmpSetColorizationColor /
+  DwmpGetColorizationParameters / DwmpSetColorizationParameters to
+  HKCU\Software\Microsoft\Windows\DWM, and publish DwmEnableBlurBehindWindow
+  + DwmExtendFrameIntoClientArea regions.
 - dlls/winex11.drv: give composited windows a true 32-bit ARGB visual, preserve
   8-bit per-pixel alpha on surface flush, and publish _WIN4WINE_DWM_BLUR,
   _WIN4WINE_DWM_MARGINS, _WIN4WINE_LAYERED, and _WIN4WINE_DWM_COLOR X11 properties.
@@ -19,6 +51,20 @@ Change:
 Scope: WIN4WINE_SHELL=win7 with WIN4WINE_COMPOSITED=1 only; zero behavioral
 change when WIN4WINE_COMPOSITED is unset.
 ---
+ dlls/dwmapi/Makefile.in        |   2 +-
+ dlls/dwmapi/dwmapi.spec        |   5 +-
+ dlls/dwmapi/dwmapi_main.c      | 271 +++++++++++++++++++++++++++++--
+ dlls/uxtheme/draw.c            | 232 +++++++++++++++++++++++----
+ dlls/uxtheme/msstyles.c        |  37 ++++-
+ dlls/uxtheme/system.c          |   7 +
+ dlls/uxtheme/window.c          | 354 ++++++++++++++++++++++++++++++++++++++++-
+ dlls/winex11.drv/bitblt.c      |  12 +-
+ dlls/winex11.drv/window.c      | 191 +++++++++++++++++++++-
+ dlls/winex11.drv/x11drv.h      |   8 +-
+ dlls/winex11.drv/x11drv_main.c |   6 +-
+ include/wine/win4wine.h        |  54 +++++++
+ 12 files changed, 1121 insertions(+), 58 deletions(-)
+
 diff --git a/dlls/dwmapi/Makefile.in b/dlls/dwmapi/Makefile.in
 index 7df79cf..18e9a0f 100644
 --- a/dlls/dwmapi/Makefile.in
@@ -31,10 +77,10 @@ index 7df79cf..18e9a0f 100644
  
  SOURCES = \
 diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
-index cfdf59b..d1518fb 100644
+index cfdf59b..a827828 100644
 --- a/dlls/dwmapi/dwmapi.spec
 +++ b/dlls/dwmapi/dwmapi.spec
-@@ -3,10 +3,12 @@
+@@ -3,7 +3,8 @@
  102 stdcall DwmEnableComposition(long)
  103 stdcall -noname -arch=win64 DwmpRestartComposition()
  103 stub -noname -arch=win32 DwmpRestartComposition
@@ -43,13 +89,8 @@ index cfdf59b..d1518fb 100644
 +104 stub -noname -arch=win32 DwmpSetColorizationColor
  105 stub -noname DwmpStartOrStopFlip3D
  106 stdcall -noname DwmpIsCompositionCapable(ptr ptr)
--107 stub -noname DwmpGetGlobalState
-+107 stdcall -noname -arch=win64 DwmpGetGlobalState(ptr)
-+107 stub -noname -arch=win32 DwmpGetGlobalState
- 108 stub -noname DwmpEnableRedirection
- 109 stub -noname DwmpOpenGraphicsStream
- 110 stub -noname DwmpCloseGraphicsStream
-@@ -28,7 +30,7 @@
+ 107 stub -noname DwmpGetGlobalState
+@@ -28,7 +29,7 @@
  128 stub DwmpDxgiIsThreadDesktopComposited
  129 stub -noname DwmpDxgiDisableRedirection
  130 stub -noname DwmpDxgiEnableRedirection
@@ -59,7 +100,7 @@ index cfdf59b..d1518fb 100644
  133 stub DwmpDxUpdateWindowRedirectionBltSurface
  134 stub -noname DwmpDxSetContentHostingInformation
 diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
-index 3972915..d8a2106 100644
+index 3972915..9142d80 100644
 --- a/dlls/dwmapi/dwmapi_main.c
 +++ b/dlls/dwmapi/dwmapi_main.c
 @@ -27,12 +27,68 @@
@@ -404,46 +445,6 @@ index 3972915..d8a2106 100644
  }
  
  /**********************************************************************
-@@ -431,6 +682,39 @@ HRESULT WINAPI DwmpActivateLivePreview(void)
-     return S_OK;
- }
- 
-+struct dwm_global_state
-+{
-+    DWORD size;
-+    DWORD flags;
-+    DWORD colorization_enabled;
-+    DWORD transparency_enabled;
-+    DWORD glass_policy;
-+};
-+
-+/**********************************************************************
-+ *           DwmpGetGlobalState         (DWMAPI.107)
-+ */
-+HRESULT WINAPI DwmpGetGlobalState(void *ptr)
-+{
-+    struct dwm_global_state *st = ptr;
-+    TRACE("(%p)\n", st);
-+    if (!st || st->size < sizeof(*st))
-+        return E_INVALIDARG;
-+    if (win4wine_composited())
-+    {
-+        st->colorization_enabled = 1;
-+        st->transparency_enabled = 1;
-+        st->glass_policy = 1;
-+    }
-+    else
-+    {
-+        st->colorization_enabled = 0;
-+        st->transparency_enabled = 0;
-+        st->glass_policy = 0;
-+    }
-+    return S_OK;
-+}
-+
- /**********************************************************************
-  *           DwmpRestartComposition         (DWMAPI.103)
-  *           DwmpSetAssessmentUsage         (DWMAPI.120)
 diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
 index 2153fec..54c3c6a 100644
 --- a/dlls/uxtheme/draw.c
