@@ -38,6 +38,10 @@ func (t *Tool) inUse() string {
 }
 
 func (t *Tool) describe(commit string) string {
+	if t.nix() {
+		name, _, _ := strings.Cut(t.text(filepath.Join(t.Root, ".win4wine-nix")), "\n")
+		return name
+	}
 	if name, err := t.git("describe", "--tags", "--match", "v[0-9]*", commit); err == nil {
 		return name
 	}
@@ -99,6 +103,10 @@ func (t *Tool) newer(to target) bool {
 }
 
 func (t *Tool) check(w words, a *answer) {
+	if t.nix() {
+		a.add("nixos", 1)
+		return
+	}
 	to, problem := t.newest(w)
 	if problem != "" {
 		a.add("error", problem)

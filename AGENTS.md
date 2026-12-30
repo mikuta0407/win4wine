@@ -28,6 +28,7 @@ and probe programs in `tests/` that run on both Wine and real Windows. Name the 
 | `wayland/` | patched labwc and wlroots |
 | `w4w/` | the `w4w` tool: extraction, prefixes, settings (Go) |
 | `scripts/setup.sh` | the installer |
+| `flake.nix`, `nix/` | packages and module for NixOS |
 | `tests/` | integration tests and probes |
 
 Most documents are in Japanese. Start with [docs/README.md](docs/README.md); [docs/design.md](docs/design.md) gives the reasons

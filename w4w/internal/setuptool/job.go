@@ -90,6 +90,9 @@ func (t *Tool) saveJob(j *Job) {
 
 // start starts the job J, in a process of its own; the problem, or "".
 func (t *Tool) start(w words, j Job) string {
+	if t.nix() {
+		return t.nixText(w)
+	}
 	if t.busy() {
 		return w.say("別の更新か追加が進行中です。", "Another update or addition is running.")
 	}
