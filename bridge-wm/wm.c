@@ -40,6 +40,7 @@
 #define XK_Escape 0xff1b
 #define XK_Delete 0xffff
 #define XK_Return 0xff0d
+#define XK_Home 0xff50
 #define XK_Left 0xff51
 #define XK_Up 0xff52
 #define XK_Right 0xff53
@@ -82,7 +83,7 @@
 /* Keys besides letters, digits and F1-F24 that XP's hotkeys use with the Windows key. */
 static const struct { uint32_t keysym; int vk; } virtual_keys[] = {
     {XK_Tab, 0x09}, {XK_Pause, 0x13}, {XK_Break, 0x13}, {XK_space, 0x20}, {XK_Escape, 0x1b}, {XK_Return, 0x0d},
-    {XK_Left, 0x25}, {XK_Up, 0x26}, {XK_Right, 0x27}, {XK_Down, 0x28},
+    {XK_Left, 0x25}, {XK_Up, 0x26}, {XK_Right, 0x27}, {XK_Down, 0x28}, {XK_Home, 0x24},
 };
 
 /* The keyboard's volume keys (XF86AudioRaiseVolume, XF86AudioLowerVolume,
