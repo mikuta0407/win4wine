@@ -1,0 +1,39 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32: Initialize COM for ReactOS's Control Panel applets
+
+Purpose: the pages that shell extensions add to the applets' property sheets
+(PropertySheetHandlers under Controls Folder), as win4wine's Scrolling page in
+Mouse Properties (xp-explorer/helpers/linuxscroll.c).
+Windows behavior: a page registered under Controls Folder\Mouse appears in
+Mouse Properties (XP's, Windows 2000's and Windows 7's main.cpl on this Wine).
+Wine before: ReactOS's main.cpl finds the handler (SHCreatePropSheetExtArray),
+but CoCreateInstance fails with CO_E_NOTINITIALIZED: neither the applet nor
+rundll32 initializes COM, and Control_RunDLL did so for Windows 7's shell only
+(control-shell32-rundll32-external-applets-from-run). The page was missing, from
+Run and from the Control Panel.
+Change: Control_RunDLL initializes COM in ReactOS's shell too.
+Evidence: +relay,+ole of rundll32 with ReactOS's main.cpl shows the failing
+CoCreateInstance; a probe that calls CoInitialize before Control_RunDLLW
+("main.cpl") shows the page, and without CoInitialize it does not.
+Scope: ReactOS's shell only (win4wine_shell()).
+---
+ dlls/shell32/control.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+index 08f8b1c..a26bbfb 100644
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -1281,9 +1281,9 @@ void WINAPI Control_RunDLLW(HWND hWnd, HINSTANCE hInst, LPCWSTR cmd, DWORD nCmdS
+     TRACE("(%p, %p, %s, 0x%08lx)\n",
+ 	  hWnd, hInst, debugstr_w(cmd), nCmdShow);
+ 
+-    /* win4wine: Windows 7's ncpa.cpl creates the shell's objects without
+-     * initializing COM itself */
+-    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    /* win4wine: Windows 7's ncpa.cpl creates the shell's objects, and ReactOS's
++     * applets the pages that extensions add, without initializing COM themselves */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_REACTOS)
+         hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+ 
+     memset(&panel, 0, sizeof(panel));

@@ -372,6 +372,7 @@ ReactOS のシェルとその設定のアプレットのためのものと、XP 
 | `ntdll-external-xp-readonly-folders` | ntdll: XP と Windows 2000 のセッションで、新規作成 » ブリーフケースが作るフォルダーを、XP と同じく読み取り専用の印（desktop.ini の CLSID が効く）にして、ブリーフケースのアイコンと表示にする（LunaticOS 0215） | XP と Windows 2000 のシェル |
 | `dlls-reactos-tray-icons` | setupapi・winmm: ReactOS のシェルのタスクバーに ReactOS の音量と電源のアイコン（stobject.dll）を出す。stobject.dll が読み込めるよう `CM_Request_Device_Eject_ExA`・`ExW` を足す（スタブ）。ReactOS のシェルでは、ミキサーのマスターのミュートをコントロール 0、音量を 1 にする（ReactOS の音量アイコンはミュートのコントロールを探す前に戻り、コントロール 0 をミュートとして読むので、音量が 0 でない限りミュートの絵になっていた）。ReactOS のボリューム コントロールとサウンドは種類でコントロールを探す | エクスポートはすべて、番号は ReactOS のシェル |
 | `uxtheme-reactos-clock` | uxtheme: ReactOS のシェルの時計は、パッチ `uxtheme-external-clock`（XP の時計の窓のサブクラス）を使わず自分で描く。`uxtheme-external-clock` は背景を通知領域への `WM_PRINTCLIENT` で描くが、ReactOS の通知領域はそれを扱わないので、1 分ごとの時刻が前の時刻に重なっていた | ReactOS のシェル |
+| `shell32-reactos-applets-com` | shell32: ReactOS のシェルでも、`Control_RunDLL` が COM を初期化する。ReactOS の main.cpl は自分では初期化せず、シェル拡張が足すページ（「マウスのプロパティ」の「スクロール」）を作れなかった | ReactOS のシェル |
 
 ### `win7-shell`: Windows 7 のシェル
 
