@@ -1,0 +1,135 @@
+From: Noel Araujo Moreira <noel.araujo.moreira@gmail.com>
+Subject: [PATCH] gdiplus: render path gradient preset colors
+
+Purpose: Render preset color stops in GDI+ path-gradient fills, used by
+the Vista Explorer integration.
+
+Wine before: The renderer stores preset colors but fills the path using
+only the surround and center colors.
+
+Change: Interpolate the preset colors along the existing normalized path
+distance. Position 0 is the boundary and position 1 is the center.
+
+Evidence: The graphics regression test samples an off-screen bitmap near
+three stops. Stop direction follows the documented GDI+ API:
+https://learn.microsoft.com/en-us/windows/win32/api/gdipluspath/nf-gdipluspath-pathgradientbrush-setinterpolationcolors
+
+Scope: GDI+ path-gradient fills with preset interpolation colors.
+
+---
+ dlls/gdiplus/graphics.c       | 29 +++++++++++++++++++++--------
+ dlls/gdiplus/tests/graphics.c | 40 ++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 61 insertions(+), 8 deletions(-)
+
+diff --git a/dlls/gdiplus/graphics.c b/dlls/gdiplus/graphics.c
+index f849f7f..f148552 100644
+--- a/dlls/gdiplus/graphics.c
++++ b/dlls/gdiplus/graphics.c
+@@ -963,6 +963,23 @@ static DECLSPEC_NOINLINE ARGB blend_colors(ARGB start, ARGB end, REAL position)
+         (((start & 0xff) * start_a + ((end & 0xff) * end_a)) / final_a);
+ }
+ 
++static ARGB blend_preset_path(const GpPathGradient *brush, REAL position)
++{
++    int i = 1;
++    REAL range;
++
++    if (position <= 0.0f) return brush->pblendcolor[0];
++    if (position >= 1.0f) return brush->pblendcolor[brush->pblendcount - 1];
++
++    while (i < brush->pblendcount - 1 && position > brush->pblendpos[i]) i++;
++
++    range = brush->pblendpos[i] - brush->pblendpos[i-1];
++    if (range <= 0.0f) return brush->pblendcolor[i];
++
++    return blend_colors(brush->pblendcolor[i-1], brush->pblendcolor[i],
++                        (position - brush->pblendpos[i-1]) / range);
++}
++
+ static ARGB blend_line_gradient(GpLineGradient* brush, REAL position)
+ {
+     REAL blendfac;
+@@ -1792,13 +1809,6 @@ static GpStatus brush_fill_pixels(GpGraphics *graphics, GpBrush *brush,
+                 FIXME("path gradient blend not implemented\n");
+         }
+ 
+-        if (fill->pblendcount)
+-        {
+-            static int once;
+-            if (!once++)
+-                FIXME("path gradient preset blend not implemented\n");
+-        }
+-
+         if (!transform_fixme_once)
+         {
+             BOOL is_identity=TRUE;
+@@ -1969,7 +1979,10 @@ static GpStatus brush_fill_pixels(GpGraphics *graphics, GpBrush *brush,
+ 
+                     distance = distance / center_distance;
+ 
+-                    argb_pixels[(x-fill_area->X) + (y-fill_area->Y)*cdwStride] =
++                    /* preset colors replace the center/surround colors;
++                     * position 0 is the boundary of the path, 1 the center */
++                    argb_pixels[(x-fill_area->X) + (y-fill_area->Y)*cdwStride] = fill->pblendcount ?
++                        blend_preset_path(fill, distance) :
+                         blend_colors(outer_color, fill->centercolor, distance);
+                 }
+             }
+diff --git a/dlls/gdiplus/tests/graphics.c b/dlls/gdiplus/tests/graphics.c
+index 96ef52c..7e9c1a9 100644
+--- a/dlls/gdiplus/tests/graphics.c
++++ b/dlls/gdiplus/tests/graphics.c
+@@ -1645,6 +1645,45 @@ static void test_GdipFillPath(void)
+     ReleaseDC(hwnd, hdc);
+ }
+ 
++static void test_pathgradient_preset_colors(void)
++{
++    static const GpPointF corners[] = {{0, 0}, {64, 0}, {64, 64}, {0, 64}};
++    static const REAL positions[] = {0.0f, 0.5f, 1.0f};
++    static const ARGB colors[] = {0xffff0000, 0xff00ff00, 0xff0000ff};
++    static const INT x[] = {1, 16, 31};
++    GpPathGradient *gradient;
++    GpGraphics *graphics;
++    GpBitmap *bitmap;
++    GpStatus status;
++    unsigned int i;
++    ARGB color;
++
++    status = GdipCreateBitmapFromScan0(64, 64, 0, PixelFormat32bppARGB, NULL, &bitmap);
++    expect(Ok, status);
++    status = GdipGetImageGraphicsContext((GpImage *)bitmap, &graphics);
++    expect(Ok, status);
++    status = GdipCreatePathGradient(corners, ARRAY_SIZE(corners), WrapModeClamp, &gradient);
++    expect(Ok, status);
++    status = GdipSetPathGradientPresetBlend(gradient, colors, positions, ARRAY_SIZE(colors));
++    expect(Ok, status);
++    status = GdipFillRectangleI(graphics, (GpBrush *)gradient, 0, 0, 64, 64);
++    expect(Ok, status);
++
++    for (i = 0; i < ARRAY_SIZE(x); ++i)
++    {
++        status = GdipBitmapGetPixel(bitmap, x[i], 32, &color);
++        expect(Ok, status);
++        /* Allow for pixel-center and interpolation rounding near each stop. */
++        ok((color >> 24) == 255 && ((color >> (16 - 8 * i)) & 0xff) >= 224 &&
++                !(color & (~colors[i] & 0x00e0e0e0)),
++                "Pixel at x=%d was %#lx, expected near %#lx.\n", x[i], color, colors[i]);
++    }
++
++    GdipDeleteBrush((GpBrush *)gradient);
++    GdipDeleteGraphics(graphics);
++    GdipDisposeImage((GpImage *)bitmap);
++}
++
+ static void test_Get_Release_DC(void)
+ {
+     GpStatus status;
+@@ -7590,6 +7629,7 @@ START_TEST(graphics)
+     test_GdipFillClosedCurve();
+     test_GdipFillClosedCurveI();
+     test_GdipFillPath();
++    test_pathgradient_preset_colors();
+     test_GdipDrawString();
+     test_GdipGetNearestColor();
+     test_GdipGetVisibleClipBounds();
