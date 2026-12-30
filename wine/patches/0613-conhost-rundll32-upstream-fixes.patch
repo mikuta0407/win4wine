@@ -1,0 +1,2117 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] conhost, rundll32: the console window of the shell's Windows
+
+Purpose: command prompts.
+Change: a shortcut's title and icon, the frame, menus and sizes of Windows' console
+window, pasting, scrolling and searching, and Windows' own Properties (console.dll). The
+icons of Windows 3.1 and 95 stay as they were here.
+Origin: Based on win4wine by mikuta0407 (https://github.com/mikuta0407/win4wine), whose
+patches these are, fitted to the ones before: conhost-shortcut-title-and-icon,
+conhost-external-classic-frame, conhost-external-menus-and-size,
+conhost-external-paste-scroll-find, conhost-rundll32-windows-property-sheet,
+rundll32-shell32-open-with.
+Scope: the external shell's sessions.
+---
+ po/en_US.po                   |   69 +++
+ po/ja.po                      |   71 ++-
+ programs/conhost/Makefile.in  |    2 +-
+ programs/conhost/conhost.c    |   16 +-
+ programs/conhost/conhost.h    |   32 ++
+ programs/conhost/conhost.rc   |   31 ++
+ programs/conhost/window.c     | 1112 ++++++++++++++++++++++++++++++++++++++---
+ programs/rundll32/Makefile.in |    2 +-
+ programs/rundll32/rundll32.c  |  235 ++++++++-
+ 9 files changed, 1494 insertions(+), 76 deletions(-)
+
+diff --git a/po/en_US.po b/po/en_US.po
+index b965b09..1c84c2b 100644
+--- a/po/en_US.po
++++ b/po/en_US.po
+@@ -14917,6 +14917,75 @@ msgstr "Sc&roll"
+ msgid "S&earch"
+ msgstr "S&earch"
+ 
++#: programs/conhost/conhost.rc:41
++msgid "Mar&k"
++msgstr "Mar&k"
++
++#: programs/conhost/conhost.rc:42
++msgid "Cop&y\tEnter"
++msgstr "Cop&y\tEnter"
++
++#: programs/conhost/conhost.rc:43
++msgid "&Select All"
++msgstr "&Select All"
++
++#: programs/conhost/conhost.rc:44
++msgid "Scro&ll"
++msgstr "Scro&ll"
++
++#: programs/conhost/conhost.rc:45
++msgid "&Find..."
++msgstr "&Find..."
++
++#: programs/conhost/conhost.rc:46
++msgid "&Defaults"
++msgstr "&Defaults"
++
++#: programs/conhost/conhost.rc:47
++msgctxt "Windows 7"
++msgid "&Defaults"
++msgstr "&Defaults"
++
++#: programs/conhost/conhost.rc:48
++msgctxt "console title"
++msgid "Mark"
++msgstr "Mark"
++
++#: programs/conhost/conhost.rc:49
++msgctxt "console title"
++msgid "Select"
++msgstr "Select"
++
++#: programs/conhost/conhost.rc:50
++msgctxt "console title"
++msgid "Scroll"
++msgstr "Scroll"
++
++#: programs/conhost/conhost.rc:51
++msgctxt "console find"
++msgid "Fi&nd what:"
++msgstr "Fi&nd what:"
++
++#: programs/conhost/conhost.rc:52
++msgctxt "console find"
++msgid "Match &case"
++msgstr "Match &case"
++
++#: programs/conhost/conhost.rc:53
++msgctxt "console find"
++msgid "Direction"
++msgstr "Direction"
++
++#: programs/conhost/conhost.rc:54
++msgctxt "console find"
++msgid "&Up"
++msgstr "&Up"
++
++#: programs/conhost/conhost.rc:55
++msgctxt "console find"
++msgid "&Down"
++msgstr "&Down"
++
+ #: programs/conhost/conhost.rc:43
+ msgid "Setup - Default settings"
+ msgstr "Setup - Default settings"
+diff --git a/po/ja.po b/po/ja.po
+index 9dc8028..00dde0f 100644
+--- a/po/ja.po
++++ b/po/ja.po
+@@ -12660,7 +12660,7 @@ msgstr "サイズ変更(&S)"
+ 
+ #: dlls/user32/user32.rc:33 dlls/user32/user32.rc:46
+ msgid "Mi&nimize"
+-msgstr "アイコン化(&N)"
++msgstr "最小化(&N)"
+ 
+ #: dlls/user32/user32.rc:34 dlls/user32/user32.rc:47
+ #: programs/taskmgr/taskmgr.rc:83 programs/taskmgr/taskmgr.rc:99
+@@ -14939,6 +14939,75 @@ msgstr "スクロール(&R)"
+ msgid "S&earch"
+ msgstr "検索(&E)"
+ 
++#: programs/conhost/conhost.rc:41
++msgid "Mar&k"
++msgstr "範囲指定(&K)"
++
++#: programs/conhost/conhost.rc:42
++msgid "Cop&y\tEnter"
++msgstr "コピー(&Y)\tEnter"
++
++#: programs/conhost/conhost.rc:44
++msgid "&Select All"
++msgstr "すべて選択(&S)"
++
++#: programs/conhost/conhost.rc:45
++msgid "Scro&ll"
++msgstr "スクロール(&L)"
++
++#: programs/conhost/conhost.rc:46
++msgid "&Find..."
++msgstr "検索(&F)..."
++
++#: programs/conhost/conhost.rc:46
++msgid "&Defaults"
++msgstr "既定値(&D)"
++
++#: programs/conhost/conhost.rc:47
++msgctxt "Windows 7"
++msgid "&Defaults"
++msgstr "既定値(&T)"
++
++#: programs/conhost/conhost.rc:48
++msgctxt "console title"
++msgid "Mark"
++msgstr "範囲指定"
++
++#: programs/conhost/conhost.rc:49
++msgctxt "console title"
++msgid "Select"
++msgstr "選択"
++
++#: programs/conhost/conhost.rc:50
++msgctxt "console title"
++msgid "Scroll"
++msgstr "スクロール"
++
++#: programs/conhost/conhost.rc:51
++msgctxt "console find"
++msgid "Fi&nd what:"
++msgstr "検索する文字列(&N):"
++
++#: programs/conhost/conhost.rc:52
++msgctxt "console find"
++msgid "Match &case"
++msgstr "大文字と小文字を区別する(&C)"
++
++#: programs/conhost/conhost.rc:53
++msgctxt "console find"
++msgid "Direction"
++msgstr "検索する方向"
++
++#: programs/conhost/conhost.rc:54
++msgctxt "console find"
++msgid "&Up"
++msgstr "上へ(&U)"
++
++#: programs/conhost/conhost.rc:55
++msgctxt "console find"
++msgid "&Down"
++msgstr "下へ(&D)"
++
+ #: programs/conhost/conhost.rc:43
+ msgid "Setup - Default settings"
+ msgstr "セットアップ - 既定の設定"
+diff --git a/programs/conhost/Makefile.in b/programs/conhost/Makefile.in
+index f607ccc..f2579c9 100644
+--- a/programs/conhost/Makefile.in
++++ b/programs/conhost/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = conhost.exe
+-IMPORTS   = user32 gdi32 advapi32
++IMPORTS   = user32 gdi32 advapi32 shlwapi
+ DELAYIMPORTS = comctl32
+ 
+ EXTRADLLFLAGS = -mwindows -municode
+diff --git a/programs/conhost/conhost.c b/programs/conhost/conhost.c
+index 348b6a8..d14441d 100644
+--- a/programs/conhost/conhost.c
++++ b/programs/conhost/conhost.c
+@@ -1438,6 +1438,10 @@ static NTSTATUS process_console_input( struct console *console )
+                             (ENABLE_INSERT_MODE | ENABLE_EXTENDED_FLAGS))
+             ^ ctx->insert_key;
+ 
++        /* win4wine: Ctrl+Enter, and a pasted LF, are no part of a line */
++        if (!func && (console->mode & ENABLE_LINE_INPUT) && ir.Event.KeyEvent.uChar.UnicodeChar == '\n' &&
++            win4wine_external_shell()) continue;
++
+         if (func) func( console );
+         else if (ir.Event.KeyEvent.uChar.UnicodeChar)
+             edit_line_insert( console, &ir.Event.KeyEvent.uChar.UnicodeChar, 1 );
+@@ -1560,6 +1564,10 @@ static BOOL map_to_ctrlevent( struct console *console, const INPUT_RECORD *recor
+ {
+     if (record->EventType == KEY_EVENT)
+     {
++        /* win4wine: a pasted character 3 is only a character (pasted_char_input) */
++        if (win4wine_external_shell() && record->Event.KeyEvent.uChar.UnicodeChar == 3 &&
++            record->Event.KeyEvent.wVirtualKeyCode == VK_CANCEL && !record->Event.KeyEvent.dwControlKeyState)
++            return FALSE;
+         if ((console->mode & ENABLE_PROCESSED_INPUT) &&
+             record->Event.KeyEvent.uChar.UnicodeChar == 'C' - 64 &&
+             !(record->Event.KeyEvent.dwControlKeyState & ENHANCED_KEY))
+@@ -2598,7 +2606,7 @@ static NTSTATUS set_console_title( struct console *console, const WCHAR *in_titl
+         tty_sync( console );
+     }
+     if (console->win)
+-        SetWindowTextW( console->win, console->title );
++        update_window_title( console );
+     return STATUS_SUCCESS;
+ }
+ 
+@@ -2983,6 +2991,7 @@ static int main_loop( struct console *console, HANDLE signal )
+             {
+                 BOOL translated = FALSE;
+                 if (msg.message == WM_QUIT) return 0;
++                if (is_find_message( console, &msg )) continue;
+                 if (is_key_message( &msg ) && msg.wParam == VK_PROCESSKEY)
+                     translated = TranslateMessage( &msg );
+                 if (!translated || msg.hwnd != console->win)
+@@ -3121,9 +3130,12 @@ int __cdecl wmain(int argc, WCHAR *argv[])
+     else
+     {
+         STARTUPINFOW si;
++        WCHAR title[1024];
+         if (!init_window( &console )) return 1;
+         GetStartupInfoW( &si );
+-        set_console_title( &console, si.lpTitle, wcslen( si.lpTitle ) * sizeof(WCHAR) );
++        get_startup_title( &si, title, ARRAY_SIZE(title) );
++        set_console_title( &console, title, wcslen( title ) * sizeof(WCHAR) );
++        set_startup_icon( &console, &si );
+         ShowWindow( console.win, (si.dwFlags & STARTF_USESHOWWINDOW) ? si.wShowWindow : SW_SHOW );
+     }
+ 
+diff --git a/programs/conhost/conhost.h b/programs/conhost/conhost.h
+index 55cd99c..85b255e 100644
+--- a/programs/conhost/conhost.h
++++ b/programs/conhost/conhost.h
+@@ -146,10 +146,14 @@ NTSTATUS change_screen_buffer_size( struct screen_buffer *screen_buffer, int new
+ void update_console_font( struct console *console, const WCHAR *face_name, size_t face_name_size,
+                           unsigned int height, unsigned int width, unsigned int weight );
+ BOOL init_window( struct console *console );
++void get_startup_title( const STARTUPINFOW *si, WCHAR *title, unsigned int size );
++void set_startup_icon( struct console *console, const STARTUPINFOW *si );
+ void init_message_window( struct console *console );
+ void update_window_region( struct console *console, const RECT *update );
+ void update_window_config( struct console *console, BOOL delay );
+ void teardown_window( struct console *console );
++void update_window_title( struct console *console );
++BOOL is_find_message( struct console *console, MSG *msg );
+ 
+ static inline void empty_update_rect( struct screen_buffer *screen_buffer, RECT *rect )
+ {
+@@ -179,6 +183,25 @@ unsigned int char_cells( struct console *console, WCHAR ch );
+ #define IDS_SELECTALL           0x113
+ #define IDS_SCROLL              0x114
+ #define IDS_SEARCH              0x115
++/* the same in Windows' words */
++#define IDS_WIN_MARK            0x140
++#define IDS_WIN_COPY            0x141
++#define IDS_WIN_PASTE           0x142
++#define IDS_WIN_SELECTALL       0x143
++#define IDS_WIN_SCROLL          0x144
++#define IDS_WIN_SEARCH          0x145
++#define IDS_WIN_DEFAULT         0x146
++#define IDS_WIN7_DEFAULT        0x147
++/* what goes before the title meanwhile */
++#define IDS_TITLE_MARK          0x148
++#define IDS_TITLE_SELECT        0x149
++#define IDS_TITLE_SCROLL        0x14a
++/* the find dialog in Windows' words */
++#define IDS_FIND_WHAT           0x150
++#define IDS_FIND_CASE           0x151
++#define IDS_FIND_DIRECTION      0x152
++#define IDS_FIND_UP             0x153
++#define IDS_FIND_DOWN           0x154
+ 
+ #define IDS_DLG_TIT_DEFAULT     0x120
+ #define IDS_DLG_TIT_CURRENT     0x121
+@@ -193,6 +216,7 @@ unsigned int char_cells( struct console *console, WCHAR ch );
+ #define IDD_OPTION              0x0100
+ #define IDD_FONT                0x0200
+ #define IDD_CONFIG              0x0300
++#define IDD_FIND                0x0400
+ 
+ /* dialog boxes controls */
+ #define IDC_OPT_CURSOR_SMALL    0x0101
+@@ -223,3 +247,11 @@ unsigned int char_cells( struct console *console, WCHAR ch );
+ #define IDC_CNF_WIN_HEIGHT_UD   0x0308
+ #define IDC_CNF_CLOSE_EXIT      0x0309
+ #define IDC_CNF_EDITION_MODE    0x030a
++
++/* as on Windows */
++#define IDC_FIND_TEXT           601
++#define IDC_FIND_CASE           602
++#define IDC_FIND_UP             603
++#define IDC_FIND_DOWN           604
++#define IDC_FIND_WHAT           605
++#define IDC_FIND_DIRECTION      606
+diff --git a/programs/conhost/conhost.rc b/programs/conhost/conhost.rc
+index 2afb27d..c43ce54 100644
+--- a/programs/conhost/conhost.rc
++++ b/programs/conhost/conhost.rc
+@@ -37,6 +37,22 @@ BEGIN
+     IDS_SELECTALL,          "&Select all"
+     IDS_SCROLL,             "Sc&roll"
+     IDS_SEARCH,             "S&earch"
++    IDS_WIN_MARK,           "Mar&k"
++    IDS_WIN_COPY,           "Cop&y\tEnter"
++    IDS_WIN_PASTE,          "&Paste"
++    IDS_WIN_SELECTALL,      "&Select All"
++    IDS_WIN_SCROLL,         "Scro&ll"
++    IDS_WIN_SEARCH,         "&Find..."
++    IDS_WIN_DEFAULT,        "&Defaults"
++    IDS_WIN7_DEFAULT,       "#msgctxt#Windows 7#&Defaults"
++    IDS_TITLE_MARK,         "#msgctxt#console title#Mark"
++    IDS_TITLE_SELECT,       "#msgctxt#console title#Select"
++    IDS_TITLE_SCROLL,       "#msgctxt#console title#Scroll"
++    IDS_FIND_WHAT,          "#msgctxt#console find#Fi&nd what:"
++    IDS_FIND_CASE,          "#msgctxt#console find#Match &case"
++    IDS_FIND_DIRECTION,     "#msgctxt#console find#Direction"
++    IDS_FIND_UP,            "#msgctxt#console find#&Up"
++    IDS_FIND_DOWN,          "#msgctxt#console find#&Down"
+     IDS_FNT_DISPLAY,        "Each character is %1!u! pixels wide and %2!u! pixels high"
+     IDS_FNT_PREVIEW,        "This is a test"
+     IDS_DLG_TIT_DEFAULT,    "Setup - Default settings"
+@@ -114,6 +130,21 @@ FONT 8, "MS Shell Dlg"
+ 	COMBOBOX IDC_CNF_EDITION_MODE, 119, 69, 75, 60, CBS_DROPDOWNLIST|WS_VSCROLL|WS_TABSTOP
+ }
+ 
++IDD_FIND DIALOG 35, 93, 275, 69
++STYLE DS_MODALFRAME | DS_3DLOOK | WS_POPUP | WS_CAPTION | WS_VISIBLE
++CAPTION "Find"
++FONT 8, "MS Shell Dlg"
++{
++	LTEXT "Fi&nd What:", IDC_FIND_WHAT, 4, 9, 67, 9
++	EDITTEXT IDC_FIND_TEXT, 75, 7, 138, 12, ES_AUTOHSCROLL | WS_GROUP | WS_TABSTOP
++	AUTOCHECKBOX "Match &Case", IDC_FIND_CASE, 4, 46, 116, 12, WS_TABSTOP
++	GROUPBOX "Direction", IDC_FIND_DIRECTION, 125, 30, 88, 28, WS_GROUP
++	AUTORADIOBUTTON "&Up", IDC_FIND_UP, 129, 42, 39, 12, WS_GROUP
++	AUTORADIOBUTTON "&Down", IDC_FIND_DOWN, 171, 42, 39, 12, WS_TABSTOP
++	DEFPUSHBUTTON "&Find Next", IDOK, 220, 5, 50, 14, WS_GROUP
++	PUSHBUTTON "Cancel", IDCANCEL, 220, 23, 50, 14
++}
++
+ LANGUAGE LANG_NEUTRAL, SUBLANG_NEUTRAL
+ 
+ #define WINE_FILEDESCRIPTION_STR "Wine conhost"
+diff --git a/programs/conhost/window.c b/programs/conhost/window.c
+index 85ecf4d..f6b4af4 100644
+--- a/programs/conhost/window.c
++++ b/programs/conhost/window.c
+@@ -23,6 +23,7 @@
+ 
+ #include <commctrl.h>
+ #include <winreg.h>
++#include <shlwapi.h>
+ 
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
+@@ -48,6 +49,18 @@ struct console_window
+     BOOL              in_selection;    /* an area is being selected */
+     COORD             selection_start; /* selection coordinates */
+     COORD             selection_end;
++    BOOL              marking;         /* the area is selected with Edit > Mark */
++    BOOL              scrolling;       /* the keys scroll: Edit > Scroll */
++    unsigned int      title_states;    /* what the window's title tells of these */
++    HWND              find_dialog;     /* Edit > Find */
++    HWND              properties;      /* Windows' property sheet (open_properties) */
++    HANDLE            properties_process;
++    BOOL              properties_defaults;
++    FILETIME          properties_written; /* when the settings were last written, before */
++    WCHAR            *original_title;  /* the title that the console started with */
++    WCHAR            *sheet_key;       /* the property sheet's name for config_key */
++    unsigned int      history_buffers; /* these three are for the property sheet */
++    BOOL              fixed_pos;       /* the window opens at WindowPosition */
+     unsigned int      ui_charset;      /* default UI charset */
+     WCHAR            *config_key;      /* config registry key name */
+     LONG              ext_leading;     /* external leading for font */
+@@ -94,6 +107,9 @@ struct console_config
+     unsigned int  font_pitch_family;
+     unsigned int  font_weight;
+     WCHAR         face_name[LF_FACESIZE];
++    unsigned int  history_buffers;  /* number of history buffers; only kept */
++    BOOL          fixed_pos;        /* whether the window opens at screen_pos */
++    POINT         screen_pos;
+ };
+ 
+ static const char *debugstr_config( const struct console_config *config )
+@@ -184,9 +200,29 @@ static void load_registry_key( HKEY key, struct console_config *config )
+     {
+         int height = HIWORD(val);
+         int width  = LOWORD(val);
++        unsigned int dpi = GetDpiForSystem();
++        DWORD pixels;
++
++        /* Windows' property sheet writes pixels (see mark_font_size) */
++        count = sizeof(pixels);
++        if (win4wine_external_shell() &&
++            !RegQueryValueExW( key, L"Win4WineFontPixels", 0, &type, (BYTE *)&pixels, &count ) && pixels == val)
++        {
++            dpi = USER_DEFAULT_SCREEN_DPI;
++            config->cell_width = 0;  /* a TrueType font's comes from its height */
++            if (!val)
++            {
++                /* the sheet's way to say the OEM font: vga932.fon or vgaoem.fon */
++                wcscpy( config->face_name, L"Terminal" );
++                config->font_pitch_family = FF_MODERN;
++                width  = 8;
++                height = GetOEMCP() == 932 ? 18 : 12;
++            }
++        }
++
+         /* A value of zero reflects the default settings */
+-        if (height) config->cell_height = MulDiv( height, GetDpiForSystem(), USER_DEFAULT_SCREEN_DPI );
+-        if (width)  config->cell_width  = MulDiv( width,  GetDpiForSystem(), USER_DEFAULT_SCREEN_DPI );
++        if (height) config->cell_height = MulDiv( height, dpi, USER_DEFAULT_SCREEN_DPI );
++        if (width)  config->cell_width  = MulDiv( width,  dpi, USER_DEFAULT_SCREEN_DPI );
+     }
+ 
+     count = sizeof(val);
+@@ -234,10 +270,68 @@ static void load_registry_key( HKEY key, struct console_config *config )
+         config->win_height = HIWORD(val);
+         config->win_width  = LOWORD(val);
+     }
++
++    if (!win4wine_external_shell()) return;
++
++    count = sizeof(val);
++    if (!RegQueryValueExW( key, L"InsertMode", 0, &type, (BYTE *)&val, &count ))
++        config->insert_mode = val;
++
++    count = sizeof(val);
++    if (!RegQueryValueExW( key, L"NumberOfHistoryBuffers", 0, &type, (BYTE *)&val, &count ))
++        config->history_buffers = val;
++
++    count = sizeof(val);
++    if (!RegQueryValueExW( key, L"WindowPosition", 0, &type, (BYTE *)&val, &count ))
++    {
++        config->fixed_pos = TRUE;
++        config->screen_pos.x = (short)LOWORD(val);
++        config->screen_pos.y = (short)HIWORD(val);
++    }
++}
++
++/* The raster fonts of the property sheet. Japanese Windows' Terminal has the
++ * shapes of MS Gothic, in cells of its own (see update_console_font), and that
++ * is the font its consoles are drawn with here. */
++static BOOL is_raster_font( const struct console_config *config )
++{
++    return !(config->font_pitch_family & TMPF_TRUETYPE) && !wcsicmp( config->face_name, L"Terminal" );
++}
++
++static const WCHAR ms_gothicW[] = L"\xff2d\xff33 \x30b4\x30b7\x30c3\x30af";
++
++/* The console's raster fonts in all their sizes: Windows loads them at startup
++ * ([386Enh] in system.ini), they are not in the registry's list of fonts. */
++static void load_raster_fonts(void)
++{
++    static const WCHAR *names[] = { L"dosapp.fon", L"cga40woa.fon", L"cga80woa.fon", L"ega40woa.fon", L"ega80woa.fon" };
++    WCHAR path[MAX_PATH + 24];
++    unsigned int i, len = GetWindowsDirectoryW( path, MAX_PATH );
++    static BOOL loaded;
++
++    if (loaded) return;
++    loaded = TRUE;
++    for (i = 0; i < ARRAY_SIZE(names); i++)
++    {
++        swprintf( path + len, ARRAY_SIZE(path) - len, L"\\Fonts\\%s", names[i] );
++        if (GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES) AddFontResourceExW( path, FR_PRIVATE, NULL );
++    }
++}
++
++static void map_raster_font( struct console_config *config )
++{
++    if (!is_raster_font( config )) return;
++    if (GetOEMCP() != 932)
++    {
++        load_raster_fonts();
++        return;
++    }
++    wcscpy( config->face_name, ms_gothicW );
++    config->font_pitch_family = FF_MODERN | TMPF_TRUETYPE | TMPF_VECTOR;
+ }
+ 
+ /* load config from registry */
+-static void load_config( const WCHAR *key_name, struct console_config *config )
++static void load_config( const WCHAR *key_name, const WCHAR *sheet_key, struct console_config *config )
+ {
+     static const COLORREF color_map[] =
+     {
+@@ -266,20 +360,29 @@ static void load_config( const WCHAR *key_name, struct console_config *config )
+     config->menu_mask    = 0;
+     config->popup_attr   = 0xF5;
+     config->quick_edit   = 0;
+-    config->sb_height    = 150;
++    config->sb_height    = win4wine_external_shell() ? 300 : 150;
+     config->sb_width     = 80;
+-    config->attr         = 0x000F;
++    /* Windows writes light grey on black */
++    config->attr         = win4wine_external_shell() ? 0x0007 : 0x000F;
+     config->win_height   = 25;
+     config->win_width    = 80;
+     config->win_pos.X    = 0;
+     config->win_pos.Y    = 0;
+     config->edition_mode = 0;
+     config->close_on_exit= 1;
++    config->history_buffers = 4;
++    config->fixed_pos    = FALSE;
++    config->screen_pos.x = config->screen_pos.y = 0;
+ 
+     /* Load default console settings */
+     if (!RegOpenKeyW( HKEY_CURRENT_USER, L"Console", &key ))
+     {
+         load_registry_key( key, config );
++        /* Wine's white on black was saved with the other defaults at the first
++         * console, before the default was Windows' light grey; nobody chose it. */
++        if (win4wine_external_shell() && config->attr == 0x000F &&
++            RegQueryValueExW( key, L"Win4WineScreenColors", 0, NULL, NULL, NULL ))
++            config->attr = 0x0007;
+ 
+         /* Load app-specific console settings (if any) */
+         if (key_name && !RegOpenKeyW( key, key_name, &app_key ))
+@@ -288,8 +391,16 @@ static void load_config( const WCHAR *key_name, struct console_config *config )
+             load_registry_key( app_key, config );
+             RegCloseKey( app_key );
+         }
++        /* Windows 7's and ReactOS's property sheets have their own name for the key */
++        if (sheet_key && !RegOpenKeyW( key, sheet_key, &app_key ))
++        {
++            TRACE( "Loading %s console settings\n", wine_dbgstr_w(sheet_key) );
++            load_registry_key( app_key, config );
++            RegCloseKey( app_key );
++        }
+         RegCloseKey( key );
+     }
++    if (win4wine_external_shell()) map_raster_font( config );
+     TRACE( "%s\n", debugstr_config( config ));
+ }
+ 
+@@ -302,7 +413,7 @@ static void save_registry_key( HKEY key, const struct console_config *config, BO
+     TRACE( "%s\n", debugstr_config( config ));
+ 
+     if (!save_all)
+-        load_config( NULL, &default_config );
++        load_config( NULL, NULL, &default_config );
+ 
+     if (save_all || config->close_on_exit != default_config.close_on_exit)
+     {
+@@ -358,6 +469,7 @@ static void save_registry_key( HKEY key, const struct console_config *config, BO
+         val = MAKELONG( width, height );
+ 
+         RegSetValueExW( key, L"FontSize", 0, REG_DWORD, (BYTE *)&val, sizeof(val) );
++        if (win4wine_external_shell()) RegDeleteValueW( key, L"Win4WineFontPixels" );
+     }
+ 
+     if (save_all || config->font_weight != default_config.font_weight)
+@@ -413,6 +525,9 @@ static void save_registry_key( HKEY key, const struct console_config *config, BO
+     {
+         val = config->attr;
+         RegSetValueExW( key, L"ScreenColors", 0, REG_DWORD, (BYTE *)&val, sizeof(val) );
++        /* White in the defaults is the user's choice from here on (see load_config) */
++        if (save_all && win4wine_external_shell())
++            RegSetValueExW( key, L"Win4WineScreenColors", 0, REG_DWORD, (BYTE *)&val, sizeof(val) );
+     }
+ 
+     if (save_all || config->win_width != default_config.win_width ||
+@@ -650,7 +765,8 @@ static void update_window( struct console *console )
+         r.left   = r.top = 0;
+         r.right  = win_width  * console->active->font.width;
+         r.bottom = win_height * console->active->font.height;
+-        AdjustWindowRect( &r, GetWindowLongW( console->win, GWL_STYLE ), FALSE );
++        AdjustWindowRectEx( &r, GetWindowLongW( console->win, GWL_STYLE ), FALSE,
++                            GetWindowLongW( console->win, GWL_EXSTYLE ) );
+ 
+         dx = dy = 0;
+         if (console->active->width > win_width)
+@@ -1113,6 +1229,220 @@ static void move_selection( struct console *console, COORD c1, COORD c2 )
+     }
+ }
+ 
++/* Whether the menus have the words and keys of Windows' console: in the
++ * external shells, in the languages those are known for. */
++static BOOL windows_words(void)
++{
++    WORD language = PRIMARYLANGID( GetUserDefaultUILanguage() );
++    return win4wine_external_shell() && (language == LANG_ENGLISH || language == LANG_JAPANESE);
++}
++
++/* Show the screen buffer from column x and row y on, as far as it goes. */
++static void scroll_to( struct console *console, int x, int y )
++{
++    struct screen_buffer *buffer = console->active;
++    int width = buffer->win.right - buffer->win.left + 1, height = buffer->win.bottom - buffer->win.top + 1;
++
++    x = max( min( x, (int)buffer->width - width ), 0 );
++    y = max( min( y, (int)buffer->height - height ), 0 );
++    if (x == buffer->win.left && y == buffer->win.top) return;
++    SetRect( &buffer->win, x, y, x + width - 1, y + height - 1 );
++    update_window( console );
++}
++
++/* The keys of Edit > Scroll, as on Windows: the others do nothing. */
++static void handle_scroll_key( struct console *console, WPARAM key )
++{
++    const RECT *win = &console->active->win;
++    int page = win->bottom - win->top;
++    BOOL ctrl = GetKeyState( VK_CONTROL ) < 0;
++
++    switch (key)
++    {
++    case VK_UP:     scroll_to( console, win->left, win->top - 1 ); break;
++    case VK_DOWN:   scroll_to( console, win->left, win->top + 1 ); break;
++    case VK_LEFT:   scroll_to( console, win->left - 1, win->top ); break;
++    case VK_RIGHT:  scroll_to( console, win->left + 1, win->top ); break;
++    case VK_PRIOR:  scroll_to( console, win->left, win->top - page ); break;
++    case VK_NEXT:   scroll_to( console, win->left, win->top + page ); break;
++    case VK_HOME:   scroll_to( console, ctrl ? win->left : 0, ctrl ? 0 : win->top ); break;
++    case VK_END:    scroll_to( console, ctrl ? win->left : console->active->width,
++                               ctrl ? console->active->cursor_y - page : win->top ); break;
++    case VK_RETURN:
++    case VK_ESCAPE: console->window->scrolling = FALSE; break;
++    case VK_SHIFT:
++    case VK_CONTROL:
++    case VK_MENU:   break;
++    default:        MessageBeep( 0 ); break;
++    }
++}
++
++/* the last row with something in it: Windows selects all to there */
++static unsigned int last_text_row( struct console *console )
++{
++    unsigned int i = console->active->width * console->active->height;
++
++    while (i && (console->active->data[i - 1].ch == ' ' || !console->active->data[i - 1].ch)) i--;
++    return i ? (i - 1) / console->active->width : 0;
++}
++
++/* the number of cells of text at column x of row y, 0 when it is not there */
++static unsigned int match_text( struct console *console, const WCHAR *text, BOOL match_case, unsigned int x, unsigned int y )
++{
++    const struct screen_buffer *buffer = console->active;
++    const char_info_t *row = buffer->data + y * buffer->width;
++    BOOL wide = wide_cells( console );
++    unsigned int pos = x;
++
++    if (wide && (row[x].attr & COMMON_LVB_TRAILING_BYTE)) return 0;
++    for (; *text; text++)
++    {
++        if (pos >= buffer->width) return 0;
++        if (row[pos].ch != *text && (match_case || towlower( row[pos].ch ) != towlower( *text ))) return 0;
++        pos++;
++        if (wide && pos < buffer->width && (row[pos].attr & COMMON_LVB_TRAILING_BYTE)) pos++;
++    }
++    return pos - x;
++}
++
++/* Select the next place of text, from the selection or an end of the buffer
++ * on and around it, as Windows does. */
++static BOOL find_text( struct console *console, const WCHAR *text, BOOL match_case, BOOL up )
++{
++    struct console_window *window = console->window;
++    unsigned int width = console->active->width, count = width * console->active->height, pos, i, cells;
++    const RECT *win = &console->active->win;
++    COORD c, end;
++    int x, y;
++
++    if (!*text || !count) return FALSE;
++    pos = window->in_selection ? window->selection_start.Y * width + window->selection_start.X : up ? 0 : count - 1;
++    for (i = 0; i < count; i++)
++    {
++        pos = (pos + (up ? count - 1 : 1)) % count;
++        if (!(cells = match_text( console, text, match_case, pos % width, pos / width ))) continue;
++
++        c.X = pos % width;
++        end.X = c.X + cells - 1;
++        end.Y = c.Y = pos / width;
++        TRACE( "%s at %d,%d-%d\n", debugstr_w( text ), c.X, c.Y, end.X );
++        if (window->in_selection) update_selection( console, 0 );
++        window->in_selection = window->marking = FALSE;
++        x = c.X < win->left ? c.X : end.X > win->right ? win->left + end.X - win->right : win->left;
++        y = c.Y < win->top ? c.Y : c.Y > win->bottom ? win->top + c.Y - win->bottom : win->top;
++        scroll_to( console, x, y );
++        UpdateWindow( console->win );
++        window->selection_start = c;
++        window->selection_end = end;
++        update_selection( console, 0 );
++        window->in_selection = TRUE;
++        update_window_title( console );
++        return TRUE;
++    }
++    return FALSE;
++}
++
++/* Windows' dialog has the classic controls under a visual style too. */
++static void set_classic_controls( HWND dialog )
++{
++    HRESULT (WINAPI *set)(HWND, const WCHAR *, const WCHAR *);
++    HMODULE theme = LoadLibraryW( L"uxtheme.dll" );
++    HWND child;
++
++    if (!theme || !(set = (void *)GetProcAddress( theme, "SetWindowTheme" ))) return;
++    for (child = GetWindow( dialog, GW_CHILD ); child; child = GetWindow( child, GW_HWNDNEXT )) set( child, L"", L"" );
++}
++
++static INT_PTR WINAPI find_dialog_proc( HWND dialog, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    static const struct { WORD control, string; } texts[] =
++    {
++        { IDC_FIND_WHAT, IDS_FIND_WHAT }, { IDC_FIND_CASE, IDS_FIND_CASE }, { IDC_FIND_DIRECTION, IDS_FIND_DIRECTION },
++        { IDC_FIND_UP, IDS_FIND_UP }, { IDC_FIND_DOWN, IDS_FIND_DOWN },
++    };
++    struct console *console = (struct console *)GetWindowLongPtrW( dialog, DWLP_USER );
++    WCHAR text[256];
++    unsigned int i;
++
++    switch (msg)
++    {
++    case WM_INITDIALOG:
++        SetWindowLongPtrW( dialog, DWLP_USER, lparam );
++        for (i = 0; windows_words() && i < ARRAY_SIZE(texts); i++)
++        {
++            LoadStringW( GetModuleHandleW( NULL ), texts[i].string, text, ARRAY_SIZE(text) );
++            SetDlgItemTextW( dialog, texts[i].control, text );
++        }
++        SendDlgItemMessageW( dialog, IDC_FIND_TEXT, EM_LIMITTEXT, ARRAY_SIZE(text) - 1, 0 );
++        CheckRadioButton( dialog, IDC_FIND_UP, IDC_FIND_DOWN, IDC_FIND_DOWN );
++        set_classic_controls( dialog );
++        return TRUE;
++
++    case WM_COMMAND:
++        switch (LOWORD(wparam))
++        {
++        case IDOK:
++            GetDlgItemTextW( dialog, IDC_FIND_TEXT, text, ARRAY_SIZE(text) );
++            if (!find_text( console, text, IsDlgButtonChecked( dialog, IDC_FIND_CASE ),
++                            IsDlgButtonChecked( dialog, IDC_FIND_UP )))
++                MessageBeep( 0 );
++            return TRUE;
++        case IDCANCEL:
++            EnableWindow( console->win, TRUE );
++            console->window->find_dialog = 0;
++            DestroyWindow( dialog );
++            return TRUE;
++        }
++        break;
++    }
++    return FALSE;
++}
++
++/* The dialog has no loop of its own: programs go on writing meanwhile. */
++static void open_find_dialog( struct console *console )
++{
++    if (console->window->find_dialog) return;
++    console->window->find_dialog = CreateDialogParamW( GetModuleHandleW( NULL ), MAKEINTRESOURCEW( IDD_FIND ),
++                                                       console->win, find_dialog_proc, (LPARAM)console );
++    if (console->window->find_dialog) EnableWindow( console->win, FALSE );
++}
++
++BOOL is_find_message( struct console *console, MSG *msg )
++{
++    return console->window && console->window->find_dialog && IsDialogMessageW( console->window->find_dialog, msg );
++}
++
++/* The window's title: Windows puts what is being done before the console's. */
++void update_window_title( struct console *console )
++{
++    static const WORD ids[] = { IDS_TITLE_MARK, IDS_TITLE_SELECT, IDS_TITLE_SCROLL };
++    struct console_window *window = console->window;
++    const WCHAR *title = console->title ? console->title : L"";
++    unsigned int i, len = 0, states = 0;
++    WCHAR *text;
++
++    if (window && windows_words())
++    {
++        if (window->in_selection) states |= window->marking ? 1 : 2;
++        if (window->scrolling) states |= 4;
++        window->title_states = states;
++    }
++    if (!states || !(text = malloc( (lstrlenW( title ) + 100) * sizeof(WCHAR) )))
++    {
++        SetWindowTextW( console->win, title );
++        return;
++    }
++    for (i = 0; i < ARRAY_SIZE(ids); i++)
++    {
++        if (!(states & (1 << i))) continue;
++        len += LoadStringW( GetModuleHandleW( NULL ), ids[i], text + len, 40 );
++        text[len++] = ' ';
++    }
++    lstrcpyW( text + len, title );
++    SetWindowTextW( console->win, text );
++    free( text );
++}
++
+ /* copies the current selection into the clipboard */
+ static void copy_selection( struct console *console )
+ {
+@@ -1126,7 +1456,7 @@ static void copy_selection( struct console *console )
+     if (!OpenClipboard( console->win )) return;
+     EmptyClipboard();
+ 
+-    mem = GlobalAlloc( GMEM_MOVEABLE, (w + 1) * h * sizeof(WCHAR) );
++    mem = GlobalAlloc( GMEM_MOVEABLE, (w + 2) * h * sizeof(WCHAR) );
+     if (mem && (p = buf = GlobalLock( mem )))
+     {
+         BOOL wide = wide_cells( console );
+@@ -1152,12 +1482,13 @@ static void copy_selection( struct console *console )
+             /* strip spaces from the end of the line */
+             while (end > p && *(end - 1) == ' ')
+                 end--;
++            if (y < c.Y + h - 1 && win4wine_external_shell()) *end++ = '\r';  /* as on Windows */
+             *end = (y < c.Y + h - 1) ? '\n' : '\0';
+             p = end + 1;
+         }
+ 
+         TRACE( "%s\n", debugstr_w( buf ));
+-        if (p - buf != (w + 1) * h)
++        if (p - buf != (w + 2) * h)
+         {
+             HANDLE new_mem;
+             new_mem = GlobalReAlloc( mem, (p - buf) * sizeof(WCHAR), GMEM_MOVEABLE );
+@@ -1169,6 +1500,62 @@ static void copy_selection( struct console *console )
+     CloseClipboard();
+ }
+ 
++/* The key events of a pasted character on Windows: with Shift where its key
++ * needs it, and a line end is Enter once. */
++static unsigned int pasted_char_input( WCHAR ch, INPUT_RECORD *ir )
++{
++    SHORT key = VkKeyScanW( ch );
++    BYTE mods = HIBYTE( key );
++    unsigned int i, count = 0;
++    DWORD state = 0;
++    WORD mod = 0;
++
++    if (key == -1) key = mods = 0;
++    /* what Windows' layouts say, not all of Wine's */
++    if (ch == '\n') key = MAKEWORD( VK_RETURN, mods = 2 );
++    if (ch == 3) key = MAKEWORD( VK_CANCEL, mods = 0 );
++    if ((mods & 6) == 6)
++    {
++        mod = VK_MENU;
++        state = LEFT_CTRL_PRESSED | RIGHT_ALT_PRESSED;
++    }
++    else if (mods & 1) mod = VK_SHIFT;
++    else if (mods & 2) state = LEFT_CTRL_PRESSED;
++    if (mods & 1) state |= SHIFT_PRESSED;
++
++    memset( ir, 0, 4 * sizeof(*ir) );
++    for (i = 0; i < 4; i++)
++    {
++        BOOL modifier = i == 0 || i == 3;
++        KEY_EVENT_RECORD *event = &ir[count].Event.KeyEvent;
++
++        if (modifier && !mod) continue;
++        ir[count++].EventType = KEY_EVENT;
++        event->bKeyDown = i < 2;
++        event->wRepeatCount = 1;
++        event->wVirtualKeyCode = modifier ? mod : LOBYTE( key );
++        event->wVirtualScanCode = event->wVirtualKeyCode ? MapVirtualKeyW( event->wVirtualKeyCode, MAPVK_VK_TO_VSC ) : 0;
++        if (event->wVirtualKeyCode == VK_CANCEL) event->wVirtualScanCode = 0x46;
++        event->uChar.UnicodeChar = modifier ? 0 : ch;
++        event->dwControlKeyState = i < 3 ? state : 0;
++    }
++    return count;
++}
++
++static void paste_text( struct console *console, const WCHAR *text, unsigned int len )
++{
++    INPUT_RECORD ir[4];
++    unsigned int i;
++
++    len = wcsnlen( text, len );
++    if (len > 1 && text[len - 1] == '\n' && text[len - 2] == '\r') len--;
++    for (i = 0; i < len; i++)
++    {
++        if (text[i] == '\n' && i && text[i - 1] == '\r') continue;
++        write_console_input( console, ir, pasted_char_input( text[i], ir ), i == len - 1 );
++    }
++}
++
+ static void paste_clipboard( struct console *console )
+ {
+     WCHAR *ptr;
+@@ -1182,6 +1569,12 @@ static void paste_clipboard( struct console *console )
+         INPUT_RECORD ir[2];
+         SHORT sh;
+ 
++        if (win4wine_external_shell())
++        {
++            paste_text( console, ptr, len );
++            len = 0;
++        }
++
+         ir[0].EventType = KEY_EVENT;
+         ir[0].Event.KeyEvent.wRepeatCount = 0;
+         ir[0].Event.KeyEvent.dwControlKeyState = 0;
+@@ -1284,8 +1677,9 @@ static void handle_selection_key( struct console *console, BOOL down, WPARAM wpa
+         break;
+     }
+ 
+-    if (wparam < VK_SPACE)  /* Shift, Alt, Ctrl, Num Lock etc. */
++    if (wparam < VK_SPACE && !(wparam == VK_ESCAPE && win4wine_external_shell()))  /* Shift, Alt, Ctrl, Num Lock etc. */
+         return;
++    if (console->window->marking && wparam != VK_ESCAPE && win4wine_external_shell()) return;
+ 
+     update_selection( console, 0 );
+     console->window->in_selection = FALSE;
+@@ -1890,6 +2284,8 @@ static void apply_config( struct console *console, const struct console_config *
+     console->window->menu_mask     = config->menu_mask;
+     console->window->quick_edit    = config->quick_edit;
+     console->window->close_on_exit = config->close_on_exit;
++    console->window->history_buffers = config->history_buffers;
++    console->window->fixed_pos     = config->fixed_pos;
+ 
+     console->edition_mode = config->edition_mode;
+     console->history_mode = config->history_mode;
+@@ -1960,6 +2356,8 @@ static void current_config( struct console *console, struct console_config *conf
+     config->menu_mask     = console->window->menu_mask;
+     config->quick_edit    = console->window->quick_edit;
+     config->close_on_exit = console->window->close_on_exit;
++    config->history_buffers = console->window->history_buffers;
++    config->fixed_pos     = console->window->fixed_pos;
+ 
+     config->edition_mode = console->edition_mode;
+     config->history_mode = console->history_mode;
+@@ -2010,7 +2408,7 @@ static BOOL config_dialog( struct console *console, BOOL current )
+     if (current)
+         current_config( console, &di.config );
+     else
+-        load_config( NULL, &di.config );
++        load_config( NULL, NULL, &di.config );
+ 
+     prev_config = di.config;
+ 
+@@ -2088,6 +2486,315 @@ static BOOL config_dialog( struct console *console, BOOL current )
+     return TRUE;
+ }
+ 
++/* What Windows' property sheet gets and gives back, in a section: programs/rundll32 */
++#pragma pack(push,4)
++struct console_state
++{
++    ULONG    size;
++    COORD    buffer_size;
++    COORD    window_size;
++    POINT    window_pos;
++    COORD    font_size;
++    ULONG    font_family;
++    ULONG    font_weight;
++    WCHAR    face_name[LF_FACESIZE];
++    ULONG    cursor_size;
++    BOOL     full_screen;
++    BOOL     quick_edit;
++    BOOL     auto_position;
++    BOOL     insert_mode;
++    USHORT   screen_attr;
++    USHORT   popup_attr;
++    BOOL     history_no_dup;
++    ULONG    history_size;
++    ULONG    history_buffers;
++    COLORREF color_table[16];
++    ULONG    code_page;
++    ULONG    window;
++    WCHAR    title[1];
++};
++#pragma pack(pop)
++
++#define WM_CONSOLE_PROPERTIES_START  (WM_USER + 200)
++#define WM_CONSOLE_PROPERTIES_UPDATE (WM_USER + 201)
++#define WM_CONSOLE_PROPERTIES_END    (WM_USER + 202)
++
++/* the Japanese raster font, as it is called on Windows: map_raster_font */
++static void unmap_raster_font( struct console_config *config )
++{
++    if (GetOEMCP() != 932 || !config->cell_width || 2 * config->cell_width >= config->cell_height) return;
++    if (wcscmp( config->face_name, ms_gothicW ) && wcsicmp( config->face_name, L"MS Gothic" )) return;
++    wcscpy( config->face_name, L"Terminal" );
++    config->font_pitch_family = FF_MODERN;
++}
++
++/* The property sheet reads Defaults from the registry itself. Write the font
++ * there as Windows does: pixels, no width for a TrueType font (with one that is
++ * none of the font's sizes, the sheet of Windows 7 has no font selected). Values
++ * that are missing get those in use: the sheet has others of its own for them. */
++static void prepare_defaults(void)
++{
++    struct console_config config;
++    unsigned int i;
++    DWORD size;
++    HKEY key;
++
++    load_config( NULL, NULL, &config );
++    if (RegOpenKeyExW( HKEY_CURRENT_USER, L"Console", 0, KEY_READ | KEY_WRITE, &key )) return;
++    {
++        const struct { const WCHAR *name; DWORD value; } values[] =
++        {
++            { L"CursorSize", config.cursor_size },
++            { L"HistoryBufferSize", config.history_size },
++            { L"HistoryNoDup", config.history_mode },
++            { L"InsertMode", config.insert_mode },
++            { L"NumberOfHistoryBuffers", config.history_buffers },
++            { L"PopupColors", config.popup_attr },
++            { L"QuickEdit", config.quick_edit },
++            { L"ScreenBufferSize", MAKELONG( config.sb_width, config.sb_height ) },
++            { L"ScreenColors", config.attr },
++            { L"WindowSize", MAKELONG( config.win_width, config.win_height ) },
++        };
++        for (i = 0; i < ARRAY_SIZE(values); i++)
++            if (RegQueryValueExW( key, values[i].name, NULL, NULL, NULL, NULL ) == ERROR_FILE_NOT_FOUND)
++                RegSetValueExW( key, values[i].name, 0, REG_DWORD, (const BYTE *)&values[i].value, sizeof(DWORD) );
++    }
++
++    unmap_raster_font( &config );
++    if (!config.face_name[0])
++    {
++        RegCloseKey( key );
++        return;
++    }
++    if (config.font_pitch_family & TMPF_TRUETYPE) config.cell_width = 0;
++    size = MAKELONG( config.cell_width, config.cell_height );
++    RegSetValueExW( key, L"FaceName", 0, REG_SZ, (BYTE *)config.face_name,
++                    (wcslen( config.face_name ) + 1) * sizeof(WCHAR) );
++    RegSetValueExW( key, L"FontFamily", 0, REG_DWORD, (BYTE *)&config.font_pitch_family, sizeof(DWORD) );
++    RegSetValueExW( key, L"FontSize", 0, REG_DWORD, (BYTE *)&size, sizeof(size) );
++    RegSetValueExW( key, L"Win4WineFontPixels", 0, REG_DWORD, (BYTE *)&size, sizeof(size) );
++    RegCloseKey( key );
++}
++
++static HANDLE create_console_state( struct console *console )
++{
++    const WCHAR *title = console->window->original_title ? console->window->original_title : L"";
++    size_t len = wcslen( title ), size = offsetof( struct console_state, title[len + 1] );
++    SECURITY_ATTRIBUTES sa = { sizeof(sa), NULL, TRUE };
++    struct console_config config;
++    struct console_state *state;
++    HANDLE section;
++    RECT rect;
++
++    if (!(section = CreateFileMappingW( INVALID_HANDLE_VALUE, &sa, PAGE_READWRITE, 0, size, NULL ))) return NULL;
++    if (!(state = MapViewOfFile( section, FILE_MAP_ALL_ACCESS, 0, 0, 0 )))
++    {
++        CloseHandle( section );
++        return NULL;
++    }
++
++    current_config( console, &config );
++    GetWindowRect( console->win, &rect );
++    unmap_raster_font( &config );
++
++    state->size            = size;
++    state->buffer_size.X   = config.sb_width;
++    state->buffer_size.Y   = config.sb_height;
++    state->window_size.X   = config.win_width;
++    state->window_size.Y   = config.win_height;
++    state->window_pos.x    = rect.left;
++    state->window_pos.y    = rect.top;
++    state->font_size.X     = config.cell_width;
++    state->font_size.Y     = config.cell_height;
++    state->font_family     = config.font_pitch_family;
++    state->font_weight     = config.font_weight;
++    state->cursor_size     = config.cursor_size;
++    state->quick_edit      = !!config.quick_edit;
++    state->auto_position   = !config.fixed_pos;
++    state->insert_mode     = !!config.insert_mode;
++    state->screen_attr     = config.attr & 0xff;
++    state->popup_attr      = config.popup_attr & 0xff;
++    state->history_no_dup  = !!config.history_mode;
++    state->history_size    = config.history_size;
++    state->history_buffers = config.history_buffers;
++    state->code_page       = console->output_cp;
++    state->window          = HandleToULong( console->win );
++    wcscpy( state->face_name, config.face_name );
++    memcpy( state->color_table, config.color_map, sizeof(state->color_table) );
++    memcpy( state->title, title, (len + 1) * sizeof(WCHAR) );
++    UnmapViewOfFile( state );
++    return section;
++}
++
++/* The property sheet writes the registry itself, and the font's size in pixels,
++ * where this program's own values are for 96 DPI. So that load_registry_key can
++ * tell them apart, note the size if the sheet wrote the key. */
++static void mark_font_size( struct console *console, BOOL before )
++{
++    struct console_window *window = console->window;
++    DWORD val, count = sizeof(val);
++    HKEY key, app_key;
++    FILETIME written;
++
++    if (before) memset( &window->properties_written, 0, sizeof(window->properties_written) );
++    if (RegOpenKeyExW( HKEY_CURRENT_USER, L"Console", 0, KEY_READ | KEY_WRITE, &key )) return;
++    if (!window->properties_defaults)
++    {
++        const WCHAR *name = window->sheet_key ? window->sheet_key : window->config_key;
++        LSTATUS err = name ? RegOpenKeyExW( key, name, 0, KEY_READ | KEY_WRITE, &app_key ) : ERROR_FILE_NOT_FOUND;
++        RegCloseKey( key );
++        if (err) return;
++        key = app_key;
++    }
++    if (!RegQueryInfoKeyW( key, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &written ))
++    {
++        if (before) window->properties_written = written;
++        else if (CompareFileTime( &written, &window->properties_written ) &&
++                 !RegQueryValueExW( key, L"FontSize", 0, NULL, (BYTE *)&val, &count ))
++            RegSetValueExW( key, L"Win4WineFontPixels", 0, REG_DWORD, (BYTE *)&val, sizeof(val) );
++    }
++    RegCloseKey( key );
++}
++
++/* Properties and Defaults with the property sheet of the shell's Windows, in a
++ * process of its own: the console goes on meanwhile, and console.dll is 32-bit
++ * but for Windows 7's. FALSE if the prefix does not have the DLL. */
++static BOOL open_properties( struct console *console, BOOL current )
++{
++    struct console_window *window = console->window;
++    STARTUPINFOEXW si = {{ sizeof(si) }};
++    WCHAR dir[MAX_PATH], path[MAX_PATH], cmdline[MAX_PATH + 64];
++    PROCESS_INFORMATION pi;
++    HANDLE section = NULL;
++    SIZE_T size = 0;
++    BOOL ret;
++
++    if (!win4wine_external_shell()) return FALSE;
++    if (window->properties_process)
++    {
++        if (WaitForSingleObject( window->properties_process, 0 ) == WAIT_TIMEOUT)
++        {
++            if (window->properties) SetForegroundWindow( window->properties );
++            return TRUE;
++        }
++        CloseHandle( window->properties_process );
++        window->properties_process = NULL;
++        window->properties = NULL;
++    }
++
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7) GetSystemDirectoryW( dir, ARRAY_SIZE(dir) );
++    else if (!GetSystemWow64DirectoryW( dir, ARRAY_SIZE(dir) )) return FALSE;
++    swprintf( path, ARRAY_SIZE(path), L"%s\\console.dll", dir );
++    if (GetFileAttributesW( path ) == INVALID_FILE_ATTRIBUTES) return FALSE;
++    swprintf( path, ARRAY_SIZE(path), L"%s\\rundll32.exe", dir );
++
++    if (current && !(section = create_console_state( console ))) return FALSE;
++    swprintf( cmdline, ARRAY_SIZE(cmdline), L"\"%s\" --console-properties %#x %#x", path,
++              HandleToULong( console->win ), HandleToULong( section ));
++
++    window->properties_defaults = !current;
++    if (!current) prepare_defaults();
++    mark_font_size( console, TRUE );
++    if (section)
++    {
++        InitializeProcThreadAttributeList( NULL, 1, 0, &size );
++        if ((si.lpAttributeList = malloc( size )))
++        {
++            InitializeProcThreadAttributeList( si.lpAttributeList, 1, 0, &size );
++            UpdateProcThreadAttribute( si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
++                                       &section, sizeof(section), NULL, NULL );
++        }
++    }
++    ret = CreateProcessW( path, cmdline, NULL, NULL, !!section, EXTENDED_STARTUPINFO_PRESENT,
++                          NULL, dir, &si.StartupInfo, &pi );
++    free( si.lpAttributeList );
++    if (section) CloseHandle( section );
++    if (!ret) return FALSE;
++
++    TRACE( "started %s\n", debugstr_w(cmdline) );
++    AllowSetForegroundWindow( pi.dwProcessId );
++    CloseHandle( pi.hThread );
++    window->properties_process = pi.hProcess;
++    return TRUE;
++}
++
++/* The property sheet's values, from the section HANDLE of its process */
++static void update_properties( struct console *console, HANDLE handle )
++{
++    unsigned int i, count, old_attr = console->active->attr, max_width, max_height;
++    struct console_config config;
++    struct console_state *state;
++    HANDLE section;
++
++    if (!console->window->properties_process) return;
++    if (!DuplicateHandle( console->window->properties_process, handle, GetCurrentProcess(), &section,
++                          FILE_MAP_READ, FALSE, 0 )) return;
++    state = MapViewOfFile( section, FILE_MAP_READ, 0, 0, sizeof(*state) );
++    CloseHandle( section );
++    if (!state) return;
++
++    current_config( console, &config );
++    config.win_width       = max( 1, state->window_size.X );
++    config.win_height      = max( 1, state->window_size.Y );
++    config.sb_width        = max( config.win_width, state->buffer_size.X );
++    config.sb_height       = max( config.win_height, state->buffer_size.Y );
++    config.cell_width      = max( 0, state->font_size.X );
++    config.cell_height     = max( 1, state->font_size.Y );
++    config.font_pitch_family = state->font_family;
++    config.font_weight     = state->font_weight;
++    lstrcpynW( config.face_name, state->face_name, ARRAY_SIZE(config.face_name) );
++    config.cursor_size     = state->cursor_size;
++    config.quick_edit      = state->quick_edit;
++    config.fixed_pos       = !state->auto_position;
++    config.insert_mode     = state->insert_mode;
++    config.attr            = state->screen_attr;
++    config.popup_attr      = state->popup_attr;
++    config.history_mode    = state->history_no_dup;
++    config.history_size    = max( 1, min( state->history_size, 999 ));
++    config.history_buffers = state->history_buffers;
++    config.screen_pos      = state->window_pos;
++    memcpy( config.color_map, state->color_table, sizeof(config.color_map) );
++    UnmapViewOfFile( state );
++    map_raster_font( &config );
++    TRACE( "%s\n", debugstr_config( &config ));
++
++    /* no larger than the screen; the width of a TrueType font is about half its height */
++    max_width  = GetSystemMetrics( SM_CXSCREEN ) / (config.cell_width ? config.cell_width : (config.cell_height + 1) / 2);
++    max_height = GetSystemMetrics( SM_CYSCREEN ) / config.cell_height;
++    config.win_width  = min( config.win_width, max( 1, max_width ));
++    config.win_height = min( config.win_height, max( 1, max_height ));
++    if (config.win_pos.X + config.win_width > config.sb_width)
++        config.win_pos.X = config.sb_width - config.win_width;
++    if (config.win_pos.Y + config.win_height > config.sb_height)
++        config.win_pos.Y = config.sb_height - config.win_height;
++
++    /* the text in the former colors gets the new ones */
++    if (config.attr != old_attr)
++    {
++        count = console->active->width * console->active->height;
++        for (i = 0; i < count; i++)
++            if ((console->active->data[i].attr & 0xff) == (old_attr & 0xff))
++                console->active->data[i].attr = (console->active->data[i].attr & ~0xff) | (config.attr & 0xff);
++    }
++
++    SetRect( &console->window->update, 0, 0, console->active->width - 1, console->active->height - 1 );
++    apply_config( console, &config );
++    if (config.fixed_pos)
++        SetWindowPos( console->win, 0, config.screen_pos.x, config.screen_pos.y, 0, 0,
++                      SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE );
++}
++
++static void end_properties( struct console *console )
++{
++    struct console_window *window = console->window;
++
++    if (!window->properties_process) return;
++    CloseHandle( window->properties_process );
++    window->properties_process = NULL;
++    window->properties = NULL;
++    mark_font_size( console, FALSE );
++}
++
+ static void resize_window( struct console *console, int width, int height )
+ {
+     struct console_config config;
+@@ -2117,9 +2824,31 @@ static void set_menu_details( struct console *console, HMENU menu )
+     EnableMenuItem( menu, IDS_COPY, MF_BYCOMMAND |
+                     (console->window->in_selection ? MF_ENABLED : MF_GRAYED) );
+     EnableMenuItem( menu, IDS_PASTE, MF_BYCOMMAND |
+-                    (IsClipboardFormatAvailable(CF_UNICODETEXT) ? MF_ENABLED : MF_GRAYED) );
+-    EnableMenuItem( menu, IDS_SCROLL, MF_BYCOMMAND | MF_GRAYED );
+-    EnableMenuItem( menu, IDS_SEARCH, MF_BYCOMMAND | MF_GRAYED );
++                    (win4wine_external_shell() /* as on Windows */ ||
++                     IsClipboardFormatAvailable(CF_UNICODETEXT) ? MF_ENABLED : MF_GRAYED) );
++    EnableMenuItem( menu, IDS_SCROLL, MF_BYCOMMAND | (win4wine_external_shell() ? MF_ENABLED : MF_GRAYED) );
++    EnableMenuItem( menu, IDS_SEARCH, MF_BYCOMMAND | (win4wine_external_shell() ? MF_ENABLED : MF_GRAYED) );
++}
++
++static HMENU create_edit_menu(void)
++{
++    static const struct { WORD id, windows_id; } items[] =
++    {
++        { IDS_MARK, IDS_WIN_MARK }, { IDS_COPY, IDS_WIN_COPY }, { IDS_PASTE, IDS_WIN_PASTE },
++        { IDS_SELECTALL, IDS_WIN_SELECTALL }, { IDS_SCROLL, IDS_WIN_SCROLL }, { IDS_SEARCH, IDS_WIN_SEARCH },
++    };
++    BOOL windows = windows_words();
++    HMENU menu = CreatePopupMenu();
++    WCHAR buff[256];
++    unsigned int i;
++
++    for (i = 0; menu && i < ARRAY_SIZE(items); i++)
++    {
++        LoadStringW( GetModuleHandleW( NULL ), windows ? items[i].windows_id : items[i].id,
++                     buff, ARRAY_SIZE(buff) );
++        InsertMenuW( menu, -1, MF_BYPOSITION|MF_STRING, items[i].id, buff );
++    }
++    return menu;
+ }
+ 
+ static BOOL fill_menu( HMENU menu, BOOL sep )
+@@ -2130,26 +2859,26 @@ static BOOL fill_menu( HMENU menu, BOOL sep )
+ 
+     if (!menu) return FALSE;
+ 
+-    sub_menu = CreateMenu();
++    sub_menu = create_edit_menu();
+     if (!sub_menu) return FALSE;
+ 
+-    LoadStringW( module, IDS_MARK, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_MARK, buff );
+-    LoadStringW( module, IDS_COPY, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_COPY, buff );
+-    LoadStringW( module, IDS_PASTE, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_PASTE, buff );
+-    LoadStringW( module, IDS_SELECTALL, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_SELECTALL, buff );
+-    LoadStringW( module, IDS_SCROLL, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_SCROLL, buff );
+-    LoadStringW( module, IDS_SEARCH, buff, ARRAY_SIZE(buff) );
+-    InsertMenuW( sub_menu, -1, MF_BYPOSITION|MF_STRING, IDS_SEARCH, buff );
+-
++    if (sep && win4wine_external_shell())
++    {
++        /* Windows' console has its items right below Close, which has no key:
++         * Alt+F4 does not close a console. */
++        if (GetMenuStringW( menu, SC_CLOSE, buff, ARRAY_SIZE(buff), MF_BYCOMMAND ))
++        {
++            MENUITEMINFOW info = { .cbSize = sizeof(info), .fMask = MIIM_STRING, .dwTypeData = buff };
++            buff[wcscspn( buff, L"\t" )] = 0;
++            SetMenuItemInfoW( menu, SC_CLOSE, FALSE, &info );
++        }
++        sep = FALSE;
++    }
+     if (sep) InsertMenuW( menu, -1, MF_BYPOSITION|MF_SEPARATOR, 0, NULL );
+     LoadStringW( module, IDS_EDIT, buff, ARRAY_SIZE(buff) );
+     InsertMenuW( menu, -1, MF_BYPOSITION|MF_STRING|MF_POPUP, (UINT_PTR)sub_menu, buff );
+-    LoadStringW( module, IDS_DEFAULT, buff, ARRAY_SIZE(buff) );
++    LoadStringW( module, !windows_words() ? IDS_DEFAULT :
++                 win4wine_shell() == WIN4WINE_SHELL_WIN7 ? IDS_WIN7_DEFAULT : IDS_WIN_DEFAULT, buff, ARRAY_SIZE(buff) );
+     InsertMenuW( menu, -1, MF_BYPOSITION|MF_STRING, IDS_DEFAULT, buff );
+     LoadStringW( module, IDS_PROPERTIES, buff, ARRAY_SIZE(buff) );
+     InsertMenuW( menu, -1, MF_BYPOSITION|MF_STRING, IDS_PROPERTIES, buff );
+@@ -2157,6 +2886,54 @@ static BOOL fill_menu( HMENU menu, BOOL sep )
+     return TRUE;
+ }
+ 
++/* Windows' console is never larger than its screen buffer, nor than the whole
++ * cells the work area has room for; maximized, it stays as wide as the buffer. */
++static void limit_window_size( struct console *console, MINMAXINFO *info )
++{
++    struct screen_buffer *screen = console->active;
++    DWORD style = GetWindowLongW( console->win, GWL_STYLE ) & ~(WS_HSCROLL | WS_VSCROLL);
++    int cols, rows, border = GetSystemMetrics( SM_CXFRAME ), room_x, room_y;
++    MONITORINFO monitor = { .cbSize = sizeof(monitor) };
++    RECT frame = { 0 };
++
++    if (!screen || !screen->font.width || !screen->font.height) return;
++    if (!GetMonitorInfoW( MonitorFromWindow( console->win, MONITOR_DEFAULTTONEAREST ), &monitor )) return;
++    AdjustWindowRectEx( &frame, style, FALSE, GetWindowLongW( console->win, GWL_EXSTYLE ) );
++    /* a maximized window's frame is outside the work area */
++    room_x = monitor.rcWork.right - monitor.rcWork.left + 2 * border - (frame.right - frame.left);
++    room_y = monitor.rcWork.bottom - monitor.rcWork.top + 2 * border - (frame.bottom - frame.top);
++
++    rows = min( room_y / screen->font.height, screen->height );
++    if (rows < screen->height) room_x -= GetSystemMetrics( SM_CXVSCROLL );
++    cols = min( room_x / screen->font.width, screen->width );
++    if (cols < screen->width)
++    {
++        room_y -= GetSystemMetrics( SM_CYHSCROLL );
++        rows = min( room_y / screen->font.height, screen->height );
++    }
++    if (cols <= 0 || rows <= 0) return;
++
++    info->ptMaxSize.x = cols * screen->font.width + frame.right - frame.left;
++    info->ptMaxSize.y = rows * screen->font.height + frame.bottom - frame.top;
++    if (rows < screen->height) info->ptMaxSize.x += GetSystemMetrics( SM_CXVSCROLL );
++    if (cols < screen->width) info->ptMaxSize.y += GetSystemMetrics( SM_CYHSCROLL );
++    info->ptMaxTrackSize = info->ptMaxSize;
++    /* the sunken edge stays visible (the text starts at the third pixel on XP) */
++    info->ptMaxPosition.x = info->ptMaxPosition.y = -border;
++}
++
++/* XP draws a console's frame and scroll bars in the classic look also under a
++ * visual style (its dialogs get the style's frame); Windows 7 draws the style's. */
++static void set_classic_frame( HWND hwnd )
++{
++    void (WINAPI *set)(HWND);
++    HMODULE theme;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_XP) return;
++    if (!(theme = LoadLibraryW( L"uxtheme.dll" ))) return;
++    if ((set = (void *)GetProcAddress( theme, "Win4WineSetClassicFrame" ))) set( hwnd );
++}
++
+ static LRESULT window_create( HWND hwnd, const CREATESTRUCTW *create )
+ {
+     struct console *console = create->lpCreateParams;
+@@ -2171,18 +2948,20 @@ static LRESULT window_create( HWND hwnd, const CREATESTRUCTW *create )
+     {
+         sys_menu = GetSystemMenu( hwnd, FALSE );
+         if (!sys_menu) return 0;
+-        console->window->popup_menu = CreatePopupMenu();
++        /* Windows' right click gives the Edit menu itself */
++        console->window->popup_menu = win4wine_external_shell() ? create_edit_menu() : CreatePopupMenu();
+         if (!console->window->popup_menu) return 0;
+ 
+         fill_menu( sys_menu, TRUE );
+-        fill_menu( console->window->popup_menu, FALSE );
++        if (!win4wine_external_shell()) fill_menu( console->window->popup_menu, FALSE );
+ 
+         console->window->mem_dc = CreateCompatibleDC( 0 );
++        set_classic_frame( hwnd );
+     }
+     return 0;
+ }
+ 
+-static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++static LRESULT handle_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+ {
+     struct console *console = (struct console *)GetWindowLongPtrW( hwnd, 0 );
+ 
+@@ -2236,12 +3015,30 @@ static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
+     case WM_KEYUP:
+         if (console->window && console->window->in_selection)
+             handle_selection_key( console, msg == WM_KEYDOWN, wparam, lparam );
++        else if (console->window && console->window->scrolling)
++        {
++            if (msg == WM_KEYDOWN) handle_scroll_key( console, wparam );
++        }
+         else
+             record_key_input( console, msg == WM_KEYDOWN, wparam, lparam );
+         break;
+ 
++    case WM_GETMINMAXINFO:
++        if (console && console->window && win4wine_external_shell())
++            limit_window_size( console, (MINMAXINFO *)lparam );
++        break;
++
+     case WM_SYSKEYDOWN:
+     case WM_SYSKEYUP:
++        /* Alt+Space opens the system menu (no WM_SYSCHAR comes: the message
++         * loop does not translate the keys) */
++        if (win4wine_external_shell() && wparam == VK_SPACE && console->window)
++        {
++            if (msg == WM_SYSKEYDOWN) SendMessageW( hwnd, WM_SYSCOMMAND, SC_KEYMENU, ' ' );
++            break;
++        }
++        /* Alt+Enter is the full screen on Windows, and nothing where there is none */
++        if (win4wine_external_shell() && wparam == VK_RETURN && console->window) break;
+         record_key_input( console, msg == WM_SYSKEYDOWN, wparam, lparam );
+         break;
+ 
+@@ -2310,6 +3107,18 @@ static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
+         break;
+ 
+     case WM_RBUTTONDOWN:
++        /* Quick Edit mode: the right button copies the selection, or pastes */
++        if (win4wine_external_shell() && console->window && console->window->quick_edit)
++        {
++            if (console->window->in_selection)
++            {
++                console->window->in_selection = FALSE;
++                update_selection( console, 0 );
++                copy_selection( console );
++            }
++            else paste_clipboard( console );
++            break;
++        }
+         if (console->window && (wparam & (MK_CONTROL|MK_SHIFT)) == console->window->menu_mask)
+         {
+             POINT       pt;
+@@ -2432,13 +3241,18 @@ static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
+ 
+     case WM_SYSCOMMAND:
+         if (!console->window) break;
++        /* Alt+F4 does not close a Windows console. The window manager takes
++         * the key and asks to close the window; a menu's Close has the
++         * pointer's place. */
++        if (win4wine_external_shell() && wparam == SC_CLOSE && !lparam && GetKeyState( VK_MENU ) < 0)
++            break;
+         switch (wparam)
+         {
+         case IDS_DEFAULT:
+-            config_dialog( console, FALSE );
++            if (!open_properties( console, FALSE )) config_dialog( console, FALSE );
+             break;
+         case IDS_PROPERTIES:
+-            config_dialog( console, TRUE );
++            if (!open_properties( console, TRUE )) config_dialog( console, TRUE );
+             break;
+         default:
+             return DefWindowProcW( hwnd, msg, wparam, lparam );
+@@ -2450,16 +3264,17 @@ static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
+         switch (wparam)
+         {
+         case IDS_DEFAULT:
+-            config_dialog( console, FALSE );
++            if (!open_properties( console, FALSE )) config_dialog( console, FALSE );
+             break;
+         case IDS_PROPERTIES:
+-            config_dialog( console, TRUE );
++            if (!open_properties( console, TRUE )) config_dialog( console, TRUE );
+             break;
+         case IDS_MARK:
+             console->window->selection_start.X = console->window->selection_start.Y = 0;
+             console->window->selection_end.X = console->window->selection_end.Y = 0;
+             update_selection( console, 0 );
+             console->window->in_selection = TRUE;
++            console->window->marking = TRUE;
+             break;
+         case IDS_COPY:
+             if (console->window->in_selection)
+@@ -2475,13 +3290,16 @@ static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
+         case IDS_SELECTALL:
+             console->window->selection_start.X = console->window->selection_start.Y = 0;
+             console->window->selection_end.X = console->active->width - 1;
+-            console->window->selection_end.Y = console->active->height - 1;
++            console->window->selection_end.Y = win4wine_external_shell() ? last_text_row( console )
++                                                                         : console->active->height - 1;
+             update_selection( console, 0 );
+             console->window->in_selection = TRUE;
+             break;
+         case IDS_SCROLL:
++            console->window->scrolling = TRUE;
++            break;
+         case IDS_SEARCH:
+-            FIXME( "Unhandled yet command: %Ix\n", wparam );
++            open_find_dialog( console );
+             break;
+         default:
+             return DefWindowProcW( hwnd, msg, wparam, lparam );
+@@ -2493,6 +3311,18 @@ static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
+         set_menu_details( console, GetSystemMenu(console->win, FALSE) );
+         break;
+ 
++    case WM_CONSOLE_PROPERTIES_START:
++        if (console->window) console->window->properties = (HWND)wparam;
++        break;
++
++    case WM_CONSOLE_PROPERTIES_UPDATE:
++        if (console->window) update_properties( console, (HANDLE)wparam );
++        break;
++
++    case WM_CONSOLE_PROPERTIES_END:
++        if (console->window) end_properties( console );
++        break;
++
+     default:
+         return DefWindowProcW( hwnd, msg, wparam, lparam );
+     }
+@@ -2500,6 +3330,25 @@ static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lp
+     return 0;
+ }
+ 
++static LRESULT WINAPI window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
++{
++    LRESULT ret = handle_message( hwnd, msg, wparam, lparam );
++    struct console *console = (struct console *)GetWindowLongPtrW( hwnd, 0 );
++    struct console_window *window = console ? console->window : NULL;
++
++    if (window && console->win && win4wine_external_shell())
++    {
++        unsigned int states = (!window->in_selection ? 0 : window->marking ? 1 : 2) | (window->scrolling ? 4 : 0);
++        if (!window->in_selection) window->marking = FALSE;
++        if (states != window->title_states)
++        {
++            window->title_states = states;
++            update_window_title( console );
++        }
++    }
++    return ret;
++}
++
+ void update_window_config( struct console *console, BOOL delay )
+ {
+     const int delay_timeout = 50;
+@@ -2522,41 +3371,164 @@ void update_window_region( struct console *console, const RECT *update )
+     update_window_config( console, TRUE );
+ }
+ 
+-/* win4wine: Windows' console window has the icon of the program that it was
+- * opened for, here the process that started this one. */
+-static void set_program_icon( struct console *console )
++/* The title of a console that was opened with a shortcut (STARTF_TITLEISLINKNAME)
++ * is the shortcut's name in its folder, as on Windows. */
++void get_startup_title( const STARTUPINFOW *si, WCHAR *title, unsigned int size )
++{
++    WCHAR ini[MAX_PATH], value[MAX_PATH], *ext;
++    const WCHAR *name;
++
++    lstrcpynW( title, si->lpTitle ? si->lpTitle : L"", size );
++    if (!si->lpTitle || !(si->dwFlags & STARTF_TITLEISLINKNAME)) return;
++
++    name = wcsrchr( si->lpTitle, '\\' );
++    name = name ? name + 1 : si->lpTitle;
++    if (name > si->lpTitle && name - si->lpTitle + ARRAY_SIZE(L"desktop.ini") <= ARRAY_SIZE(ini))
++    {
++        /* the localized one, as for the Start menu's items */
++        lstrcpynW( ini, si->lpTitle, name - si->lpTitle + 1 );
++        wcscat( ini, L"desktop.ini" );
++        if (GetPrivateProfileStringW( L"LocalizedFileNames", name, NULL, value, ARRAY_SIZE(value), ini ) &&
++            SUCCEEDED(SHLoadIndirectString( value, title, size, NULL )) && title[0])
++            return;
++    }
++    lstrcpynW( title, name, size );
++    if ((ext = wcsrchr( title, '.' )) && (!wcsicmp( ext, L".lnk" ) || !wcsicmp( ext, L".pif" ))) *ext = 0;
++}
++
++static BOOL read_file( HANDLE file, void *buffer, DWORD size )
++{
++    DWORD read;
++    return ReadFile( file, buffer, size, &read, NULL ) && read == size;
++}
++
++/* The icon that a shortcut names itself (the public shell link file format). */
++static BOOL get_link_icon( const WCHAR *link, WCHAR *path, int *index )
++{
++    enum { HAS_IDLIST = 1, HAS_LINKINFO = 2, HAS_NAME = 4, HAS_ICON = 0x40, IS_UNICODE = 0x80 };
++    DWORD header[19], size, flag;
++    WCHAR text[MAX_PATH];
++    char textA[MAX_PATH];
++    BOOL ret = FALSE;
++    HANDLE file;
++    WORD len;
++
++    file = CreateFileW( link, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                        NULL, OPEN_EXISTING, 0, 0 );
++    if (file == INVALID_HANDLE_VALUE) return FALSE;
++    if (!read_file( file, header, sizeof(header) ) || header[0] != sizeof(header) || !(header[5] & HAS_ICON)) goto done;
++    *index = header[14];
++    if (header[5] & HAS_IDLIST)
++    {
++        if (!read_file( file, &len, sizeof(len) )) goto done;
++        SetFilePointer( file, len, NULL, FILE_CURRENT );
++    }
++    if (header[5] & HAS_LINKINFO)
++    {
++        if (!read_file( file, &size, sizeof(size) ) || size < sizeof(size) || size > 0x100000) goto done;
++        SetFilePointer( file, size - sizeof(size), NULL, FILE_CURRENT );
++    }
++    /* the name, relative path, working directory and arguments come first */
++    for (flag = HAS_NAME; flag <= HAS_ICON; flag <<= 1)
++    {
++        if (!(header[5] & flag)) continue;
++        if (!read_file( file, &len, sizeof(len) )) goto done;
++        size = header[5] & IS_UNICODE ? len * sizeof(WCHAR) : len;
++        if (flag != HAS_ICON) SetFilePointer( file, size, NULL, FILE_CURRENT );
++        else if (len && len < MAX_PATH)
++        {
++            if (header[5] & IS_UNICODE) ret = read_file( file, text, size );
++            else if (read_file( file, textA, size ))
++                ret = (len = MultiByteToWideChar( CP_ACP, 0, textA, len, text, MAX_PATH - 1 )) != 0;
++        }
++    }
++    if (ret)
++    {
++        text[len] = 0;
++        ret = ExpandEnvironmentStringsW( text, path, MAX_PATH ) - 1 < MAX_PATH;
++    }
++
++done:
++    CloseHandle( file );
++    return ret;
++}
++
++static BOOL set_window_icon( struct console *console, const WCHAR *path, int index )
++{
++    WCHAR directory[MAX_PATH], redirected[MAX_PATH];
++    HICON large_icon = 0, small_icon = 0;
++    UINT len;
++
++    /* All shells but Windows 7's are 32-bit programs: what they and their
++     * shortcuts call system32 is syswow64 for this one. */
++    if (win4wine_external_shell() && win4wine_shell() != WIN4WINE_SHELL_WIN7 &&
++        (len = GetSystemDirectoryW( directory, MAX_PATH )) && len < MAX_PATH &&
++        !wcsnicmp( path, directory, len ) && path[len] == '\\' &&
++        (len = GetSystemWow64DirectoryW( redirected, MAX_PATH )) &&
++        len + wcslen( path + wcslen( directory )) < MAX_PATH)
++    {
++        wcscat( redirected, path + wcslen( directory ));
++        if (GetFileAttributesW( redirected ) != INVALID_FILE_ATTRIBUTES) path = redirected;
++    }
++
++    PrivateExtractIconsW( path, index, GetSystemMetrics( SM_CXICON ), GetSystemMetrics( SM_CYICON ),
++                          &large_icon, NULL, 1, 0 );
++    PrivateExtractIconsW( path, index, GetSystemMetrics( SM_CXSMICON ), GetSystemMetrics( SM_CYSMICON ),
++                          &small_icon, NULL, 1, 0 );
++    if (!large_icon && !small_icon) return FALSE;
++    SendMessageW( console->win, WM_SETICON, ICON_BIG, (LPARAM)large_icon );
++    SendMessageW( console->win, WM_SETICON, ICON_SMALL, (LPARAM)small_icon );
++    return TRUE;
++}
++
++/* The icon of the shortcut, or else of the program that the console is for:
++ * the one that started this process. */
++void set_startup_icon( struct console *console, const STARTUPINFOW *si )
+ {
+-    static const struct { int type, metric; } icons[] = {{ICON_BIG, SM_CXICON}, {ICON_SMALL, SM_CXSMICON}};
+     PROCESS_BASIC_INFORMATION info;
++    DWORD size = MAX_PATH;
+     WCHAR path[MAX_PATH];
+-    DWORD len = ARRAY_SIZE(path);
+     HANDLE process;
+-    HICON icon;
+-    BOOL ret;
+-    int i, index = 0;
++    int index;
++
++    if ((si->dwFlags & STARTF_TITLEISLINKNAME) && si->lpTitle && get_link_icon( si->lpTitle, path, &index ) &&
++        set_window_icon( console, path, index ))
++        return;
+ 
+     if (NtQueryInformationProcess( GetCurrentProcess(), ProcessBasicInformation, &info, sizeof(info), NULL )) return;
+     if (!(process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, info.InheritedFromUniqueProcessId ))) return;
+-    ret = QueryFullProcessImageNameW( process, 0, path, &len );
+-    CloseHandle( process );
+-    if (!ret) return;
+-    /* Windows 9x's prompt has the MS-DOS icon */
+-    if (win4wine_shell_is_9x() && len > 8 && !wcsicmp( path + len - 8, L"\\cmd.exe" ))
+-        wcscpy( path, L"C:\\windows\\system32\\pifmgr.dll" );
+-    /* and Windows 3.1's the one that Program Manager has for it */
+-    if (win4wine_shell_version_is( "wfw311" ) && len > 8 && !wcsicmp( path + len - 8, L"\\cmd.exe" ))
++    index = 0;
++    if (QueryFullProcessImageNameW( process, 0, path, &size ))
+     {
+-        wcscpy( path, L"C:\\windows\\progman.exe" );
+-        index = 9;
++        if (size > 8 && !wcsicmp( path + size - 8, L"\\cmd.exe" ))
++        {
++            /* Windows 9x's prompt has the MS-DOS icon, and Windows 3.1's the one that
++             * Program Manager has for it */
++            if (win4wine_shell_version_is( "wfw311" ))
++            {
++                wcscpy( path, L"C:\\windows\\progman.exe" );
++                index = 9;
++            }
++            else if (win4wine_shell_is_9x()) wcscpy( path, L"C:\\windows\\system32\\pifmgr.dll" );
++        }
++        set_window_icon( console, path, index );
+     }
++    CloseHandle( process );
++}
+ 
+-    for (i = 0; i < ARRAY_SIZE(icons); i++)
+-    {
+-        int size = GetSystemMetrics( icons[i].metric );
+-        icon = NULL;
+-        if (PrivateExtractIconsW( path, index, size, size, &icon, NULL, 1, 0 ) == 1 && icon)
+-            SendMessageW( console->win, WM_SETICON, icons[i].type, (LPARAM)icon );
+-    }
++/* Windows 7 and ReactOS keep a title's settings under a name with %SystemRoot% for the
++ * Windows directory: %SystemRoot%_system32_cmd.exe. NULL for other titles. */
++static WCHAR *get_sheet_key( const WCHAR *config_key )
++{
++    static const WCHAR rootW[] = L"%SystemRoot%";
++    WCHAR dir[MAX_PATH], *ret;
++    size_t i, len = GetWindowsDirectoryW( dir, ARRAY_SIZE(dir) ), size;
++
++    for (i = 0; i < len; i++) if (dir[i] == '\\') dir[i] = '_';
++    if (!len || wcsnicmp( config_key, dir, len ) || (config_key[len] && config_key[len] != '_')) return NULL;
++    size = ARRAY_SIZE(rootW) + wcslen( config_key + len );
++    if ((ret = malloc( size * sizeof(WCHAR) ))) swprintf( ret, size, L"%s%s", rootW, config_key + len );
++    return ret;
+ }
+ 
+ BOOL init_window( struct console *console )
+@@ -2583,9 +3555,12 @@ BOOL init_window( struct console *console )
+         for (i = 0; i < title_len; i++)
+             console->window->config_key[i] = si.lpTitle[i] == '\\' ? '_' : si.lpTitle[i];
+         console->window->config_key[title_len] = 0;
++        console->window->original_title = wcsdup( si.lpTitle );
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_REACTOS)
++            console->window->sheet_key = get_sheet_key( console->window->config_key );
+     }
+ 
+-    load_config( console->window->config_key, &config );
++    load_config( console->window->config_key, console->window->sheet_key, &config );
+     if (si.dwFlags & STARTF_USECOUNTCHARS)
+     {
+         config.sb_width  = si.dwXCountChars;
+@@ -2606,14 +3581,15 @@ BOOL init_window( struct console *console )
+     wndclass.lpszClassName = L"WineConsoleClass";
+     RegisterClassW(&wndclass);
+ 
+-    if (!CreateWindowW( wndclass.lpszClassName, NULL,
++    /* Windows' console has a sunken edge around its text */
++    if (!CreateWindowExW( win4wine_external_shell() ? WS_EX_CLIENTEDGE : 0, wndclass.lpszClassName, NULL,
+                         WS_OVERLAPPED|WS_CAPTION|WS_SYSMENU|WS_THICKFRAME|WS_MINIMIZEBOX|
+-                        WS_MAXIMIZEBOX|WS_HSCROLL|WS_VSCROLL, CW_USEDEFAULT, CW_USEDEFAULT,
++                        WS_MAXIMIZEBOX|WS_HSCROLL|WS_VSCROLL,
++                        config.fixed_pos ? config.screen_pos.x : CW_USEDEFAULT,
++                        config.fixed_pos ? config.screen_pos.y : CW_USEDEFAULT,
+                         0, 0, 0, 0, wndclass.hInstance, console ))
+         return FALSE;
+ 
+-    if (win4wine_external_shell()) set_program_icon( console );
+-
+     if (!config.face_name[0])
+         set_first_font( console, &config );
+ 
+diff --git a/programs/rundll32/Makefile.in b/programs/rundll32/Makefile.in
+index f2aa974..cf9d0f4 100644
+--- a/programs/rundll32/Makefile.in
++++ b/programs/rundll32/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = rundll32.exe
+-IMPORTS   = user32 kernelbase
++IMPORTS   = user32 gdi32 kernelbase
+ 
+ EXTRADLLFLAGS = -mwindows -municode
+ 
+diff --git a/programs/rundll32/rundll32.c b/programs/rundll32/rundll32.c
+index 7eb6cbd..cc88830 100644
+--- a/programs/rundll32/rundll32.c
++++ b/programs/rundll32/rundll32.c
+@@ -36,6 +36,7 @@
+ /* Exclude rarely-used stuff from Windows headers */
+ #define WIN32_LEAN_AND_MEAN
+ #include "windows.h"
++#include "cpl.h"
+ #include "wine/winbase16.h"
+ #include "wine/asm.h"
+ #include "wine/debug.h"
+@@ -215,6 +216,24 @@ static WCHAR *parse_arguments( WCHAR *cmdline, WCHAR **dll, WCHAR **entrypoint )
+     return p;
+ }
+ 
++/* win4wine: waits for the process that does the work and answers messages: a
++ * program that sent one to all windows (DDE: Windows 2000's ncpa.cpl opening its
++ * folder) waited 30 seconds for this process's */
++static void wait_for_process( HANDLE process )
++{
++    MSG msg;
++
++    if (win4wine_external_shell())
++    {
++        while (MsgWaitForMultipleObjects( 1, &process, FALSE, INFINITE, QS_ALLINPUT ) == WAIT_OBJECT_0 + 1)
++        {
++            while (PeekMessageW( &msg, 0, 0, 0, PM_REMOVE ))
++                if (msg.message != WM_QUIT) DispatchMessageW( &msg );
++        }
++    }
++    WaitForSingleObject( process, INFINITE );
++}
++
+ /* In the Windows 7 and ReactOS shells' sessions, an entry point of shell32.dll
+  * that Wine's shell32 does not have (Options_RunDLL: the Control Panel's Folder
+  * Options and Taskbar and Start Menu) runs in the copy of rundll32 that the
+@@ -251,11 +270,19 @@ static void reexec_shell_dlls( WCHAR *args, const WCHAR *dll )
+     TRACE( "restarting with the shell's DLLs: %s\n", debugstr_w(cmdline) );
+     GetStartupInfoW( &si );
+     if (!CreateProcessW( app, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi )) return;
+-    WaitForSingleObject( pi.hProcess, INFINITE );
++    wait_for_process( pi.hProcess );
+     GetExitCodeProcess( pi.hProcess, &exit_code );
+     ExitProcess( exit_code );
+ }
+ 
++/* Entry points that Wine's shell32 only has as stubs: "Open with", which the
++ * shells run for a file that no program is registered for. */
++static BOOL is_shell32_stub( const WCHAR *entry )
++{
++    return !wcsicmp( entry, L"OpenAs_RunDLL" ) || !wcsicmp( entry, L"OpenAs_RunDLLA" ) ||
++           !wcsicmp( entry, L"OpenAs_RunDLLW" );
++}
++
+ static void reexec_self( WCHAR *args, WORD machine )
+ {
+     SYSTEM_SUPPORTED_PROCESSOR_ARCHITECTURES_INFORMATION machines[8];
+@@ -292,13 +319,209 @@ static void reexec_self( WCHAR *args, WORD machine )
+                         NULL, NULL, &si.StartupInfo, &pi ))
+     {
+         DWORD exit_code;
+-        WaitForSingleObject( pi.hProcess, INFINITE );
++        wait_for_process( pi.hProcess );
+         GetExitCodeProcess( pi.hProcess, &exit_code );
+         ExitProcess( exit_code );
+     }
+     Wow64RevertWow64FsRedirection(cookie);
+ }
+ 
++/* What a console tells its property sheet, Windows' console.dll, and gets back
++ * (XP, 2000 and ReactOS: in a section whose handle is CPlApplet's window). */
++#pragma pack(push,4)
++struct console_state
++{
++    ULONG    size;
++    COORD    buffer_size;
++    COORD    window_size;
++    POINT    window_pos;
++    COORD    font_size;
++    ULONG    font_family;
++    ULONG    font_weight;
++    WCHAR    face_name[LF_FACESIZE];
++    ULONG    cursor_size;
++    BOOL     full_screen;
++    BOOL     quick_edit;
++    BOOL     auto_position;
++    BOOL     insert_mode;
++    USHORT   screen_attr;
++    USHORT   popup_attr;
++    BOOL     history_no_dup;
++    ULONG    history_size;
++    ULONG    history_buffers;
++    COLORREF color_table[16];
++    ULONG    code_page;
++    ULONG    window;
++    WCHAR    title[1];
++};
++#pragma pack(pop)
++
++/* The same for Windows 7's, which the console calls in its own process:
++ * CONSOLE_STATE_INFO in winconp.h of Microsoft's published console sources. */
++struct console_state_win7
++{
++    COORD    buffer_size;
++    COORD    window_size;
++    int      window_x;
++    int      window_y;
++    COORD    font_size;
++    UINT     font_family;
++    UINT     font_weight;
++    WCHAR    face_name[LF_FACESIZE];
++    UINT     cursor_size;
++    UINT     full_screen : 1;
++    UINT     quick_edit : 1;
++    UINT     auto_position : 1;
++    UINT     insert_mode : 1;
++    UINT     history_no_dup : 1;
++    UINT     full_screen_supported : 1;
++    UINT     update_values : 1;
++    UINT     defaults : 1;
++    WORD     screen_attr;
++    WORD     popup_attr;
++    UINT     history_size;
++    UINT     history_buffers;
++    COLORREF color_table[16];
++    HWND     window;
++    HICON    icon;
++    WCHAR   *title;
++    WCHAR   *link_title;
++    UINT     code_page;
++    UINT     reserved[32];
++};
++
++#define WM_CONSOLE_PROPERTIES_UPDATE (WM_USER + 201)
++#define WM_CONSOLE_PROPERTIES_END    (WM_USER + 202)
++
++static void console_properties_win7( APPLET_PROC applet, HWND window, HANDLE section )
++{
++    struct console_state_win7 info = { .window = window, .defaults = !section };
++    struct console_state *state = NULL;
++
++    if (section)
++    {
++        if (!(state = MapViewOfFile( section, FILE_MAP_ALL_ACCESS, 0, 0, 0 ))) return;
++        info.buffer_size     = state->buffer_size;
++        info.window_size     = state->window_size;
++        info.window_x        = state->window_pos.x;
++        info.window_y        = state->window_pos.y;
++        info.font_size       = state->font_size;
++        info.font_family     = state->font_family;
++        info.font_weight     = state->font_weight;
++        info.cursor_size     = state->cursor_size;
++        info.quick_edit      = !!state->quick_edit;
++        info.auto_position   = !!state->auto_position;
++        info.insert_mode     = !!state->insert_mode;
++        info.history_no_dup  = !!state->history_no_dup;
++        info.screen_attr     = state->screen_attr;
++        info.popup_attr      = state->popup_attr;
++        info.history_size    = state->history_size;
++        info.history_buffers = state->history_buffers;
++        info.title           = wcsdup( state->title );
++        info.code_page       = state->code_page;
++        memcpy( info.face_name, state->face_name, sizeof(info.face_name) );
++        memcpy( info.color_table, state->color_table, sizeof(info.color_table) );
++    }
++    info.icon = (HICON)SendMessageW( window, WM_GETICON, ICON_SMALL, 0 );
++
++    applet( window, CPL_DBLCLK, (LPARAM)&info, 0 );
++
++    if (!state || !info.update_values) return;
++    state->buffer_size     = info.buffer_size;
++    state->window_size     = info.window_size;
++    state->window_pos.x    = info.window_x;
++    state->window_pos.y    = info.window_y;
++    state->font_size       = info.font_size;
++    state->font_family     = info.font_family;
++    state->font_weight     = info.font_weight;
++    state->cursor_size     = info.cursor_size;
++    state->quick_edit      = info.quick_edit;
++    state->auto_position   = info.auto_position;
++    state->insert_mode     = info.insert_mode;
++    state->history_no_dup  = info.history_no_dup;
++    state->screen_attr     = info.screen_attr;
++    state->popup_attr      = info.popup_attr;
++    state->history_size    = info.history_size;
++    state->history_buffers = info.history_buffers;
++    memcpy( state->face_name, info.face_name, sizeof(info.face_name) );
++    memcpy( state->color_table, info.color_table, sizeof(info.color_table) );
++    SendMessageW( window, WM_CONSOLE_PROPERTIES_UPDATE, (WPARAM)section, 0 );
++}
++
++/* The values that Windows' setup gives the console: its TrueType fonts by code
++ * page (* for no bold face) and its languages. The property sheets stop without
++ * them, and Wine does not have them; what is there already stays. */
++static void set_default_values(void)
++{
++    static const WCHAR fontsW[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Console\\TrueTypeFont";
++    static const WCHAR nlsW[] = L"Software\\Microsoft\\Windows NT\\CurrentVersion\\Console\\Nls";
++    static const struct { const WCHAR *key, *name, *value; } values[] =
++    {
++        { fontsW, L"0", L"Lucida Console" },
++        { fontsW, L"932", L"*\xff2d\xff33 \x30b4\x30b7\x30c3\x30af" }, /* MS Gothic */
++        { fontsW, L"936", L"*\x65b0\x5b8b\x4f53" },                    /* NSimSun */
++        { fontsW, L"949", L"*\xad74\xb9bc\xccb4" },                    /* GulimChe */
++        { fontsW, L"950", L"*\x7d30\x660e\x9ad4" },                    /* MingLiU */
++        { nlsW, L"00000404", L"" }, { nlsW, L"00000409", L"" }, { nlsW, L"00000411", L"" },
++        { nlsW, L"00000412", L"" }, { nlsW, L"00000804", L"" },
++    };
++    unsigned int i;
++    HKEY key;
++
++    for (i = 0; i < ARRAY_SIZE(values); i++)
++    {
++        if (RegCreateKeyExW( HKEY_LOCAL_MACHINE, values[i].key, 0, NULL, 0,
++                             KEY_READ | KEY_WRITE, NULL, &key, NULL )) continue;
++        if (RegQueryValueExW( key, values[i].name, NULL, NULL, NULL, NULL ) == ERROR_FILE_NOT_FOUND)
++            RegSetValueExW( key, values[i].name, 0, REG_SZ, (const BYTE *)values[i].value,
++                            (wcslen( values[i].value ) + 1) * sizeof(WCHAR) );
++        RegCloseKey( key );
++    }
++}
++
++/* The console's raster fonts in all their sizes: Windows loads them at startup
++ * ([386Enh] in system.ini), they are not in the registry's list of fonts. */
++static void load_raster_fonts(void)
++{
++    static const WCHAR *names[] = { L"app932.fon", L"dosapp.fon", L"cga40woa.fon", L"cga80woa.fon",
++                                    L"ega40woa.fon", L"ega80woa.fon" };
++    BOOL japanese = GetOEMCP() == 932;
++    WCHAR path[MAX_PATH + 24];
++    unsigned int i, len = GetWindowsDirectoryW( path, MAX_PATH );
++
++    for (i = japanese ? 0 : 1; i < (japanese ? 1 : ARRAY_SIZE(names)); i++)
++    {
++        swprintf( path + len, ARRAY_SIZE(path) - len, L"\\Fonts\\%s", names[i] );
++        if (GetFileAttributesW( path ) != INVALID_FILE_ATTRIBUTES) AddFontResourceExW( path, FR_PRIVATE, NULL );
++    }
++}
++
++/* rundll32 --console-properties WINDOW SECTION: a console's Properties, or its
++ * Defaults with no section, with the shell's own console.dll (conhost starts it) */
++static void console_properties( const WCHAR *args )
++{
++    HWND window;
++    HANDLE section;
++    WCHAR *end;
++    HMODULE module;
++    APPLET_PROC applet;
++
++    window = LongToHandle( wcstoul( args, &end, 0 ));
++    section = LongToHandle( wcstoul( end, NULL, 0 ));
++    set_default_values();
++    load_raster_fonts();
++
++    if ((module = LoadLibraryW( L"console.dll" )) && (applet = (void *)GetProcAddress( module, "CPlApplet" )) &&
++        applet( window, CPL_INIT, 0, 0 ))
++    {
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7) console_properties_win7( applet, window, section );
++        else applet( section ? (HWND)section : window, CPL_DBLCLK, 0, 0 );
++        applet( window, CPL_EXIT, 0, 0 );
++    }
++    else ERR( "no property sheet in console.dll, error %lu\n", GetLastError() );
++    SendMessageW( window, WM_CONSOLE_PROPERTIES_END, 0, 0 );
++}
++
+ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE hOldInstance, LPWSTR szCmdLine, int nCmdShow)
+ {
+     HWND hWnd;
+@@ -311,6 +534,12 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE hOldInstance, LPWSTR szCmdLine
+     ULONG_PTR cookie;
+     ACTCTXW ctx;
+ 
++    if (win4wine_external_shell() && !wcsncmp( szCmdLine, L"--console-properties ", 21 ))
++    {
++        console_properties( szCmdLine + 21 );
++        return 0;
++    }
++
+     /* Initialize the rundll32 class */
+     register_class();
+     hWnd = CreateWindowW(L"class_rundll32", L"rundll32", WS_OVERLAPPEDWINDOW|WS_VISIBLE,
+@@ -366,7 +595,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE hOldInstance, LPWSTR szCmdLine
+ #endif
+     }
+ 
+-    if ((!entry_point || win4wine_shell() == WIN4WINE_SHELL_WIN2K) && hDll)
++    if ((!entry_point || win4wine_shell() == WIN4WINE_SHELL_WIN2K || is_shell32_stub( szEntryPoint )) && hDll)
+         reexec_shell_dlls( szCmdLine, szDllName );
+ 
+     if (!entry_point)

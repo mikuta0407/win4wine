@@ -1,0 +1,1422 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, kernelbase, server, mountmgr: fixes from win4wine
+
+Purpose: drives, the environment and the programs that start with the session.
+Change: drives have the type and file system that they have in Linux, are listed at
+once, and a disc drive is asked once; a program that starts at the logon does so (Run
+keys, Startup folder); GetFileMUIPath works, code pages have Windows' names; a service
+answers for its failure actions; a window keeps its DPI in the server.
+Origin: Based on win4wine by mikuta0407 (https://github.com/mikuta0407/win4wine), whose
+patches these are, fitted to the ones before: kernelbase-external-drive-types,
+kernelbase-external-optical-drive-asked-once, kernelbase-drives-in-one-go,
+kernelbase-ntdll-external-shown-file-system, ntdll-query-registry-table-end,
+ntdll-external-session-environment, ntdll-external-unix-dotnet-root,
+ntdll-win7-windowsshell-manifest-context, server-keep-window-dpi,
+wineboot-win7-session-info, kernelbase-win7-about-version, kernelbase-get-file-mui-path,
+kernelbase-windows-codepage-names, services-query-failure-actions.
+Scope: the parts named external or win7 only in the sessions of these shells, the others
+everywhere.
+---
+ dlls/kernelbase/console.c    |   3 +
+ dlls/kernelbase/locale.c     | 113 +++++++++++++++++++++-
+ dlls/kernelbase/memory.c     |   3 +
+ dlls/kernelbase/registry.c   |  21 +++++
+ dlls/kernelbase/version.c    |  21 +++++
+ dlls/kernelbase/volume.c     | 218 ++++++++++++++++++++++++++++++++++++++++---
+ dlls/mountmgr.sys/device.c   |  22 +++++
+ dlls/mountmgr.sys/mountmgr.c |   1 +
+ dlls/mountmgr.sys/mountmgr.h |   1 +
+ dlls/ntdll/env.c             |  57 +++++++++++
+ dlls/ntdll/loader.c          |  93 +++++++++++++-----
+ dlls/ntdll/ntdll.spec        |   1 +
+ dlls/ntdll/ntdll_misc.h      |   1 +
+ dlls/ntdll/reg.c             |   5 +-
+ dlls/ntdll/resource.c        |  88 ++++++++++++++---
+ dlls/ntdll/tests/reg.c       |   5 +
+ dlls/ntdll/unix/env.c        |  15 ++-
+ dlls/ntdll/unix/file.c       |  43 +++++++++
+ dlls/sechost/service.c       |  13 +++
+ include/ddk/mountmgr.h       |   3 +
+ include/winbase.h            |   1 +
+ include/winternl.h           |   5 +-
+ programs/services/rpc.c      |  12 +++
+ programs/wineboot/wineboot.c |  19 ++++
+ server/fd.c                  |   2 +-
+ server/file.c                |   6 +-
+ server/window.c              |   4 +-
+ 27 files changed, 714 insertions(+), 62 deletions(-)
+
+diff --git a/dlls/kernelbase/console.c b/dlls/kernelbase/console.c
+index 2b7f7ba..7ed8b26 100644
+--- a/dlls/kernelbase/console.c
++++ b/dlls/kernelbase/console.c
+@@ -459,7 +459,10 @@ static BOOL alloc_console( BOOL headless )
+         console_si.StartupInfo.wShowWindow = app_si.wShowWindow;
+     }
+     if (app_si.lpTitle)
++    {
+         console_si.StartupInfo.lpTitle = app_si.lpTitle;
++        console_si.StartupInfo.dwFlags |= app_si.dwFlags & STARTF_TITLEISLINKNAME;
++    }
+     else if (GetModuleFileNameW(0, buffer, ARRAY_SIZE(buffer)))
+     {
+         buffer[ARRAY_SIZE(buffer) - 1] = 0;
+diff --git a/dlls/kernelbase/locale.c b/dlls/kernelbase/locale.c
+index dc3ffeb..b2476d2 100644
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -5753,6 +5753,31 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetCPInfo( UINT codepage, CPINFO *cpinfo )
+ }
+ 
+ 
++/* The names as Windows writes them, "932   (ANSI/OEM - Japanese Shift-JIS)";
++ * in Japanese for the code pages that the console's property sheet shows there */
++static void win4wine_codepage_name( UINT cp, const WCHAR *name, WCHAR *buffer, size_t size )
++{
++    static const WCHAR *kinds[] = { L"ANSI/OEM ", L"ANSI ", L"OEM " };
++    unsigned int i, len;
++
++    if (PRIMARYLANGID( GetUserDefaultUILanguage() ) == LANG_JAPANESE)
++    {
++        if (cp == 437) name = L"OEM \x7c73\x56fd";
++        else if (cp == 932) name = L"ANSI/OEM \x65e5\x672c\x8a9e Shift-JIS";
++        else if (cp == 1252) name = L"ANSI \x30e9\x30c6\x30f3 I";
++    }
++    for (i = 0; i < ARRAY_SIZE(kinds); i++)
++    {
++        len = wcslen( kinds[i] );
++        if (wcsncmp( name, kinds[i], len )) continue;
++        swprintf( buffer, size, L"%-5u (%.*s - %s)", cp, len - 1, name, name + len );
++        return;
++    }
++    if (cp == CP_UTF7 || cp == CP_UTF8) wcscpy( buffer, name );
++    else swprintf( buffer, size, L"%-5u (%s)", cp, name );
++}
++
++
+ /***********************************************************************
+  *	GetCPInfoExW   (kernelbase.@)
+  */
+@@ -5782,7 +5807,10 @@ BOOL WINAPI GetCPInfoExW( UINT codepage, DWORD flags, CPINFOEXW *cpinfo )
+         else if (codepage_names[pos].cp > cpinfo->CodePage) max = pos - 1;
+         else
+         {
+-            wcscpy( cpinfo->CodePageName, codepage_names[pos].name );
++            if (win4wine_external_shell())
++                win4wine_codepage_name( cpinfo->CodePage, codepage_names[pos].name, cpinfo->CodePageName,
++                                        ARRAY_SIZE(cpinfo->CodePageName) );
++            else wcscpy( cpinfo->CodePageName, codepage_names[pos].name );
+             break;
+         }
+     }
+@@ -6150,10 +6178,87 @@ BOOL WINAPI /* DECLSPEC_HOTPATCH */ GetFileMUIPath( DWORD flags, const WCHAR *fi
+                                                     WCHAR *muipath, ULONG *muipathlen,
+                                                     ULONGLONG *enumerator )
+ {
+-    FIXME( "stub: 0x%lx, %s, %s, %p, %p, %p, %p\n", flags, debugstr_w(filepath),
++    const DWORD filter = flags & (MUI_USER_PREFERRED_UI_LANGUAGES | MUI_USE_INSTALLED_LANGUAGES |
++                                  MUI_USE_SEARCH_ALL_LANGUAGES);
++    WCHAR *languages = NULL, *path = NULL, *lang;
++    const WCHAR *name;
++    ULONG count, size = 0, index = 0;
++    DWORD dir_len, needed, error = GetLastError();
++    BOOL ret = FALSE;
++
++    TRACE( "0x%lx, %s, %s, %p, %p, %p, %p\n", flags, debugstr_w(filepath),
+            debugstr_w(language), languagelen, muipath, muipathlen, enumerator );
+-    SetLastError( ERROR_CALL_NOT_IMPLEMENTED );
+-    return FALSE;
++
++    if (!filepath || !muipathlen || !enumerator || (language && !languagelen) || (filter & (filter - 1)) ||
++        (flags & (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME)) == (MUI_LANGUAGE_ID | MUI_LANGUAGE_NAME) ||
++        (flags & (MUI_LANG_NEUTRAL_PE_FILE | MUI_NON_LANG_NEUTRAL_FILE)) ==
++            (MUI_LANG_NEUTRAL_PE_FILE | MUI_NON_LANG_NEUTRAL_FILE))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++
++    /* the languages of the user and the system, best first */
++    if (!GetThreadPreferredUILanguages( MUI_LANGUAGE_NAME | MUI_UI_FALLBACK, &count, NULL, &size )) return FALSE;
++    if (!(languages = HeapAlloc( GetProcessHeap(), 0, size * sizeof(WCHAR) )) ||
++        !(path = HeapAlloc( GetProcessHeap(), 0, (lstrlenW( filepath ) + LOCALE_NAME_MAX_LENGTH + 6) * sizeof(WCHAR) )))
++    {
++        SetLastError( ERROR_NOT_ENOUGH_MEMORY );
++        goto done;
++    }
++    if (!GetThreadPreferredUILanguages( MUI_LANGUAGE_NAME | MUI_UI_FALLBACK, &count, languages, &size )) goto done;
++
++    if ((name = wcsrchr( filepath, '\\' )))
++    {
++        name++;
++        dir_len = name - filepath;
++        memcpy( path, filepath, dir_len * sizeof(WCHAR) );
++        for (lang = languages; *lang; lang += lstrlenW( lang ) + 1)
++        {
++            swprintf( path + dir_len, lstrlenW( name ) + LOCALE_NAME_MAX_LENGTH + 6, L"%s\\%s.mui", lang, name );
++            if ((flags & MUI_NON_LANG_NEUTRAL_FILE) || GetFileAttributesW( path ) == INVALID_FILE_ATTRIBUTES)
++            {
++                path[lstrlenW( path ) - 4] = 0;
++                if ((flags & MUI_LANG_NEUTRAL_PE_FILE) || GetFileAttributesW( path ) == INVALID_FILE_ATTRIBUTES)
++                    continue;
++            }
++            if (index++ == *enumerator) break;
++        }
++        if (!*lang) name = NULL;
++    }
++    if (!name)
++    {
++        SetLastError( ERROR_NO_MORE_FILES );
++        goto done;
++    }
++
++    ret = TRUE;
++    needed = lstrlenW( path ) + 1;
++    if (!muipath || !*muipathlen) *muipathlen = needed;
++    else if (*muipathlen >= needed) lstrcpyW( muipath, path );
++    else ret = FALSE;
++    if (language && *languagelen)
++    {
++        WCHAR id[LOCALE_NAME_MAX_LENGTH];
++
++        if (flags & MUI_LANGUAGE_ID) swprintf( id, ARRAY_SIZE(id), L"%04x", LocaleNameToLCID( lang, 0 ));
++        else lstrcpyW( id, lang );
++        if (*languagelen > lstrlenW( id )) lstrcpyW( language, id );
++        else ret = FALSE;
++    }
++    else if (languagelen) *languagelen = LOCALE_NAME_MAX_LENGTH;
++
++    if (!ret) SetLastError( ERROR_INSUFFICIENT_BUFFER );
++    else
++    {
++        SetLastError( error );  /* not that of a file that is not there */
++        if (muipath && language) *enumerator = index;  /* asking for the sizes does not move on */
++    }
++
++done:
++    HeapFree( GetProcessHeap(), 0, languages );
++    HeapFree( GetProcessHeap(), 0, path );
++    return ret;
+ }
+ 
+ 
+diff --git a/dlls/kernelbase/memory.c b/dlls/kernelbase/memory.c
+index c0a3d65..803315c 100644
+--- a/dlls/kernelbase/memory.c
++++ b/dlls/kernelbase/memory.c
+@@ -38,6 +38,8 @@
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(heap);
++
++extern void WINAPI __wine_forget_module( const void *base );
+ WINE_DECLARE_DEBUG_CHANNEL(virtual);
+ WINE_DECLARE_DEBUG_CHANNEL(globalmem);
+ 
+@@ -395,6 +397,7 @@ BOOL WINAPI DECLSPEC_HOTPATCH UnmapViewOfFile( const void *addr )
+             return FALSE;
+         }
+     }
++    __wine_forget_module( addr );  /* it may be a module loaded as a data file */
+     return set_ntstatus( NtUnmapViewOfSection( GetCurrentProcess(), (void *)addr ));
+ }
+ 
+diff --git a/dlls/kernelbase/registry.c b/dlls/kernelbase/registry.c
+index f09a992..99f15fa 100644
+--- a/dlls/kernelbase/registry.c
++++ b/dlls/kernelbase/registry.c
+@@ -151,6 +151,22 @@ static BOOL is_classes_wow6432node( HKEY key )
+     return ret;
+ }
+ 
++/* Software of a user, \Registry\User\SID\Software: both views share it, and a
++ * Wow6432Node in it is an ordinary key (server/registry.c does the same) */
++static BOOL is_user_software( HANDLE key )
++{
++    static const WCHAR user[] = L"\\Registry\\User\\", software[] = L"\\Software";
++    char buffer[512];
++    KEY_NAME_INFORMATION *info = (KEY_NAME_INFORMATION *)buffer;
++    DWORD len, i, user_len = ARRAY_SIZE(user) - 1, software_len = ARRAY_SIZE(software) - 1;
++
++    if (NtQueryKey( key, KeyNameInformation, info, sizeof(buffer), &len )) return FALSE;
++    len = info->NameLength / sizeof(WCHAR);
++    if (len <= user_len + software_len || wcsnicmp( info->Name, user, user_len )) return FALSE;
++    for (i = user_len; i < len && info->Name[i] != '\\'; i++) /* the SID */;
++    return len - i == software_len && !wcsnicmp( info->Name + i, software, software_len );
++}
++
+ /* Open the Wow6432Node subkey of the specified key */
+ static HANDLE open_wow6432node( HANDLE key )
+ {
+@@ -160,6 +176,11 @@ static HANDLE open_wow6432node( HANDLE key )
+ 
+     InitializeObjectAttributes( &attr, &nameW, 0, key, NULL );
+     if (NtOpenKeyEx( &ret, MAXIMUM_ALLOWED | KEY_WOW64_64KEY, &attr, 0 )) return key;
++    if (is_user_software( key ))
++    {
++        NtClose( ret );
++        return key;
++    }
+     return ret;
+ }
+ 
+diff --git a/dlls/kernelbase/version.c b/dlls/kernelbase/version.c
+index bc5e719..84302c9 100644
+--- a/dlls/kernelbase/version.c
++++ b/dlls/kernelbase/version.c
+@@ -41,6 +41,7 @@
+ 
+ #include "kernelbase.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ver);
+ 
+@@ -1515,6 +1516,18 @@ BOOL WINAPI GetVersionExA( OSVERSIONINFOA *info )
+ }
+ 
+ 
++/* win4wine: whether RET is in shell32, in the Windows 7 shell (not Vista's, 8's or 10's). That is Windows
++ * 7's own, and ShellAbout shows the version it gets here. */
++static BOOL is_win7_shell32( void *ret )
++{
++    HMODULE module;
++
++    return win4wine_shell() == WIN4WINE_SHELL_WIN7 &&
++           !GetEnvironmentVariableW( L"WIN4WINE_SHELL_VERSION", NULL, 0 ) &&
++           GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                               ret, &module ) && module == GetModuleHandleW( L"shell32.dll" );
++}
++
+ /***********************************************************************
+  *         GetVersionExW   (kernelbase.@)
+  */
+@@ -1545,6 +1558,14 @@ BOOL WINAPI GetVersionExW( OSVERSIONINFOW *info )
+         vex->wSuiteMask        = current_version.wSuiteMask;
+         vex->wProductType      = current_version.wProductType;
+     }
++
++    if ((info->dwMajorVersion > 6 || (info->dwMajorVersion == 6 && info->dwMinorVersion > 1)) &&
++        is_win7_shell32( __builtin_return_address(0) ))
++    {
++        info->dwMajorVersion = 6;
++        info->dwMinorVersion = 1;
++        info->dwBuildNumber  = 7601;
++    }
+     return TRUE;
+ }
+ 
+diff --git a/dlls/kernelbase/volume.c b/dlls/kernelbase/volume.c
+index eaa4aeb..4ae7004 100644
+--- a/dlls/kernelbase/volume.c
++++ b/dlls/kernelbase/volume.c
+@@ -39,6 +39,7 @@
+ #include "ddk/wdm.h"
+ #include "kernelbase.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(volume);
+ 
+@@ -108,11 +109,34 @@ static BOOL open_device_root( LPCWSTR root, HANDLE *handle )
+     return set_ntstatus( status );
+ }
+ 
++/* The mount manager's count of the changes to the drives; NULL before it runs. */
++static const LONG *get_drive_changes(void)
++{
++    static const LONG *drive_changes;
++    const LONG *ptr = ReadPointerAcquire( (void **)&drive_changes );
++    HANDLE mapping;
++
++    if (ptr || !(mapping = OpenFileMappingW( FILE_MAP_READ, FALSE, MOUNTMGR_DRIVE_CHANGES_NAME ))) return ptr;
++    if ((ptr = MapViewOfFile( mapping, FILE_MAP_READ, 0, 0, sizeof(*ptr) )) &&
++        InterlockedCompareExchangePointer( (void **)&drive_changes, (void *)ptr, NULL ))
++    {
++        UnmapViewOfFile( ptr );
++        ptr = ReadPointerAcquire( (void **)&drive_changes );
++    }
++    CloseHandle( mapping );
++    return ptr;
++}
++
+ /* query the type of a drive from the mount manager */
+ static DWORD get_mountmgr_drive_type( LPCWSTR root )
+ {
++    static LONG64 types[26];  /* the count of changes and the type + 1 */
+     HANDLE mgr;
+     struct mountmgr_unix_drive data;
++    const LONG *drive_changes;
++    LONG changes = 0;
++    LONG64 known = 0;
++    int drive;
+     DWORD br;
+ 
+     memset( &data, 0, sizeof(data) );
+@@ -125,6 +149,18 @@ static DWORD get_mountmgr_drive_type( LPCWSTR root )
+         data.letter = curdir[0];
+     }
+ 
++    /* XP's Explorer asks more than a hundred times while a folder window opens */
++    drive = (data.letter | 0x20) - 'a';
++    if ((drive_changes = get_drive_changes()))
++    {
++        changes = ReadAcquire( drive_changes );
++        if (drive >= 0 && drive < ARRAY_SIZE(types))
++        {
++            known = InterlockedCompareExchange64( &types[drive], 0, 0 );
++            if ((DWORD)known && (LONG)(known >> 32) == changes) return (DWORD)known - 1;
++        }
++    }
++
+     mgr = CreateFileW( MOUNTMGR_DOS_DEVICE_NAME, GENERIC_READ,
+                        FILE_SHARE_READ|FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, 0 );
+     if (mgr == INVALID_HANDLE_VALUE) return DRIVE_UNKNOWN;
+@@ -132,18 +168,16 @@ static DWORD get_mountmgr_drive_type( LPCWSTR root )
+     if (!DeviceIoControl( mgr, IOCTL_MOUNTMGR_QUERY_UNIX_DRIVE, &data, sizeof(data), &data,
+                           sizeof(data), &br, NULL ) && GetLastError() != ERROR_MORE_DATA)
+         data.type = DRIVE_UNKNOWN;
++    else if (drive_changes && drive >= 0 && drive < ARRAY_SIZE(types))
++        InterlockedCompareExchange64( &types[drive], ((LONG64)changes << 32) | (data.type + 1), known );
+ 
+     CloseHandle( mgr );
+     return data.type;
+ }
+ 
+ 
+-/***********************************************************************
+- *           GetVolumeInformationW   (kernelbase.@)
+- */
+-BOOL WINAPI DECLSPEC_HOTPATCH GetVolumeInformationW( LPCWSTR root, LPWSTR label, DWORD label_len,
+-                                                     DWORD *serial, DWORD *filename_len, DWORD *flags,
+-                                                     LPWSTR fsname, DWORD fsname_len )
++static BOOL get_volume_information( const WCHAR *root, WCHAR *label, DWORD label_len, DWORD *serial,
++                                    DWORD *filename_len, DWORD *flags, WCHAR *fsname, DWORD fsname_len )
+ {
+     HANDLE handle;
+     NTSTATUS status;
+@@ -197,6 +231,120 @@ done:
+     return ret;
+ }
+ 
++/* Opening an optical drive asks the drive for its state, which can take 50 ms.
++ * The server does it, so every program waits. A folder window asks twice; the
++ * answer is remembered for half a second, or until the drives change. */
++static BOOL get_optical_volume_information( WCHAR drive, WCHAR *label, DWORD label_len, DWORD *serial,
++                                            DWORD *filename_len, DWORD *flags, WCHAR *fsname, DWORD fsname_len )
++{
++    static struct
++    {
++        WCHAR drive;
++        BOOL  ret;
++        DWORD error, serial, filename_len, flags;
++        LONG  changes;
++        ULONGLONG time;
++        WCHAR label[MAX_PATH + 1], fsname[MAX_PATH + 1];
++    } last;
++    static RTL_SRWLOCK lock = RTL_SRWLOCK_INIT;
++    const LONG *drive_changes = get_drive_changes();
++    WCHAR root[] = {drive & ~0x20,':','\\',0};
++    LONG changes = drive_changes ? ReadAcquire( drive_changes ) : 0;
++    DWORD error;
++    BOOL ret;
++
++    RtlAcquireSRWLockExclusive( &lock );
++    if (last.drive != root[0] || last.changes != changes || GetTickCount64() - last.time > 500)
++    {
++        last.label[0] = last.fsname[0] = 0;
++        last.serial = last.filename_len = last.flags = 0;
++        last.ret = get_volume_information( root, last.label, ARRAY_SIZE(last.label), &last.serial,
++                                           &last.filename_len, &last.flags, last.fsname, ARRAY_SIZE(last.fsname) );
++        last.error = GetLastError();
++        last.drive = root[0];
++        last.changes = changes;
++        last.time = GetTickCount64();
++    }
++    ret = last.ret;
++    error = last.error;
++    if (ret && ((label && wcslen( last.label ) >= label_len) || (fsname && wcslen( last.fsname ) >= fsname_len)))
++    {
++        ret = FALSE;
++        error = ERROR_BAD_LENGTH;
++    }
++    if (ret)
++    {
++        if (label) wcscpy( label, last.label );
++        if (fsname) wcscpy( fsname, last.fsname );
++        if (serial) *serial = last.serial;
++        if (filename_len) *filename_len = last.filename_len;
++        if (flags) *flags = last.flags;
++    }
++    RtlReleaseSRWLockExclusive( &lock );
++    if (!ret) SetLastError( error );
++    return ret;
++}
++
++/* win4wine: whether the shell's own library called, to show the answer to the user */
++static BOOL is_shell_caller( void *address )
++{
++    WCHAR name[MAX_PATH], *p;
++    HMODULE module;
++
++    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                             address, &module )) return FALSE;
++    if (!GetModuleFileNameW( module, name, ARRAY_SIZE(name) )) return FALSE;
++    return !wcsicmp( (p = wcsrchr( name, '\\' )) ? p + 1 : name, L"shell32.dll" );
++}
++
++/* win4wine: programs are told NTFS for every Linux file system, as they take that for one
++ * with access rights and large files; a drive's properties show what it is. */
++static void get_shown_fs_name( const WCHAR *root, WCHAR *fsname, DWORD len )
++{
++    WCHAR name[64], paths[MAX_PATH];
++    IO_STATUS_BLOCK io;
++    HANDLE handle;
++    DWORD count;
++
++    /* Windows 2000's shell asks with the volume's name; that is the mount manager's, not a folder */
++    if (root && !wcsnicmp( root, L"\\\\?\\Volume{", 11 ))
++    {
++        if (!GetVolumePathNamesForVolumeNameW( root, paths, ARRAY_SIZE(paths), &count ) || !paths[0]) return;
++        root = paths;
++    }
++    handle = CreateFileW( root ? root : L"\\", 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
++                          OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, 0 );
++    if (handle == INVALID_HANDLE_VALUE) return;
++    if (!NtQueryVolumeInformationFile( handle, &io, name, sizeof(name) - sizeof(WCHAR), FileFsWineUnixNameInformation ))
++    {
++        name[io.Information / sizeof(WCHAR)] = 0;
++        /* fuseblk does not tell which one it is; it is ntfs-3g's */
++        if (wcsncmp( name, L"ntfs", 4 ) && wcscmp( name, L"fuseblk" ) && wcslen( name ) < len) wcscpy( fsname, name );
++    }
++    CloseHandle( handle );
++}
++
++/***********************************************************************
++ *           GetVolumeInformationW   (kernelbase.@)
++ */
++BOOL WINAPI DECLSPEC_HOTPATCH GetVolumeInformationW( LPCWSTR root, LPWSTR label, DWORD label_len,
++                                                     DWORD *serial, DWORD *filename_len, DWORD *flags,
++                                                     LPWSTR fsname, DWORD fsname_len )
++{
++    if (root && ((root[0] | 0x20) >= 'a' && (root[0] | 0x20) <= 'z') && root[1] == ':' && root[2] == '\\' &&
++        !root[3] && win4wine_external_shell() && get_mountmgr_drive_type( root ) == DRIVE_CDROM)
++        return get_optical_volume_information( root[0], label, label_len, serial, filename_len, flags,
++                                               fsname, fsname_len );
++    if (!get_volume_information( root, label, label_len, serial, filename_len, flags, fsname, fsname_len )) return FALSE;
++    if (fsname && win4wine_external_shell() && !wcscmp( fsname, L"NTFS" ) && is_shell_caller( __builtin_return_address(0) ))
++    {
++        DWORD error = GetLastError();
++        get_shown_fs_name( root, fsname, fsname_len );
++        SetLastError( error );
++    }
++    return TRUE;
++}
++
+ 
+ /***********************************************************************
+  *           GetVolumeInformationA   (kernelbase.@)
+@@ -506,13 +654,21 @@ DWORD WINAPI DECLSPEC_HOTPATCH GetLogicalDrives(void)
+     status = NtOpenDirectoryObject( &handle, FILE_LIST_DIRECTORY, &attr );
+     if (!status)
+     {
+-        char data[1024];
+-        DIRECTORY_BASIC_INFORMATION *info = (DIRECTORY_BASIC_INFORMATION *)data;
+-        ULONG ctx = 0, len;
++        char data[8192];
++        DIRECTORY_BASIC_INFORMATION *info;
++        ULONG ctx = 0, len, start;
+ 
+-        while (!NtQueryDirectoryObject( handle, info, sizeof(data), 1, 0, &ctx, &len ))
+-            if(info->ObjectName.Length == 2*sizeof(WCHAR) && info->ObjectName.Buffer[1] == ':')
+-                bitmask |= 1 << (info->ObjectName.Buffer[0] - 'A');
++        do
++        {
++            start = ctx;
++            status = NtQueryDirectoryObject( handle, (DIRECTORY_BASIC_INFORMATION *)data, sizeof(data),
++                                             FALSE, FALSE, &ctx, &len );
++            if (!NT_SUCCESS( status )) break;
++            for (info = (DIRECTORY_BASIC_INFORMATION *)data; info->ObjectName.Buffer; info++)
++                if (info->ObjectName.Length == 2*sizeof(WCHAR) && info->ObjectName.Buffer[1] == ':')
++                    bitmask |= 1 << (info->ObjectName.Buffer[0] - 'A');
++        }
++        while (status == STATUS_MORE_ENTRIES && ctx != start);
+ 
+         NtClose( handle );
+     }
+@@ -557,7 +713,45 @@ static BOOL is_volume_guid_path( LPCWSTR root )
+ /***********************************************************************
+  *           GetDriveTypeW   (kernelbase.@)
+  */
++static UINT get_drive_type( LPCWSTR root );
++
++/* win4wine: XP's Explorer asks for the types of all drives again and again
++ * while a folder window opens, and the answer takes opening the root. A known
++ * type stands while the mount manager reports no change, the root is there,
++ * and for a second: what is mounted there by hand is not the mount manager's. */
+ UINT WINAPI DECLSPEC_HOTPATCH GetDriveTypeW( LPCWSTR root )
++{
++    static struct { LONG64 type; DWORD tick; } known[26];  /* the count of changes and the type + 1 */
++    const LONG *drive_changes;
++    DWORD tick = GetTickCount();
++    LONG changes;
++    LONG64 last;
++    int drive;
++    UINT ret;
++
++    if (!win4wine_external_shell() || !root || root[0] >= 0x80 || root[1] != ':' || root[2] != '\\' || root[3])
++        return get_drive_type( root );
++    drive = (root[0] | 0x20) - 'a';
++    if (drive < 0 || drive >= ARRAY_SIZE(known) || !(drive_changes = get_drive_changes()))
++        return get_drive_type( root );
++
++    changes = ReadAcquire( drive_changes );
++    last = InterlockedCompareExchange64( &known[drive].type, 0, 0 );
++    if ((DWORD)last && (LONG)(last >> 32) == changes && tick - known[drive].tick < 1000 &&
++        GetFileAttributesW( root ) != INVALID_FILE_ATTRIBUTES)
++        return (DWORD)last - 1;
++
++    ret = get_drive_type( root );
++    if (ret != DRIVE_NO_ROOT_DIR && ret != DRIVE_UNKNOWN && GetFileAttributesW( root ) != INVALID_FILE_ATTRIBUTES)
++    {
++        InterlockedCompareExchange64( &known[drive].type, 0, last );
++        known[drive].tick = tick;
++        InterlockedCompareExchange64( &known[drive].type, ((LONG64)changes << 32) | (ret + 1), 0 );
++    }
++    return ret;
++}
++
++static UINT get_drive_type( LPCWSTR root )
+ {
+     FILE_FS_DEVICE_INFORMATION info;
+     WCHAR mount_points[MAX_PATH];
+diff --git a/dlls/mountmgr.sys/device.c b/dlls/mountmgr.sys/device.c
+index 0bb7c76..bfd9a81 100644
+--- a/dlls/mountmgr.sys/device.c
++++ b/dlls/mountmgr.sys/device.c
+@@ -113,6 +113,24 @@ static CRITICAL_SECTION_DEBUG critsect_debug =
+ };
+ static CRITICAL_SECTION device_section = { &critsect_debug, -1, 0, 0, 0, 0 };
+ 
++static LONG *drive_changes;  /* read by kernelbase's GetDriveType */
++
++/* The count of the changes to the drives, in a section that every process can
++ * see: a drive's type need not be asked for again while it stays the same. */
++void init_drive_changes(void)
++{
++    HANDLE mapping = CreateFileMappingW( INVALID_HANDLE_VALUE, NULL, PAGE_READWRITE, 0, sizeof(*drive_changes),
++                                         MOUNTMGR_DRIVE_CHANGES_NAME );
++    /* the handle stays open: the name goes with it */
++    if (mapping) drive_changes = MapViewOfFile( mapping, FILE_MAP_WRITE, 0, 0, 0 );
++}
++
++/* Within device_section, after a change */
++static void drives_changed(void)
++{
++    if (drive_changes) InterlockedIncrement( drive_changes );
++}
++
+ static const GUID *get_default_uuid( int letter )
+ {
+     static GUID guid;
+@@ -1305,6 +1323,7 @@ found:
+     if (!status) status = set_volume_info( volume, NULL, device, mount_point, type, guid, label, disk_serial );
+     if (!status && scsi_info) create_scsi_entry( volume, scsi_info );
+     if (volume) release_volume( volume );
++    drives_changed();
+     LeaveCriticalSection( &device_section );
+     return status;
+ }
+@@ -1323,6 +1342,7 @@ NTSTATUS remove_volume( const char *udi )
+         status = STATUS_SUCCESS;
+         break;
+     }
++    drives_changed();
+     LeaveCriticalSection( &device_section );
+     return status;
+ }
+@@ -1457,6 +1477,7 @@ found:
+ 
+ done:
+     if (volume) release_volume( volume );
++    drives_changed();
+     LeaveCriticalSection( &device_section );
+     if (notify != -1) send_notify( notify, event, flags );
+     return status;
+@@ -1508,6 +1529,7 @@ NTSTATUS remove_dos_device( int letter, const char *udi )
+         status = STATUS_SUCCESS;
+         break;
+     }
++    drives_changed();
+     LeaveCriticalSection( &device_section );
+     /* Without DBTF_MEDIA: the drive is gone, not only what was in it. XP's
+      * Explorer keeps the drive otherwise. */
+diff --git a/dlls/mountmgr.sys/mountmgr.c b/dlls/mountmgr.sys/mountmgr.c
+index 424a316..b54c996 100644
+--- a/dlls/mountmgr.sys/mountmgr.c
++++ b/dlls/mountmgr.sys/mountmgr.c
+@@ -588,6 +588,7 @@ NTSTATUS WINAPI DriverEntry( DRIVER_OBJECT *driver, UNICODE_STRING *path )
+     if (status) return status;
+ 
+     driver->MajorFunction[IRP_MJ_DEVICE_CONTROL] = mountmgr_ioctl;
++    init_drive_changes();
+ 
+     if (!(status = IoCreateDevice( driver, 0, &device_mount_point_manager, 0, 0, FALSE, &device )))
+         status = IoCreateSymbolicLink( &object_mount_point_manager, &device_mount_point_manager );
+diff --git a/dlls/mountmgr.sys/mountmgr.h b/dlls/mountmgr.sys/mountmgr.h
+index 0515920..5a3c0e5 100644
+--- a/dlls/mountmgr.sys/mountmgr.h
++++ b/dlls/mountmgr.sys/mountmgr.h
+@@ -99,6 +99,7 @@ extern NTSTATUS add_dos_device( int letter, const char *udi, const char *device,
+                                 const char *disk_serial, const char *label, const struct scsi_info *info,
+                                 const struct hotplug_info *hotplug );
+ extern NTSTATUS remove_dos_device( int letter, const char *udi );
++extern void init_drive_changes(void);
+ extern NTSTATUS query_unix_drive( void *buff, SIZE_T insize, SIZE_T outsize,
+                                   IO_STATUS_BLOCK *iosb );
+ 
+diff --git a/dlls/ntdll/env.c b/dlls/ntdll/env.c
+index 0b72959..6593484 100644
+--- a/dlls/ntdll/env.c
++++ b/dlls/ntdll/env.c
+@@ -28,6 +28,7 @@
+ #include "windef.h"
+ #include "winternl.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ #include "ntdll_misc.h"
+ #include "winnt.h"
+ 
+@@ -262,6 +263,61 @@ NTSTATUS WINAPI RtlQueryEnvironmentVariable( WCHAR *env, const WCHAR *name, SIZE
+     return nts;
+ }
+ 
++/* win4wine: whether NAME (LEN characters) is a variable of the session, not of
++ * the registry: Wine's own (WINE*), ours, or one that the session's supervisor
++ * lists in WIN4WINE_SESSION_VARIABLES (NAME;NAME;...). The folders that Windows
++ * XP's and 2000's shells do not know (newer Windows' and 64-bit Windows') too. */
++static BOOL is_session_variable( const WCHAR *name, size_t len, const WCHAR *list )
++{
++    static const WCHAR *const folders[] =
++    {
++        L"ProgramData", L"PUBLIC", L"ProgramFiles(x86)", L"ProgramW6432", L"CommonProgramFiles(x86)",
++        L"CommonProgramW6432",
++    };
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(folders); i++)
++        if (len == wcslen( folders[i] ) && !wcsnicmp( name, folders[i], len )) return TRUE;
++    if (len > 4 && !wcsnicmp( name, L"WINE", 4 )) return TRUE;
++    if (len > 9 && !wcsnicmp( name, L"WIN4WINE_", 9 )) return TRUE;
++    while (*list)
++    {
++        size_t n = wcscspn( list, L";" );
++        if (n == len && !wcsnicmp( name, list, n )) return TRUE;
++        list += n;
++        if (*list) list++;
++    }
++    return FALSE;
++}
++
++/* win4wine: Windows' shell replaces its environment with one it makes from the
++ * registry when a program announces changed variables (WM_SETTINGCHANGE
++ * "Environment"). On Windows the registry has all of it; here the session's
++ * variables (the prefix, the display, the opt-in of our changes) come from
++ * Linux only. Copy those that ENV does not have from the current environment. */
++static void keep_session_variables( WCHAR **env )
++{
++    static const WCHAR listW[] = L"WIN4WINE_SESSION_VARIABLES=";
++    const WCHAR *current = NtCurrentTeb()->Peb->ProcessParameters->Environment, *list = L"", *p;
++    UNICODE_STRING name, value;
++
++    if (!current || !*env || !win4wine_external_shell()) return;
++    for (p = current; *p; p += wcslen( p ) + 1)
++        if (!wcsnicmp( p, listW, ARRAY_SIZE(listW) - 1 )) list = p + ARRAY_SIZE(listW) - 1;
++    for (p = current; *p; p += wcslen( p ) + 1)
++    {
++        const WCHAR *end = wcschr( p + 1, '=' );
++
++        if (*p == '=' || !end || !is_session_variable( p, end - p, list )) continue;
++        name.Buffer = (WCHAR *)p;
++        name.Length = name.MaximumLength = (end - p) * sizeof(WCHAR);
++        memset( &value, 0, sizeof(value) );
++        if (RtlQueryEnvironmentVariable_U( *env, &name, &value ) != STATUS_VARIABLE_NOT_FOUND) continue;
++        RtlInitUnicodeString( &value, end + 1 );
++        RtlSetEnvironmentVariable( env, &name, &value );
++    }
++}
++
+ /******************************************************************
+  *		RtlSetCurrentEnvironment        [NTDLL.@]
+  *
+@@ -274,6 +330,7 @@ void WINAPI RtlSetCurrentEnvironment(PWSTR new_env, PWSTR* old_env)
+ 
+     RtlAcquirePebLock();
+ 
++    keep_session_variables( &new_env );
+     prev = NtCurrentTeb()->Peb->ProcessParameters->Environment;
+     NtCurrentTeb()->Peb->ProcessParameters->Environment = new_env;
+     NtCurrentTeb()->Peb->ProcessParameters->EnvironmentSize = RtlSizeHeap( GetProcessHeap(), 0, new_env );
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+index 1a69354..1d8af8f 100644
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -3288,7 +3288,14 @@ done:
+ }
+ 
+ /* whether PATH is a PE file that is not a Wine builtin */
++static BOOL pe_file( const WCHAR *path, BOOL builtin );
+ static BOOL native_pe_file( const WCHAR *path )
++{
++    return pe_file( path, FALSE );
++}
++
++/* whether PATH is a PE file, one of Wine's (BUILTIN) or not */
++static BOOL pe_file( const WCHAR *path, BOOL builtin )
+ {
+     static const char builtin_signature[] = "Wine builtin DLL";
+     UNICODE_STRING nt_name;
+@@ -3306,17 +3313,62 @@ static BOOL native_pe_file( const WCHAR *path )
+     {
+         if (!NtReadFile( file, 0, NULL, NULL, &io, header, sizeof(header), &offset, NULL ) &&
+             io.Information == sizeof(header) && header[0] == 'M' && header[1] == 'Z')
+-            native = memcmp( header + 0x40, builtin_signature, sizeof(builtin_signature) - 1 ) != 0;
++            native = !memcmp( header + 0x40, builtin_signature, sizeof(builtin_signature) - 1 ) == !!builtin;
+         NtClose( file );
+     }
+     RtlFreeUnicodeString( &nt_name );
+     return native;
+ }
+ 
+-/* whether the active activation context is that of a native (Windows) DLL's own manifest, or that
+- * of WindowsShell.Manifest, with which Windows' Common Controls 6 creates the frame of a property
+- * sheet in a program without a manifest */
++/* win4wine: whether PATH (LEN characters) is where Windows 7 keeps its own
++ * files: the Windows directory, C:\w7, its Accessories, games and data access
++ * components. Installers unpack their own programs in the Windows directory's
++ * Temp (when they run elevated) and Installer. */
++static BOOL windows_place( const WCHAR *path, size_t len )
++{
++    static const WCHAR *const places[] =
++    {
++        L"C:\\windows\\", L"C:\\w7\\", L"C:\\Program Files\\Windows NT\\",
++        L"C:\\Program Files (x86)\\Windows NT\\", L"C:\\Program Files\\Microsoft Games\\",
++        L"C:\\Program Files (x86)\\Microsoft Games\\", L"C:\\Program Files\\Common Files\\System\\",
++        L"C:\\Program Files (x86)\\Common Files\\System\\",
++    };
++    static const WCHAR *const others[] = { L"C:\\windows\\Temp\\", L"C:\\windows\\Installer\\" };
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(others); i++)
++    {
++        size_t n = wcslen( others[i] );
++        if (len > n && !wcsnicmp( path, others[i], n )) return FALSE;
++    }
++    for (i = 0; i < ARRAY_SIZE(places); i++)
++    {
++        size_t n = wcslen( places[i] );
++        if (len > n && !wcsnicmp( path, places[i], n )) return TRUE;
++    }
++    return FALSE;
++}
++
++/* whether the active activation context is that of a native Windows DLL's own
++ * manifest. A program's own DLL is not one: .NET's System.Windows.Forms.dll has
++ * a manifest for the whole program, whose controls are Wine's. */
++static BOOL module_context( BOOL builtin );
+ static BOOL native_module_context(void)
++{
++    return module_context( FALSE );
++}
++
++/* Whether the active activation context is the own manifest of one of Wine's
++ * DLLs: comdlg32 shows its file dialogs in its own. They are Wine's code and
++ * take Wine's Common Controls, in Windows 7's programs too (shell_comctl32):
++ * Windows 7's ComboBoxEx32 around Wine's ComboBox gave the file name's edit
++ * control no width in Paint's Open dialog. */
++static BOOL builtin_module_context(void)
++{
++    return module_context( TRUE );
++}
++
++static BOOL module_context( BOOL builtin )
+ {
+     static const WCHAR shell_manifest[] = L"\\WindowsShell.Manifest";
+     const size_t shell_len = ARRAY_SIZE(shell_manifest) - 1;
+@@ -3333,9 +3385,11 @@ static BOOL native_module_context(void)
+                                                    info, size, NULL ) && info->lpRootManifestPath)
+         {
+             size_t len = wcslen( info->lpRootManifestPath );
+-            ret = (len > shell_len && !wcsicmp( info->lpRootManifestPath + len - shell_len, shell_manifest )) ||
+-                  (len > 4 && !wcsicmp( info->lpRootManifestPath + len - 4, L".dll" ) &&
+-                   native_pe_file( info->lpRootManifestPath ));
++            /* Windows 7's comctl32 makes its own controls (a list view's header)
++             * in the context of this file, which Wine does not have */
++            if (len > shell_len && !wcsicmp( info->lpRootManifestPath + len - shell_len, shell_manifest )) ret = !builtin;
++            else ret = len > 4 && !wcsicmp( info->lpRootManifestPath + len - 4, L".dll" ) &&
++                       windows_place( info->lpRootManifestPath, len ) && pe_file( info->lpRootManifestPath, builtin );
+         }
+         RtlFreeHeap( GetProcessHeap(), 0, info );
+     }
+@@ -3411,29 +3465,17 @@ static BOOL builtin_comctl32( const UNICODE_STRING *image, unsigned int dir )
+  * assembly for its DLLs too.
+  */
+ /* win4wine: whether the process is one of Windows 7's own programs: an .exe
+- * that is not a Wine builtin, where Windows 7 keeps its programs (the Windows
+- * directory, C:\w7, its Accessories and games). Their manifests ask for Common
+- * Controls 6, and they are made for Windows 7's (System Properties' pages come
++ * that is not a Wine builtin, where Windows 7 keeps its programs
++ * (windows_place). Their manifests ask for Common Controls 6, and they are made for Windows 7's (System Properties' pages come
+  * from DLLs with manifests of their own, such as netid.dll's Computer Name,
+  * and a property sheet of Wine's cannot show pages of Windows 7's;
+  * Calculator calls functions that only Windows 7's has). */
+ static BOOL windows_program( const UNICODE_STRING *image )
+ {
+-    static const WCHAR *const places[] =
+-    {
+-        L"C:\\windows\\", L"C:\\w7\\", L"C:\\Program Files\\Windows NT\\",
+-        L"C:\\Program Files (x86)\\Windows NT\\", L"C:\\Program Files\\Microsoft Games\\",
+-        L"C:\\Program Files (x86)\\Microsoft Games\\",
+-    };
+-    unsigned int i, len = image->Length / sizeof(WCHAR);
++    unsigned int len = image->Length / sizeof(WCHAR);
+ 
+-    if (len < 5 || wcsicmp( image->Buffer + len - 4, L".exe" )) return FALSE;
+-    for (i = 0; i < ARRAY_SIZE(places); i++)
+-    {
+-        size_t n = wcslen( places[i] );
+-        if (len > n && !wcsnicmp( image->Buffer, places[i], n )) return native_pe_file( image->Buffer );
+-    }
+-    return FALSE;
++    return len >= 5 && !wcsicmp( image->Buffer + len - 4, L".exe" ) &&
++           windows_place( image->Buffer, len ) && native_pe_file( image->Buffer );
+ }
+ 
+ static WCHAR *shell_comctl32(void)
+@@ -3460,7 +3502,7 @@ static WCHAR *shell_comctl32(void)
+         wcscpy( path + dir, L"comctl32.dll" );
+     }
+     else if (kind == WIN4WINE_SHELL_WIN7 && ((native_module_context() && !builtin_comctl32( image, dir )) ||
+-                                             windows_program( image )))
++                                             (windows_program( image ) && !builtin_module_context())))
+     {
+         /* A Windows 7 DLL that another program loaded (the shell's DLLs in its file
+          * dialogs) binds to Windows 7's Common Controls 6, the program to Wine's;
+@@ -4295,6 +4337,7 @@ static void free_modref( WINE_MODREF *wm )
+ 
+     free_tls_slot( &wm->ldr );
+     RtlReleaseActivationContext( wm->ldr.ActivationContext );
++    __wine_forget_module( wm->ldr.DllBase );
+     NtUnmapViewOfSection( NtCurrentProcess(), wm->ldr.DllBase );
+     if (cached_modref == wm) cached_modref = NULL;
+     RtlFreeUnicodeString( &wm->ldr.FullDllName );
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index fdc1d95..b74bd53 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -1810,6 +1810,7 @@
+ # Unix interface
+ @ stdcall __wine_unix_spawnvp(long ptr)
+ @ stdcall __wine_ctrl_routine(ptr)
++@ stdcall __wine_forget_module(ptr)
+ @ extern -private __wine_syscall_dispatcher
+ @ extern -private __wine_unix_call_dispatcher
+ @ extern -private -arch=arm64ec __wine_unix_call_dispatcher_arm64ec
+diff --git a/dlls/ntdll/ntdll_misc.h b/dlls/ntdll/ntdll_misc.h
+index 1ac221b..204d927 100644
+--- a/dlls/ntdll/ntdll_misc.h
++++ b/dlls/ntdll/ntdll_misc.h
+@@ -86,6 +86,7 @@ extern void debug_init(void);
+ extern void actctx_init(void);
+ extern void locale_init(void);
+ extern void init_user_process_params(void);
++extern void WINAPI __wine_forget_module( const void *base );
+ extern void get_resource_lcids( LANGID *user, LANGID *user_neutral, LANGID *system );
+ 
+ /* module handling */
+diff --git a/dlls/ntdll/reg.c b/dlls/ntdll/reg.c
+index 839c7a1..e9a7909 100644
+--- a/dlls/ntdll/reg.c
++++ b/dlls/ntdll/reg.c
+@@ -522,8 +522,9 @@ NTSTATUS WINAPI RtlQueryRegistryValues(IN ULONG RelativeTo, IN PCWSTR Path,
+         handle = topkey;
+     }
+ 
+-    /* Process query table entries */
+-    for (; QueryTable->QueryRoutine != NULL || QueryTable->Name != NULL; ++QueryTable)
++    /* Process query table entries. The one at the end may have anything as its name. */
++    for (; QueryTable->QueryRoutine ||
++           (QueryTable->Flags & (RTL_QUERY_REGISTRY_SUBKEY | RTL_QUERY_REGISTRY_DIRECT)); ++QueryTable)
+     {
+         if (QueryTable->Flags &
+             (RTL_QUERY_REGISTRY_SUBKEY | RTL_QUERY_REGISTRY_TOPKEY))
+diff --git a/dlls/ntdll/resource.c b/dlls/ntdll/resource.c
+index 19f0130..42dbf54 100644
+--- a/dlls/ntdll/resource.c
++++ b/dlls/ntdll/resource.c
+@@ -259,12 +259,20 @@ done:
+  * not found in the module are looked up there, in the user's UI language,
+  * then in English (United States).
+  */
++/* what tells one module from another without asking the server for its name */
++struct module_id
++{
++    DWORD timestamp, checksum, image_size, entry_point;
++    IMAGE_DATA_DIRECTORY resources;
++};
++
+ struct mui_file
+ {
+     const void *module;  /* module base (without the data file bits) */
+     HMODULE     handle;  /* the MUI file mapped as data, or 0 */
+     SIZE_T      size;
+     WCHAR      *name;    /* the module's NT file name, or NULL */
++    struct module_id id;
+ };
+ 
+ static struct mui_file *mui_files;
+@@ -368,22 +376,73 @@ static BOOL get_module_file_name( HMODULE hmod, UNICODE_STRING *name, BYTE *buff
+     return TRUE;
+ }
+ 
++/* FALSE when the module's header does not identify it */
++static BOOL get_module_id( HMODULE hmod, struct module_id *id )
++{
++    const IMAGE_NT_HEADERS *nt = RtlImageNtHeader( (HMODULE)((ULONG_PTR)hmod & ~3) );
++    const IMAGE_DATA_DIRECTORY *dir;
++
++    memset( id, 0, sizeof(*id) );
++    if (!nt) return FALSE;
++    id->timestamp   = nt->FileHeader.TimeDateStamp;
++    id->checksum    = nt->OptionalHeader.CheckSum;
++    id->image_size  = nt->OptionalHeader.SizeOfImage;
++    id->entry_point = nt->OptionalHeader.AddressOfEntryPoint;
++    if (nt->OptionalHeader.Magic == IMAGE_NT_OPTIONAL_HDR64_MAGIC)
++        dir = ((const IMAGE_NT_HEADERS64 *)nt)->OptionalHeader.DataDirectory;
++    else
++        dir = ((const IMAGE_NT_HEADERS32 *)nt)->OptionalHeader.DataDirectory;
++    id->resources = dir[IMAGE_DIRECTORY_ENTRY_RESOURCE];
++    return id->timestamp && id->checksum;
++}
++
++/* The module at BASE is about to be unmapped, and its MUI file with it: another
++ * module there, even a copy of the same file from another folder, has its own. */
++void WINAPI __wine_forget_module( const void *base )
++{
++    HMODULE handle = 0;
++    WCHAR *name = NULL;
++    unsigned int i;
++
++    RtlEnterCriticalSection( &mui_section );
++    for (i = 0; i < mui_count; i++)
++    {
++        if (mui_files[i].module != base) continue;
++        handle = mui_files[i].handle;
++        name = mui_files[i].name;
++        mui_files[i] = mui_files[--mui_count];
++        break;
++    }
++    RtlLeaveCriticalSection( &mui_section );
++    if (name) RtlFreeHeap( GetProcessHeap(), 0, name );
++    if (handle) NtUnmapViewOfSection( NtCurrentProcess(), (void *)((ULONG_PTR)handle & ~3) );
++}
++
++/* HMOD is language neutral */
+ static HMODULE find_mui_file( HMODULE hmod )
+ {
+     const void *base = (const void *)((ULONG_PTR)hmod & ~3);
+     BYTE buffer[sizeof(MEMORY_SECTION_NAME) + MAX_PATH * 2 * sizeof(WCHAR)];
++    struct module_id id;
+     UNICODE_STRING name;
+     HMODULE handle = 0;
+     SIZE_T size = 0;
+     unsigned int i;
++    BOOL has_id = get_module_id( hmod, &id );
+ 
+     RtlEnterCriticalSection( &mui_section );
+-    if (!get_module_file_name( hmod, &name, buffer, sizeof(buffer) )) name.Length = 0;
+     for (i = 0; i < mui_count; i++)
+         if (mui_files[i].module == base) break;
++    if (i < mui_count && has_id && !memcmp( &mui_files[i].id, &id, sizeof(id) ))
++    {
++        handle = mui_files[i].handle;
++        RtlLeaveCriticalSection( &mui_section );
++        return handle;
++    }
++    if (!get_module_file_name( hmod, &name, buffer, sizeof(buffer) )) name.Length = 0;
+     /* A module unloaded and another loaded at its base (a DLL loaded as a data
+-     * file for an icon or a string, then DeviceCenter.dll): the entry is the
+-     * other module's. Its MUI file stays mapped: its resources may be in use. */
++     * file for an icon or a string, then DeviceCenter.dll) without
++     * __wine_forget_module: the entry is the other module's. */
+     if (i < mui_count && name.Length && (!mui_files[i].name ||
+         wcsnicmp( mui_files[i].name, name.Buffer, name.Length / sizeof(WCHAR) ) ||
+         mui_files[i].name[name.Length / sizeof(WCHAR)]))
+@@ -396,8 +455,7 @@ static HMODULE find_mui_file( HMODULE hmod )
+     if (i < mui_count) handle = mui_files[i].handle;
+     else
+     {
+-        if (name.Length && is_language_neutral( hmod ))
+-            handle = open_mui_file( &name, &size );
++        if (name.Length) handle = open_mui_file( &name, &size );
+         if (mui_count == mui_capacity)
+         {
+             unsigned int capacity = max( 16, mui_capacity * 2 );
+@@ -415,6 +473,7 @@ static HMODULE find_mui_file( HMODULE hmod )
+             mui_files[mui_count].handle = handle;
+             mui_files[mui_count].size = size;
+             mui_files[mui_count].name = NULL;
++            mui_files[mui_count].id = id;
+             if (name.Length && (mui_files[mui_count].name = RtlAllocateHeap( GetProcessHeap(), 0, name.Length + sizeof(WCHAR) )))
+             {
+                 memcpy( mui_files[mui_count].name, name.Buffer, name.Length );
+@@ -458,15 +517,20 @@ static NTSTATUS find_entry_mui( HMODULE hmod, const LDR_RESOURCE_INFO *info,
+                                 ULONG level, const void **ret, int want_dir )
+ {
+     NTSTATUS status;
+-    HMODULE mui;
++    HMODULE mui = 0;
++    BOOL looked = FALSE;
+ 
+-    if (level >= 2 && info->Type != 24 /* RT_MANIFEST */ && is_language_neutral( hmod ) &&
+-        (mui = find_mui_file( hmod )) &&
+-        !find_entry( mui, info, level, ret, want_dir ))
+-        return STATUS_SUCCESS;
++    if (level >= 2 && info->Type != 24 /* RT_MANIFEST */)
++    {
++        looked = TRUE;
++        if (is_language_neutral( hmod ) && (mui = find_mui_file( hmod )) &&
++            !find_entry( mui, info, level, ret, want_dir ))
++            return STATUS_SUCCESS;
++    }
+     status = find_entry( hmod, info, level, ret, want_dir );
+-    if ((status == STATUS_RESOURCE_TYPE_NOT_FOUND || status == STATUS_RESOURCE_NAME_NOT_FOUND ||
+-         status == STATUS_RESOURCE_LANG_NOT_FOUND) && (mui = find_mui_file( hmod )))
++    if (!looked && (status == STATUS_RESOURCE_TYPE_NOT_FOUND || status == STATUS_RESOURCE_NAME_NOT_FOUND ||
++                    status == STATUS_RESOURCE_LANG_NOT_FOUND) &&
++        is_language_neutral( hmod ) && (mui = find_mui_file( hmod )))
+     {
+         NTSTATUS mui_status = find_entry( mui, info, level, ret, want_dir );
+         if (!mui_status) status = mui_status;
+diff --git a/dlls/ntdll/tests/reg.c b/dlls/ntdll/tests/reg.c
+index 5f25170..fe5ef24 100644
+--- a/dlls/ntdll/tests/reg.c
++++ b/dlls/ntdll/tests/reg.c
+@@ -2719,6 +2719,11 @@ static struct query_reg_values_test query_reg_values_tests[] =
+         {{ NULL, 0, (WCHAR*)L"WindowsDrive" }},
+         STATUS_SUCCESS, 0
+     },
++    {
++        /* the table ends without a routine, whatever the name is */
++        {{ NULL, 0, (WCHAR*)L"WindowsDrive" }, { query_routine, 0, (WCHAR*)L"WindowsDrive" }},
++        STATUS_SUCCESS, 0
++    },
+     {
+         {{ NULL, 0, (WCHAR*)L"I don't exist", NULL, REG_SZ, (WCHAR*)L"Some default" }},
+         STATUS_SUCCESS, 0
+diff --git a/dlls/ntdll/unix/env.c b/dlls/ntdll/unix/env.c
+index 0fb7c59..4d265af 100644
+--- a/dlls/ntdll/unix/env.c
++++ b/dlls/ntdll/unix/env.c
+@@ -58,6 +58,7 @@
+ #include "winnls.h"
+ #include "wine/condrv.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ #include "unix_private.h"
+ #include "locale_private.h"
+ #include "error.h"
+@@ -322,6 +323,17 @@ static void init_unix_codepage(void)
+ 
+ #define STARTS_WITH(var,str) (!strncmp( var, str, sizeof(str) - 1 ))
+ 
++/* win4wine: DOTNET_ROOT, DOTNET_ROOT_X64 etc. with a Unix path are the Linux .NET's.
++ * Windows' .NET programs look for their runtime only there when it is set. */
++static BOOL is_unix_dotnet_root( const char *var )
++{
++    const char *value;
++
++    if (!STARTS_WITH( var, "DOTNET_ROOT" ) || !win4wine_external_shell()) return FALSE;
++    return (value = strchr( var, '=' )) && value[1] == '/';
++}
++
++
+ /***********************************************************************
+  *           is_special_env_var
+  *
+@@ -336,7 +348,8 @@ static BOOL is_special_env_var( const char *var )
+             STARTS_WITH( var, "TEMP=" ) ||
+             STARTS_WITH( var, "TMP=" ) ||
+             STARTS_WITH( var, "TMPDIR=" ) ||
+-            STARTS_WITH( var, "XDG_" ));
++            STARTS_WITH( var, "XDG_" ) ||
++            is_unix_dotnet_root( var ));
+ }
+ 
+ 
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index 46c0267..7dd82ca 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -7573,6 +7573,36 @@ NTSTATUS get_device_info( int fd, FILE_FS_DEVICE_INFORMATION *info )
+ }
+ 
+ 
++#ifdef linux
++/* win4wine: the name that Linux has for the file system of FD, by the mount it was opened
++ * through: statfs() gives ext2 to ext4 the same number, stat() btrfs other devices. */
++static BOOL get_unix_fs_name( int fd, char *name, size_t size )
++{
++    char path[32], line[4096], *type;
++    int id = -1, mount;
++    BOOL ret = FALSE;
++    FILE *f;
++
++    snprintf( path, sizeof(path), "/proc/self/fdinfo/%d", fd );
++    if (!(f = fopen( path, "re" ))) return FALSE;
++    while (id == -1 && fgets( line, sizeof(line), f )) sscanf( line, "mnt_id: %d", &id );
++    fclose( f );
++    if (id == -1 || !(f = fopen( "/proc/self/mountinfo", "re" ))) return FALSE;
++    while (!ret && fgets( line, sizeof(line), f ))
++    {
++        if (sscanf( line, "%d", &mount ) != 1 || mount != id) continue;
++        if (!(type = strstr( line, " - " ))) break;
++        type += 3;
++        type[strcspn( type, " \n" )] = 0;
++        if (!strncmp( type, "fuse.", 5 )) type += 5;
++        ret = *type && strlen( type ) < size;
++        if (ret) strcpy( name, type );
++    }
++    fclose( f );
++    return ret;
++}
++#endif
++
+ /******************************************************************************
+  *              NtQueryVolumeInformationFile   (NTDLL.@)
+  */
+@@ -7619,6 +7649,19 @@ NTSTATUS WINAPI NtQueryVolumeInformationFile( HANDLE handle, IO_STATUS_BLOCK *io
+ 
+     switch( info_class )
+     {
++#ifdef linux
++    case FileFsWineUnixNameInformation:
++    {
++        char name[64];
++
++        if (!win4wine_external_shell()) status = STATUS_NOT_IMPLEMENTED;
++        else if (!get_unix_fs_name( fd, name, sizeof(name) )) status = STATUS_NOT_FOUND;
++        else if (length < strlen( name ) * sizeof(WCHAR)) status = STATUS_BUFFER_TOO_SMALL;
++        else io->Information = ntdll_umbstowcs( name, strlen( name ), buffer, length / sizeof(WCHAR) ) * sizeof(WCHAR);
++        break;
++    }
++#endif
++
+     case FileFsLabelInformation:
+         FIXME( "%p: label info not supported\n", handle );
+         status = STATUS_NOT_IMPLEMENTED;
+diff --git a/dlls/sechost/service.c b/dlls/sechost/service.c
+index b7e9afa..a9c5b1d 100644
+--- a/dlls/sechost/service.c
++++ b/dlls/sechost/service.c
+@@ -861,8 +861,10 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2A( SC_HANDLE service, DWORD lev
+                 else configA->lpDescription = NULL;
+             }
+             break;
++        case SERVICE_CONFIG_FAILURE_ACTIONS: /* has no strings */
+         case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+         case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
++        case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+             if (buffer && bufferW && *ret_size <= size)
+                 memcpy(buffer, bufferW, *ret_size);
+             break;
+@@ -903,8 +905,10 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
+         }
+         break;
+ 
++    case SERVICE_CONFIG_FAILURE_ACTIONS:
+     case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+     case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
++    case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+         bufptr = buffer;
+         break;
+ 
+@@ -969,8 +973,17 @@ BOOL WINAPI DECLSPEC_HOTPATCH QueryServiceConfig2W( SC_HANDLE service, DWORD lev
+         free( bufptr );
+         break;
+     }
++    case SERVICE_CONFIG_FAILURE_ACTIONS:
++        if (err) return set_error( err );
++        /* the server has none, and the size of the structure is this process's */
++        *ret_size = sizeof(SERVICE_FAILURE_ACTIONSW);
++        if (size < *ret_size) return set_error( ERROR_INSUFFICIENT_BUFFER );
++        memset( buffer, 0, *ret_size );
++        break;
++
+     case SERVICE_CONFIG_PRESHUTDOWN_INFO:
+     case SERVICE_CONFIG_DELAYED_AUTO_START_INFO:
++    case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
+         return set_error( err );
+ 
+     default:
+diff --git a/include/ddk/mountmgr.h b/include/ddk/mountmgr.h
+index 4eda856..a700e8a 100644
+--- a/include/ddk/mountmgr.h
++++ b/include/ddk/mountmgr.h
+@@ -65,6 +65,9 @@ enum mountmgr_fs_type
+     MOUNTMGR_FS_TYPE_UDF,
+ };
+ 
++/* a section with a LONG that counts the changes to the drives (win4wine) */
++#define MOUNTMGR_DRIVE_CHANGES_NAME L"Global\\__wine_drive_changes"
++
+ struct mountmgr_unix_drive
+ {
+     ULONG     size;
+diff --git a/include/winbase.h b/include/winbase.h
+index 0213b40..305ae54 100644
+--- a/include/winbase.h
++++ b/include/winbase.h
+@@ -349,6 +349,7 @@ typedef VOID (CALLBACK *LPOVERLAPPED_COMPLETION_ROUTINE)(DWORD,DWORD,LPOVERLAPPE
+ #define	STARTF_FORCEOFFFEEDBACK	0x00000080
+ #define	STARTF_USESTDHANDLES	0x00000100
+ #define	STARTF_USEHOTKEY	0x00000200
++#define	STARTF_TITLEISLINKNAME	0x00000800
+ 
+ typedef struct _STARTUPINFOA{
+         DWORD cb;		/* 00: size of struct */
+diff --git a/include/winternl.h b/include/winternl.h
+index 046dc5d..97244c2 100644
+--- a/include/winternl.h
++++ b/include/winternl.h
+@@ -1882,7 +1882,10 @@ typedef enum _FSINFOCLASS {
+     FileFsDataCopyInformation,
+     FileFsMetadataSizeInformation,
+     FileFsFullSizeInformationEx,
+-    FileFsMaximumInformation
++    FileFsMaximumInformation,
++#ifdef __WINESRC__
++    FileFsWineUnixNameInformation = 1000, /* win4wine: WCHARs, the Unix file system's name ("ext4") */
++#endif
+ } FS_INFORMATION_CLASS, *PFS_INFORMATION_CLASS;
+ 
+ typedef enum _KEY_INFORMATION_CLASS {
+diff --git a/programs/services/rpc.c b/programs/services/rpc.c
+index b2f541e..67f6c5c 100644
+--- a/programs/services/rpc.c
++++ b/programs/services/rpc.c
+@@ -1063,6 +1063,18 @@ DWORD __cdecl svcctl_QueryServiceConfig2W( SC_RPC_HANDLE hService, DWORD level,
+         service_unlock(service->service_entry);
+         break;
+ 
++    case SERVICE_CONFIG_FAILURE_ACTIONS:
++        /* they are not stored: every service has none */
++        *needed = 0;
++        break;
++
++    case SERVICE_CONFIG_FAILURE_ACTIONS_FLAG:
++        *needed = sizeof(SERVICE_FAILURE_ACTIONS_FLAG);
++        if (size >= *needed)
++            ((SERVICE_FAILURE_ACTIONS_FLAG *)buffer)->fFailureActionsOnNonCrashFailures = FALSE;
++        else err = ERROR_INSUFFICIENT_BUFFER;
++        break;
++
+     default:
+         WINE_FIXME("level %lu not implemented\n", level);
+         err = ERROR_INVALID_LEVEL;
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+index 0e92c81..3072e9f 100644
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1845,6 +1845,24 @@ static void win4wine_quote_run_keys(void)
+     win4wine_quote_run_key( HKEY_CURRENT_USER, run_once, 0 );
+ }
+ 
++/* win4wine: the key of this session below Explorer's settings. Windows 7's
++ * explorer marks there that it has run the Run keys and the StartUp folders,
++ * and leaves them out when it cannot. The key is volatile, as the marks are for
++ * one login. */
++static void win4wine_create_session_info(void)
++{
++    static const WCHAR info[] = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\SessionInfo";
++    WCHAR path[ARRAY_SIZE(info) + 12];
++    DWORD session = 1;
++    HKEY key;
++
++    ProcessIdToSessionId( GetCurrentProcessId(), &session );
++    swprintf( path, ARRAY_SIZE(path), L"%s\\%u", info, session );
++    RegDeleteTreeW( HKEY_CURRENT_USER, path );
++    if (!RegCreateKeyExW( HKEY_CURRENT_USER, path, 0, NULL, REG_OPTION_VOLATILE, KEY_WRITE, NULL, &key, NULL ))
++        RegCloseKey( key );
++}
++
+ /* Process items in the StartUp group of the user's Programs under the Start Menu. Some installers put
+  * shell links here to restart themselves after boot. */
+ static BOOL ProcessStartupItems(void)
+@@ -2074,6 +2092,7 @@ int __cdecl main( int argc, char *argv[] )
+         ProcessStartupItems();
+     }
+     if (init && win4wine_external_shell()) win4wine_quote_run_keys();
++    if (init && win4wine_shell() == WIN4WINE_SHELL_WIN7) win4wine_create_session_info();
+ 
+     WINE_TRACE("Operation done\n");
+ 
+diff --git a/server/fd.c b/server/fd.c
+index 63681c2..8bad1f2 100644
+--- a/server/fd.c
++++ b/server/fd.c
+@@ -2540,7 +2540,7 @@ static int stored_dacl_enabled(void)
+ }
+ 
+ /* Written by store_dacl under the new rules: the lists written before them are judged by the old rules
+- * when the new ones are checked (0266). Kept out of the descriptor, whose control has only the flags below. */
++ * when the new ones are checked (0274). Kept out of the descriptor, whose control has only the flags below. */
+ #define STORED_DACL_NEW_RULES 0x80000000
+ #define STORED_DACL_BUFFER (sizeof(unsigned int) + 65536)  /* an ACL is at most 65535 bytes */
+ 
+diff --git a/server/file.c b/server/file.c
+index e8772dc..7c262b2 100644
+--- a/server/file.c
++++ b/server/file.c
+@@ -696,7 +696,7 @@ static struct ace *put_ace( struct ace **next, const struct sid *sid, unsigned c
+ }
+ 
+ /* the list of a file or folder from its POSIX ACL (6.3): the owner as mode_to_sd makes it, the Administrators
+- * as 0261 does, the group and each named user or group (each with a deny for what Everyone gives them beyond
++ * as 0269 does, the group and each named user or group (each with a deny for what Everyone gives them beyond
+  * their own bits), then Everyone with other's bits. A Linux mode does not follow its parent: the control is
+  * protected. */
+ static struct security_descriptor *unix_acl_to_sd( const struct stat *st, const struct unix_acl *acl,
+@@ -876,7 +876,7 @@ static int list_fits( int unix_fd, const struct stat *st, const struct security_
+ }
+ 
+ /* what a file or folder inherits from the list of the folder it is in, as advapi32's SetSecurityInfo works it out
+- * (0263), so that this list written back is the same list; the owner and group are MODE_SD's. NULL if nothing is
++ * (0271), so that this list written back is the same list; the owner and group are MODE_SD's. NULL if nothing is
+  * passed on. */
+ static struct security_descriptor *inherited_sd( const struct security_descriptor *parent,
+                                                  const struct security_descriptor *mode_sd, int is_dir )
+@@ -1022,7 +1022,7 @@ struct security_descriptor *shown_sd( int unix_fd, const struct stat *st, const
+     return shown_sd_at( unix_fd, st, name, 0 );
+ }
+ 
+-/* the rights in the list of the home folder (0262) may not exceed the current entries' (never more) */
++/* the rights in the list of the home folder (0270) may not exceed the current entries' (never more) */
+ static int gives_more( const struct unix_acl *cur, const struct unix_acl *new )
+ {
+     unsigned int i, j;
+diff --git a/server/window.c b/server/window.c
+index 8511b97..1ef0aee 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -2772,7 +2772,9 @@ DECL_HANDLER(set_window_pos)
+     win->paint_flags = (win->paint_flags & ~PAINT_CLIENT_FLAGS) | (req->paint_flags & PAINT_CLIENT_FLAGS);
+     if (win->paint_flags & PAINT_HAS_PIXEL_FORMAT) update_pixel_format_flags( win );
+ 
+-    win->monitor_dpi = req->monitor_dpi;
++    /* the drivers' SetDesktopWindow does not give one; with 0 the next process would get an
++     * empty rectangle for the desktop window, and set it again */
++    if (req->monitor_dpi) win->monitor_dpi = req->monitor_dpi;
+     old_style = win->style;
+     old_window = win->window_rect;
+     old_client = win->client_rect;

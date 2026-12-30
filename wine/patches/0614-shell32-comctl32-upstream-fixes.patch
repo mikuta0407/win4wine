@@ -1,0 +1,1758 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell32, control, comctl32, comdlg32, setupapi, advapi32: fixes from win4wine
+
+Purpose: the Control Panel, Device Manager, file dialogs and the programs that use the
+shell.
+Change: the Control Panel's items open from the Run dialog, Programs and Features and
+Device Manager have what they ask for, a folder opens through DDE, links in dialogs keep
+unknown attributes, the item dialog has Windows' title.
+Origin: Based on win4wine by mikuta0407 (https://github.com/mikuta0407/win4wine), whose
+patches these are, fitted to the ones before:
+control-shell32-rundll32-external-applets-from-run, shell32-external-open-folders-dde,
+shell32-win7-programs-and-features, shell32-win7-applet-wait-answers,
+control-win7-theme-file-page, shell32-external-win2k-no-vista-folders,
+shell32-link-window, setupapi-win7-device-manager-classes, advapi32-installapplication,
+browseui-autocomplete-class, comdlg32-item-dialog-default-title,
+ntdll-comdlg32-win7-file-dialog-wine-controls, comctl32-syslink-other-attributes.
+Scope: the parts named external or win7 only in the sessions of these shells, the others
+everywhere.
+---
+ dlls/advapi32/advapi.c        |  15 +++
+ dlls/advapi32/advapi32.spec   |   2 +-
+ dlls/browseui/browseui_main.c |   9 ++
+ dlls/comctl32/listview.c      | 112 ++++++++++++----
+ dlls/comctl32/progress.c      |  12 +-
+ dlls/comctl32_v6/edit.c       | 298 +++++++++++++++++++++++++++++++++++++++++-
+ dlls/comctl32_v6/syslink.c    |  16 ++-
+ dlls/comdlg32/filedlg.c       |  13 ++
+ dlls/comdlg32/itemdlg.c       |  16 ++-
+ dlls/setupapi/devinst.c       |   5 +-
+ dlls/setupapi/stubs.c         |  32 ++++-
+ dlls/shell32/control.c        | 210 +++++++++++++++++++++++++----
+ dlls/shell32/shell32_main.h   |   3 +
+ dlls/shell32/shelllink.c      |   5 +
+ dlls/shell32/shellord.c       |  39 +++++-
+ dlls/shell32/shellpath.c      |  65 ++++++++-
+ dlls/shell32/shlexec.c        |  66 +++++++++-
+ include/appmgmt.h             |  33 +++++
+ programs/control/control.c    | 112 ++++++++++++++--
+ 19 files changed, 969 insertions(+), 94 deletions(-)
+
+diff --git a/dlls/advapi32/advapi.c b/dlls/advapi32/advapi.c
+index 424b5f4..120d16c 100644
+--- a/dlls/advapi32/advapi.c
++++ b/dlls/advapi32/advapi.c
+@@ -33,6 +33,7 @@
+ #include "winuser.h"
+ #include "wct.h"
+ #include "perflib.h"
++#include "appmgmt.h"
+ 
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
+@@ -430,3 +431,17 @@ BOOL WINAPI OperationEnd( void *params )
+     TRACE( "%p\n", params );
+     return TRUE;
+ }
++
++/******************************************************************************
++ * InstallApplication [ADVAPI32.@]
++ *
++ * win4wine: install the application that a domain's Group Policy offers for a
++ * file name extension, a class, ...: there is none.
++ */
++DWORD WINAPI InstallApplication( PINSTALLDATA data )
++{
++    TRACE( "data %p, type %u\n", data, data ? data->Type : 0 );
++
++    if (!data) return ERROR_INVALID_PARAMETER;
++    return CS_E_PACKAGE_NOTFOUND;
++}
+diff --git a/dlls/advapi32/advapi32.spec b/dlls/advapi32/advapi32.spec
+index 979b24d..bfe00ff 100644
+--- a/dlls/advapi32/advapi32.spec
++++ b/dlls/advapi32/advapi32.spec
+@@ -411,7 +411,7 @@
+ @ stdcall InitiateSystemShutdownExA(str str long long long long)
+ @ stdcall InitiateSystemShutdownExW(wstr wstr long long long long)
+ @ stdcall InitiateSystemShutdownW(wstr wstr long long long)
+-@ stub InstallApplication
++@ stdcall InstallApplication(ptr)
+ @ stub IsProcessRestricted
+ @ stdcall IsTextUnicode(ptr long ptr)
+ @ stdcall -import IsTokenRestricted(long)
+diff --git a/dlls/browseui/browseui_main.c b/dlls/browseui/browseui_main.c
+index e97c4fa..8fcffb5 100644
+--- a/dlls/browseui/browseui_main.c
++++ b/dlls/browseui/browseui_main.c
+@@ -194,6 +194,15 @@ HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID iid, LPVOID *ppvOut)
+         if (IsEqualCLSID(ClassesTable[i].clsid, clsid)) {
+             return ClassFactory_Constructor(ClassesTable[i].ctor, ppvOut);
+         }
++    if (IsEqualCLSID(clsid, &CLSID_AutoComplete))
++    {
++        /* Windows XP has it here, Wine in shell32. */
++        HRESULT (WINAPI *get_class_object)(REFCLSID, REFIID, LPVOID *);
++        HMODULE shell32 = LoadLibraryW(L"shell32.dll");
++
++        if ((get_class_object = (void *)GetProcAddress(shell32, "DllGetClassObject")))
++            return get_class_object(clsid, iid, ppvOut);
++    }
+     FIXME("CLSID %s not supported\n", debugstr_guid(clsid));
+     return CLASS_E_CLASSNOTAVAILABLE;
+ }
+diff --git a/dlls/comctl32/listview.c b/dlls/comctl32/listview.c
+index a1fa927..90eb503 100644
+--- a/dlls/comctl32/listview.c
++++ b/dlls/comctl32/listview.c
+@@ -333,6 +333,7 @@ typedef struct tagLISTVIEW_INFO
+   SIZE tileSize;           /* the fixed width and height, if any */
+   INT tileLines;           /* the subitem lines under the label */
+   RECT tileMargin;         /* the label's margins */
++  INT tileTextWidth;       /* the widest label, -1 when it has to be measured again */
+ 
+   /* misc */
+   INT iVersion;            /* CCM_[G,S]ETVERSION */
+@@ -2086,6 +2087,22 @@ static INT LISTVIEW_ProcessLetterKeys(LISTVIEW_INFO *infoPtr, WPARAM charCode, L
+     return 0;
+ }
+ 
++/* Moves the header, unless it already is there: this runs several times for
++ * each item that is added. */
++static void LISTVIEW_SetHeaderPos(const LISTVIEW_INFO *infoPtr, HWND after, INT x, INT y,
++                                  INT cx, INT cy, UINT flags)
++{
++    BOOL visible = !!(GetWindowLongW(infoPtr->hwndHeader, GWL_STYLE) & WS_VISIBLE);
++    RECT rect;
++
++    GetWindowRect(infoPtr->hwndHeader, &rect);
++    MapWindowPoints(HWND_DESKTOP, infoPtr->hwndSelf, (POINT *)&rect, 2);
++    if (rect.left == x && rect.top == y && rect.right - rect.left == cx && rect.bottom - rect.top == cy &&
++        visible == !!(flags & SWP_SHOWWINDOW))
++        return;
++    SetWindowPos(infoPtr->hwndHeader, after, x, y, cx, cy, flags);
++}
++
+ /*************************************************************************
+  * LISTVIEW_UpdateHeaderSize [Internal]
+  *
+@@ -2117,12 +2134,26 @@ static void LISTVIEW_UpdateHeaderSize(const LISTVIEW_INFO *infoPtr, INT nNewScro
+     point[0].x = -nNewScrollPos;
+     point[1].x += nNewScrollPos;
+ 
+-    SetWindowPos(infoPtr->hwndHeader,0,
++    LISTVIEW_SetHeaderPos(infoPtr,0,
+         point[0].x,point[0].y,point[1].x,point[1].y,
+         (infoPtr->dwStyle & LVS_NOCOLUMNHEADER) ? SWP_HIDEWINDOW : SWP_SHOWWINDOW |
+         SWP_NOZORDER | SWP_NOACTIVATE);
+ }
+ 
++/* Sets the range and the page, unless the scroll bar already has them, and
++ * returns the position: setting the same values draws the bar again. */
++static INT LISTVIEW_SetScrollRange(const LISTVIEW_INFO *infoPtr, INT bar, const SCROLLINFO *info)
++{
++    SCROLLINFO old;
++
++    old.cbSize = sizeof(old);
++    old.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
++    if (GetScrollInfo(infoPtr->hwndSelf, bar, &old) && old.nMin == info->nMin && old.nMax == info->nMax &&
++        old.nPage == min(info->nPage, info->nMax - info->nMin + 1))
++        return old.nPos;
++    return SetScrollInfo(infoPtr->hwndSelf, bar, info, TRUE);
++}
++
+ static INT LISTVIEW_UpdateHScroll(LISTVIEW_INFO *infoPtr)
+ {
+     SCROLLINFO horzInfo;
+@@ -2175,7 +2206,7 @@ static INT LISTVIEW_UpdateHScroll(LISTVIEW_INFO *infoPtr)
+     horzInfo.fMask = SIF_RANGE | SIF_PAGE;
+     horzInfo.nMax = max(horzInfo.nMax - 1, 0);
+     dx = GetScrollPos(infoPtr->hwndSelf, SB_HORZ);
+-    dx -= SetScrollInfo(infoPtr->hwndSelf, SB_HORZ, &horzInfo, TRUE);
++    dx -= LISTVIEW_SetScrollRange(infoPtr, SB_HORZ, &horzInfo);
+     TRACE("horzInfo=%s\n", debugscrollinfo(&horzInfo));
+ 
+     /* Update the Header Control */
+@@ -2220,7 +2251,7 @@ static INT LISTVIEW_UpdateVScroll(LISTVIEW_INFO *infoPtr)
+     vertInfo.fMask = SIF_RANGE | SIF_PAGE;
+     vertInfo.nMax = max(vertInfo.nMax - 1, 0);
+     dy = GetScrollPos(infoPtr->hwndSelf, SB_VERT);
+-    dy -= SetScrollInfo(infoPtr->hwndSelf, SB_VERT, &vertInfo, TRUE);
++    dy -= LISTVIEW_SetScrollRange(infoPtr, SB_VERT, &vertInfo);
+     TRACE("vertInfo=%s\n", debugscrollinfo(&vertInfo));
+ 
+     LISTVIEW_UpdateSize(infoPtr);
+@@ -2250,8 +2281,12 @@ static void LISTVIEW_UpdateScroll(LISTVIEW_INFO *infoPtr)
+      */
+     for (dx = 0, dy = 0, pass = 0; pass <= 1; pass++)
+     {
++        RECT list = infoPtr->rcList;
++
+         dx += LISTVIEW_UpdateHScroll(infoPtr);
+         dy += LISTVIEW_UpdateVScroll(infoPtr);
++        /* the same size and position: the second time would find the same */
++        if (!dx && !dy && EqualRect(&list, &infoPtr->rcList)) break;
+     }
+ 
+     /* Change of the range may have changed the scroll pos. If so move the content */
+@@ -3071,6 +3106,27 @@ static SUBITEM_INFO* LISTVIEW_GetSubItemPtr(HDPA hdpaSubItems, INT nSubItem)
+  *  The desired item width.
+  */
+ 
++/* the width of the widest label of some items */
++static INT LISTVIEW_MeasureTileTexts(const LISTVIEW_INFO *infoPtr, INT first, INT count)
++{
++    WCHAR szDispText[DISP_TEXT_SIZE];
++    LVITEMW lvItem;
++    INT i, width = 0;
++
++    for (i = first; i < first + count; i++)
++    {
++        lvItem.mask = LVIF_TEXT;
++        lvItem.iItem = i;
++        lvItem.iSubItem = 0;
++        lvItem.pszText = szDispText;
++        lvItem.cchTextMax = DISP_TEXT_SIZE;
++        szDispText[0] = 0;
++        if (LISTVIEW_GetItemW(infoPtr, &lvItem))
++            width = max(width, LISTVIEW_GetStringWidthT(infoPtr, lvItem.pszText, TRUE));
++    }
++    return width;
++}
++
+ /***
+  * DESCRIPTION:            [INTERNAL]
+  * The size of a tile: the icon (the normal image list's) and, to its right,
+@@ -3089,21 +3145,9 @@ static SIZE LISTVIEW_CalculateTileSize(const LISTVIEW_INFO *infoPtr)
+     if (infoPtr->tileFlags & LVTVIF_FIXEDWIDTH) size.cx = infoPtr->tileSize.cx;
+     else
+     {
+-        WCHAR szDispText[DISP_TEXT_SIZE];
+-        LVITEMW lvItem;
+-        INT i, width = 0;
++        INT width = infoPtr->tileTextWidth;
+ 
+-        for (i = 0; i < infoPtr->nItemCount; i++)
+-        {
+-            lvItem.mask = LVIF_TEXT;
+-            lvItem.iItem = i;
+-            lvItem.iSubItem = 0;
+-            lvItem.pszText = szDispText;
+-            lvItem.cchTextMax = DISP_TEXT_SIZE;
+-            szDispText[0] = 0;
+-            if (LISTVIEW_GetItemW(infoPtr, &lvItem))
+-                width = max(width, LISTVIEW_GetStringWidthT(infoPtr, lvItem.pszText, TRUE));
+-        }
++        if (width < 0) width = LISTVIEW_MeasureTileTexts(infoPtr, 0, infoPtr->nItemCount);
+         size.cx += max(width, DEFAULT_TILE_TEXT_WIDTH);
+     }
+     if (infoPtr->tileFlags & LVTVIF_FIXEDHEIGHT) size.cy = infoPtr->tileSize.cy;
+@@ -3211,6 +3255,9 @@ static INT LISTVIEW_CalculateItemHeight(const LISTVIEW_INFO *infoPtr)
+  */
+ static inline void LISTVIEW_UpdateItemSize(LISTVIEW_INFO *infoPtr)
+ {
++    infoPtr->tileTextWidth = -1;
++    if (infoPtr->uView == LV_VIEW_TILE && !(infoPtr->tileFlags & LVTVIF_FIXEDWIDTH))
++        infoPtr->tileTextWidth = LISTVIEW_MeasureTileTexts(infoPtr, 0, infoPtr->nItemCount);
+     infoPtr->nItemWidth = LISTVIEW_CalculateItemWidth(infoPtr);
+     infoPtr->nItemHeight = LISTVIEW_CalculateItemHeight(infoPtr);
+ }
+@@ -4541,7 +4588,10 @@ static BOOL set_main_item(LISTVIEW_INFO *infoPtr, const LVITEMW *lpLVItem, BOOL
+ 
+     /* copy information */
+     if (lpLVItem->mask & LVIF_TEXT)
++    {
+         textsetptrT(&lpItem->hdr.pszText, lpLVItem->pszText, isW);
++        if (!isNew) infoPtr->tileTextWidth = -1;
++    }
+ 
+     if (lpLVItem->mask & LVIF_IMAGE)
+ 	lpItem->hdr.iImage = lpLVItem->iImage;
+@@ -5944,6 +5994,7 @@ static BOOL LISTVIEW_DeleteAllItems(LISTVIEW_INFO *infoPtr, BOOL destroy)
+ 	DPA_DeletePtr(infoPtr->hdpaPosX, i);
+ 	DPA_DeletePtr(infoPtr->hdpaPosY, i);
+ 	infoPtr->nItemCount --;
++	infoPtr->tileTextWidth = -1;
+     }
+     
+     if (!destroy)
+@@ -6245,6 +6296,7 @@ static BOOL LISTVIEW_DeleteItem(LISTVIEW_INFO *infoPtr, INT nItem)
+     }
+ 
+     infoPtr->nItemCount--;
++    infoPtr->tileTextWidth = -1;
+     LISTVIEW_ShiftIndices(infoPtr, nItem, -1);
+     LISTVIEW_ShiftFocus(infoPtr, focus, nItem, -1);
+ 
+@@ -8295,12 +8347,24 @@ static INT LISTVIEW_InsertItemT(LISTVIEW_INFO *infoPtr, const LVITEMW *lpLVItem,
+ 	LISTVIEW_MoveIconTo(infoPtr, nItem, &pt, TRUE);
+     }
+ 
+-    /* a tile without a fixed width is as wide as the widest label */
+-    if (infoPtr->uView == LV_VIEW_TILE && !(infoPtr->tileFlags & LVTVIF_FIXEDWIDTH) &&
+-        LISTVIEW_CalculateItemWidth(infoPtr) != infoPtr->nItemWidth)
++    /* a tile without a fixed width is as wide as the widest label; the other
++     * labels are measured again only after one of them changed or went */
++    if (infoPtr->uView == LV_VIEW_TILE && !(infoPtr->tileFlags & LVTVIF_FIXEDWIDTH))
+     {
+-        LISTVIEW_UpdateItemSize(infoPtr);
+-        LISTVIEW_Arrange(infoPtr, LVA_ALIGNTOP);
++        INT width;
++
++        if (infoPtr->tileTextWidth < 0)
++            infoPtr->tileTextWidth = LISTVIEW_MeasureTileTexts(infoPtr, 0, infoPtr->nItemCount);
++        else
++            infoPtr->tileTextWidth = max(infoPtr->tileTextWidth, LISTVIEW_MeasureTileTexts(infoPtr, nItem, 1));
++
++        width = LISTVIEW_CalculateItemWidth(infoPtr);
++        if (width != infoPtr->nItemWidth)
++        {
++            infoPtr->nItemWidth = width;
++            infoPtr->nItemHeight = LISTVIEW_CalculateItemHeight(infoPtr);
++            LISTVIEW_Arrange(infoPtr, LVA_ALIGNTOP);
++        }
+     }
+ 
+     /* now is the invalidation fun */
+@@ -10032,6 +10096,7 @@ static LRESULT LISTVIEW_NCCreate(HWND hwnd, WPARAM wParam, const CREATESTRUCTW *
+   infoPtr->nHotItem = -1;
+   infoPtr->redraw = TRUE;
+   infoPtr->bNoItemMetrics = TRUE;
++  infoPtr->tileTextWidth = -1;
+   infoPtr->notify_mask = NOTIFY_MASK_UNMASK_ALL;
+   infoPtr->autoSpacing = TRUE;
+   infoPtr->iconSpacing.cx = GetSystemMetrics(SM_CXICONSPACING) - GetSystemMetrics(SM_CXICON);
+@@ -11516,6 +11581,7 @@ static LRESULT LISTVIEW_SetFont(LISTVIEW_INFO *infoPtr, HFONT hFont, WORD fRedra
+     if (infoPtr->hFont == oldFont) return 0;
+     
+     LISTVIEW_SaveTextMetrics(infoPtr);
++    infoPtr->tileTextWidth = -1;
+ 
+     infoPtr->nItemHeight = LISTVIEW_CalculateItemHeight(infoPtr);
+ 
+@@ -11661,7 +11727,7 @@ static void LISTVIEW_UpdateSize(LISTVIEW_INFO *infoPtr)
+ 	    wp.cy = 0;
+ 	}
+ 
+-	SetWindowPos(infoPtr->hwndHeader, wp.hwndInsertAfter, wp.x, wp.y, wp.cx, wp.cy, wp.flags);
++	LISTVIEW_SetHeaderPos(infoPtr, wp.hwndInsertAfter, wp.x, wp.y, wp.cx, wp.cy, wp.flags);
+ 	TRACE("  after SWP wp=%d,%d (%dx%d)\n", wp.x, wp.y, wp.cx, wp.cy);
+ 
+ 	infoPtr->rcList.top = max(wp.cy, 0);
+diff --git a/dlls/comctl32/progress.c b/dlls/comctl32/progress.c
+index eab59d3..a2766e5 100644
+--- a/dlls/comctl32/progress.c
++++ b/dlls/comctl32/progress.c
+@@ -266,6 +266,14 @@ static const ProgressDrawProc drawProcClassic[8] = {
+ };
+ 
+ #if __WINE_COMCTL32_VERSION == 6
++/* The bar's part: the chunk part in styles without the later fill part (format 3,
++ * such as ReactOS's), whose fill would be the class's own pale default. */
++static int get_fill_part (HTHEME theme, int fill, int chunk)
++{
++    return win4wine_external_shell() && !IsThemePartDefined (theme, fill, 0) &&
++           IsThemePartDefined (theme, chunk, 0) ? chunk : fill;
++}
++
+ /* draw themed horizontal bar from 'start' to 'end' */
+ static void draw_theme_bar_H (const ProgressDrawInfo* di, int start, int end)
+ {
+@@ -275,7 +283,7 @@ static void draw_theme_bar_H (const ProgressDrawInfo* di, int start, int end)
+     r.top = di->rect.top;
+     r.bottom = di->rect.bottom;
+     r.right = di->rect.left + end;
+-    DrawThemeBackground (theme, di->hdc, PP_FILL, di->infoPtr->State, &r, NULL);
++    DrawThemeBackground (theme, di->hdc, get_fill_part (theme, PP_FILL, PP_CHUNK), di->infoPtr->State, &r, NULL);
+ }
+ 
+ /* draw themed vertical bar from 'start' to 'end' */
+@@ -287,7 +295,7 @@ static void draw_theme_bar_V (const ProgressDrawInfo* di, int start, int end)
+     r.right = di->rect.right;
+     r.bottom = di->rect.bottom - start;
+     r.top = di->rect.bottom - end;
+-    DrawThemeBackground (theme, di->hdc, PP_FILLVERT, di->infoPtr->State, &r, NULL);
++    DrawThemeBackground (theme, di->hdc, get_fill_part (theme, PP_FILLVERT, PP_CHUNKVERT), di->infoPtr->State, &r, NULL);
+ }
+ 
+ static void draw_theme_bkg_H (const ProgressDrawInfo* di, int start, int end);
+diff --git a/dlls/comctl32_v6/edit.c b/dlls/comctl32_v6/edit.c
+index 9fbf9ae..2286693 100644
+--- a/dlls/comctl32_v6/edit.c
++++ b/dlls/comctl32_v6/edit.c
+@@ -146,8 +146,34 @@ typedef struct
+ 	SCRIPT_LOGATTR *logAttr;
+ 	SCRIPT_STRING_ANALYSIS ssa; /* Uniscribe Data for single line controls */
+ 	BOOL hot;               /* the mouse is over it (Windows 7's border) */
++	/*
++	 * Widths of the Uniscribe items of long paragraphs, for the word wrap
++	 */
++	struct item_width *item_widths;	/* hash table, the size is a power of 2 */
++	UINT item_widths_size;
++	UINT item_widths_count;
++	WCHAR *item_text;		/* the text of the items in the table */
++	UINT item_text_len;
++	UINT item_text_size;
++	SCRIPT_ITEM *item_buf;		/* items of the paragraph being measured */
++	UINT item_buf_size;
++	UINT item_widths_skip;		/* paragraphs not to try after one that could not be measured this way */
+ } EDITSTATE;
+ 
++struct item_width
++{
++	UINT hash;
++	UINT text;			/* offset in item_text */
++	INT len;			/* 0 for a free entry */
++	INT width;
++	SCRIPT_ANALYSIS a;
++	BOOL alone;			/* the item is the same when it is analysed alone */
++};
++
++#define LONG_PARAGRAPH_MIN	128	/* shorter paragraphs are analysed whole */
++#define ITEM_WIDTH_MAX_LEN	128	/* longer items are not remembered */
++#define ITEM_WIDTH_MAX_TEXT	0x100000 /* characters remembered before starting over */
++
+ 
+ #define SWAP_UINT32(x,y) do { UINT temp = (UINT)(x); (x) = (UINT)(y); (y) = temp; } while(0)
+ #define ORDER_UINT(x,y) do { if ((UINT)(y) < (UINT)(x)) SWAP_UINT32((x),(y)); } while(0)
+@@ -412,6 +438,249 @@ static inline INT get_vertical_line_count(EDITSTATE *es)
+ 	return max(1,vlc);
+ }
+ 
++/*********************************************************************
++ *
++ *	Width of a long paragraph without analysing all of it
++ *
++ *	The word wrap needs the width of the rest of the paragraph for each
++ *	display line. ScriptStringAnalyse() splits a string with ScriptItemize()
++ *	and shapes and places each item by itself, from the item's text and
++ *	SCRIPT_ANALYSIS only (tabs are the exception: a tab's width depends on
++ *	what is before it). ScriptString_pSize() is the sum over the items.
++ *	So the same width is had by splitting the paragraph the same way and
++ *	adding up the widths of the items, which are remembered by their text.
++ *	An item's width is taken from analysing its text alone, and only when
++ *	that makes one item with the same SCRIPT_ANALYSIS, so that the same
++ *	shaping is done as inside the paragraph. Everything else is left to the
++ *	analysis of the whole paragraph.
++ *
++ */
++static void EDIT_FlushItemWidths(EDITSTATE *es)
++{
++	if (es->item_widths)
++		memset(es->item_widths, 0, es->item_widths_size * sizeof(*es->item_widths));
++	es->item_widths_count = 0;
++	es->item_text_len = 0;
++	es->item_widths_skip = 0;
++}
++
++static void EDIT_FreeItemWidths(EDITSTATE *es)
++{
++	Free(es->item_widths);
++	Free(es->item_text);
++	Free(es->item_buf);
++	es->item_widths = NULL;
++	es->item_text = NULL;
++	es->item_buf = NULL;
++	es->item_widths_size = es->item_widths_count = 0;
++	es->item_text_len = es->item_text_size = 0;
++	es->item_buf_size = 0;
++}
++
++static UINT EDIT_ItemHash(const WCHAR *str, INT len, const SCRIPT_ANALYSIS *a)
++{
++	const BYTE *p = (const BYTE *)a;
++	UINT hash = 2166136261u, i;
++
++	for (i = 0; i < sizeof(*a); i++) hash = (hash ^ p[i]) * 16777619u;
++	while (len--) hash = (hash ^ *str++) * 16777619u;
++	return hash;
++}
++
++/* Analyse an item alone. FALSE if that is not the item of the paragraph. */
++static BOOL EDIT_MeasureItem(EDITSTATE *es, HDC dc, SCRIPT_TABDEF *tabdef, const WCHAR *str, INT len,
++                             const SCRIPT_ANALYSIS *a, INT *width)
++{
++	SCRIPT_ITEM buffer[ITEM_WIDTH_MAX_LEN + 1], *items = buffer;
++	SCRIPT_STRING_ANALYSIS ssa = NULL;
++	SCRIPT_CONTROL control;
++	SCRIPT_STATE state;
++	const SIZE *size;
++	BOOL ret = FALSE;
++	INT count = 0;
++
++	if (len > ITEM_WIDTH_MAX_LEN && !(items = Alloc((len + 1) * sizeof(*items))))
++		return FALSE;
++
++	memset(&control, 0, sizeof(control));
++	memset(&state, 0, sizeof(state));
++	if (SUCCEEDED(ScriptItemize(str, len, len + 1, &control, &state, items, &count)) &&
++	    count == 1 && !memcmp(&items[0].a, a, sizeof(*a)))
++	{
++		if (tabdef->iScale < 0)
++			tabdef->iScale = GdiGetCharDimensions(dc, NULL, NULL);
++		if (SUCCEEDED(ScriptStringAnalyse(dc, str, len, (1.5*len+16), -1,
++		                                  SSA_LINK|SSA_FALLBACK|SSA_GLYPHS|SSA_TAB, -1,
++		                                  NULL, NULL, NULL, tabdef, NULL, &ssa)) && ssa)
++		{
++			if ((size = ScriptString_pSize(ssa)))
++			{
++				*width = size->cx;
++				ret = TRUE;
++			}
++			ScriptStringFree(&ssa);
++		}
++	}
++	if (items != buffer) Free(items);
++	return ret;
++}
++
++static struct item_width *EDIT_FindItemWidth(EDITSTATE *es, UINT hash, const WCHAR *str, INT len,
++                                             const SCRIPT_ANALYSIS *a)
++{
++	UINT i, mask = es->item_widths_size - 1;
++	struct item_width *entry;
++
++	for (i = hash & mask; ; i = (i + 1) & mask)
++	{
++		entry = &es->item_widths[i];
++		if (!entry->len) return entry;
++		if (entry->hash == hash && entry->len == len && !memcmp(&entry->a, a, sizeof(*a)) &&
++		    !memcmp(es->item_text + entry->text, str, len * sizeof(WCHAR)))
++			return entry;
++	}
++}
++
++/* make room for one more item of len characters */
++static BOOL EDIT_GrowItemWidths(EDITSTATE *es, INT len)
++{
++	if (es->item_text_len + len > ITEM_WIDTH_MAX_TEXT)
++		EDIT_FlushItemWidths(es);
++
++	if (es->item_text_len + len > es->item_text_size)
++	{
++		UINT size = max(es->item_text_size * 2, 4096);
++		WCHAR *text;
++
++		if (!(text = ReAlloc(es->item_text, size * sizeof(WCHAR)))) return FALSE;
++		es->item_text = text;
++		es->item_text_size = size;
++	}
++
++	if ((es->item_widths_count + 1) * 2 > es->item_widths_size)
++	{
++		UINT i, old_size = es->item_widths_size, size = max(old_size * 2, 1024);
++		struct item_width *old = es->item_widths, *table;
++
++		if (!(table = Alloc(size * sizeof(*table))))
++			return FALSE;
++		es->item_widths = table;
++		es->item_widths_size = size;
++		for (i = 0; i < old_size; i++)
++		{
++			if (!old[i].len) continue;
++			*EDIT_FindItemWidth(es, old[i].hash, es->item_text + old[i].text, old[i].len, &old[i].a) = old[i];
++		}
++		Free(old);
++	}
++	return TRUE;
++}
++
++static BOOL EDIT_GetLongParagraphWidth(EDITSTATE *es, const WCHAR *str, INT len, INT *ret_width)
++{
++	SCRIPT_CONTROL control;
++	SCRIPT_STATE state;
++	SCRIPT_TABDEF tabdef;
++	SCRIPT_ITEM *items;
++	struct item_width *entry;
++	HFONT old_font = NULL;
++	INT i, count = 0, width = 0, item_width;
++	BOOL ret = FALSE;
++	HDC dc = NULL;
++	UINT hash;
++
++	if (len < LONG_PARAGRAPH_MIN || (es->style & ES_PASSWORD))
++		return FALSE;
++	for (i = 0; i < len; i++)
++		if (str[i] == '\t') return FALSE;
++	if (es->item_widths_skip)
++	{
++		es->item_widths_skip--;
++		return FALSE;
++	}
++
++	if ((UINT)len + 1 > es->item_buf_size)
++	{
++		Free(es->item_buf);
++		es->item_buf_size = 0;
++		if (!(es->item_buf = Alloc((len + 1 + len / 2) * sizeof(*es->item_buf))))
++			return FALSE;
++		es->item_buf_size = len + 1 + len / 2;
++	}
++	items = es->item_buf;
++
++	/* the same call as in ScriptStringAnalyse() */
++	memset(&control, 0, sizeof(control));
++	memset(&state, 0, sizeof(state));
++	if (FAILED(ScriptItemize(str, len, len + 1, &control, &state, items, &count)))
++		return FALSE;
++
++	tabdef.cTabStops = es->tabs_count;
++	tabdef.iScale = -1; /* set when it is needed */
++	tabdef.pTabStops = es->tabs;
++	tabdef.iTabOrigin = 0;
++
++	for (i = 0; i < count; i++)
++	{
++		const WCHAR *item_str = str + items[i].iCharPos;
++		INT item_len = items[i + 1].iCharPos - items[i].iCharPos;
++
++		if (item_len <= 0) goto done;
++		/* an item of most of the paragraph: nothing to gain */
++		if (item_len > ITEM_WIDTH_MAX_LEN && item_len > len / 4) goto done;
++
++		entry = NULL;
++		if (item_len <= ITEM_WIDTH_MAX_LEN)
++		{
++			if (!EDIT_GrowItemWidths(es, item_len)) goto done;
++			hash = EDIT_ItemHash(item_str, item_len, &items[i].a);
++			entry = EDIT_FindItemWidth(es, hash, item_str, item_len, &items[i].a);
++			if (entry->len)
++			{
++				if (!entry->alone) goto done;
++				width += entry->width;
++				continue;
++			}
++		}
++
++		if (!dc)
++		{
++			dc = GetDC(es->hwndSelf);
++			if (es->font)
++				old_font = SelectObject(dc, es->font);
++		}
++		item_width = 0;
++		if (entry)
++		{
++			entry->alone = EDIT_MeasureItem(es, dc, &tabdef, item_str, item_len, &items[i].a, &item_width);
++			entry->hash = hash;
++			entry->len = item_len;
++			entry->a = items[i].a;
++			entry->width = item_width;
++			entry->text = es->item_text_len;
++			memcpy(es->item_text + es->item_text_len, item_str, item_len * sizeof(WCHAR));
++			es->item_text_len += item_len;
++			es->item_widths_count++;
++			if (!entry->alone) goto done;
++		}
++		else if (!EDIT_MeasureItem(es, dc, &tabdef, item_str, item_len, &items[i].a, &item_width))
++			goto done;
++		width += item_width;
++	}
++	*ret_width = width;
++	ret = TRUE;
++
++done:
++	if (dc)
++	{
++		if (es->font)
++			SelectObject(dc, old_font);
++		ReleaseDC(es->hwndSelf, dc);
++	}
++	if (!ret) es->item_widths_skip = 7;
++	return ret;
++}
++
+ /*********************************************************************
+  *
+  *	EDIT_BuildLineDefs_ML
+@@ -434,6 +703,10 @@ static void EDIT_BuildLineDefs_ML(EDITSTATE *es, INT istart, INT iend, INT delta
+ 	RECT rc;
+ 	INT vlc;
+ 
++	/* everything is built again: start from what the font gives now */
++	if (istart == 0 && delta == 0 && !hrgn)
++		EDIT_FlushItemWidths(es);
++
+ 	if (istart == iend && delta == 0)
+ 		return;
+ 
+@@ -534,15 +807,26 @@ static void EDIT_BuildLineDefs_ML(EDITSTATE *es, INT istart, INT iend, INT delta
+ 		if (current_line->net_length)
+ 		{
+ 			const SIZE *sz;
++			INT width;
+ 			EDIT_InvalidateUniscribeData_linedef(current_line);
+-			EDIT_UpdateUniscribeData_linedef(es, NULL, current_line);
+-			if (current_line->ssa)
++			/* A long paragraph that will wrap: only its width is needed here */
++			if (!(es->style & ES_AUTOHSCROLL) && fw > es->char_width &&
++			    EDIT_GetLongParagraphWidth(es, current_position, current_line->net_length, &width) &&
++			    width > fw)
++			{
++				current_line->width = width;
++			}
++			else
+ 			{
+-				sz = ScriptString_pSize(current_line->ssa);
+-				/* Calculate line width */
+-				current_line->width = sz->cx;
++				EDIT_UpdateUniscribeData_linedef(es, NULL, current_line);
++				if (current_line->ssa)
++				{
++					sz = ScriptString_pSize(current_line->ssa);
++					/* Calculate line width */
++					current_line->width = sz->cx;
++				}
++				else current_line->width = es->char_width * current_line->net_length;
+ 			}
+-			else current_line->width = es->char_width * current_line->net_length;
+ 		}
+ 		else current_line->width = 0;
+ 
+@@ -3943,6 +4227,7 @@ static void EDIT_WM_SetFont(EDITSTATE *es, HFONT font, BOOL redraw)
+ 
+ 	es->font = font;
+ 	EDIT_InvalidateUniscribeData(es);
++	EDIT_FlushItemWidths(es);
+ 	dc = GetDC(es->hwndSelf);
+ 	if (font)
+ 		old_font = SelectObject(dc, font);
+@@ -4666,6 +4951,7 @@ static LRESULT EDIT_WM_NCDestroy(EDITSTATE *es)
+     }
+ 
+     SetWindowLongPtrW( es->hwndSelf, 0, 0 );
++    EDIT_FreeItemWidths(es);
+     Free(es->undo_text);
+     Free(es->cue_banner_text);
+     Free(es);
+diff --git a/dlls/comctl32_v6/syslink.c b/dlls/comctl32_v6/syslink.c
+index b8d2879..1c57f4b 100644
+--- a/dlls/comctl32_v6/syslink.c
++++ b/dlls/comctl32_v6/syslink.c
+@@ -735,8 +735,8 @@ static UINT SYSLINK_ParseText (SYSLINK_INFO *infoPtr, LPCWSTR Text)
+     int taglen = 0, textlen = 0, linklen = 0, docitems = 0;
+     PDOC_ITEM Last = NULL;
+     SL_ITEM_TYPE CurrentType = slText;
+-    LPCWSTR lpID, lpUrl;
+-    UINT lenId, lenUrl;
++    LPCWSTR lpID, lpUrl, lpOther;
++    UINT lenId, lenUrl, lenOther;
+ 
+     TRACE("(%p %s)\n", infoPtr, debugstr_w(Text));
+ 
+@@ -788,7 +788,17 @@ CheckParameter:
+                     }
+                     else
+                     {
+-                        ValidParam = FALSE;
++                        /* win4wine: other attributes (title, target) are skipped */
++                        UINT len = 0;
++
++                        while((tmp[len] >= 'a' && tmp[len] <= 'z') || (tmp[len] >= 'A' && tmp[len] <= 'Z')) len++;
++                        ValidParam = len && tmp[len] == '=' && tmp[len + 1] == '\"';
++                        if(ValidParam)
++                        {
++                            taglen += len + 2;
++                            CurrentParameter = &lpOther;
++                            CurrentParameterLen = &lenOther;
++                        }
+                     }
+                     
+                     if(ValidParam)
+diff --git a/dlls/comdlg32/filedlg.c b/dlls/comdlg32/filedlg.c
+index 827f04c..652a12a 100644
+--- a/dlls/comdlg32/filedlg.c
++++ b/dlls/comdlg32/filedlg.c
+@@ -68,6 +68,7 @@
+ #include "filedlgbrowser.h"
+ #include "shlwapi.h"
+ 
++#include "wine/win4wine.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(commdlg);
+@@ -339,6 +340,8 @@ static BOOL GetFileName95(FileOpenDlgInfos *fodInfos)
+     HRSRC hRes;
+     HANDLE hDlgTmpl = 0;
+     WORD templateid;
++    ULONG_PTR cookie = 0;
++    BOOL own_context = FALSE;
+ 
+     /* test for missing functionality */
+     if (fodInfos->ofnInfos->Flags & UNIMPLEMENTED_FLAGS)
+@@ -388,6 +391,15 @@ static BOOL GetFileName95(FileOpenDlgInfos *fodInfos)
+       fodInfos->HookMsg.sharevistring = RegisterWindowMessageW(SHAREVISTRINGW);
+     }
+ 
++    /* win4wine: in the Windows 7 shell's session the dialog is made in
++     * comdlg32's own activation context, as the item dialog is (itemdlg.c):
++     * Windows 7's programs and DLLs have Windows 7's Common Controls (ntdll's
++     * shell_comctl32), and a caller's context (UIRibbon.dll's, from which
++     * Paint opens files) gave this dialog their ComboBoxEx32 around Wine's
++     * ComboBox, which left the file name's edit control no width. */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && COMDLG32_hActCtx != INVALID_HANDLE_VALUE)
++        own_context = ActivateActCtx(COMDLG32_hActCtx, &cookie);
++
+     if (fodInfos->unicode)
+       lRes = DialogBoxIndirectParamW(COMDLG32_hInstance,
+                                      template,
+@@ -400,6 +412,7 @@ static BOOL GetFileName95(FileOpenDlgInfos *fodInfos)
+                                      fodInfos->ofnInfos->hwndOwner,
+                                      FileOpenDlgProc95,
+                                      (LPARAM) fodInfos);
++    if (own_context) DeactivateActCtx(0, cookie);
+     if (fodInfos->ole_initialized)
+         OleUninitialize();
+ 
+diff --git a/dlls/comdlg32/itemdlg.c b/dlls/comdlg32/itemdlg.c
+index dc03595..e776731 100644
+--- a/dlls/comdlg32/itemdlg.c
++++ b/dlls/comdlg32/itemdlg.c
+@@ -2997,13 +2997,25 @@ static HRESULT WINAPI IFileDialog2_fnGetFileName(IFileDialog2 *iface, LPWSTR *ps
+     return *pszName ? S_OK : E_FAIL;
+ }
+ 
++/* The title of a dialog whose program gives none, or NULL for the template's ("Open"). */
++static WCHAR *default_title( const FileDialogImpl *This )
++{
++    WCHAR buf[64];
++    UINT id;
++
++    if (This->options & FOS_PICKFOLDERS) id = IDS_SELECT_FOLDER;
++    else if (This->dlg_type == ITEMDLG_TYPE_SAVE) id = IDS_SAVE_AS;
++    else return NULL;
++    return LoadStringW(COMDLG32_hInstance, id, buf, ARRAY_SIZE(buf)) ? StrDupW(buf) : NULL;
++}
++
+ static HRESULT WINAPI IFileDialog2_fnSetTitle(IFileDialog2 *iface, LPCWSTR pszTitle)
+ {
+     FileDialogImpl *This = impl_from_IFileDialog2(iface);
+     TRACE("%p (%s)\n", This, debugstr_w(pszTitle));
+ 
+     LocalFree(This->custom_title);
+-    This->custom_title = StrDupW(pszTitle);
++    This->custom_title = pszTitle && *pszTitle ? StrDupW(pszTitle) : default_title(This);
+     update_control_text(This);
+ 
+     return S_OK;
+@@ -5046,7 +5058,7 @@ static HRESULT FileDialog_constructor(IUnknown *pUnkOuter, REFIID riid, void **p
+         fdimpl->options = FOS_OVERWRITEPROMPT | FOS_NOREADONLYRETURN | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
+ 
+         LoadStringW(COMDLG32_hInstance, IDS_SAVE, buf, ARRAY_SIZE(buf));
+-        fdimpl->custom_title = StrDupW(buf);
++        fdimpl->custom_title = default_title(fdimpl);
+         fdimpl->custom_okbutton = StrDupW(buf);
+     }
+ 
+diff --git a/dlls/setupapi/devinst.c b/dlls/setupapi/devinst.c
+index 1219368..9637a26 100644
+--- a/dlls/setupapi/devinst.c
++++ b/dlls/setupapi/devinst.c
+@@ -2199,8 +2199,9 @@ BOOL WINAPI SetupDiGetClassDescriptionExW(
+         DWORD size = sizeof(spec) - sizeof(WCHAR), len;
+ 
+         memset(spec, 0, sizeof(spec));
+-        if (!RegQueryValueExW(hKey, L"ClassDesc", NULL, NULL, (BYTE *)spec, &size) &&
+-            pSetupLoadIndirectString(spec, text, ARRAY_SIZE(text), &len))
++        if (!RegQueryValueExW(hKey, L"ClassDesc", NULL, NULL, (BYTE *)spec, &size) && spec[0] &&
++            (spec[0] == '@' ? pSetupLoadIndirectString(spec, text, ARRAY_SIZE(text), &len)
++                            : (len = lstrlenW(lstrcpynW(text, spec, ARRAY_SIZE(text))) + 1) > 1))
+         {
+             RegCloseKey(hKey);
+             if (RequiredSize) *RequiredSize = len;
+diff --git a/dlls/setupapi/stubs.c b/dlls/setupapi/stubs.c
+index eeb5819..6ed90ba 100644
+--- a/dlls/setupapi/stubs.c
++++ b/dlls/setupapi/stubs.c
+@@ -190,6 +190,7 @@ BOOL WINAPI SetupSetSourceListW(DWORD flags, PCWSTR *list, UINT count)
+ 
+ struct class_images
+ {
++    HMODULE comctl32; /* that made the image list */
+     unsigned int count;
+     GUID         classes[1];
+ };
+@@ -251,8 +252,12 @@ BOOL WINAPI SetupDiDestroyClassImageList(PSP_CLASSIMAGELIST_DATA ClassListImageD
+     TRACE("(%p)\n", ClassListImageData);
+     if (ClassListImageData && ClassListImageData->Reserved)
+     {
+-        ImageList_Destroy( ClassListImageData->ImageList );
+-        free( (void *)ClassListImageData->Reserved );
++        struct class_images *images = (struct class_images *)ClassListImageData->Reserved;
++        BOOL (WINAPI *destroy)(HIMAGELIST) = (void *)GetProcAddress( images->comctl32, "ImageList_Destroy" );
++
++        destroy( ClassListImageData->ImageList );
++        FreeLibrary( images->comctl32 );
++        free( images );
+         ClassListImageData->Reserved = 0;
+     }
+     return TRUE;
+@@ -261,10 +266,14 @@ BOOL WINAPI SetupDiDestroyClassImageList(PSP_CLASSIMAGELIST_DATA ClassListImageD
+ /***********************************************************************
+  *      SetupDiGetClassImageList (SETUPAPI.@)
+  *
+- * The image list's first image is that of an unknown class.
++ * The image list's first image is that of an unknown class.  It is made with
++ * Windows 7's comctl32 if the program has it (win4wine), which its Device
++ * Manager's tree is of: that one does not take an image list of Wine's.
+  */
+ BOOL WINAPI SetupDiGetClassImageList(PSP_CLASSIMAGELIST_DATA ClassImageListData)
+ {
++    HIMAGELIST (WINAPI *create)(INT, INT, UINT, INT, INT);
++    INT (WINAPI *replace_icon)(HIMAGELIST, INT, HICON);
+     struct class_images *images;
+     WCHAR name[40];
+     DWORD i, subkeys = 0;
+@@ -286,11 +295,20 @@ BOOL WINAPI SetupDiGetClassImageList(PSP_CLASSIMAGELIST_DATA ClassImageListData)
+         SetLastError( ERROR_NOT_ENOUGH_MEMORY );
+         return FALSE;
+     }
+-    ClassImageListData->ImageList = ImageList_Create( GetSystemMetrics( SM_CXSMICON ), GetSystemMetrics( SM_CYSMICON ),
+-                                                      ILC_COLOR32 | ILC_MASK, subkeys + 1, 8 );
++    if (!GetModuleHandleExW( 0, L"C:\\w7\\comctl32.dll", &images->comctl32 ) &&
++        !(images->comctl32 = LoadLibraryW( L"comctl32.dll" )))
++    {
++        free( images );
++        RegCloseKey( key );
++        return FALSE;
++    }
++    create = (void *)GetProcAddress( images->comctl32, "ImageList_Create" );
++    replace_icon = (void *)GetProcAddress( images->comctl32, "ImageList_ReplaceIcon" );
++    ClassImageListData->ImageList = create( GetSystemMetrics( SM_CXSMICON ), GetSystemMetrics( SM_CYSMICON ),
++                                            ILC_COLOR32 | ILC_MASK, subkeys + 1, 8 );
+     icon = LoadImageW( NULL, (const WCHAR *)IDI_APPLICATION, IMAGE_ICON, GetSystemMetrics( SM_CXSMICON ),
+                        GetSystemMetrics( SM_CYSMICON ), LR_SHARED );
+-    ImageList_AddIcon( ClassImageListData->ImageList, icon );
++    replace_icon( ClassImageListData->ImageList, -1, icon );
+     for (i = 0; i < subkeys && !RegEnumKeyW( key, i, name, ARRAY_SIZE(name) ); i++)
+     {
+         UNICODE_STRING str;
+@@ -298,7 +316,7 @@ BOOL WINAPI SetupDiGetClassImageList(PSP_CLASSIMAGELIST_DATA ClassImageListData)
+         RtlInitUnicodeString( &str, name );
+         if (RtlGUIDFromString( &str, &guid )) continue;
+         if (!(icon = load_class_icon( &guid, GetSystemMetrics( SM_CXSMICON ) ))) continue;
+-        if (ImageList_AddIcon( ClassImageListData->ImageList, icon ) != -1) images->classes[images->count++] = guid;
++        if (replace_icon( ClassImageListData->ImageList, -1, icon ) != -1) images->classes[images->count++] = guid;
+         DestroyIcon( icon );
+     }
+     RegCloseKey( key );
+diff --git a/dlls/shell32/control.c b/dlls/shell32/control.c
+index 9c6bf2b..08f8b1c 100644
+--- a/dlls/shell32/control.c
++++ b/dlls/shell32/control.c
+@@ -851,6 +851,41 @@ static BOOL win7_run_cp_command(const WCHAR *path, const WCHAR *page, HRESULT *h
+     return TRUE;
+ }
+ 
++/* win4wine: the copy of Wine's control.exe that the prefix keeps under a name
++ * that gets Windows 7's DLLs (w4w win7 stage). */
++static const WCHAR win7_control[] = L"C:\\w7\\w7-control.exe";
++
++/* win4wine: runs applet INDEX of FILE with PARAMS in win7_control
++ * ("/applet"), and waits for it as for an applet run here. The wait answers
++ * messages: applying a theme sends some to all windows, and took two seconds
++ * for each window of this process. */
++static BOOL win7_run_applet_in_shell(const WCHAR *file, int index, const WCHAR *params)
++{
++    STARTUPINFOW si = { sizeof(si) };
++    PROCESS_INFORMATION pi;
++    WCHAR *cmdline;
++    size_t len;
++    BOOL ok;
++    MSG msg;
++
++    if (GetFileAttributesW(win7_control) == INVALID_FILE_ATTRIBUTES) return FALSE;
++    len = wcslen(win7_control) + wcslen(file) + wcslen(params) + 32;
++    if (!(cmdline = malloc(len * sizeof(WCHAR)))) return FALSE;
++    swprintf(cmdline, len, L"\"%s\" /applet %d \"%s\" %s", win7_control, index, file, params);
++    TRACE("%s\n", debugstr_w(cmdline));
++    ok = CreateProcessW(win7_control, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
++    free(cmdline);
++    if (!ok) return FALSE;
++    while (MsgWaitForMultipleObjects(1, &pi.hProcess, FALSE, INFINITE, QS_ALLINPUT) == WAIT_OBJECT_0 + 1)
++    {
++        while (PeekMessageW(&msg, 0, 0, 0, PM_REMOVE))
++            if (msg.message != WM_QUIT) DispatchMessageW(&msg);
++    }
++    CloseHandle(pi.hThread);
++    CloseHandle(pi.hProcess);
++    return TRUE;
++}
++
+ /* win4wine: opens a Control Panel item (and its page) as Windows 7's
+  * IOpenControlPanel::Open: an item with a command runs it, the others open
+  * in the shell's Control Panel window. */
+@@ -859,6 +894,34 @@ static HRESULT win7_open_cp_item(const WCHAR *name, const WCHAR *page)
+     WCHAR path[MAX_PATH], command[MAX_PATH + 8];
+     HRESULT hr;
+ 
++    /* A page that is a query ("?Theme=<path>": desk.cpl opening a .theme
++     * file) stays in the Control Panel window's location in Windows 7
++     * (measured: Personalization's pageThemeHub, which applies the theme);
++     * a parsing name cannot carry it. Windows 7's own object opens it, in
++     * the copy of Wine's control.exe that the prefix keeps under a name that
++     * gets Windows 7's DLLs (w4w win7 stage), as "control /name /page". */
++    if (page && *page == '?')
++    {
++        const WCHAR *app = win7_control;
++        STARTUPINFOW si = { sizeof(si) };
++        PROCESS_INFORMATION pi;
++        WCHAR *cmdline;
++        size_t len;
++
++        if (GetFileAttributesW(app) == INVALID_FILE_ATTRIBUTES) return E_FAIL;
++        len = wcslen(app) + wcslen(name) + wcslen(page) + 32;
++        if (!(cmdline = malloc(len * sizeof(WCHAR)))) return E_OUTOFMEMORY;
++        swprintf(cmdline, len, L"\"%s\" /name \"%s\" /page \"%s\"", app, name, page);
++        TRACE("%s\n", debugstr_w(cmdline));
++        hr = CreateProcessW(app, cmdline, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi) ? S_OK : E_FAIL;
++        free(cmdline);
++        if (SUCCEEDED(hr))
++        {
++            CloseHandle(pi.hThread);
++            CloseHandle(pi.hProcess);
++        }
++        return hr;
++    }
+     if (FAILED(hr = win7_cp_path(name, NULL, path, ARRAY_SIZE(path)))) return hr;
+     if (win7_run_cp_command(path, page, &hr)) return hr;
+     if (FAILED(hr = win7_cp_path(name, page, path, ARRAY_SIZE(path)))) return hr;
+@@ -882,6 +945,39 @@ static BOOL win7_power_options_page(void)
+                                   NULL, SW_SHOWNORMAL) > 32;
+ }
+ 
++/* win4wine: Windows 7's sysdm.cpl has no applet; a program for each tab of System
++ * Properties shows it. PARAMS is the tab's number ("sysdm.cpl,,3": Advanced),
++ * Computer Name without one or where the tab's program is not there. */
++static BOOL win7_system_properties(const WCHAR *params)
++{
++    static const WCHAR * const tabs[] = { L"ComputerName", L"ComputerName", L"Hardware", L"Advanced", L"Protection", L"Remote" };
++    int tab = params ? wcstol(params, NULL, 10) : 0;
++    WCHAR dir[MAX_PATH], path[MAX_PATH + 40];
++    STARTUPINFOW si = { sizeof(si) };
++    PROCESS_INFORMATION pi;
++
++    if (tab < 0 || tab >= ARRAY_SIZE(tabs)) tab = 0;
++    GetSystemDirectoryW(dir, ARRAY_SIZE(dir));
++    swprintf(path, ARRAY_SIZE(path), L"%s\\SystemProperties%s.exe", dir, tabs[tab]);
++    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES)
++        swprintf(path, ARRAY_SIZE(path), L"%s\\SystemProperties%s.exe", dir, tabs[0]);
++    if (!CreateProcessW(path, NULL, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return FALSE;
++    CloseHandle(pi.hThread);
++    CloseHandle(pi.hProcess);
++    return TRUE;
++}
++
++/* win4wine: Programs and Features, which "appwiz.cpl" without a page opens on
++ * Windows 7: its appwiz.cpl has no applet, the page is a Control Panel item.
++ * FALSE if the item is not there: Wine's own list opens then. */
++static BOOL win7_programs_and_features(void)
++{
++    static const WCHAR item[] = L"CLSID\\{7B81BE6A-CE2B-4676-A29E-EB907A5126C5}\\InProcServer32";
++
++    if (RegGetValueW(HKEY_CLASSES_ROOT, item, NULL, RRF_RT_REG_SZ, NULL, NULL, NULL)) return FALSE;
++    return SUCCEEDED(win7_open_cp_item(L"Microsoft.ProgramsAndFeatures", NULL));
++}
++
+ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+    /* forms to parse:
+     *	foo.cpl,@sp,str
+@@ -964,43 +1060,72 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+             extraPmts = extraPmtsBuf;
+     }
+ 
+-    /* win4wine: as Windows 7, "file.cpl,applet,parameters" is read by
+-     * position: the second field chooses the applet (a name, or @ and its
+-     * number), and the third goes to the applet as it is, even when it starts
+-     * with @ (Personalization's Window Color runs
+-     * "desk.cpl,Advanced,@Advanced"). */
+-    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++    /* win4wine: as Windows 7 (measured with an applet that logs its
++     * messages), "file.cpl,applet,parameters" is read by position: the file
++     * ends at the first comma, or at a space after ".cpl" ("desk.cpl
++     * desk,@Themes /Action:OpenTheme /file:"%1"" opens a .theme file); the
++     * applet field (a name, or @ and its number; the first applet when it
++     * names none) runs to the next comma; the rest goes to the applet as it
++     * is, quotes included, even when it starts with @ (Personalization's
++     * Window Color runs "desk.cpl,Advanced,@Advanced"). Without that second
++     * comma the applet gets no parameters. */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && (win7_params = wcsdup(wszCmd)))
+     {
+-        const WCHAR *first = NULL, *second = NULL, *p;
++        WCHAR *file = win7_params, *field = NULL, *params = NULL, *p, *cpl;
+         BOOL in_quotes = FALSE;
+ 
+-        for (p = wszCmd; *p; p++)
++        while (*file == ' ') file++;
++        for (p = file; *p; p++)
+         {
+             if (*p == '"') in_quotes = !in_quotes;
+-            else if (*p == ',' && !in_quotes)
++            else if (*p == ',' && !in_quotes) break;
++        }
++        if (*p) { *p = 0; field = p + 1; }
++        /* "file.cpl applet": the file ends after its extension */
++        for (cpl = file; (cpl = StrStrIW(cpl, L".cpl")); cpl += 4)
++        {
++            WCHAR *after = cpl + 4;
++
++            if (*after == '"') after++;
++            if (*after != ' ') continue;
++            *after = 0;
++            for (p = after + 1; *p == ' '; p++);
++            if (*p)
+             {
+-                if (!first) first = p;
+-                else { second = p; break; }
++                /* the applet field begins here and ends at the comma that
++                 * ended the file; the rest are the parameters */
++                params = field;
++                field = p;
+             }
++            break;
+         }
+-        if (second)
++        if (field && !params)
+         {
+-            WCHAR *field = buffer + (first + 1 - wszCmd);
++            in_quotes = FALSE;
++            for (p = field; *p; p++)
++            {
++                if (*p == '"') in_quotes = !in_quotes;
++                else if (*p == ',' && !in_quotes) break;
++            }
++            if (*p) { *p = 0; params = p + 1; }
++        }
+ 
+-            win7_applet_name = NULL;
+-            sp = -1;
++        lstrcpyW(buffer, file);
++        while ((ptr = StrChrW(buffer, '"')))
++            memmove(ptr, ptr + 1, lstrlenW(ptr) * sizeof(WCHAR));
++        for (p = buffer + lstrlenW(buffer); p > buffer && p[-1] == ' '; p--) p[-1] = 0;
++
++        win7_applet_name = NULL;
++        sp = -1;
++        if (field)
++        {
++            while (*field == ' ') field++;
++            for (p = field + lstrlenW(field); p > field && p[-1] == ' '; p--) p[-1] = 0;
+             if (*field == '@') sp = wcstol(field + 1, NULL, 10);
+             else if (*field) win7_applet_name = field;
+-            /* From the command line: the parse above cut it at spaces. */
+-            if ((win7_params = wcsdup(second + 1)))
+-            {
+-                WCHAR *quote;
+-                while ((quote = wcschr(win7_params, '"')))
+-                    memmove(quote, quote + 1, wcslen(quote) * sizeof(WCHAR));
+-            }
+-            extraPmts = win7_params && *win7_params ? win7_params : NULL;
+-            positional = TRUE;
+         }
++        extraPmts = params && *params ? params : NULL;
++        positional = TRUE;
+     }
+ 
+     /* Now check if there had been a numerical value in the extra params */
+@@ -1010,6 +1135,28 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+ 
+     TRACE("cmd %s, extra %s, sp %d\n", debugstr_w(buffer), debugstr_w(extraPmts), sp);
+ 
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !wcsicmp(PathFindFileNameW(buffer), L"sysdm.cpl")
++            && win7_system_properties(extraPmts ? extraPmts : win7_applet_name))
++    {
++        free(win7_params);
++        free(buffer);
++        return;
++    }
++
++    if (positional && !wcsicmp(PathFindFileNameW(buffer), L"appwiz.cpl"))
++    {
++        /* what Wine's mshtml and mscoree run is for Wine's own appwiz.cpl:
++         * "appwiz.cpl install_gecko" */
++        if (win7_applet_name && !wcsncmp(win7_applet_name, L"install_", 8))
++            extraPmts = win7_applet_name;
++        else if (win7_programs_and_features())
++        {
++            free(win7_params);
++            free(buffer);
++            return;
++        }
++    }
++
+     applet = Control_LoadApplet(hWnd, buffer, panel);
+     if (applet)
+     {
+@@ -1079,6 +1226,14 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+                     && (!extraPmts || !*extraPmts || !wcscmp(extraPmts, L"3") || !wcscmp(extraPmts, L"4")))
+                 handled = SUCCEEDED(win7_open_cp_item(L"Microsoft.Display", L"Settings"));
+ 
++            /* win4wine: Display opening a .theme or .themepack file
++             * ("/Action:OpenTheme /file:...") runs in Windows 7's shell32:
++             * its themeui.dll creates classes that only that shell32 has, and
++             * crashed here without them (with a slide show theme current). */
++            if (!handled && extraPmts && !wcsicmp(PathFindFileNameW(buffer), L"desk.cpl")
++                    && StrStrIW(extraPmts, L"/Action:"))
++                handled = win7_run_applet_in_shell(buffer, sp, extraPmts);
++
+             if (!handled && extraPmts)
+             {
+                 handled = applet->proc(applet->hWnd, CPL_STARTWPARMSW, sp, (LPARAM)extraPmts);
+@@ -1121,10 +1276,16 @@ static	void	Control_DoLaunch(CPanel* panel, HWND hWnd, LPCWSTR wszCmd)
+ void WINAPI Control_RunDLLW(HWND hWnd, HINSTANCE hInst, LPCWSTR cmd, DWORD nCmdShow)
+ {
+     CPanel	panel;
++    HRESULT     hr = E_FAIL;
+ 
+     TRACE("(%p, %p, %s, 0x%08lx)\n",
+ 	  hWnd, hInst, debugstr_w(cmd), nCmdShow);
+ 
++    /* win4wine: Windows 7's ncpa.cpl creates the shell's objects without
++     * initializing COM itself */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
++
+     memset(&panel, 0, sizeof(panel));
+     list_init( &panel.applets );
+ 
+@@ -1133,6 +1294,7 @@ void WINAPI Control_RunDLLW(HWND hWnd, HINSTANCE hInst, LPCWSTR cmd, DWORD nCmdS
+     } else {
+         Control_DoLaunch(&panel, hWnd, cmd);
+     }
++    if (SUCCEEDED(hr)) CoUninitialize();
+ }
+ 
+ /*************************************************************************
+diff --git a/dlls/shell32/shell32_main.h b/dlls/shell32/shell32_main.h
+index 55c92e9..940c4a5 100644
+--- a/dlls/shell32/shell32_main.h
++++ b/dlls/shell32/shell32_main.h
+@@ -278,4 +278,7 @@ WCHAR *shell_get_resource_string(UINT id);
+ /* win4wine: Windows 7's shell32.dll.mui in its shell session (control.c) */
+ HMODULE win7_shell32_resources(void);
+ 
++/* not in the headers of Windows: lpClass is the shortcut's path */
++#define SEE_MASK_HASLINKNAME 0x00010000
++
+ #endif
+diff --git a/dlls/shell32/shelllink.c b/dlls/shell32/shelllink.c
+index 6bc664b..e20106a 100644
+--- a/dlls/shell32/shelllink.c
++++ b/dlls/shell32/shelllink.c
+@@ -2507,6 +2507,11 @@ ShellLink_InvokeCommand( IContextMenu* iface, LPCMINVOKECOMMANDINFO lpici )
+     sei.lpDirectory = This->sWorkDir;
+     sei.lpParameters = args;
+     sei.lpVerb = L"Open";
++    if (This->filepath)
++    {
++        sei.fMask |= SEE_MASK_HASLINKNAME;
++        sei.lpClass = This->filepath;
++    }
+ 
+     if( ShellExecuteExW( &sei ) )
+         r = S_OK;
+diff --git a/dlls/shell32/shellord.c b/dlls/shell32/shellord.c
+index b9a8e84..7d85d5c 100644
+--- a/dlls/shell32/shellord.c
++++ b/dlls/shell32/shellord.c
+@@ -43,6 +43,7 @@
+ #include "shell32_main.h"
+ #include "pidl.h"
+ #include "shlwapi.h"
++#include "commctrl.h"
+ #include "commdlg.h"
+ #include "commoncontrols.h"
+ 
+@@ -2016,8 +2017,38 @@ HRESULT WINAPI SHSetLocalizedName(LPWSTR pszPath, LPCWSTR pszResModule, int idsR
+  */
+ BOOL WINAPI LinkWindow_RegisterClass(void)
+ {
+-    FIXME("()\n");
+-    return TRUE;
++    /* win4wine: "Link Window" is comctl32 6's SysLink under shell32's own name */
++    ACTCTXW actctx = { .cbSize = sizeof(actctx) };
++    WNDCLASSEXW class = { .cbSize = sizeof(class) };
++    ULONG_PTR cookie;
++    HANDLE context;
++    BOOL ret;
++
++    TRACE("()\n");
++
++    if (GetClassInfoExW( shell32_hInstance, L"Link Window", &class )) return TRUE;
++
++    actctx.dwFlags = ACTCTX_FLAG_HMODULE_VALID | ACTCTX_FLAG_RESOURCE_NAME_VALID;
++    actctx.hModule = shell32_hInstance;
++    actctx.lpResourceName = MAKEINTRESOURCEW(124);  /* shell32.manifest */
++    if ((context = CreateActCtxW( &actctx )) == INVALID_HANDLE_VALUE) return FALSE;
++    if ((ret = ActivateActCtx( context, &cookie )))
++    {
++        ret = GetClassInfoExW( NULL, WC_LINK, &class );
++        DeactivateActCtx( 0, cookie );
++    }
++    ReleaseActCtx( context );
++    if (!ret)
++    {
++        WARN("no SysLink class\n");
++        return FALSE;
++    }
++
++    class.cbSize = sizeof(class);
++    class.style |= CS_GLOBALCLASS;
++    class.hInstance = shell32_hInstance;
++    class.lpszClassName = L"Link Window";
++    return RegisterClassExW( &class ) || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+ }
+ 
+ /*************************************************************************
+@@ -2025,8 +2056,8 @@ BOOL WINAPI LinkWindow_RegisterClass(void)
+  */
+ BOOL WINAPI LinkWindow_UnregisterClass(void)
+ {
+-    FIXME("()\n");
+-    return TRUE;
++    TRACE("()\n");
++    return UnregisterClassW( L"Link Window", shell32_hInstance );
+ }
+ 
+ /*************************************************************************
+diff --git a/dlls/shell32/shellpath.c b/dlls/shell32/shellpath.c
+index 09ce8c8..96a6be9 100644
+--- a/dlls/shell32/shellpath.c
++++ b/dlls/shell32/shellpath.c
+@@ -3116,6 +3116,29 @@ HRESULT WINAPI SHGetFolderPathA(
+     return hr;
+ }
+ 
++/* Whether FOLDER is one Windows 2000 does not have. CSIDL_MYMUSIC, CSIDL_MYVIDEO
++ * and the common Music, Pictures and Video folders came with shell32 6.0
++ * (Windows XP), the others are known folders of Windows Vista. */
++static BOOL win2k_lacks_folder(UINT folder)
++{
++    switch (folder)
++    {
++    case CSIDL_MYMUSIC:
++    case CSIDL_MYVIDEO:
++    case CSIDL_COMMON_MUSIC:
++    case CSIDL_COMMON_PICTURES:
++    case CSIDL_COMMON_VIDEO:
++    case CSIDL_CONTACTS:
++    case CSIDL_DOWNLOADS:
++    case CSIDL_LINKS:
++    case CSIDL_APPDATA_LOCALLOW:
++    case CSIDL_SAVED_GAMES:
++    case CSIDL_SEARCHES:
++        return TRUE;
++    }
++    return FALSE;
++}
++
+ /* For each folder in folders, if its value has not been set in the registry,
+  * calls _SHGetUserProfilePath or _SHGetAllUsersProfilePath (depending on the
+  * folder's type) to get the unexpanded value first.
+@@ -3136,6 +3159,7 @@ static HRESULT _SHRegisterFolders(HKEY hRootKey, HANDLE hToken,
+     HKEY hUserKey = NULL, hKey = NULL;
+     DWORD dwType, dwPathLen;
+     LONG ret;
++    BOOL win2k = win4wine_shell() == WIN4WINE_SHELL_WIN2K;
+ 
+     TRACE("%p,%p,%s,%p,%u\n", hRootKey, hToken,
+      debugstr_w(szUserShellFolderPath), folders, foldersLen);
+@@ -3161,6 +3185,19 @@ static HRESULT _SHRegisterFolders(HKEY hRootKey, HANDLE hToken,
+             szValueName = &buffer[0];
+         }
+ 
++        if (win2k)
++        {
++            /* In the Windows 2000 shell's session the profiles are Windows
++             * 2000's: no folder it does not have is registered or created
++             * (the user's Music, Contacts, Downloads, the common Music...),
++             * and a folder that it keeps in Shell Folders only (Administrative
++             * Tools, Fonts) gets no default in User Shell Folders, which would
++             * win over the registered path. */
++            if (win2k_lacks_folder(folders[i])) continue;
++            if (RegQueryValueExW(hUserKey, szValueName, NULL, NULL, NULL, NULL) &&
++                !RegQueryValueExW(hKey, szValueName, NULL, NULL, NULL, NULL)) continue;
++        }
++
+         if (RegQueryValueExW(hUserKey, szValueName, NULL,
+          &dwType, (LPBYTE)path, &dwPathLen) || (dwType != REG_SZ &&
+          dwType != REG_EXPAND_SZ))
+@@ -3204,7 +3241,7 @@ static HRESULT _SHRegisterFolders(HKEY hRootKey, HANDLE hToken,
+              * (a Japanese install's Programs folder), and its shell would list
+              * an English default as a Start menu item of its own. */
+             SHGetFolderPathW(NULL, folders[i] | CSIDL_FLAG_CREATE, hToken,
+-             win4wine_shell() == WIN4WINE_SHELL_WIN2K ? SHGFP_TYPE_CURRENT : SHGFP_TYPE_DEFAULT, path);
++             win2k ? SHGFP_TYPE_CURRENT : SHGFP_TYPE_DEFAULT, path);
+         }
+     }
+     if (hUserKey)
+@@ -3319,12 +3356,22 @@ static HRESULT create_extra_folders(void)
+     HRESULT hr;
+     HKEY hkey;
+     DWORD type, size, ret;
++    BOOL win2k = win4wine_shell() == WIN4WINE_SHELL_WIN2K;
+ 
+     ret = RegCreateKeyW( HKEY_CURRENT_USER, L"Environment", &hkey );
+     if (ret) return HRESULT_FROM_WIN32( ret );
+ 
+-    hr = SHGetFolderPathAndSubDirW( 0, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL,
+-                                    SHGFP_TYPE_DEFAULT, L"Temp", path );
++    /* In the Windows 2000 shell's session the folders are where the registry
++     * says its profiles have them: the temporary files in Local Settings\Temp
++     * of the profile, Microsoft in the common Application Data (the default
++     * path, %ProgramData%, is the common profile itself there). Windows 2000
++     * has none of the other folders. */
++    if (win2k)
++        hr = SHGetFolderPathAndSubDirW( 0, CSIDL_PROFILE | CSIDL_FLAG_CREATE, NULL,
++                                        SHGFP_TYPE_CURRENT, L"Local Settings\\Temp", path );
++    else
++        hr = SHGetFolderPathAndSubDirW( 0, CSIDL_LOCAL_APPDATA | CSIDL_FLAG_CREATE, NULL,
++                                        SHGFP_TYPE_DEFAULT, L"Temp", path );
+     if (SUCCEEDED(hr))
+     {
+         size = sizeof(path);
+@@ -3339,8 +3386,9 @@ static HRESULT create_extra_folders(void)
+     if (SUCCEEDED(hr))
+     {
+         hr = SHGetFolderPathAndSubDirW( 0, CSIDL_COMMON_APPDATA | CSIDL_FLAG_CREATE, NULL,
+-                                        SHGFP_TYPE_DEFAULT, L"Microsoft", path );
++                                        win2k ? SHGFP_TYPE_CURRENT : SHGFP_TYPE_DEFAULT, L"Microsoft", path );
+     }
++    if (win2k) return hr;
+     if (SUCCEEDED(hr))
+     {
+         hr = SHGetFolderPathAndSubDirW(0, CSIDL_APPDATA | CSIDL_FLAG_CREATE, NULL,
+@@ -4773,9 +4821,14 @@ static void register_system_knownfolders(void)
+ 
+ HRESULT SHELL_RegisterShellFolders(void)
+ {
+-    HRESULT hr;
++    HRESULT hr = S_OK;
+ 
+-    hr = _SHRegisterUserShellFolders(TRUE);
++    /* The default user's folders are made with the names of this Wine's
++     * defaults in the profile of the user who runs this (%USERPROFILE% is
++     * theirs): a second Desktop and an AppData tree beside the folders of a
++     * Windows 2000 profile. Its shell's session leaves them out. */
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN2K)
++        hr = _SHRegisterUserShellFolders(TRUE);
+     if (SUCCEEDED(hr))
+         hr = _SHRegisterUserShellFolders(FALSE);
+     if (SUCCEEDED(hr))
+diff --git a/dlls/shell32/shlexec.c b/dlls/shell32/shlexec.c
+index 94920f5..558ffaa 100644
+--- a/dlls/shell32/shlexec.c
++++ b/dlls/shell32/shlexec.c
+@@ -354,6 +354,12 @@ static UINT_PTR SHELL_ExecuteW(const WCHAR *lpCmd, WCHAR *env, BOOL shWait,
+     startup.cb = sizeof(STARTUPINFOW);
+     startup.dwFlags = STARTF_USESHOWWINDOW;
+     startup.wShowWindow = psei->nShow;
++    if ((psei->fMask & SEE_MASK_HASLINKNAME) && psei->lpClass)
++    {
++        /* opened with a shortcut (ShellLink_InvokeCommand): a console shows its name and icon */
++        startup.dwFlags |= STARTF_TITLEISLINKNAME;
++        startup.lpTitle = (WCHAR *)psei->lpClass;
++    }
+     dwCreationFlags = CREATE_UNICODE_ENVIRONMENT;
+     if (!(psei->fMask & SEE_MASK_NO_CONSOLE))
+         dwCreationFlags |= CREATE_NEW_CONSOLE;
+@@ -858,6 +864,36 @@ static HDDEDATA CALLBACK dde_cb(UINT uType, UINT uFmt, HCONV hConv,
+     return NULL;
+ }
+ 
++/* win4wine: the item list (%I) and the way to show (%S) in a DDE command for the
++ * shell's explorer: "[ViewFolder("C:\dir", :0, 1)]". Windows' shell gives the
++ * list's shared memory (":464:436", its handle and process), whose layout is the
++ * shell's own (XP's explorer crashed with Wine's); with ":0" explorer takes the
++ * path. SHELL_ArgifyW expands the rest. */
++static void expand_shell_dde(const WCHAR *exec, int show, WCHAR *out, int len)
++{
++    WCHAR *end = out + len - 40;
++
++    while (*exec && out < end)
++    {
++        if (exec[0] == '%' && (exec[1] == 'I' || exec[1] == 'i'))
++        {
++            out += swprintf(out, 40, L":0");
++            exec += 2;
++        }
++        else if (exec[0] == '%' && (exec[1] == 'S' || exec[1] == 's'))
++        {
++            out += swprintf(out, 40, L"%d", show);
++            exec += 2;
++        }
++        else
++        {
++            if (exec[0] == '%' && exec[1]) *out++ = *exec++;
++            *out++ = *exec++;
++        }
++    }
++    *out = 0;
++}
++
+ /******************************************************************
+  *		dde_connect
+  *
+@@ -874,7 +910,7 @@ static unsigned dde_connect(const WCHAR* key, const WCHAR* start, WCHAR* ddeexec
+ {
+     WCHAR       regkey[256];
+     WCHAR *     endkey = regkey + lstrlenW(key);
+-    WCHAR       app[256], topic[256], ifexec[256], static_res[256];
++    WCHAR       app[256], topic[256], ifexec[256], static_res[256], shell_exec[400];
+     WCHAR *     dynamic_res=NULL;
+     WCHAR *     res;
+     LPITEMIDLIST path_pidl = NULL;
+@@ -1020,6 +1056,12 @@ static unsigned dde_connect(const WCHAR* key, const WCHAR* start, WCHAR* ddeexec
+     /* win4wine: nor one without the folder's item list */
+     if (!pidl && lpFile && win4wine_shell_is_9x() && wcsstr( exec, L"%I" ))
+         pidl = path_pidl = ILCreateFromPathW( lpFile );
++    if (win4wine_external_shell() && !wcsicmp(app, L"Folders"))
++    {
++        expand_shell_dde(exec, psei->nShow, shell_exec, ARRAY_SIZE(shell_exec));
++        exec = shell_exec;
++    }
++
+     SHELL_ArgifyW(static_res, ARRAY_SIZE(static_res), exec, lpFile, pidl, szCommandline, &resultLen);
+     if (resultLen > ARRAY_SIZE(static_res))
+     {
+@@ -1547,7 +1589,12 @@ static void SHELL_translate_idlist( LPSHELLEXECUTEINFOW sei, LPWSTR wszParameter
+                handler for the Folder class */
+             lstrcpyW(target, buffer);
+             attribs = GetFileAttributesW(buffer);
+-            if (attribs != INVALID_FILE_ATTRIBUTES &&
++            /* win4wine: opened as its path is; the shell's command with its
++             * arguments is no file that could be run */
++            if (win4wine_external_shell() && attribs != INVALID_FILE_ATTRIBUTES &&
++                (attribs & FILE_ATTRIBUTE_DIRECTORY))
++                lstrcpynW(wszApplicationName, target, dwApplicationNameLen);
++            else if (attribs != INVALID_FILE_ATTRIBUTES &&
+                 (attribs & FILE_ATTRIBUTE_DIRECTORY) &&
+                 HCR_GetExecuteCommandW(0, L"Folder",
+                                        sei->lpVerb,
+@@ -1902,6 +1949,21 @@ static BOOL SHELL_execute( LPSHELLEXECUTEINFOW sei, SHELL_ExecuteW32 execfunc )
+         }
+     }
+ 
++    /* win4wine: the parsing name of a shell folder, which Windows 7's ncpa.cpl
++     * opens Network Connections with: the shell's explorer opens it */
++    if (win4wine_external_shell() && !wcsncmp(sei_tmp.lpFile, L"::{", 3) && !*sei_tmp.lpParameters)
++    {
++        WCHAR *folder = malloc((lstrlenW(sei_tmp.lpFile) + 7) * sizeof(WCHAR));
++
++        retval = SE_ERR_OOM;
++        if (!folder) goto end;
++        lstrcpyW(folder, win4wine_shell() == WIN4WINE_SHELL_WIN7 ? L"shell:" : L"");
++        lstrcatW(folder, sei_tmp.lpFile);
++        retval = (UINT_PTR)ShellExecuteW(sei_tmp.hwnd, NULL, L"explorer.exe", folder, NULL, sei_tmp.nShow);
++        free(folder);
++        goto end;
++    }
++
+     /* Else, try to execute the filename */
+     TRACE("execute:%s,%s,%s\n", debugstr_w(wszApplicationName), debugstr_w(wszParameters), debugstr_w(wszDir));
+     lpFile = sei_tmp.lpFile;
+diff --git a/include/appmgmt.h b/include/appmgmt.h
+index 385f81a..a133368 100644
+--- a/include/appmgmt.h
++++ b/include/appmgmt.h
+@@ -45,6 +45,39 @@ extern "C" {
+ #endif
+ 
+ DWORD WINAPI CommandLineFromMsiDescriptor(WCHAR*,WCHAR*,DWORD*);
++DWORD WINAPI GetLocalManagedApplicationData(WCHAR*,LPWSTR*,LPWSTR*);
++
++typedef enum _INSTALLSPECTYPE
++{
++    APPNAME = 1,
++    FILEEXT,
++    PROGID,
++    COMCLASS
++} INSTALLSPECTYPE;
++
++typedef union _INSTALLSPEC
++{
++    struct
++    {
++        WCHAR *Name;
++        GUID   GPOId;
++    } AppName;
++    WCHAR *FileExt;
++    WCHAR *ProgId;
++    struct
++    {
++        GUID  Clsid;
++        DWORD ClsCtx;
++    } COMClass;
++} INSTALLSPEC;
++
++typedef struct _INSTALLDATA
++{
++    INSTALLSPECTYPE Type;
++    INSTALLSPEC     Spec;
++} INSTALLDATA, *PINSTALLDATA;
++
++DWORD WINAPI InstallApplication(PINSTALLDATA);
+ DWORD WINAPI GetManagedApplications(GUID*,DWORD,DWORD,LPDWORD,PMANAGEDAPPLICATION*);
+ 
+ #ifdef __cplusplus
+diff --git a/programs/control/control.c b/programs/control/control.c
+index 9b0ccf7..7951a77 100644
+--- a/programs/control/control.c
++++ b/programs/control/control.c
+@@ -28,6 +28,7 @@
+ #include <objbase.h>
+ #include <commctrl.h>
+ #include <shellapi.h>
++#include <cpl.h>
+ #include "wine/win4wine.h"
+ 
+ 
+@@ -150,12 +151,28 @@ struct IOpenControlPanel { const IOpenControlPanelVtbl *lpVtbl; };
+ static const CLSID CLSID_OpenControlPanel = {0x06622d85, 0x6856, 0x4460, {0x8d, 0xe1, 0xa8, 0x19, 0x21, 0xb4, 0x1c, 0x4b}};
+ static const IID IID_IOpenControlPanel = {0xd11ad862, 0x66de, 0x4df4, {0xbf, 0x6c, 0x1f, 0x56, 0x21, 0x99, 0x6a, 0xf1}};
+ 
++static HRESULT open_item(const WCHAR *name, const WCHAR *page)
++{
++    IOpenControlPanel *panel;
++    HRESULT hr;
++
++    CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
++    hr = CoCreateInstance(&CLSID_OpenControlPanel, NULL, CLSCTX_INPROC_SERVER, &IID_IOpenControlPanel,
++                          (void **)&panel);
++    if (SUCCEEDED(hr))
++    {
++        hr = panel->lpVtbl->Open(panel, name, page, NULL);
++        panel->lpVtbl->Release(panel);
++    }
++    CoUninitialize();
++    return hr;
++}
++
+ static void launch_by_name(const WCHAR *cmdline)
+ {
+     WCHAR **argv;
+     const WCHAR *name = NULL, *page = NULL;
+-    IOpenControlPanel *panel;
+-    HRESULT hr = E_FAIL;
++    HRESULT hr;
+     int argc, i;
+ 
+     if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
+@@ -168,29 +185,98 @@ static void launch_by_name(const WCHAR *cmdline)
+     }
+     if (name && i == argc)
+     {
+-        CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+-        if (SUCCEEDED(CoCreateInstance(&CLSID_OpenControlPanel, NULL, CLSCTX_INPROC_SERVER, &IID_IOpenControlPanel,
+-                                       (void **)&panel)))
+-        {
+-            hr = panel->lpVtbl->Open(panel, name, page, NULL);
+-            panel->lpVtbl->Release(panel);
+-        }
+-        CoUninitialize();
++        hr = open_item(name, page);
+         LocalFree(argv);
+         ExitProcess(SUCCEEDED(hr) ? 0 : 1);
+     }
+     LocalFree(argv);
+ }
+ 
++/* In the Windows 7 shell's session, Wine's shell32 hands an applet that needs
++ * Windows 7's shell32 to "control /applet INDEX "FILE" PARAMETERS" in the copy
++ * of this program that gets Windows 7's DLLs (C:\\w7\\w7-control.exe):
++ * desk.cpl opening a .theme or .themepack file, whose themeui.dll creates
++ * classes that only Windows 7's shell32 has. The applet runs here as
++ * Control_RunDLL runs it in Windows 7 (CPL_STARTWPARMSW, CPL_STARTWPARMSA,
++ * then CPL_DBLCLK); Windows 7's own Control_RunDLL loads no applet in Wine. */
++static const WCHAR theme_listener[] = L"PersonalizationThemeChangeListener";
++
++static void launch_applet(const WCHAR *cmdline)
++{
++    HWND listener = NULL;
++    BOOL theme;
++    APPLET_PROC proc;
++    WCHAR file[MAX_PATH];
++    const WCHAR *p = cmdline + 7, *end;
++    CPLINFO info = { 0 };
++    HMODULE module;
++    BOOL handled = FALSE;
++    int index, count;
++
++    index = wcstol(p, (WCHAR **)&p, 10);
++    while (*p == ' ') p++;
++    if (*p++ != '"' || !(end = wcschr(p, '"')) || end - p >= MAX_PATH) ExitProcess(1);
++    memcpy(file, p, (end - p) * sizeof(WCHAR));
++    file[end - p] = 0;
++    for (p = end + 1; *p == ' '; p++);
++
++    if (!(module = LoadLibraryW(file)) || !(proc = (APPLET_PROC)GetProcAddress(module, "CPlApplet")))
++        ExitProcess(1);
++    if (!proc(NULL, CPL_INIT, 0, 0)) ExitProcess(1);
++    count = proc(NULL, CPL_GETCOUNT, 0, 0);
++    if (index < 0 || index >= count) index = 0;
++    proc(NULL, CPL_INQUIRE, index, (LPARAM)&info);
++    /* desk.cpl hands a theme file to the open Personalization page and waits
++     * until that has applied it. Without one it opens the page with the theme
++     * and returns at once: have the page first. */
++    if ((theme = !!wcsstr(p, L"/Action:OpenTheme")) && !FindWindowW(theme_listener, NULL) &&
++        SUCCEEDED(open_item(L"Microsoft.Personalization", NULL)))
++    {
++        DWORD start = GetTickCount();
++        while (!FindWindowW(theme_listener, NULL) && GetTickCount() - start < 15000) Sleep(20);
++    }
++    if (*p)
++    {
++        handled = proc(NULL, CPL_STARTWPARMSW, index, (LPARAM)p);
++        if (!handled)
++        {
++            int len = WideCharToMultiByte(CP_ACP, 0, p, -1, NULL, 0, NULL, NULL);
++            char *params = malloc(len);
++
++            if (params)
++            {
++                WideCharToMultiByte(CP_ACP, 0, p, -1, params, len, NULL, NULL);
++                handled = proc(NULL, CPL_STARTWPARMSA, index, (LPARAM)params);
++                free(params);
++            }
++        }
++    }
++    if (!handled) proc(NULL, CPL_DBLCLK, index, info.lData);
++    /* The page had the theme's own notification (WM_SETTINGCHANGE) while it
++     * was applying it, and kept the row with the background, the color and the
++     * sounds of the theme before. Posted: it comes after the messages that end
++     * the applying. */
++    if (theme)
++        while ((listener = FindWindowExW(NULL, listener, theme_listener, NULL)))
++            PostMessageW(listener, WM_THEMECHANGED, 0, 0);
++    proc(NULL, CPL_STOP, index, info.lData);
++    proc(NULL, CPL_EXIT, 0, 0);
++    FreeLibrary(module);
++    ExitProcess(0);
++}
++
+ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nCmdShow)
+ {
+     InitCommonControls();
+ 
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !wcsnicmp(lpszCmdLine, L"/applet ", 8))
++        launch_applet(lpszCmdLine);
++
+     /* no parameters - pop up whole "Control Panel" by default */
+     if (!*lpszCmdLine) {
+         if (shell_folders()) launch_folder(CONTROL_PANEL);
+-        /* Windows Vista's and 7's: the Control Panel's home page */
+-        if (win4wine_shell() == WIN4WINE_SHELL_WIN7) launch_folder(L"shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}");
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++            launch_folder(L"shell:::{26EE0668-A00A-44D7-9371-BEB064C98683}");
+         launch(lpszCmdLine);
+     }
+ 
+@@ -220,6 +306,8 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE hPrev, LPWSTR lpszCmdLine, INT nC
+     if (!lstrcmpiW(lpszCmdLine, L"PRINTERS"))
+     {
+         if (shell_folders()) launch_folder(CONTROL_PANEL L"\\::{2227A280-3AEA-1069-A2DE-08002B30309D}");
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++            launch_folder(L"shell:::{A8A91A66-3A7D-4424-8D24-04E180695C7A}");
+         launch(L"main.cpl @2");
+     }
+ 

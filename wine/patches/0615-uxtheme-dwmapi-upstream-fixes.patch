@@ -1,0 +1,351 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme, dwmapi: fixes from win4wine
+
+Purpose: frames of themed windows.
+Change: a scroll bar and frame for the console window; round corners come back once an
+application removes its own region (Windows Media Player 9); without a compositor
+Windows 7's programs are told so.
+Origin: Based on win4wine by mikuta0407 (https://github.com/mikuta0407/win4wine), whose
+patches these are, fitted to the ones before: conhost-external-classic-frame,
+uxtheme-external-region-returns, dwmapi-win7-programs-no-composition.
+Scope: the external shell's sessions.
+---
+ dlls/dwmapi/dwmapi_main.c | 42 +++++++++++++++++++++-------------
+ dlls/uxtheme/Makefile.in  |  2 +-
+ dlls/uxtheme/draw.c       |  2 +-
+ dlls/uxtheme/msstyles.c   | 47 +++++++++++++++++++++++++++++++++-----
+ dlls/uxtheme/scrollbar.c  |  2 ++
+ dlls/uxtheme/uxtheme.spec |  1 +
+ dlls/uxtheme/uxthemedll.h |  2 ++
+ dlls/uxtheme/window.c     | 57 ++++++++++++++++++++++++++++++++++++++---------
+ 8 files changed, 121 insertions(+), 34 deletions(-)
+
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index fce6f6d..8f76762 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -45,23 +45,35 @@ BOOL WINAPI SetWindowCompositionAttribute( HWND hwnd, void *data );
+ #define WM_DWMCOLORIZATIONCOLORCHANGED 0x0320
+ #endif
+ 
+-/* Windows 7's shell (w7-explorer.exe) in win4wine's session: as on Windows 7
+- * Basic, there is no desktop composition, so it chooses its basic looks (the
+- * taskbar's window list shows as "BasicMenuMode", not over glass). */
+-static BOOL win7_shell_process(void)
+-{
+-    static int shell = -1;
+-
+-    if (shell < 0)
++/* Windows 7's shell and programs in win4wine's session: as on Windows 7
++ * Basic, there is no desktop composition, so they choose their basic looks
++ * (the taskbar's window list shows as "BasicMenuMode", not over glass; a
++ * ribbon leaves no room for a glass title bar). A program that declares
++ * support for Windows 8.1 or later, where composition is always on, keeps
++ * Wine's answer: GetVersionEx tells the others 6.2 at most. Since Windows 8
++ * all programs have composition; its shell alone keeps the basic looks. */
++static BOOL win7_basic_process(void)
++{
++    static int basic = -1;
++
++    if (basic < 0)
+     {
+-        WCHAR path[MAX_PATH];
+-        DWORD len = GetModuleFileNameW( NULL, path, MAX_PATH );
+-        const WCHAR *name = path + len;
++        OSVERSIONINFOW version = {sizeof(version)};
+ 
+-        while (name > path && name[-1] != '\\' && name[-1] != '/') name--;
+-        shell = win4wine_shell() == WIN4WINE_SHELL_WIN7 && !wcsicmp( name, L"w7-explorer.exe" );
++        if (win4wine_shell() != WIN4WINE_SHELL_WIN7) basic = FALSE;
++        else if (win4wine_shell_version_is( "8" ))
++        {
++            WCHAR path[MAX_PATH];
++            DWORD len = GetModuleFileNameW( NULL, path, MAX_PATH );
++            const WCHAR *name = path + len;
++
++            while (name > path && name[-1] != '\\' && name[-1] != '/') name--;
++            basic = !wcsicmp( name, L"w7-explorer.exe" );
++        }
++        else basic = GetVersionExW( &version ) &&
++                     (version.dwMajorVersion < 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion < 3));
+     }
+-    return shell;
++    return basic;
+ }
+ 
+ /* Windows Vista's shell rather than Windows 7's */
+@@ -83,7 +95,7 @@ HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
+         return E_INVALIDARG;
+ 
+     *enabled = win4wine_composited();
+-    if (*enabled || win4wine_compositor() || win7_shell_process())
++    if (*enabled || win4wine_compositor() || win7_basic_process())
+         return S_OK;
+     version.dwOSVersionInfoSize = sizeof(version);
+     if (!RtlGetVersion(&version))
+diff --git a/dlls/uxtheme/Makefile.in b/dlls/uxtheme/Makefile.in
+index 90c70e8..49ef46b 100644
+--- a/dlls/uxtheme/Makefile.in
++++ b/dlls/uxtheme/Makefile.in
+@@ -1,7 +1,7 @@
+ EXTRADEFS = -D_UXTHEME_
+ MODULE    = uxtheme.dll
+ IMPORTLIB = uxtheme
+-IMPORTS   = user32 gdi32 advapi32 win32u
++IMPORTS   = uuid user32 gdi32 advapi32 win32u
+ DELAYIMPORTS = msimg32 windowscodecs
+ 
+ SOURCES = \
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+index 7de5531..2269f5d 100644
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -2408,7 +2408,7 @@ HRESULT WINAPI DrawThemeTextEx(HTHEME hTheme, HDC hdc, int iPartId, int iStateId
+         !(flags & (DT_CALCRECT | DT_MODIFYSTRING)) &&
+         !(options && (options->dwFlags & ~(DTT_TEXTCOLOR | DTT_FONTPROP))))
+     {
+-        int shadow_type;
++        int shadow_type = TST_NONE;
+         POINT offset;
+         COLORREF shadow_color;
+         if (SUCCEEDED(GetThemeEnumValue(hTheme, iPartId, iStateId, TMT_TEXTSHADOWTYPE, &shadow_type)) &&
+diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
+index eab99f1..b0cd4b6 100644
+--- a/dlls/uxtheme/msstyles.c
++++ b/dlls/uxtheme/msstyles.c
+@@ -1389,7 +1389,7 @@ PTHEME_CLASS MSSTYLES_OpenThemeClassFromFile(PTHEME_FILE theme, LPCWSTR pszAppNa
+ 
+     if(!theme) return NULL;
+     if(!theme->classes && theme != tfActiveTheme)
+-        MSSTYLES_ParseThemeIni(theme, FALSE);
++        MSSTYLES_ParseThemeFile(theme);
+     if(!theme->classes) {
+ 	return NULL;
+     }
+@@ -2494,6 +2494,41 @@ static void MSSTYLES_ParseThemeV4(PTHEME_FILE tf, BOOL setMetrics)
+ 
+ extern HRESULT WINAPI WICCreateImagingFactory_Proxy(UINT version, IWICImagingFactory **factory);
+ 
++/* The factory's CreateDecoderFromStream and WICConvertBitmapSource read the
++ * registry's list of all formats for each image. A theme has PNG images only. */
++static HRESULT create_png_decoder(IWICBitmapDecoder **decoder)
++{
++    HRESULT (WINAPI *get_class_object)(REFCLSID, REFIID, void **);
++    IClassFactory *factory;
++    HRESULT hr;
++
++    *decoder = NULL;
++    if (!(get_class_object = (void *)GetProcAddress(GetModuleHandleW(L"windowscodecs.dll"), "DllGetClassObject")))
++        return E_FAIL;
++    if (FAILED(hr = get_class_object(&CLSID_WICPngDecoder, &IID_IClassFactory, (void **)&factory))) return hr;
++    hr = IClassFactory_CreateInstance(factory, NULL, &IID_IWICBitmapDecoder, (void **)decoder);
++    IClassFactory_Release(factory);
++    return hr;
++}
++
++static HRESULT convert_to_bgra(IWICImagingFactory *factory, IWICBitmapFrameDecode *frame, IWICBitmapSource **source)
++{
++    IWICFormatConverter *converter;
++    WICPixelFormatGUID format;
++    HRESULT hr;
++
++    if (FAILED(hr = IWICBitmapFrameDecode_GetPixelFormat(frame, &format))) return hr;
++    if (IsEqualGUID(&format, &GUID_WICPixelFormat32bppBGRA))
++        return IWICBitmapFrameDecode_QueryInterface(frame, &IID_IWICBitmapSource, (void **)source);
++    if (FAILED(hr = IWICImagingFactory_CreateFormatConverter(factory, &converter))) return hr;
++    if (SUCCEEDED(hr = IWICFormatConverter_Initialize(converter, (IWICBitmapSource *)frame,
++                                                      &GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeNone,
++                                                      NULL, 0.0, WICBitmapPaletteTypeMedianCut)))
++        *source = (IWICBitmapSource *)converter;
++    else IWICFormatConverter_Release(converter);
++    return hr;
++}
++
+ /* A PNG image of a format 4 theme ("IMAGE#<id>") as a 32 bpp DIB section. */
+ static HBITMAP load_png_image(HMODULE module, LPCWSTR name)
+ {
+@@ -2520,13 +2555,13 @@ static HBITMAP load_png_image(HMODULE module, LPCWSTR name)
+     if (FAILED(WICCreateImagingFactory_Proxy(WINCODEC_SDK_VERSION, &factory))) return NULL;
+     if (SUCCEEDED(IWICImagingFactory_CreateStream(factory, &stream)) &&
+         SUCCEEDED(IWICStream_InitializeFromMemory(stream, (BYTE *)data, size)) &&
+-        SUCCEEDED(IWICImagingFactory_CreateDecoderFromStream(factory, (IStream *)stream, NULL,
+-                                                             WICDecodeMetadataCacheOnDemand, &decoder)) &&
++        SUCCEEDED(create_png_decoder(&decoder)) &&
++        SUCCEEDED(IWICBitmapDecoder_Initialize(decoder, (IStream *)stream, WICDecodeMetadataCacheOnDemand)) &&
+         SUCCEEDED(IWICBitmapDecoder_GetFrame(decoder, 0, &frame)) &&
+         /* a part's own image is stored premultiplied, the picture of an atlas is not */
+-        SUCCEEDED(WICConvertBitmapSource(!wcsncmp(name, L"STREAM#", 7) ? &GUID_WICPixelFormat32bppPBGRA
+-                                                                       : &GUID_WICPixelFormat32bppBGRA,
+-                                         (IWICBitmapSource *)frame, &source)) &&
++        SUCCEEDED(!wcsncmp(name, L"STREAM#", 7)
++                  ? WICConvertBitmapSource(&GUID_WICPixelFormat32bppPBGRA, (IWICBitmapSource *)frame, &source)
++                  : convert_to_bgra(factory, frame, &source)) &&
+         SUCCEEDED(IWICBitmapSource_GetSize(source, &width, &height)))
+     {
+         info.bmiHeader.biWidth = width;
+diff --git a/dlls/uxtheme/scrollbar.c b/dlls/uxtheme/scrollbar.c
+index 7a39aab..603c02d 100644
+--- a/dlls/uxtheme/scrollbar.c
++++ b/dlls/uxtheme/scrollbar.c
+@@ -44,6 +44,8 @@ void WINAPI UXTHEME_ScrollBarDraw(HWND hwnd, HDC dc, INT bar, enum SCROLL_HITTES
+ 
+     if (bar == SB_CTL)
+         theme = GetWindowTheme(hwnd);
++    else if (has_classic_frame(hwnd))
++        theme = NULL;
+     else
+         theme = OpenThemeDataForDpi(NULL, WC_SCROLLBARW, GetDpiForWindow(hwnd));
+ 
+diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
+index db49bfe..cb09f0b 100644
+--- a/dlls/uxtheme/uxtheme.spec
++++ b/dlls/uxtheme/uxtheme.spec
+@@ -157,3 +157,4 @@
+ @ stdcall Win4WineRibbonFrame(ptr long long long ptr)
+ @ stdcall Win4WineTitleBarInfoEx(ptr ptr)
+ @ stdcall Win4WineMenuTheme(long ptr ptr long long ptr ptr)
++@ stdcall Win4WineSetClassicFrame(ptr)
+diff --git a/dlls/uxtheme/uxthemedll.h b/dlls/uxtheme/uxthemedll.h
+index 3eb561e..8913a67 100644
+--- a/dlls/uxtheme/uxthemedll.h
++++ b/dlls/uxtheme/uxthemedll.h
+@@ -131,4 +131,6 @@ LRESULT WINAPI UXTHEME_ScrollbarWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
+ BOOL MSSTYLES_ActiveThemeFormat4(void);
+ int MSSTYLES_AppliedPaddedBorder(void);
+ 
++BOOL has_classic_frame(HWND hwnd);
++
+ #endif /* __WINE_UXTHEMEDLL_H */
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index 33c22a0..a1cfa8b 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -44,6 +44,7 @@ struct caption_region
+     WNDPROC original;
+     HRGN managed;
+     BOOL updating, abandoned;
++    BOOL replaced; /* abandoned, and the application has had a region of its own */
+ };
+ 
+ /* The windows shaped here, kept in the process: the subclass looks its
+@@ -137,17 +138,27 @@ static void caption_region_update(HWND hwnd, HTHEME theme, const RECT *caption,
+     GetWindowThreadProcessId(hwnd, &process);
+     if (process != GetCurrentProcessId()) return;
+     region = find_region(hwnd);
+-    if (region && (region->updating || region->abandoned)) return;
++    if (region && region->updating) return;
+     if (!theme && (!region || !region->managed)) return;
+     if (!(current = CreateRectRgn(0, 0, 0, 0))) return;
+     kind = GetWindowRgn(hwnd, current);
+ 
++    if (region && region->abandoned)
++    {
++        /* Windows Media Player 9 has a region while it hides its title bar and
++         * removes it to show the bar, whose corners are round again. */
++        if (kind != ERROR) region->replaced = TRUE;
++        if (kind != ERROR || !region->replaced) goto done;
++        region->abandoned = region->replaced = FALSE;
++    }
++
+     /* An application region always wins, including one installed after ours. */
+     if (region && region->managed && (kind == ERROR || !EqualRgn(current, region->managed)))
+     {
+         DeleteObject(region->managed);
+         region->managed = NULL;
+         region->abandoned = TRUE;
++        region->replaced = kind != ERROR;
+         goto done;
+     }
+     if (!region && kind != ERROR) goto done;
+@@ -299,12 +310,32 @@ static BOOL draw_glass_frame(HWND hwnd, DWORD style, DWORD exstyle);
+ static HWND held_window;
+ static int held_button;
+ 
++/* The window of this process that keeps the classic frame and scroll bars
++ * under a visual style: conhost's console in the XP shell. */
++static HWND classic_frame;
++
++void WINAPI Win4WineSetClassicFrame(HWND hwnd)
++{
++    classic_frame = hwnd;
++}
++
++BOOL has_classic_frame(HWND hwnd)
++{
++    return hwnd && hwnd == classic_frame;
++}
++
++/* Whether the visual style draws the window's frame */
++static BOOL themed_frame(HWND hwnd)
++{
++    return !has_classic_frame(hwnd) && IsThemeActive();
++}
++
+ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTON_TYPE type,
+                                         RECT rect, BOOL down, BOOL grayed)
+ {
+     HTHEME theme;
+ 
+-    theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
++    theme = has_classic_frame(hwnd) ? NULL : OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd));
+     if (!theme)
+     {
+         user_api.pNonClientButtonDraw(hwnd, hdc, type, rect, down, grayed);
+@@ -1541,7 +1572,7 @@ LRESULT WINAPI Win4WineNcHitTest(HWND hwnd, LPARAM coordinates, LRESULT original
+     BOOL tool, frames;
+     int border_x, border_y;
+ 
+-    if (!win4wine_external_shell() || !IsThemeActive()
++    if (!win4wine_external_shell() || !themed_frame(hwnd)
+         || (style & WS_CAPTION) != WS_CAPTION
+         || (style & WS_CHILD) || ((exstyle & WS_EX_TOOLWINDOW) && !themed_tool_window(exstyle))) return original;
+     /* XP's and Windows 7's frames; a maximized window's is off the screen */
+@@ -1682,7 +1713,7 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
+     int border_y;
+ 
+     if (!win4wine_external_shell() || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD) ||
+-        !IsThemeActive() || ((exstyle & WS_EX_TOOLWINDOW) && !themed_tool_window(exstyle)))
++        !themed_frame(hwnd) || ((exstyle & WS_EX_TOOLWINDOW) && !themed_tool_window(exstyle)))
+         return FALSE;
+     if (!(theme = OpenThemeDataForDpi(NULL, L"Window", GetDpiForWindow(hwnd)))) return FALSE;
+     GetWindowRect(hwnd, &window);
+@@ -1724,14 +1755,14 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+                (!paint || !IsWindowVisible(hwnd) || draw_glass_frame(hwnd, style, exstyle));
+     }
+     tool = themed_tool_window(exstyle);
+-    if (!target && composited_frame(hwnd, style, exstyle) && IsThemeActive())
++    if (!target && composited_frame(hwnd, style, exstyle) && themed_frame(hwnd))
+     {
+         /* its corners are transparent: no region */
+         caption_region_update(hwnd, NULL, NULL, FALSE);
+         /* a hidden window has no glass yet, but needs no other frame */
+         if (!paint || !IsWindowVisible(hwnd) || draw_glass_frame(hwnd, style, exstyle)) return TRUE;
+     }
+-    if (!IsThemeActive())
++    if (!themed_frame(hwnd))
+     {
+         UINT flags = DFCS_CAPTIONRESTORE;
+         POINT cursor;
+@@ -1806,13 +1837,17 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+         DrawThemeBackground(theme, dc, tool ? (maximized ? WP_SMALLMAXCAPTION : WP_SMALLCAPTION)
+                             : maximized ? WP_MAXCAPTION : WP_CAPTION, state, &background, NULL);
+     part = window; part.top = caption.bottom; part.right = border_x;
+-    DrawThemeBackground(theme, dc, tool ? WP_SMALLFRAMELEFT : WP_FRAMELEFT, active ? FS_ACTIVE : FS_INACTIVE, &part, NULL);
++    if (RectVisible(dc, &part))
++        DrawThemeBackground(theme, dc, tool ? WP_SMALLFRAMELEFT : WP_FRAMELEFT, active ? FS_ACTIVE : FS_INACTIVE, &part,
++                            NULL);
+     part = window; part.top = caption.bottom; part.left = window.right - border_x;
+-    DrawThemeBackground(theme, dc, tool ? WP_SMALLFRAMERIGHT : WP_FRAMERIGHT, active ? FS_ACTIVE : FS_INACTIVE, &part,
+-                        NULL);
++    if (RectVisible(dc, &part))
++        DrawThemeBackground(theme, dc, tool ? WP_SMALLFRAMERIGHT : WP_FRAMERIGHT, active ? FS_ACTIVE : FS_INACTIVE, &part,
++                            NULL);
+     part = window; part.top = window.bottom - border_y;
+-    DrawThemeBackground(theme, dc, tool ? WP_SMALLFRAMEBOTTOM : WP_FRAMEBOTTOM, active ? FS_ACTIVE : FS_INACTIVE, &part,
+-                        NULL);
++    if (RectVisible(dc, &part))
++        DrawThemeBackground(theme, dc, tool ? WP_SMALLFRAMEBOTTOM : WP_FRAMEBOTTOM, active ? FS_ACTIVE : FS_INACTIVE, &part,
++                            NULL);
+     if (!caption_visible) goto done;
+ 
+     text = caption;

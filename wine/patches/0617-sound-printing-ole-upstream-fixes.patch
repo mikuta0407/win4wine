@@ -1,0 +1,1376 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winmm, quartz, winspool, ole32, oleacc, msdrm: fixes from win4wine
+
+Purpose: sounds, videos, printers and documents.
+Change: file names that are not ASCII in mmioOpenW, PlaySound looks in the current
+folder first, a graph built by another thread plays, printers are loaded outside
+DllMain, a storage may have a single writer, standard accessible objects have proxies.
+Origin: Based on win4wine by mikuta0407 (https://github.com/mikuta0407/win4wine), whose
+patches these are, fitted to the ones before: winmm-mmio-open-unicode-name,
+winmm-playsound-current-first, quartz-vmr7-null-notify,
+quartz-graph-built-by-other-thread, quartz-late-cant-cue,
+winspool-no-network-look-at-start, winspool-load-printers-outside-dllmain,
+winspool-cups-without-varargs, ole32-single-writer-storage, oleacc-std-accessible-proxy,
+msdrm-window-protected, winebuild-strip-one-at-a-time.
+Scope: all programs.
+---
+ dlls/msdrm/main.c            |  14 +++
+ dlls/msdrm/msdrm.spec        |   2 +-
+ dlls/ole32/compobj.c         |  12 ++-
+ dlls/ole32/storage32.c       |  93 ++++++++++++++++--
+ dlls/ole32/tests/storage32.c |   6 +-
+ dlls/oleacc/client.c         |   4 +-
+ dlls/oleacc/main.c           |  48 +++++++---
+ dlls/oleacc/oleacc_private.h |   6 +-
+ dlls/oleacc/window.c         |   4 +-
+ dlls/quartz/filtergraph.c    |  43 +++++++--
+ dlls/quartz/vmr7_presenter.c |   3 +
+ dlls/winepulse.drv/pulse.c   |  20 ++--
+ dlls/winmm/mmio.c            |  48 ++++++++--
+ dlls/winmm/playsound.c       |  16 ++--
+ dlls/winspool.drv/cups.c     | 129 +++++++++++++++++++++++--
+ dlls/winspool.drv/info.c     | 222 +++++++++++++++++++++++++++++++++++++++++--
+ dlls/winspool.drv/wspool.c   |   2 +-
+ dlls/winspool.drv/wspool.h   |   9 ++
+ tools/winebuild/spec32.c     |  12 ++-
+ 19 files changed, 605 insertions(+), 88 deletions(-)
+
+diff --git a/dlls/msdrm/main.c b/dlls/msdrm/main.c
+index db77f79..2096fd4 100644
+--- a/dlls/msdrm/main.c
++++ b/dlls/msdrm/main.c
+@@ -26,6 +26,20 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(msdrm);
+ 
++/***********************************************************************
++ *           DRMIsWindowProtected   (MSDRM.@)
++ *
++ * No window has protected content, as DRMRegisterContent does nothing.
++ */
++HRESULT WINAPI DRMIsWindowProtected(HWND hwnd, BOOL *protected)
++{
++     TRACE("(%p, %p)\n", hwnd, protected);
++
++     if (!protected) return E_INVALIDARG;
++     *protected = FALSE;
++     return S_OK;
++}
++
+ HRESULT WINAPI DRMRegisterContent(BOOL value)
+ {
+      FIXME("(%u): stub\n", value);
+diff --git a/dlls/msdrm/msdrm.spec b/dlls/msdrm/msdrm.spec
+index 5a83307..5ac8ac0 100644
+--- a/dlls/msdrm/msdrm.spec
++++ b/dlls/msdrm/msdrm.spec
+@@ -67,7 +67,7 @@
+ @ stub DRMGetUsers
+ @ stub DRMInitEnvironment
+ @ stub DRMIsActivated
+-@ stub DRMIsWindowProtected
++@ stdcall DRMIsWindowProtected(long ptr)
+ @ stub DRMLoadLibrary
+ @ stub DRMParseUnboundLicense
+ @ stdcall DRMRegisterContent(long)
+diff --git a/dlls/ole32/compobj.c b/dlls/ole32/compobj.c
+index deb7db2..1a07321 100644
+--- a/dlls/ole32/compobj.c
++++ b/dlls/ole32/compobj.c
+@@ -763,8 +763,11 @@ static void elevate_process(void)
+  * where a change needs it (polkit), so the object is made in the process, as
+  * a plain new: would make it, with the process elevated as Wine elevates a
+  * program that asks for it (User Account Control Settings checks that it is).
+- * Windows 7's User Accounts opens its administrator pages that way. */
+-static HRESULT get_elevated_object(LPCWSTR name, REFIID riid, void **ppv)
++ * Windows 7's User Accounts opens its administrator pages that way.
++ * A 64-bit caller that asks for a 32-bit server in the bind options gets the
++ * 32-bit view's object in a surrogate, as on Windows: Programs and Features
++ * uninstalls the programs of the 32-bit registry with it. */
++static HRESULT get_elevated_object(LPCWSTR name, BIND_OPTS *options, REFIID riid, void **ppv)
+ {
+     static const WCHAR *const levels[] = { L"Elevation:Administrator!new:", L"Elevation:Highest!new:" };
+     CLSID clsid;
+@@ -778,6 +781,9 @@ static HRESULT get_elevated_object(LPCWSTR name, REFIID riid, void **ppv)
+         if (FAILED(CLSIDFromString(name + len, &clsid))) return MK_E_SYNTAX;
+         TRACE("elevated %s\n", debugstr_guid(&clsid));
+         elevate_process();
++        if (sizeof(void *) > sizeof(int) && options && options->cbStruct >= sizeof(BIND_OPTS2) &&
++            (((BIND_OPTS2 *)options)->dwClassContext & CLSCTX_ACTIVATE_32_BIT_SERVER))
++            return CoCreateInstance(&clsid, NULL, CLSCTX_LOCAL_SERVER | CLSCTX_ACTIVATE_32_BIT_SERVER, riid, ppv);
+         return CoCreateInstance(&clsid, NULL, CLSCTX_INPROC_SERVER, riid, ppv);
+     }
+     return MK_E_SYNTAX;
+@@ -791,7 +797,7 @@ HRESULT WINAPI CoGetObject(LPCWSTR pszName, BIND_OPTS *pBindOptions,
+ 
+     *ppv = NULL;
+ 
+-    if (pszName && (hr = get_elevated_object(pszName, riid, ppv)) != MK_E_SYNTAX)
++    if (pszName && (hr = get_elevated_object(pszName, pBindOptions, riid, ppv)) != MK_E_SYNTAX)
+         return hr;
+ 
+     hr = CreateBindCtx(0, &pbc);
+diff --git a/dlls/ole32/storage32.c b/dlls/ole32/storage32.c
+index d3f4760..c1633e6 100644
+--- a/dlls/ole32/storage32.c
++++ b/dlls/ole32/storage32.c
+@@ -458,25 +458,40 @@ static ULONG WINAPI directwriterlock_Release(IDirectWriterLock *iface)
+   return IStorage_Release(&This->IStorage_iface);
+ }
+ 
++static HRESULT StorageImpl_TryWriteAccess(StorageBaseImpl *base);
++static void StorageImpl_DropWriteAccess(StorageBaseImpl *base);
++
+ static HRESULT WINAPI directwriterlock_WaitForWriteAccess(IDirectWriterLock *iface, DWORD timeout)
+ {
+   StorageBaseImpl *This = impl_from_IDirectWriterLock(iface);
+-  FIXME("%p, %ld: stub\n", This, timeout);
+-  return E_NOTIMPL;
++  DWORD start = GetTickCount(), elapsed;
++  HRESULT hr;
++
++  TRACE("%p, %ld\n", This, timeout);
++
++  while ((hr = StorageImpl_TryWriteAccess(This)) == STG_E_INUSE)
++  {
++    elapsed = GetTickCount() - start;
++    if (timeout != INFINITE && elapsed >= timeout) break;
++    Sleep(timeout == INFINITE ? 50 : min(50, timeout - elapsed));
++  }
++  return hr;
+ }
+ 
+ static HRESULT WINAPI directwriterlock_ReleaseWriteAccess(IDirectWriterLock *iface)
+ {
+   StorageBaseImpl *This = impl_from_IDirectWriterLock(iface);
+-  FIXME("(%p): stub\n", This);
+-  return E_NOTIMPL;
++  TRACE("(%p)\n", This);
++  StorageImpl_DropWriteAccess(This);
++  return S_OK;
+ }
+ 
++/* Windows 7 gives S_FALSE with the access as well as without it. */
+ static HRESULT WINAPI directwriterlock_HaveWriteAccess(IDirectWriterLock *iface)
+ {
+   StorageBaseImpl *This = impl_from_IDirectWriterLock(iface);
+-  FIXME("(%p): stub\n", This);
+-  return E_NOTIMPL;
++  TRACE("(%p)\n", This);
++  return S_FALSE;
+ }
+ 
+ static const IDirectWriterLockVtbl DirectWriterLockVtbl =
+@@ -5063,7 +5078,8 @@ static HRESULT StorageImpl_GrabLocks(StorageImpl *This, DWORD openFlags)
+         hr = StorageImpl_CheckLockRange(This, RANGELOCK_COMMIT, RANGELOCK_COMMIT, STG_E_LOCKVIOLATION);
+ 
+     if (SUCCEEDED(hr) && (STGM_ACCESS_MODE(openFlags) != STGM_WRITE))
+-        hr = StorageImpl_CheckLockRange(This, RANGELOCK_DENY_READ_FIRST, RANGELOCK_DENY_READ_LAST, STG_E_SHAREVIOLATION);
++        hr = StorageImpl_CheckLockRange(This, RANGELOCK_DENY_READ_FIRST, RANGELOCK_DENY_READ_LAST,
++                                        openFlags & STGM_DIRECT_SWMR ? STG_E_LOCKVIOLATION : STG_E_SHAREVIOLATION);
+ 
+     if (SUCCEEDED(hr) && (STGM_ACCESS_MODE(openFlags) != STGM_READ))
+         hr = StorageImpl_CheckLockRange(This, RANGELOCK_DENY_WRITE_FIRST, RANGELOCK_DENY_WRITE_LAST, STG_E_SHAREVIOLATION);
+@@ -5112,6 +5128,61 @@ static HRESULT StorageImpl_GrabLocks(StorageImpl *This, DWORD openFlags)
+     return hr;
+ }
+ 
++/* The writer of a single-writer, multiple-reader file has write access while
++ * it denies reading and nobody else reads. */
++static HRESULT StorageImpl_TryWriteAccess(StorageBaseImpl *base)
++{
++    StorageImpl *This = (StorageImpl *)base;
++    ULONG start = RANGELOCK_READ_FIRST;
++    ULARGE_INTEGER offset, cb;
++    BOOL supported;
++    HRESULT hr;
++    int i;
++
++    for (i = 0; i < ARRAY_SIZE(This->locked_bytes); i++)
++        if (This->locked_bytes[i] >= RANGELOCK_DENY_READ_FIRST && This->locked_bytes[i] <= RANGELOCK_DENY_READ_LAST)
++            return S_OK;
++
++    offset.QuadPart = RANGELOCK_CHECKLOCKS;
++    cb.QuadPart = 1;
++    hr = StorageImpl_LockRegionSync(This, offset, cb, LOCK_ONLYONCE, &supported);
++    if (!supported) return S_OK;
++    if (FAILED(hr)) return hr;
++
++    /* The writer reads too: leave its own byte out. */
++    for (i = 0; i < ARRAY_SIZE(This->locked_bytes); i++)
++    {
++        ULONG own = This->locked_bytes[i];
++        if (own < RANGELOCK_READ_FIRST || own > RANGELOCK_READ_LAST) continue;
++        if (own > start) hr = StorageImpl_CheckLockRange(This, start, own - 1, STG_E_INUSE);
++        start = own + 1;
++        break;
++    }
++    if (SUCCEEDED(hr) && start <= RANGELOCK_READ_LAST)
++        hr = StorageImpl_CheckLockRange(This, start, RANGELOCK_READ_LAST, STG_E_INUSE);
++    if (SUCCEEDED(hr))
++        hr = StorageImpl_LockOne(This, RANGELOCK_DENY_READ_FIRST, RANGELOCK_DENY_READ_LAST);
++
++    StorageImpl_UnlockRegion(This, offset, cb, LOCK_ONLYONCE);
++    return hr;
++}
++
++static void StorageImpl_DropWriteAccess(StorageBaseImpl *base)
++{
++    StorageImpl *This = (StorageImpl *)base;
++    ULARGE_INTEGER offset, cb;
++    int i;
++
++    for (i = 0; i < ARRAY_SIZE(This->locked_bytes); i++)
++    {
++        if (This->locked_bytes[i] < RANGELOCK_DENY_READ_FIRST || This->locked_bytes[i] > RANGELOCK_DENY_READ_LAST) continue;
++        offset.QuadPart = This->locked_bytes[i];
++        cb.QuadPart = 1;
++        StorageImpl_UnlockRegion(This, offset, cb, LOCK_ONLYONCE);
++        This->locked_bytes[i] = 0;
++    }
++}
++
+ static HRESULT StorageImpl_Flush(StorageBaseImpl *storage)
+ {
+   StorageImpl *This = (StorageImpl*)storage;
+@@ -5263,7 +5334,7 @@ static HRESULT StorageImpl_Construct(
+   This->base.ref = 1;
+   This->base.create = create;
+ 
+-  if (openFlags == (STGM_DIRECT_SWMR|STGM_READWRITE|STGM_SHARE_DENY_WRITE))
++  if ((openFlags & ~STGM_CREATE) == (STGM_DIRECT_SWMR|STGM_READWRITE|STGM_SHARE_DENY_WRITE))
+     This->base.lockingrole = SWMR_Writer;
+   else if (openFlags == (STGM_DIRECT_SWMR|STGM_READ|STGM_SHARE_DENY_NONE))
+     This->base.lockingrole = SWMR_Reader;
+@@ -8484,8 +8555,10 @@ static HRESULT create_storagefile(
+     goto end;
+   }
+ 
+-  /* in direct mode, can only use SHARE_EXCLUSIVE */
+-  if (!(grfMode & STGM_TRANSACTED) && (STGM_SHARE_MODE(grfMode) != STGM_SHARE_EXCLUSIVE))
++  /* in direct mode, can only use SHARE_EXCLUSIVE, or SHARE_DENY_WRITE as the
++   * writer of a single-writer, multiple-reader file */
++  if (!(grfMode & STGM_TRANSACTED) && (STGM_SHARE_MODE(grfMode) != STGM_SHARE_EXCLUSIVE) &&
++      (grfMode & ~STGM_CREATE) != (STGM_DIRECT_SWMR|STGM_READWRITE|STGM_SHARE_DENY_WRITE))
+     goto end;
+ 
+   /* but in transacted mode, any share mode is valid */
+diff --git a/dlls/ole32/tests/storage32.c b/dlls/ole32/tests/storage32.c
+index cb77b02..81d44c4 100644
+--- a/dlls/ole32/tests/storage32.c
++++ b/dlls/ole32/tests/storage32.c
+@@ -3327,12 +3327,12 @@ static void test_direct_swmr(void)
+ 
+     /* it's possible to create in writer mode */
+     hr = StgCreateDocfile(fileW, STGM_CREATE | STGM_READWRITE | STGM_SHARE_DENY_WRITE | STGM_DIRECT_SWMR, 0, &stg);
+-    todo_wine
+     ok(hr == S_OK, "got %08lx\n", hr);
+-if (hr == S_OK) {
++    hr = IStorage_QueryInterface(stg, &IID_IDirectWriterLock, (void**)&dwlock);
++    ok(hr == S_OK, "got %08lx\n", hr);
++    IDirectWriterLock_Release(dwlock);
+     IStorage_Release(stg);
+     DeleteFileW(fileW);
+-}
+ 
+     hr = StgCreateDocfile(fileW, STGM_CREATE | STGM_READWRITE | STGM_SHARE_DENY_WRITE | STGM_TRANSACTED, 0, &stg);
+     ok(hr == S_OK, "got %08lx\n", hr);
+diff --git a/dlls/oleacc/client.c b/dlls/oleacc/client.c
+index d16285a..5e3f20d 100644
+--- a/dlls/oleacc/client.c
++++ b/dlls/oleacc/client.c
+@@ -900,7 +900,7 @@ static const struct win_class_data classes[] = {
+     {NULL}
+ };
+ 
+-HRESULT create_client_object(HWND hwnd, const IID *iid, void **obj)
++HRESULT create_client_object(HWND hwnd, const WCHAR *class, const IID *iid, void **obj)
+ {
+     const struct win_class_data *data;
+     Client *client;
+@@ -913,7 +913,7 @@ HRESULT create_client_object(HWND hwnd, const IID *iid, void **obj)
+     if(!client)
+         return E_OUTOFMEMORY;
+ 
+-    data = find_class_data(hwnd, classes);
++    data = find_class_data(hwnd, class, classes);
+ 
+     client->IAccessible_iface.lpVtbl = &ClientVtbl;
+     client->IOleWindow_iface.lpVtbl = &ClientOleWindowVtbl;
+diff --git a/dlls/oleacc/main.c b/dlls/oleacc/main.c
+index 9e406c3..7419013 100644
+--- a/dlls/oleacc/main.c
++++ b/dlls/oleacc/main.c
+@@ -51,12 +51,14 @@ int convert_child_id(VARIANT *v)
+     }
+ }
+ 
+-const struct win_class_data* find_class_data(HWND hwnd, const struct win_class_data *classes)
++const struct win_class_data* find_class_data(HWND hwnd, const WCHAR *class, const struct win_class_data *classes)
+ {
+     WCHAR class_name[64];
+     int i, idx;
+ 
+-    if(!RealGetWindowClassW(hwnd, class_name, ARRAY_SIZE(class_name)))
++    if(class)
++        lstrcpynW(class_name, class, ARRAY_SIZE(class_name));
++    else if(!RealGetWindowClassW(hwnd, class_name, ARRAY_SIZE(class_name)))
+         return NULL;
+     TRACE("got window class: %s\n", debugstr_w(class_name));
+ 
+@@ -68,6 +70,9 @@ const struct win_class_data* find_class_data(HWND hwnd, const struct win_class_d
+         }
+     }
+ 
++    if(class)
++        return NULL;
++
+     idx = SendMessageW(hwnd, WM_GETOBJECT, 0, OBJID_QUERYCLASSNAMEIDX);
+     if(idx) {
+         for(i=0; classes[i].name; i++) {
+@@ -92,26 +97,47 @@ HRESULT WINAPI CreateStdAccessibleObject( HWND hwnd, LONG idObject,
+ 
+     switch(idObject) {
+     case OBJID_CLIENT:
+-        return create_client_object(hwnd, riidInterface, ppvObject);
++        return create_client_object(hwnd, NULL, riidInterface, ppvObject);
+     case OBJID_WINDOW:
+-        return create_window_object(hwnd, riidInterface, ppvObject);
++        return create_window_object(hwnd, NULL, riidInterface, ppvObject);
+     default:
+         FIXME("unhandled object id: %ld\n", idObject);
+         return E_NOTIMPL;
+     }
+ }
+ 
+-/* The class is the one of the control that the window behaves like */
+-HRESULT WINAPI CreateStdAccessibleProxyW( HWND hwnd, const WCHAR *class, LONG id, REFIID riid, void **obj )
++/***********************************************************************
++ *           CreateStdAccessibleProxyW    (OLEACC.@)
++ */
++HRESULT WINAPI CreateStdAccessibleProxyW( HWND hwnd, const WCHAR *class, LONG idObject,
++        REFIID riid, void **ppv )
+ {
+-    TRACE("%p %s %ld %s %p\n", hwnd, debugstr_w(class), id, debugstr_guid( riid ), obj );
+-    return CreateStdAccessibleObject( hwnd, id, riid, obj );
++    TRACE("%p %s %ld %s %p\n", hwnd, debugstr_w(class), idObject, debugstr_guid(riid), ppv);
++
++    switch(idObject) {
++    case OBJID_CLIENT:
++        return create_client_object(hwnd, class, riid, ppv);
++    case OBJID_WINDOW:
++        return create_window_object(hwnd, class, riid, ppv);
++    default:
++        /* the others don't depend on the class */
++        return CreateStdAccessibleObject(hwnd, idObject, riid, ppv);
++    }
+ }
+ 
+-HRESULT WINAPI CreateStdAccessibleProxyA( HWND hwnd, const char *class, LONG id, REFIID riid, void **obj )
++/***********************************************************************
++ *           CreateStdAccessibleProxyA    (OLEACC.@)
++ */
++HRESULT WINAPI CreateStdAccessibleProxyA( HWND hwnd, const char *class, LONG idObject,
++        REFIID riid, void **ppv )
+ {
+-    TRACE("%p %s %ld %s %p\n", hwnd, debugstr_a(class), id, debugstr_guid( riid ), obj );
+-    return CreateStdAccessibleObject( hwnd, id, riid, obj );
++    WCHAR classW[64];
++
++    if(!class)
++        return CreateStdAccessibleProxyW(hwnd, NULL, idObject, riid, ppv);
++    if(!MultiByteToWideChar(CP_ACP, 0, class, -1, classW, ARRAY_SIZE(classW)))
++        return E_INVALIDARG;
++    return CreateStdAccessibleProxyW(hwnd, classW, idObject, riid, ppv);
+ }
+ 
+ HRESULT WINAPI ObjectFromLresult( LRESULT result, REFIID riid, WPARAM wParam, void **ppObject )
+diff --git a/dlls/oleacc/oleacc_private.h b/dlls/oleacc/oleacc_private.h
+index 2b9ac0e..864ccbd 100644
+--- a/dlls/oleacc/oleacc_private.h
++++ b/dlls/oleacc/oleacc_private.h
+@@ -25,10 +25,10 @@ struct win_class_data {
+     BOOL stub;
+     const void *vtbl;
+ };
+-const struct win_class_data* find_class_data(HWND, const struct win_class_data*);
++const struct win_class_data* find_class_data(HWND, const WCHAR*, const struct win_class_data*);
+ 
+-HRESULT create_client_object(HWND, const IID*, void**);
+-HRESULT create_window_object(HWND, const IID*, void**);
++HRESULT create_client_object(HWND, const WCHAR*, const IID*, void**);
++HRESULT create_window_object(HWND, const WCHAR*, const IID*, void**);
+ HRESULT get_accpropservices_factory(REFIID, void**);
+ 
+ int convert_child_id(VARIANT *v);
+diff --git a/dlls/oleacc/window.c b/dlls/oleacc/window.c
+index e6b9c27..b9afbb2 100644
+--- a/dlls/oleacc/window.c
++++ b/dlls/oleacc/window.c
+@@ -496,7 +496,7 @@ static const struct win_class_data classes[] = {
+     {NULL}
+ };
+ 
+-HRESULT create_window_object(HWND hwnd, const IID *iid, void **obj)
++HRESULT create_window_object(HWND hwnd, const WCHAR *class, const IID *iid, void **obj)
+ {
+     Window *window;
+     HRESULT hres;
+@@ -508,7 +508,7 @@ HRESULT create_window_object(HWND hwnd, const IID *iid, void **obj)
+     if(!window)
+         return E_OUTOFMEMORY;
+ 
+-    find_class_data(hwnd, classes);
++    find_class_data(hwnd, class, classes);
+ 
+     window->IAccessible_iface.lpVtbl = &WindowVtbl;
+     window->IOleWindow_iface.lpVtbl = &WindowOleWindowVtbl;
+diff --git a/dlls/quartz/filtergraph.c b/dlls/quartz/filtergraph.c
+index 17e5bb1..319becb 100644
+--- a/dlls/quartz/filtergraph.c
++++ b/dlls/quartz/filtergraph.c
+@@ -151,6 +151,7 @@ struct filter_graph
+ 
+     unsigned int needs_async_run : 1;
+     unsigned int threaded : 1;
++    DWORD creator_thread;
+ };
+ 
+ struct enum_filters
+@@ -1066,8 +1067,29 @@ static DWORD WINAPI message_thread_run(void *ctx)
+     return 0;
+ }
+ 
++static void use_message_thread(struct filter_graph *graph)
++{
++    EnterCriticalSection(&message_cs);
++    if (!graph->threaded)
++    {
++        graph->threaded = 1;
++        if (!message_thread_refcount++)
++        {
++            message_thread_ret = CreateEventW(NULL, FALSE, FALSE, NULL);
++            message_thread = CreateThread(NULL, 0, message_thread_run, graph, 0, &message_thread_id);
++            WaitForSingleObject(message_thread_ret, INFINITE);
++        }
++    }
++    LeaveCriticalSection(&message_cs);
++}
++
+ static HRESULT create_filter(struct filter_graph *graph, IMoniker *moniker, IBaseFilter **filter)
+ {
++    /* A renderer's window belongs to the thread that creates the filter. A
++     * thread that only builds the graph may end before it is played. */
++    if (!graph->threaded && GetCurrentThreadId() != graph->creator_thread)
++        use_message_thread(graph);
++
+     if (graph->threaded)
+     {
+         struct filter_create_params params;
+@@ -1855,6 +1877,14 @@ static void CALLBACK async_run_cb(TP_CALLBACK_INSTANCE *instance, void *context,
+             if (SUCCEEDED(hr) && state != State_Paused)
+                 ERR("Filter %p reported incorrect state %u.\n", filter->filter, state);
+ 
++            /* A filter that cannot cue may say so only after it was paused. As
++             * in MediaControl_Run(), the graph then starts without waiting. */
++            if (hr == VFW_S_CANT_CUE)
++            {
++                hr = S_OK;
++                break;
++            }
++
+             if (hr != S_OK)
+                 break;
+         }
+@@ -5730,16 +5760,9 @@ static HRESULT filter_graph_common_create(IUnknown *outer, IUnknown **out, BOOL
+     object->name_index = 1;
+     object->timeformatseek = TIME_FORMAT_MEDIA_TIME;
+ 
+-    object->threaded = !!threaded;
+-
+-    EnterCriticalSection(&message_cs);
+-    if (threaded && !message_thread_refcount++)
+-    {
+-        message_thread_ret = CreateEventW(NULL, FALSE, FALSE, NULL);
+-        message_thread = CreateThread(NULL, 0, message_thread_run, object, 0, &message_thread_id);
+-        WaitForSingleObject(message_thread_ret, INFINITE);
+-    }
+-    LeaveCriticalSection(&message_cs);
++    object->creator_thread = GetCurrentThreadId();
++    if (threaded)
++        use_message_thread(object);
+ 
+     TRACE("Created %sthreaded filter graph %p.\n", threaded ? "" : "non-", object);
+     *out = &object->IUnknown_inner;
+diff --git a/dlls/quartz/vmr7_presenter.c b/dlls/quartz/vmr7_presenter.c
+index 2931dc4..a3a45eb 100644
+--- a/dlls/quartz/vmr7_presenter.c
++++ b/dlls/quartz/vmr7_presenter.c
+@@ -283,6 +283,9 @@ static HRESULT WINAPI surface_allocator_AdviseNotify(IVMRSurfaceAllocator *iface
+     TRACE("presenter %p, notify %p.\n", presenter, notify);
+ 
+     presenter->notify = notify;
++    if (!notify)
++        return S_OK;
++
+     IVMRSurfaceAllocatorNotify_SetDDrawDevice(notify, presenter->ddraw,
+             MonitorFromRect(&rect, MONITOR_DEFAULTTOPRIMARY));
+     return S_OK;
+diff --git a/dlls/winepulse.drv/pulse.c b/dlls/winepulse.drv/pulse.c
+index 7d5ddbb..f00106e 100644
+--- a/dlls/winepulse.drv/pulse.c
++++ b/dlls/winepulse.drv/pulse.c
+@@ -2528,6 +2528,7 @@ static NTSTATUS pulse_midi_get_driver(void *args)
+  * PulseAudio's slider position (its volume over the normal volume, at most 1). */
+ struct endpoint_state
+ {
++    uint32_t index;
+     pa_cvolume volume;
+     int mute;
+     BOOL found;
+@@ -2539,6 +2540,7 @@ static void endpoint_sink_cb(pa_context *c, const pa_sink_info *info, int eol, v
+ 
+     if (!eol && info)
+     {
++        state->index = info->index;
+         state->volume = info->volume;
+         state->mute = info->mute;
+         state->found = TRUE;
+@@ -2552,6 +2554,7 @@ static void endpoint_source_cb(pa_context *c, const pa_source_info *info, int eo
+ 
+     if (!eol && info)
+     {
++        state->index = info->index;
+         state->volume = info->volume;
+         state->mute = info->mute;
+         state->found = TRUE;
+@@ -2617,6 +2620,7 @@ static NTSTATUS pulse_endpoint_volume(void *args)
+         params->result = E_FAIL;
+         return STATUS_SUCCESS;
+     }
++    /* Set by index: Box64 (ARM64) does not have all of PulseAudio's calls by name. */
+     if (params->set & ENDPOINT_VOLUME_LEVEL)
+     {
+         float level = params->level < 0.0f ? 0.0f : params->level > 1.0f ? 1.0f : params->level;
+@@ -2628,21 +2632,21 @@ static NTSTATUS pulse_endpoint_volume(void *args)
+         else if (!highest) pa_cvolume_set(&state.volume, state.volume.channels, volume);
+         else pa_cvolume_scale(&state.volume, volume);
+         if (render)
+-            wait_pa_operation_complete(pa_context_set_sink_volume_by_name(pulse_ctx, name, &state.volume,
+-                                                                          endpoint_success_cb, &done));
++            wait_pa_operation_complete(pa_context_set_sink_volume_by_index(pulse_ctx, state.index, &state.volume,
++                                                                           endpoint_success_cb, &done));
+         else
+-            wait_pa_operation_complete(pa_context_set_source_volume_by_name(pulse_ctx, name, &state.volume,
+-                                                                            endpoint_success_cb, &done));
++            wait_pa_operation_complete(pa_context_set_source_volume_by_index(pulse_ctx, state.index, &state.volume,
++                                                                             endpoint_success_cb, &done));
+     }
+     if (params->set & ENDPOINT_VOLUME_MUTE)
+     {
+         state.mute = !!params->mute;
+         if (render)
+-            wait_pa_operation_complete(pa_context_set_sink_mute_by_name(pulse_ctx, name, state.mute,
+-                                                                        endpoint_success_cb, &done));
++            wait_pa_operation_complete(pa_context_set_sink_mute_by_index(pulse_ctx, state.index, state.mute,
++                                                                         endpoint_success_cb, &done));
+         else
+-            wait_pa_operation_complete(pa_context_set_source_mute_by_name(pulse_ctx, name, state.mute,
+-                                                                          endpoint_success_cb, &done));
++            wait_pa_operation_complete(pa_context_set_source_mute_by_index(pulse_ctx, state.index, state.mute,
++                                                                           endpoint_success_cb, &done));
+     }
+     pulse_unlock();
+ 
+diff --git a/dlls/winmm/mmio.c b/dlls/winmm/mmio.c
+index 78ad7da..40fd2de 100644
+--- a/dlls/winmm/mmio.c
++++ b/dlls/winmm/mmio.c
+@@ -52,10 +52,11 @@ WINE_DEFAULT_DEBUG_CHANNEL(mmio);
+ static WINE_MMIO *MMIOList;
+ 
+ /* From kernel32 */
+-static HANDLE create_file_OF( LPCSTR path, INT mode )
++static HANDLE create_file_OF( LPCSTR path, LPCWSTR pathW, INT mode )
+ {
+     DWORD access, sharing, creation;
+     char full_path[MAX_PATH];
++    WCHAR full_pathW[MAX_PATH];
+ 
+     if (mode & OF_CREATE)
+     {
+@@ -84,6 +85,17 @@ static HANDLE create_file_OF( LPCSTR path, INT mode )
+     default:                  sharing = FILE_SHARE_READ | FILE_SHARE_WRITE; break;
+     }
+ 
++    /* The name mmioOpenW was given: it is not converted to the ANSI code
++     * page, which may not have its characters. */
++    if (pathW)
++    {
++        if (mode & OF_CREATE)
++            return CreateFileW( pathW, access, sharing, NULL, creation, FILE_ATTRIBUTE_NORMAL, 0 );
++        if (!SearchPathW( NULL, pathW, NULL, MAX_PATH, full_pathW, NULL ))
++            return INVALID_HANDLE_VALUE;
++        return CreateFileW( full_pathW, access, sharing, NULL, creation, FILE_ATTRIBUTE_NORMAL, 0 );
++    }
++
+     if (mode & OF_CREATE)
+         return CreateFileA( path, access, sharing, NULL, creation, FILE_ATTRIBUTE_NORMAL, 0 );
+ 
+@@ -122,7 +134,7 @@ static LRESULT CALLBACK mmioDosIOProc(LPMMIOINFO lpmmioinfo, UINT uMessage,
+ 	    if (szFileName) {
+ 		HANDLE file;
+ 
+-		file = create_file_OF( szFileName, lpmmioinfo->dwFlags );
++		file = create_file_OF( szFileName, NULL, lpmmioinfo->dwFlags );
+ 		if (file != INVALID_HANDLE_VALUE)
+ 		    lpmmioinfo->adwInfo[0] = HandleToLong(file);
+ 		else
+@@ -631,7 +643,7 @@ static MMRESULT MMIO_SetBuffer(WINE_MMIO* wm, void* pchBuffer, LONG cchBuffer,
+ /**************************************************************************
+  * 			MMIO_Open       			[internal]
+  */
+-static HMMIO MMIO_Open(LPSTR szFileName, MMIOINFO* refmminfo, DWORD dwOpenFlags, BOOL is_unicode)
++static HMMIO MMIO_Open(LPSTR szFileName, LPCWSTR szFileNameW, MMIOINFO* refmminfo, DWORD dwOpenFlags, BOOL is_unicode)
+ {
+     LPWINE_MMIO		wm;
+     MMIOINFO    	mmioinfo;
+@@ -647,12 +659,20 @@ static HMMIO MMIO_Open(LPSTR szFileName, MMIOINFO* refmminfo, DWORD dwOpenFlags,
+ 
+     if (dwOpenFlags & (MMIO_PARSE|MMIO_EXIST)) {
+ 	char	buffer[MAX_PATH];
++	WCHAR	bufferW[MAX_PATH];
+ 
+ 	if (!szFileName)
+ 	    return (HMMIO)FALSE;
+ 	if (GetFullPathNameA(szFileName, sizeof(buffer), buffer, NULL) >= sizeof(buffer))
+ 	    return (HMMIO)FALSE;
+-	if ((dwOpenFlags & MMIO_EXIST) && (GetFileAttributesA(buffer) == INVALID_FILE_ATTRIBUTES))
++	if (szFileNameW) {
++	    /* mmioOpenW: the file is looked for by its Unicode name */
++	    if ((dwOpenFlags & MMIO_EXIST) &&
++		(GetFullPathNameW(szFileNameW, ARRAY_SIZE(bufferW), bufferW, NULL) >= ARRAY_SIZE(bufferW) ||
++		 GetFileAttributesW(bufferW) == INVALID_FILE_ATTRIBUTES))
++		return (HMMIO)FALSE;
++	}
++	else if ((dwOpenFlags & MMIO_EXIST) && (GetFileAttributesA(buffer) == INVALID_FILE_ATTRIBUTES))
+ 	    return (HMMIO)FALSE;
+ 	strcpy(szFileName, buffer);
+ 	return (HMMIO)TRUE;
+@@ -710,8 +730,18 @@ static HMMIO MMIO_Open(LPSTR szFileName, MMIOINFO* refmminfo, DWORD dwOpenFlags,
+     memcpy( wm->info.adwInfo, refmminfo->adwInfo, sizeof(wm->info.adwInfo) );
+ 
+     /* call IO proc to actually open file */
+-    refmminfo->wErrorRet = send_message(wm->ioProc, &wm->info, MMIOM_OPEN,
+-                                        (LPARAM)szFileName, 0, FALSE);
++    if (szFileNameW && wm->ioProc->pIOProc == (LPMMIOPROC)mmioDosIOProc && !(dwOpenFlags & MMIO_GETTEMP))
++    {
++        /* mmioOpenW and the default file IO procedure: the file is opened by
++         * its Unicode name here, and the procedure gets the open handle (a
++         * NULL name), as an application may pass one in adwInfo[0]. */
++        HANDLE file = create_file_OF( NULL, szFileNameW, dwOpenFlags );
++        wm->info.adwInfo[0] = file != INVALID_HANDLE_VALUE ? HandleToLong(file) : HFILE_ERROR;
++        refmminfo->wErrorRet = send_message(wm->ioProc, &wm->info, MMIOM_OPEN, 0, 0, FALSE);
++    }
++    else
++        refmminfo->wErrorRet = send_message(wm->ioProc, &wm->info, MMIOM_OPEN,
++                                            (LPARAM)szFileName, 0, FALSE);
+ 
+     /* update offsets and grab file size, when possible */
+     if (wm->info.fccIOProc == FOURCC_DOS && (send_message(wm->ioProc, &wm->info, MMIOM_SEEK, 0, SEEK_CUR, FALSE)) != -1) {
+@@ -742,6 +772,8 @@ HMMIO WINAPI mmioOpenW(LPWSTR szFileName, MMIOINFO* lpmmioinfo,
+     HMMIO 	ret;
+     LPSTR	szFn = NULL;
+ 
++    TRACE("(%s, %p, %08lX);\n", debugstr_w(szFileName), lpmmioinfo, dwOpenFlags);
++
+     if (szFileName)
+     {
+         INT     len = WideCharToMultiByte( CP_ACP, 0, szFileName, -1, NULL, 0, NULL, NULL );
+@@ -751,7 +783,7 @@ HMMIO WINAPI mmioOpenW(LPWSTR szFileName, MMIOINFO* lpmmioinfo,
+         WideCharToMultiByte( CP_ACP, 0, szFileName, -1, szFn, len, NULL, NULL );
+     }
+ 
+-    ret = MMIO_Open(szFn, lpmmioinfo, dwOpenFlags, TRUE);
++    ret = MMIO_Open(szFn, szFileName, lpmmioinfo, dwOpenFlags, TRUE);
+ 
+     free(szFn);
+     return ret;
+@@ -763,7 +795,7 @@ HMMIO WINAPI mmioOpenW(LPWSTR szFileName, MMIOINFO* lpmmioinfo,
+ HMMIO WINAPI mmioOpenA(LPSTR szFileName, MMIOINFO* lpmmioinfo,
+ 		       DWORD dwOpenFlags)
+ {
+-    return  MMIO_Open(szFileName, lpmmioinfo, dwOpenFlags, FALSE);
++    return  MMIO_Open(szFileName, NULL, lpmmioinfo, dwOpenFlags, FALSE);
+ }
+ 
+ /**************************************************************************
+diff --git a/dlls/winmm/playsound.c b/dlls/winmm/playsound.c
+index cc9907b..0adac82 100644
+--- a/dlls/winmm/playsound.c
++++ b/dlls/winmm/playsound.c
+@@ -135,15 +135,13 @@ static HMMIO	get_mmioFromProfile(UINT uFlags, LPCWSTR lpszName)
+     err = RegOpenKeyW(hRegApp, lpszName, &hScheme);
+     RegCloseKey(hRegApp);
+     if (err != 0) goto none;
+-    /* what's the difference between .Current and .Default ? */
+-    err = RegOpenKeyW(hScheme, L".Default", &hSnd);
+-    if (err != 0)
+-    {
+-        err = RegOpenKeyW(hScheme, L".Current", &hSnd);
+-        RegCloseKey(hScheme);
+-        if (err != 0)
+-            goto none;
+-    }
++    /* As Windows: .Current is the sound the user has now (the Sounds control
++     * panel writes it; empty for no sound), .Default the one the event came
++     * with. .Default is read only for an event without a .Current key. */
++    err = RegOpenKeyW(hScheme, L".Current", &hSnd);
++    if (err != 0) err = RegOpenKeyW(hScheme, L".Default", &hSnd);
++    RegCloseKey(hScheme);
++    if (err != 0) goto none;
+     count = sizeof(str);
+     err = RegQueryValueExW(hSnd, NULL, 0, &type, (LPBYTE)str, &count);
+     RegCloseKey(hSnd);
+diff --git a/dlls/winspool.drv/cups.c b/dlls/winspool.drv/cups.c
+index 05200c7..8d10aa5 100644
+--- a/dlls/winspool.drv/cups.c
++++ b/dlls/winspool.drv/cups.c
+@@ -25,6 +25,7 @@
+ 
+ #include <stdarg.h>
+ #include <ctype.h>
++#include <limits.h>
+ #include <string.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -35,6 +36,7 @@
+ #include <errno.h>
+ #include <signal.h>
+ #include <sys/socket.h>
++#include <sys/stat.h>
+ #include <sys/wait.h>
+ #ifdef HAVE_CUPS_CUPS_H
+ #include <cups/cups.h>
+@@ -92,7 +94,7 @@ static void *libcups_handle;
+     DO_FUNC(cupsServer); \
+     DO_FUNC(cupsSetPasswordCB2); \
+     DO_FUNC(cupsUser); \
+-    DO_FUNC(httpAssembleURIf); \
++    DO_FUNC(httpAssembleURI); \
+     DO_FUNC(httpClose); \
+     DO_FUNC(httpClearFields); \
+     DO_FUNC(httpConnect2); \
+@@ -100,23 +102,31 @@ static void *libcups_handle;
+     DO_FUNC(httpGetFd); \
+     DO_FUNC(httpGetLength2); \
+     DO_FUNC(httpRead2); \
+-    DO_FUNC(httpSetTimeout); \
+     DO_FUNC(httpUpdate); \
+     DO_FUNC(httpWait); \
+     DO_FUNC(ippAddInteger); \
+     DO_FUNC(ippAddString); \
++    DO_FUNC(ippAddStrings); \
+     DO_FUNC(ippDelete); \
++    DO_FUNC(ippFirstAttribute); \
++    DO_FUNC(ippGetCount); \
++    DO_FUNC(ippGetInteger); \
++    DO_FUNC(ippGetName); \
++    DO_FUNC(ippGetString); \
+     DO_FUNC(ippNewRequest); \
++    DO_FUNC(ippNextAttribute); \
+     DO_FUNC(ippPort);
+ #define CUPS_OPT_FUNCS \
+     DO_FUNC(cupsGetPPD); \
+-    DO_FUNC(cupsGetPPD3);
++    DO_FUNC(cupsGetPPD3); \
++    DO_FUNC(httpSetTimeout);
+ 
+ #define DO_FUNC(f) static typeof(f) *p##f
+ CUPS_FUNCS;
+ #undef DO_FUNC
+ static const char *  (*pcupsGetPPD)(const char *);
+ static http_status_t (*pcupsGetPPD3)(http_t *, const char *, time_t *, char *, size_t);
++static typeof(httpSetTimeout) *phttpSetTimeout;
+ 
+ #endif /* SONAME_LIBCUPS */
+ 
+@@ -205,7 +215,7 @@ static http_t *cups_connect( void )
+         phttpClose( http );
+         return NULL;
+     }
+-    phttpSetTimeout( http, 2.0, cups_timed_out, NULL );
++    if (phttpSetTimeout) phttpSetTimeout( http, 2.0, cups_timed_out, NULL );
+     return http;
+ }
+ 
+@@ -631,7 +641,7 @@ static NTSTATUS cups_request( void *args )
+ {
+     const struct cups_request_params *params = args;
+ #ifdef SONAME_LIBCUPS
+-    char *queue, uri[1024];
++    char *queue, uri[1024], resource[1024];
+     ipp_status_t error;
+     BOOL job_op, ok;
+     ipp_op_t op = 0;
+@@ -674,8 +684,8 @@ static NTSTATUS cups_request( void *args )
+     {
+         ipp_t *request = pippNewRequest( op ), *response;
+ 
+-        phttpAssembleURIf( HTTP_URI_CODING_ALL, uri, sizeof(uri), "ipp", NULL, "localhost", 0,
+-                           "/printers/%s", queue );
++        snprintf( resource, sizeof(resource), "/printers/%s", queue );
++        phttpAssembleURI( HTTP_URI_CODING_ALL, uri, sizeof(uri), "ipp", NULL, "localhost", 0, resource );
+         pippAddString( request, IPP_TAG_OPERATION, IPP_TAG_URI, "printer-uri", NULL, uri );
+         if (job_op) pippAddInteger( request, IPP_TAG_OPERATION, IPP_TAG_INTEGER, "job-id", params->job );
+         pippAddString( request, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, pcupsUser() );
+@@ -703,6 +713,98 @@ static NTSTATUS cups_request( void *args )
+ #endif
+ }
+ 
++#ifdef SONAME_LIBCUPS
++static ULONGLONG hash_data( ULONGLONG hash, const void *data, size_t size )
++{
++    const unsigned char *p = data;
++
++    while (size--) hash = (hash ^ *p++) * 0x100000001b3;
++    return hash;
++}
++
++static ULONGLONG hash_str( ULONGLONG hash, const char *str )
++{
++    return hash_data( hash, str ? str : "", str ? strlen( str ) + 1 : 1 );
++}
++
++/* The answer to a question that CUPS answers from memory */
++static BOOL hash_answer( http_t *http, ipp_op_t op, const char * const *attrs, int num_attrs, ULONGLONG *hash )
++{
++    ipp_t *request = pippNewRequest( op ), *response;
++    ipp_attribute_t *attr;
++    ipp_status_t error;
++    int i, value;
++
++    pippAddStrings( request, IPP_TAG_OPERATION, IPP_TAG_KEYWORD, "requested-attributes", num_attrs, NULL, attrs );
++    pippAddString( request, IPP_TAG_OPERATION, IPP_TAG_NAME, "requesting-user-name", NULL, pcupsUser() );
++    response = pcupsDoRequest( http, request, "/" );
++    error = pcupsLastError();
++    if (response)
++    {
++        for (attr = pippFirstAttribute( response ); attr; attr = pippNextAttribute( response ))
++        {
++            *hash = hash_str( *hash, pippGetName( attr ));
++            for (i = 0; i < pippGetCount( attr ); i++)
++            {
++                *hash = hash_str( *hash, pippGetString( attr, i, NULL ));
++                value = pippGetInteger( attr, i );
++                *hash = hash_data( *hash, &value, sizeof(value) );
++            }
++        }
++        pippDelete( response );
++    }
++    /* no printers and no default are answers too, "not found" */
++    return error <= IPP_STATUS_OK_CONFLICTING || error == IPP_STATUS_ERROR_NOT_FOUND;
++}
++
++/* Where the user's or the system's lpoptions sets another default than the server's */
++static ULONGLONG hash_file_time( ULONGLONG hash, const char *dir, const char *name )
++{
++    char path[PATH_MAX];
++    struct stat st;
++
++    if (!dir || snprintf( path, sizeof(path), "%s/%s", dir, name ) >= sizeof(path) || stat( path, &st ))
++        return hash_data( hash, "", 1 );
++    hash = hash_data( hash, &st.st_mtime, sizeof(st.st_mtime) );
++    hash = hash_data( hash, &st.st_size, sizeof(st.st_size) );
++    return hash_data( hash, &st.st_ino, sizeof(st.st_ino) );
++}
++#endif
++
++static NTSTATUS get_local_hash( void *args )
++{
++#ifdef SONAME_LIBCUPS
++    static const char * const printer_attrs[] =
++    {
++        "printer-name", "printer-info", "printer-location", "printer-type", "printer-state",
++        "queued-job-count", "printer-config-change-time",
++    };
++    static const char * const default_attrs[] = { "printer-name" };
++    const struct get_local_hash_params *params = args;
++    ULONGLONG hash = 0xcbf29ce484222325;
++    http_t *http;
++    BOOL ok;
++
++    if (!libcups_handle) return STATUS_NOT_SUPPORTED;
++    if (!(http = cups_connect())) return STATUS_CONNECTION_REFUSED;
++    ok = hash_answer( http, IPP_OP_CUPS_GET_PRINTERS, printer_attrs, ARRAY_SIZE(printer_attrs), &hash ) &&
++         hash_answer( http, IPP_OP_CUPS_GET_DEFAULT, default_attrs, ARRAY_SIZE(default_attrs), &hash );
++    phttpClose( http );
++    if (!ok) return STATUS_CONNECTION_REFUSED;
++
++    hash = hash_str( hash, pcupsServer() );
++    hash = hash_str( hash, getenv( "LPDEST" ));
++    hash = hash_str( hash, getenv( "PRINTER" ));
++    hash = hash_file_time( hash, getenv( "HOME" ), ".cups/lpoptions" );
++    hash = hash_file_time( hash, "/etc/cups", "lpoptions" );
++    params->hash[0] = hash;
++    params->hash[1] = hash >> 32;
++    return STATUS_SUCCESS;
++#else
++    return STATUS_NOT_SUPPORTED;
++#endif
++}
++
+ const unixlib_entry_t __wine_unix_call_funcs[] =
+ {
+     process_attach,
+@@ -711,6 +813,7 @@ const unixlib_entry_t __wine_unix_call_funcs[] =
+     get_ppd,
+     enum_jobs,
+     cups_request,
++    get_local_hash,
+ };
+ 
+ C_ASSERT( ARRAYSIZE(__wine_unix_call_funcs) == unix_funcs_count );
+@@ -868,6 +971,17 @@ static NTSTATUS wow64_cups_request( void *args )
+     return cups_request( &params );
+ }
+ 
++static NTSTATUS wow64_get_local_hash( void *args )
++{
++    struct
++    {
++        PTR32 hash;
++    } const *params32 = args;
++    struct get_local_hash_params params = { ULongToPtr( params32->hash ) };
++
++    return get_local_hash( &params );
++}
++
+ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+ {
+     process_attach,
+@@ -876,6 +990,7 @@ const unixlib_entry_t __wine_unix_call_wow64_funcs[] =
+     wow64_get_ppd,
+     wow64_enum_jobs,
+     wow64_cups_request,
++    wow64_get_local_hash,
+ };
+ 
+ C_ASSERT( ARRAYSIZE(__wine_unix_call_wow64_funcs) == unix_funcs_count );
+diff --git a/dlls/winspool.drv/info.c b/dlls/winspool.drv/info.c
+index dcedf30..3365abf 100644
+--- a/dlls/winspool.drv/info.c
++++ b/dlls/winspool.drv/info.c
+@@ -405,6 +405,7 @@ static config_module_t *get_config_module(const WCHAR *device, BOOL grab)
+     DWORD r, type;
+     LSTATUS res;
+ 
++    WINSPOOL_LoadSystemPrinters();
+     EnterCriticalSection(&config_modules_cs);
+     entry = wine_rb_get(&config_modules, device);
+     if (entry) {
+@@ -1137,6 +1138,7 @@ static HANDLE get_opened_printer_entry(LPWSTR name, LPPRINTER_DEFAULTSW pDefault
+     UINT_PTR handle;
+ 
+     if ((backend == NULL)  && !load_backend()) return NULL;
++    WINSPOOL_LoadSystemPrinters();
+ 
+     servername = get_servername_from_name(name);
+     if (servername) {
+@@ -1303,6 +1305,89 @@ static void update_printer_status( const struct printer_info *printers, unsigned
+     RegCloseKey( printers_key );
+ }
+ 
++/* What the registry's printers were imported from, kept so that a program does not wait a second at
++ * its start for libcups to look for printers in the network. */
++struct import_state
++{
++    unsigned int version;
++    unsigned int local_hash[2]; /* of the server's own queues (get_local_hash) */
++    unsigned int hash[2];       /* of all (hash_printers) */
++    unsigned int time[2];       /* a FILETIME: the last look at all */
++    WCHAR default_printer[256]; /* XP's default after the import */
++};
++
++#define IMPORT_STATE_VERSION 1
++#define IMPORT_MAX_AGE (5 * 60 * (ULONGLONG)10000000)
++
++static const WCHAR import_state_key[] = L"System\\CurrentControlSet\\Control\\Print\\Wine";
++
++static ULONGLONG get_time( void )
++{
++    FILETIME ft;
++
++    GetSystemTimeAsFileTime( &ft );
++    return ((ULONGLONG)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
++}
++
++static BOOL get_import_state( struct import_state *state )
++{
++    DWORD size = sizeof(*state);
++
++    return !RegGetValueW( HKEY_LOCAL_MACHINE, import_state_key, L"Import", RRF_RT_REG_BINARY, NULL, state, &size ) &&
++           size == sizeof(*state) && state->version == IMPORT_STATE_VERSION;
++}
++
++/* NULL: the next program imports */
++static void set_import_state( struct import_state *state )
++{
++    ULONGLONG now = get_time();
++    HKEY key;
++
++    if (!state)
++    {
++        RegDeleteKeyValueW( HKEY_LOCAL_MACHINE, import_state_key, L"Import" );
++        return;
++    }
++    state->version = IMPORT_STATE_VERSION;
++    state->time[0] = now;
++    state->time[1] = now >> 32;
++    if (RegCreateKeyW( HKEY_LOCAL_MACHINE, import_state_key, &key )) return;
++    RegSetValueExW( key, L"Import", 0, REG_BINARY, (const BYTE *)state, sizeof(*state) );
++    RegCloseKey( key );
++}
++
++static BOOL get_local_hash( unsigned int hash[2] )
++{
++    struct get_local_hash_params params = { hash };
++
++    return !UNIX_CALL( get_local_hash, &params );
++}
++
++static void get_default_name( WCHAR name[256] )
++{
++    DWORD size = 256;
++
++    memset( name, 0, 256 * sizeof(WCHAR) );
++    if (!GetDefaultPrinterW( name, &size )) name[0] = 0;
++}
++
++/* Whether the registry still has what CUPS says; stale: the printers of the network should be
++ * looked for again. */
++static BOOL import_is_current( struct import_state *state, BOOL *stale )
++{
++    WCHAR default_printer[256];
++    unsigned int hash[2];
++    ULONGLONG now = get_time(), time;
++
++    if (!get_import_state( state )) return FALSE;
++    get_default_name( default_printer );
++    if (wcscmp( default_printer, state->default_printer )) return FALSE;
++    if (!get_local_hash( hash ) || memcmp( hash, state->local_hash, sizeof(hash) )) return FALSE;
++    time = ((ULONGLONG)state->time[1] << 32) | state->time[0];
++    *stale = now < time || now - time > IMPORT_MAX_AGE;
++    return TRUE;
++}
++
+ /* Makes the registry's printers those of CUPS; the caller holds init_mutex.  hash, if not NULL, gets
+  * the hash of what was imported.  When CUPS does not answer, nothing is changed: it used to delete
+  * every printer, with its settings.  The jobs are for the printers' cJobs: the caller's, if it has
+@@ -1312,10 +1397,17 @@ static BOOL import_printers( BOOL startup, ULONGLONG *hash, struct job_info *job
+ {
+     struct job_info *own_jobs = NULL;
+     struct printer_info *printers;
++    struct import_state state = { 0 };
++    ULONGLONG all_hash;
++    BOOL have_state;
+     unsigned int num;
+ 
++    /* before the import: what changes meanwhile is imported at the next look */
++    have_state = get_local_hash( state.local_hash );
+     if (get_cups_printers( &printers, &num )) return FALSE;
+-    if (hash) *hash = hash_printers( printers, num );
++    all_hash = hash_printers( printers, num );
++    if (hash) *hash = all_hash;
++    set_import_state( NULL ); /* in case this process ends before the import does */
+     if (!have_jobs)
+     {
+         have_jobs = !get_cups_jobs( NULL, &own_jobs, &njobs );
+@@ -1325,27 +1417,78 @@ static BOOL import_printers( BOOL startup, ULONGLONG *hash, struct job_info *job
+     init_unix_printers( printers, num, startup );
+     update_printer_status( printers, num, jobs, njobs, have_jobs );
+     old_printer_check( TRUE );
++    if (have_state)
++    {
++        state.hash[0] = all_hash;
++        state.hash[1] = all_hash >> 32;
++        get_default_name( state.default_printer );
++        set_import_state( &state );
++    }
+     free( own_jobs );
+     free( printers );
+     return TRUE;
+ }
+ 
+-void WINSPOOL_LoadSystemPrinters(void)
++/* Looks for the printers of the network again while the program goes on */
++static DWORD WINAPI refresh_import_proc( void *module )
++{
++    struct printer_info *printers;
++    struct import_state state;
++    unsigned int num;
++    ULONGLONG hash;
++
++    /* no lock held: this takes a second, and other programs may start */
++    if (!get_cups_printers( &printers, &num ))
++    {
++        hash = hash_printers( printers, num );
++        free( printers );
++        WaitForSingleObject( init_mutex, INFINITE );
++        if (get_import_state( &state ))
++        {
++            if (state.hash[0] == (unsigned int)hash && state.hash[1] == (unsigned int)(hash >> 32))
++                set_import_state( &state );
++            else import_printers( FALSE, NULL, NULL, 0, FALSE );
++        }
++        ReleaseMutex( init_mutex );
++    }
++    FreeLibraryAndExitThread( module, 0 );
++}
++
++static void start_import_refresh(void)
++{
++    HMODULE module;
++    HANDLE thread;
++
++    /* the DLL stays while the thread runs */
++    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)refresh_import_proc, &module ))
++        return;
++    if ((thread = CreateThread( NULL, 0, refresh_import_proc, module, 0, NULL ))) CloseHandle( thread );
++    else FreeLibrary( module );
++}
++
++/* Makes the registry's printers those of the system, once for the programs that have winspool in
++ * use together.  This waits for init_mutex, which another process may hold for as long as CUPS
++ * takes, and asks CUPS itself: so it is never called from DllMain, where the loader lock would be
++ * held all that time and every other thread of the process that loads or looks up a DLL would stop. */
++static void load_system_printers(void)
+ {
++    static HANDLE init_done; /* named, and kept: it is there while a process that loaded the printers lives */
+     HKEY printers_key, printer_key;
+     DWORD               needed, num, i;
+     WCHAR               PrinterName[256];
++    struct import_state state;
++    BOOL                stale;
+ 
+     /* FIXME: The init code should be moved to spoolsv.exe */
+-    init_mutex = CreateMutexW( NULL, TRUE, L"__WINE_WINSPOOL_MUTEX__" );
+     if (!init_mutex)
+     {
+-        ERR( "Failed to create mutex\n" );
++        ERR( "No mutex\n" );
+         return;
+     }
+-    if (GetLastError() == ERROR_ALREADY_EXISTS)
++    WaitForSingleObject( init_mutex, INFINITE );
++    init_done = CreateEventW( NULL, TRUE, TRUE, L"__WINE_WINSPOOL_INIT_DONE__" );
++    if (init_done && GetLastError() == ERROR_ALREADY_EXISTS)
+     {
+-        WaitForSingleObject( init_mutex, INFINITE );
+         ReleaseMutex( init_mutex );
+         TRACE( "Init already done\n" );
+         return;
+@@ -1368,12 +1511,67 @@ void WINSPOOL_LoadSystemPrinters(void)
+         RegCloseKey( printers_key );
+     }
+ 
+-    import_printers( TRUE, NULL, NULL, 0, FALSE );
++    if (import_is_current( &state, &stale ))
++    {
++        TRACE( "the printers are as imported%s\n", stale ? ", looking again" : "" );
++        if (stale) start_import_refresh();
++    }
++    else import_printers( TRUE, NULL, NULL, 0, FALSE );
+ 
+     ReleaseMutex( init_mutex );
+     return;
+ }
+ 
++static SRWLOCK load_lock = SRWLOCK_INIT;
++static LONG printers_loaded;
++static DWORD load_thread; /* the thread that is in load_system_printers */
++
++/* Before anything that reads or changes the printers, the drivers or the default: the system's
++ * printers are loaded, by the first caller, in its own thread.  Others wait until it is done. */
++void WINSPOOL_LoadSystemPrinters(void)
++{
++    if (ReadNoFence( &printers_loaded )) return;
++    if (load_thread == GetCurrentThreadId()) return; /* a call of the import itself */
++    AcquireSRWLockExclusive( &load_lock );
++    if (!printers_loaded)
++    {
++        DWORD err = GetLastError();
++
++        load_thread = GetCurrentThreadId();
++        load_system_printers();
++        load_thread = 0;
++        SetLastError( err );
++        WriteNoFence( &printers_loaded, 1 );
++    }
++    ReleaseSRWLockExclusive( &load_lock );
++}
++
++static DWORD WINAPI load_printers_proc( void *module )
++{
++    WINSPOOL_LoadSystemPrinters();
++    FreeLibraryAndExitThread( module, 0 );
++}
++
++/* From DllMain.  Nothing here waits: the mutex is only created, and the printers are loaded by a
++ * thread, which starts once the loader lock is free.  So a program that never calls winspool but
++ * reads the default printer from win.ini has it as before, and a print dialog seldom has to wait. */
++void WINSPOOL_InitSystemPrinters(void)
++{
++    HMODULE module;
++    HANDLE thread;
++
++    if (!(init_mutex = CreateMutexW( NULL, FALSE, L"__WINE_WINSPOOL_MUTEX__" )))
++    {
++        ERR( "Failed to create mutex\n" );
++        return;
++    }
++    /* the DLL stays while the thread runs */
++    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)load_printers_proc, &module ))
++        return;
++    if ((thread = CreateThread( NULL, 0, load_printers_proc, module, 0, NULL ))) CloseHandle( thread );
++    else FreeLibrary( module );
++}
++
+ /******************************************************************
+  * convert_printerinfo_W_to_A [internal]
+  *
+@@ -2906,6 +3104,7 @@ HANDLE WINAPI AddPrinterW(LPWSTR pName, DWORD Level, LPBYTE pPrinter)
+ 
+     TRACE("(%s,%ld,%p)\n", debugstr_w(pName), Level, pPrinter);
+ 
++    WINSPOOL_LoadSystemPrinters();
+     if(pName && *pName) {
+         ERR("pName = %s - unsupported\n", debugstr_w(pName));
+ 	SetLastError(ERROR_INVALID_PARAMETER);
+@@ -4427,6 +4626,8 @@ static BOOL WINSPOOL_EnumPrintersW(DWORD dwType, LPWSTR lpszName,
+     if(dwType == PRINTER_ENUM_DEFAULT)
+ 	return TRUE;
+ 
++    WINSPOOL_LoadSystemPrinters();
++
+     if (dwType & PRINTER_ENUM_CONNECTIONS) {
+         TRACE("ignoring PRINTER_ENUM_CONNECTIONS\n");
+         dwType &= ~PRINTER_ENUM_CONNECTIONS; /* we don't handle that */
+@@ -5469,6 +5670,7 @@ static BOOL WINSPOOL_EnumPrinterDrivers(LPWSTR pName, LPCWSTR pEnvironment,
+ 
+     *pcFound = 0;
+ 
++    WINSPOOL_LoadSystemPrinters();
+     hkeyDrivers = WINSPOOL_OpenDriverReg(pEnvironment);
+     if(!hkeyDrivers) {
+         ERR("Can't open Drivers key\n");
+@@ -5805,6 +6007,7 @@ BOOL WINAPI EnumPortsW(LPWSTR pName, DWORD Level, LPBYTE pPorts, DWORD cbBuf, LP
+           cbBuf, pcbNeeded, pcReturned);
+ 
+     if ((backend == NULL)  && !load_backend()) return FALSE;
++    WINSPOOL_LoadSystemPrinters();
+ 
+     /* Level is not checked in win9x */
+     if (!Level || (Level > 2)) {
+@@ -5839,6 +6042,8 @@ BOOL WINAPI GetDefaultPrinterW(LPWSTR name, LPDWORD namesize)
+         return FALSE;
+     }
+ 
++    WINSPOOL_LoadSystemPrinters();
++
+     /* make the buffer big enough for the stuff from the profile/registry,
+      * the content must fit into the local buffer to compute the correct
+      * size even if the extern buffer is too small or not given.
+@@ -6030,6 +6235,7 @@ BOOL WINAPI SetDefaultPrinterW(LPCWSTR pszPrinter)
+     HKEY hreg;
+ 
+     TRACE("(%s)\n", debugstr_w(pszPrinter));
++    WINSPOOL_LoadSystemPrinters();
+     if (!pszPrinter || !pszPrinter[0])
+     {
+         /* with a default printer this changes nothing */
+@@ -6887,6 +7093,7 @@ BOOL WINAPI AddPrinterDriverExW( LPWSTR pName, DWORD level, LPBYTE pDriverInfo,
+     TRACE("(%s, %ld, %p, 0x%lx)\n", debugstr_w(pName), level, pDriverInfo, dwFileCopyFlags);
+ 
+     if ((backend == NULL)  && !load_backend()) return FALSE;
++    WINSPOOL_LoadSystemPrinters();
+ 
+     if (level < 2 || level == 5 || level == 7 || level > 8) {
+         SetLastError(ERROR_INVALID_LEVEL);
+@@ -7201,6 +7408,7 @@ BOOL WINAPI DeletePrinterDriverExW( LPWSTR pName, LPWSTR pEnvironment,
+     TRACE("%s %s %s %lx %lx\n", debugstr_w(pName), debugstr_w(pEnvironment),
+           debugstr_w(pDriverName), dwDeleteFlag, dwVersionFlag);
+ 
++    WINSPOOL_LoadSystemPrinters();
+     if(pName && pName[0])
+     {
+         FIXME("pName = %s - unsupported\n", debugstr_w(pName));
+diff --git a/dlls/winspool.drv/wspool.c b/dlls/winspool.drv/wspool.c
+index 1454cd1..275ed79 100644
+--- a/dlls/winspool.drv/wspool.c
++++ b/dlls/winspool.drv/wspool.c
+@@ -116,7 +116,7 @@ BOOL WINAPI DllMain( HINSTANCE instance, DWORD reason, void *reserved )
+         DisableThreadLibraryCalls( instance );
+         if (!__wine_init_unix_call())
+             UNIX_CALL( process_attach, NULL );
+-        WINSPOOL_LoadSystemPrinters();
++        WINSPOOL_InitSystemPrinters();
+         break;
+ 
+     case DLL_PROCESS_DETACH:
+diff --git a/dlls/winspool.drv/wspool.h b/dlls/winspool.drv/wspool.h
+index adb6079..1943ace 100644
+--- a/dlls/winspool.drv/wspool.h
++++ b/dlls/winspool.drv/wspool.h
+@@ -29,6 +29,7 @@ extern PRINTPROVIDOR * backend;
+ extern BOOL load_backend(void);
+ 
+ extern void WINSPOOL_LoadSystemPrinters(void);
++extern void WINSPOOL_InitSystemPrinters(void);
+ 
+ #define IDS_CAPTION       10
+ #define IDS_FILE_EXISTS   11
+@@ -90,6 +91,13 @@ struct get_ppd_params
+     const WCHAR *ppd;
+ };
+ 
++/* A hash of the queues of the CUPS server and of the user's default, without a look for others in
++ * the network, which takes libcups a second */
++struct get_local_hash_params
++{
++    unsigned int *hash; /* two halves */
++};
++
+ /* The changes that XP may make in CUPS (cups_request) */
+ enum cups_op
+ {
+@@ -120,5 +128,6 @@ enum cups_funcs
+     unix_get_ppd,
+     unix_enum_jobs,
+     unix_cups_request,
++    unix_get_local_hash,
+     unix_funcs_count,
+ };
+diff --git a/tools/winebuild/spec32.c b/tools/winebuild/spec32.c
+index 7099e82..3b3821c 100644
+--- a/tools/winebuild/spec32.c
++++ b/tools/winebuild/spec32.c
+@@ -1445,9 +1445,15 @@ void make_builtin_files( struct strarray files )
+ 
+     if (strip_command.count)  /* strip the files first */
+     {
+-        struct strarray args = strip_command;
+-        strarray_addall( &args, files );
+-        spawn( args );
++        /* one at a time: binutils 2.44 keeps the file alignment of the first file
++         * only, and sections off page boundaries cannot be mapped */
++        STRARRAY_FOR_EACH( file, &files )
++        {
++            struct strarray args = { 0 };
++            strarray_addall( &args, strip_command );
++            strarray_add( &args, file );
++            spawn( args );
++        }
+     }
+ 
+     STRARRAY_FOR_EACH( file, &files )

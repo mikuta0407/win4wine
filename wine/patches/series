@@ -442,6 +442,13 @@
 0576-ole32-winex11-drags-to-other-programs.patch
 0603-wineboot-update-before-a-logon.patch
 0604-shell32-known-folders-of-windows.patch
+0611-ntdll-kernelbase-server-upstream-fixes.patch
+0612-user32-win32u-winex11-upstream-fixes.patch
+0613-conhost-rundll32-upstream-fixes.patch
+0614-shell32-comctl32-upstream-fixes.patch
+0615-uxtheme-dwmapi-upstream-fixes.patch
+0616-gdi-text-and-pictures-upstream-fixes.patch
+0617-sound-printing-ole-upstream-fixes.patch
 0623-control-panel-items-by-name.patch
 0639-avrt-task-indexes.patch
 0648-no-moveresize-by-the-session-wm.patch

@@ -1,0 +1,2247 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, win32u, winex11: fixes from win4wine
+
+Purpose: windows, menus and several monitors.
+Change: monitors that are turned or unplugged, a maximized window on one monitor; the
+pointer that leaves a window; a menu closes with its minimized window; the title bar's
+animation; marks and bitmaps of menus; an owned window stays active; frames follow a
+change of the metrics.
+Origin: Based on win4wine by mikuta0407 (https://github.com/mikuta0407/win4wine), whose
+patches these are, fitted to the ones before: dlls-external-multi-monitor-desktop,
+win32u-external-turned-monitors, win32u-external-unplugged-monitor-windows,
+win32u-external-maximized-on-one-monitor, win32u-external-host-modes-saved,
+winex11-unplugged-primary, winex11-external-pointer-leave,
+winex11-external-owned-window-stays-active, winex11-external-taskbar-drag,
+winex11-external-keep-shared-memory, win32u-external-activate-below-topmost,
+win32u-end-menu-of-minimized-window, win32u-external-maximized-popup-menu,
+win32u-external-xp-system-menu-marks, win32u-external-win7-menu-bitmap-alpha,
+win32u-external-win7-icon-size-dpi, win32u-external-layered-shadow, win32u-refit-frames,
+win32u-drawcaptiontemp-return, user32-external-caption-animation-frames,
+user32-external-copyimage-return-original, user32-win7-ordinal-2002,
+edit-wrap-long-paragraph-item-widths.
+Scope: the parts named external or win7 only in the sessions of these shells, the others
+everywhere.
+---
+ dlls/user32/class.c          |  20 ++-
+ dlls/user32/cursoricon.c     |  16 +++
+ dlls/user32/defwnd.c         |  88 +++++++++++--
+ dlls/user32/desktop.c        |  68 ++++++----
+ dlls/user32/edit.c           | 302 +++++++++++++++++++++++++++++++++++++++++-
+ dlls/user32/misc.c           |  21 ++-
+ dlls/user32/uitools.c        |  42 +++++-
+ dlls/user32/user32.spec      |   2 +-
+ dlls/user32/user_main.c      |   8 ++
+ dlls/win32u/dce.c            |  20 +++
+ dlls/win32u/defwnd.c         |  43 +++++-
+ dlls/win32u/menu.c           |  37 +++++-
+ dlls/win32u/message.c        |   5 +-
+ dlls/win32u/sysparams.c      | 307 ++++++++++++++++++++++++++++++++++++++++---
+ dlls/win32u/win32u_private.h |   5 +-
+ dlls/win32u/window.c         | 100 +++++++++++++-
+ dlls/winex11.drv/bitblt.c    | 106 ++++++++++++++-
+ dlls/winex11.drv/event.c     |   2 +-
+ dlls/winex11.drv/mouse.c     |  36 +++++
+ dlls/winex11.drv/window.c    |  58 +++++++-
+ dlls/winex11.drv/x11drv.h    |   2 +
+ dlls/winex11.drv/xrandr.c    |  18 ++-
+ include/ntuser.h             |   1 +
+ include/wine/win4wine.h      |  17 ++-
+ 24 files changed, 1235 insertions(+), 89 deletions(-)
+
+diff --git a/dlls/user32/class.c b/dlls/user32/class.c
+index 2d17eec..bc63c64 100644
+--- a/dlls/user32/class.c
++++ b/dlls/user32/class.c
+@@ -230,6 +230,22 @@ static const WCHAR *shell_comctl32_beside_exe(void)
+     return beside == 1 ? path : NULL;
+ }
+ 
++/* In the Windows 7 shell, a program has Wine's Common Controls 6 and the DLLs
++ * of Windows 7 have Windows 7's (ntdll's shell_comctl32), and both register
++ * their classes under the version of Wine's assembly. The class of whichever
++ * came second was missing: give Windows 7's its own version. MODULE is the
++ * comctl32 of the active context. */
++static void set_win7_class_version( WCHAR *name, HMODULE module )
++{
++    static const WCHAR wine_version[] = L"6.0.2600.";
++    WCHAR path[MAX_PATH];
++
++    if (!module || wcsncmp( name, wine_version, ARRAY_SIZE(wine_version) - 1 )) return;
++    if (!GetModuleFileNameW( module, path, ARRAY_SIZE(path) )) return;
++    if (wcsicmp( path, L"C:\\w7\\comctl32.dll" ) && wcsicmp( path, L"C:\\w7\\wow64\\comctl32.dll" )) return;
++    memcpy( name + 4, L"7601", 4 * sizeof(WCHAR) );
++}
++
+ void get_class_version( UNICODE_STRING *name, UNICODE_STRING *version, BOOL load )
+ {
+     ACTCTX_SECTION_KEYED_DATA data = {.cbSize = sizeof(data)};
+@@ -271,6 +287,8 @@ void get_class_version( UNICODE_STRING *name, UNICODE_STRING *version, BOOL load
+         memcpy( name->Buffer, ptr, wndclass->name_len );
+         name->Length = wndclass->name_len;
+         name->Buffer[name->Length / sizeof(WCHAR)] = 0;
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && is_comctl32_class( class_name ))
++            set_win7_class_version( name->Buffer, load ? hmod : GetModuleHandleW( module ));
+     }
+     /* comctl32 v5 */
+     else if (load && is_comctl32_class( name->Buffer ))
+@@ -464,7 +482,7 @@ const WCHAR *external_shell_control_class( const WCHAR *name )
+     /* Only where XP's comctl32 is loaded; Wine's own finds its classes itself.
+      * A shell process such as rundll32 running XP's Display Properties may
+      * also have Wine's copy, requested by a module's manifest: XP's copy
+-     * beside the executable (Wine patch 0016) still counts. */
++     * beside the executable (Wine patch 0154) still counts. */
+     if (!(comctl32 = GetModuleHandleW( L"comctl32.dll" )) ||
+         !memcmp( (IMAGE_DOS_HEADER *)comctl32 + 1, signature, sizeof(signature) ))
+     {
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index 991491c..ed29640 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -2808,6 +2808,22 @@ HANDLE WINAPI CopyImage( HANDLE hnd, UINT type, INT desiredx,
+             HANDLE module;
+             HICON res;
+ 
++            /* win4wine: with LR_COPYRETURNORG an icon that has the wanted size is
++             * returned itself, also with LR_COPYFROMRESOURCE or LR_COPYDELETEORG
++             * (the reference Windows XP). XP's shell asks so for each icon of its
++             * image lists. */
++            if ((flags & LR_COPYRETURNORG) && !(flags & LR_MONOCHROME) && win4wine_external_shell() &&
++                NtUserGetIconSize( hnd, 0, &width, &height ))
++            {
++                INT want_x = desiredx, want_y = desiredy;
++
++                if (!want_x) want_x = (flags & LR_DEFAULTSIZE) ?
++                    GetSystemMetrics( type == IMAGE_ICON ? SM_CXICON : SM_CXCURSOR ) : width;
++                if (!want_y) want_y = (flags & LR_DEFAULTSIZE) ?
++                    GetSystemMetrics( type == IMAGE_ICON ? SM_CYICON : SM_CYCURSOR ) : height / 2;
++                if (want_x == width && want_y == height / 2) return hnd;
++            }
++
+             icon_info.cbSize = sizeof(icon_info);
+             if (!GetIconInfoExW( hnd, &icon_info )) return 0;
+ 
+diff --git a/dlls/user32/defwnd.c b/dlls/user32/defwnd.c
+index 762e779..1385f7f 100644
+--- a/dlls/user32/defwnd.c
++++ b/dlls/user32/defwnd.c
+@@ -150,23 +150,33 @@ static void external_shell_paint_nonclient( HWND hwnd, HRGN update )
+     NtUserReleaseDC( hwnd, dc );
+ }
+ 
++/* The band that the Luna caption covers, in screen coordinates */
++static BOOL external_shell_caption_band( HWND hwnd, RECT *band )
++{
++    BOOL (WINAPI *caption_band)(HWND, RECT *);
++    HMODULE theme;
++    RECT window;
++
++    if (!win4wine_external_shell() || !(theme = GetModuleHandleW( L"uxtheme.dll" )) ||
++        !(caption_band = (void *)GetProcAddress( theme, "Win4WineCaptionBand" )) ||
++        !caption_band( hwnd, band ))
++        return FALSE;
++    GetWindowRect( hwnd, &window );
++    OffsetRect( band, window.left, window.top );
++    return TRUE;
++}
++
+ /* The default WM_NCPAINT's update region without the band that the Luna
+  * caption covers right after (uxtheme's Win4WineCaptionBand): the classic
+  * caption and its buttons were drawn there only to be painted over, at each
+  * step of a resize. The menu bar and the borders below stay. */
+ static HRGN external_shell_classic_update( HWND hwnd, HRGN update )
+ {
+-    BOOL (WINAPI *caption_band)(HWND, RECT *);
+-    HMODULE theme;
+     RECT band, window;
+     HRGN rest, caption;
+ 
+-    if (!win4wine_external_shell() || !(theme = GetModuleHandleW( L"uxtheme.dll" )) ||
+-        !(caption_band = (void *)GetProcAddress( theme, "Win4WineCaptionBand" )) ||
+-        !caption_band( hwnd, &band ))
+-        return update;
++    if (!external_shell_caption_band( hwnd, &band )) return update;
+     GetWindowRect( hwnd, &window );
+-    OffsetRect( &band, window.left, window.top );
+     if (!(rest = CreateRectRgnIndirect( &window ))) return update;
+     if ((UINT_PTR)update > 1) CombineRgn( rest, update, NULL, RGN_COPY );
+     if (!(caption = CreateRectRgnIndirect( &band )))
+@@ -187,6 +197,42 @@ static LRESULT external_shell_classic_nc_paint( HWND hwnd, HRGN update, BOOL ans
+     return result;
+ }
+ 
++/* A new title or icon changes nothing outside the caption. The whole classic
++ * frame was drawn for it, and then the whole Luna frame over it. */
++static BOOL external_shell_set_caption( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL ansi, LRESULT *result )
++{
++    RECT band;
++    HRGN update;
++
++    if (!external_shell_caption_band( hwnd, &band )) return FALSE;
++    *result = NtUserMessageCall( hwnd, msg, wparam, lparam, (void *)1, NtUserDefWindowProc, ansi );
++    if (msg == WM_SETTEXT && !*result) return TRUE;
++    if ((update = CreateRectRgnIndirect( &band )))
++    {
++        HDC dc = NtUserGetDCEx( hwnd, update, DCX_USESTYLE | DCX_WINDOW | DCX_INTERSECTRGN );
++        if (dc)
++        {
++            external_shell_draw_nonclient( hwnd, dc );
++            NtUserReleaseDC( hwnd, dc );
++        }
++        else DeleteObject( update );
++    }
++    return TRUE;
++}
++
++/* An activation changes the whole frame, but the classic caption is covered here too. */
++static LRESULT external_shell_nc_activate( HWND hwnd, WPARAM wparam, LPARAM lparam, BOOL ansi )
++{
++    RECT band;
++    LRESULT result;
++
++    if (lparam == -1 || !external_shell_caption_band( hwnd, &band ))
++        return NtUserMessageCall( hwnd, WM_NCACTIVATE, wparam, lparam, 0, NtUserDefWindowProc, ansi );
++    result = NtUserMessageCall( hwnd, WM_NCACTIVATE, wparam, -1, 0, NtUserDefWindowProc, ansi );
++    external_shell_classic_nc_paint( hwnd, (HRGN)1, ansi );
++    return result;
++}
++
+ static LRESULT external_shell_nonclient_hit( HWND hwnd, LPARAM point, LRESULT original )
+ {
+     HMODULE theme;
+@@ -482,7 +528,7 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
+ {
+     LRESULT result = 0;
+     HWND full_handle;
+-    BOOL held;
++    BOOL held, painted = FALSE;
+     LONG top = 0;
+ 
+     if (!(full_handle = WIN_IsCurrentProcess( hwnd )))
+@@ -519,6 +565,16 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
+         result = external_shell_classic_nc_paint( hwnd, (HRGN)wParam, TRUE );
+         break;
+ 
++    case WM_NCACTIVATE:
++        result = external_shell_nc_activate( hwnd, wParam, lParam, TRUE );
++        break;
++
++    case WM_SETTEXT:
++    case WM_SETICON:
++        if (!(painted = external_shell_set_caption( hwnd, msg, wParam, lParam, TRUE, &result )))
++            result = NtUserMessageCall( hwnd, msg, wParam, lParam, 0, NtUserDefWindowProc, TRUE );
++        break;
++
+     case WM_SYSCOMMAND:
+         result = NC_HandleSysCommand( hwnd, wParam, lParam );
+         break;
+@@ -551,7 +607,7 @@ LRESULT WINAPI DefWindowProcA( HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam
+     }
+ 
+     if (msg == WM_NCCALCSIZE) external_shell_ribbon_frame( hwnd, msg, top, lParam, &result );
+-    result = external_shell_defwnd( hwnd, msg, wParam, lParam, result );
++    if (!painted) result = external_shell_defwnd( hwnd, msg, wParam, lParam, result );
+     if (held) NtUserCallHwndParam( hwnd, FALSE, NtUserCallHwndParam_HoldFrame );
+ 
+     SPY_ExitMessage( SPY_RESULT_DEFWND, hwnd, msg, result, wParam, lParam );
+@@ -576,7 +632,7 @@ LRESULT WINAPI DefWindowProcW(
+ {
+     LRESULT result = 0;
+     HWND full_handle;
+-    BOOL held;
++    BOOL held, painted = FALSE;
+     LONG top = 0;
+ 
+     if (!(full_handle = WIN_IsCurrentProcess( hwnd )))
+@@ -612,6 +668,16 @@ LRESULT WINAPI DefWindowProcW(
+         result = external_shell_classic_nc_paint( hwnd, (HRGN)wParam, FALSE );
+         break;
+ 
++    case WM_NCACTIVATE:
++        result = external_shell_nc_activate( hwnd, wParam, lParam, FALSE );
++        break;
++
++    case WM_SETTEXT:
++    case WM_SETICON:
++        if (!(painted = external_shell_set_caption( hwnd, msg, wParam, lParam, FALSE, &result )))
++            result = NtUserMessageCall( hwnd, msg, wParam, lParam, 0, NtUserDefWindowProc, FALSE );
++        break;
++
+     case WM_SYSCOMMAND:
+         result = NC_HandleSysCommand( hwnd, wParam, lParam );
+         break;
+@@ -642,7 +708,7 @@ LRESULT WINAPI DefWindowProcW(
+         break;
+     }
+     if (msg == WM_NCCALCSIZE) external_shell_ribbon_frame( hwnd, msg, top, lParam, &result );
+-    result = external_shell_defwnd( hwnd, msg, wParam, lParam, result );
++    if (!painted) result = external_shell_defwnd( hwnd, msg, wParam, lParam, result );
+     if (held) NtUserCallHwndParam( hwnd, FALSE, NtUserCallHwndParam_HoldFrame );
+ 
+     SPY_ExitMessage( SPY_RESULT_DEFWND, hwnd, msg, result, wParam, lParam );
+diff --git a/dlls/user32/desktop.c b/dlls/user32/desktop.c
+index a32102b..4881c7e 100644
+--- a/dlls/user32/desktop.c
++++ b/dlls/user32/desktop.c
+@@ -233,6 +233,31 @@ static void make_area_opaque( HDC hdc, const RECT *area )
+                    &alpha, &info, DIB_RGB_COLORS, SRCPAINT );
+ }
+ 
++/* The XP shell paints its desktop in its own process, where the desktop
++ * thread's wallpaper bitmap is not loaded. */
++static void load_shell_wallpaper(void)
++{
++    WCHAR wallpaper[MAX_PATH], pattern[256];
++    LONG serial;
++
++    if (!win4wine_external_shell()) return;
++    /* A new WallpaperStyle comes with the same picture: win32u's serial
++     * says that the wallpaper was set again. */
++    serial = NtUserCallNoParam( NtUserCallNoParam_GetDeskWallpaperSerial );
++    if (SystemParametersInfoW( SPI_GETDESKWALLPAPER, MAX_PATH, wallpaper, 0 ) &&
++        (wcscmp( wallpaper, loaded_wallpaper ) || serial != loaded_wallpaper_serial))
++    {
++        init_wallpaper( wallpaper );
++        loaded_wallpaper_serial = serial;
++    }
++    /* The pattern too, which Windows 2000's Display Properties sets */
++    if (serial != loaded_pattern_serial)
++    {
++        set_pattern( NtUserCallOneParam( (ULONG_PTR)pattern, NtUserGetDeskPattern ) ? pattern : NULL );
++        loaded_pattern_serial = serial;
++    }
++}
++
+ /***********************************************************************
+  *           paint_desktop_area
+  *
+@@ -249,28 +274,7 @@ BOOL paint_desktop_area( HDC hdc, const RECT *area )
+         RECT rect = *area;
+         int width = rect.right - rect.left, height = rect.bottom - rect.top;
+ 
+-        /* The XP shell paints its desktop in its own process, where the
+-         * desktop thread's wallpaper bitmap is not loaded. */
+-        if (win4wine_external_shell())
+-        {
+-            WCHAR wallpaper[MAX_PATH];
+-            /* A new WallpaperStyle comes with the same picture: win32u's serial
+-             * says that the wallpaper was set again. */
+-            LONG serial = NtUserCallNoParam( NtUserCallNoParam_GetDeskWallpaperSerial );
+-            WCHAR pattern[256];
+-            if (SystemParametersInfoW( SPI_GETDESKWALLPAPER, MAX_PATH, wallpaper, 0 ) &&
+-                (wcscmp( wallpaper, loaded_wallpaper ) || serial != loaded_wallpaper_serial))
+-            {
+-                init_wallpaper( wallpaper );
+-                loaded_wallpaper_serial = serial;
+-            }
+-            /* The pattern too, which Windows 2000's Display Properties sets */
+-            if (serial != loaded_pattern_serial)
+-            {
+-                set_pattern( NtUserCallOneParam( (ULONG_PTR)pattern, NtUserGetDeskPattern ) ? pattern : NULL );
+-                loaded_pattern_serial = serial;
+-            }
+-        }
++        load_shell_wallpaper();
+ 
+         /* Paint desktop pattern (only if wall paper does not cover everything) */
+ 
+@@ -354,6 +358,19 @@ BOOL paint_desktop_area( HDC hdc, const RECT *area )
+     return TRUE;
+ }
+ 
++static BOOL CALLBACK paint_monitor_proc( HMONITOR monitor, HDC unused, RECT *rect, LPARAM hdc )
++{
++    RECT area = *rect;
++    int saved = SaveDC( (HDC)hdc );
++
++    /* the desktop's coordinates start at the virtual screen's corner */
++    OffsetRect( &area, -GetSystemMetrics( SM_XVIRTUALSCREEN ), -GetSystemMetrics( SM_YVIRTUALSCREEN ) );
++    IntersectClipRect( (HDC)hdc, area.left, area.top, area.right, area.bottom );
++    paint_desktop_area( (HDC)hdc, &area );
++    RestoreDC( (HDC)hdc, saved );
++    return TRUE;
++}
++
+ /***********************************************************************
+  *           PaintDesktop   (USER32.@)
+  *
+@@ -363,6 +380,13 @@ BOOL WINAPI PaintDesktop(HDC hdc)
+     RECT rect;
+ 
+     GetClientRect( GetDesktopWindow(), &rect );
++    /* win4wine: as Windows does with more than one monitor, the shell's
++     * desktop has a centered, stretched or fitted wallpaper on each
++     * monitor; a tiled one goes on across them. */
++    load_shell_wallpaper();
++    if (win4wine_external_shell() && !(hbitmapWallPaper && fTileWallPaper && !scaled_wallpaper) &&
++        GetSystemMetrics( SM_CMONITORS ) > 1)
++        return NtUserEnumDisplayMonitors( NULL, NULL, paint_monitor_proc, (LPARAM)hdc );
+     return paint_desktop_area( hdc, &rect );
+ }
+ 
+diff --git a/dlls/user32/edit.c b/dlls/user32/edit.c
+index f76a14f..76496bf 100644
+--- a/dlls/user32/edit.c
++++ b/dlls/user32/edit.c
+@@ -134,8 +134,34 @@ typedef struct
+ 	 */
+ 	SCRIPT_LOGATTR *logAttr;
+ 	SCRIPT_STRING_ANALYSIS ssa; /* Uniscribe Data for single line controls */
++	/*
++	 * Widths of the Uniscribe items of long paragraphs, for the word wrap
++	 */
++	struct item_width *item_widths;	/* hash table, the size is a power of 2 */
++	UINT item_widths_size;
++	UINT item_widths_count;
++	WCHAR *item_text;		/* the text of the items in the table */
++	UINT item_text_len;
++	UINT item_text_size;
++	SCRIPT_ITEM *item_buf;		/* items of the paragraph being measured */
++	UINT item_buf_size;
++	UINT item_widths_skip;		/* paragraphs not to try after one that could not be measured this way */
+ } EDITSTATE;
+ 
++struct item_width
++{
++	UINT hash;
++	UINT text;			/* offset in item_text */
++	INT len;			/* 0 for a free entry */
++	INT width;
++	SCRIPT_ANALYSIS a;
++	BOOL alone;			/* the item is the same when it is analysed alone */
++};
++
++#define LONG_PARAGRAPH_MIN	128	/* shorter paragraphs are analysed whole */
++#define ITEM_WIDTH_MAX_LEN	128	/* longer items are not remembered */
++#define ITEM_WIDTH_MAX_TEXT	0x100000 /* characters remembered before starting over */
++
+ 
+ #define SWAP_UINT32(x,y) do { UINT temp = (UINT)(x); (x) = (UINT)(y); (y) = temp; } while(0)
+ #define ORDER_UINT(x,y) do { if ((UINT)(y) < (UINT)(x)) SWAP_UINT32((x),(y)); } while(0)
+@@ -462,6 +488,253 @@ static inline INT get_vertical_line_count(EDITSTATE *es)
+ 	return max(1,vlc);
+ }
+ 
++/*********************************************************************
++ *
++ *	Width of a long paragraph without analysing all of it
++ *
++ *	The word wrap needs the width of the rest of the paragraph for each
++ *	display line. ScriptStringAnalyse() splits a string with ScriptItemize()
++ *	and shapes and places each item by itself, from the item's text and
++ *	SCRIPT_ANALYSIS only (tabs are the exception: a tab's width depends on
++ *	what is before it). ScriptString_pSize() is the sum over the items.
++ *	So the same width is had by splitting the paragraph the same way and
++ *	adding up the widths of the items, which are remembered by their text.
++ *	An item's width is taken from analysing its text alone, and only when
++ *	that makes one item with the same SCRIPT_ANALYSIS, so that the same
++ *	shaping is done as inside the paragraph. Everything else is left to the
++ *	analysis of the whole paragraph.
++ *
++ */
++static void EDIT_FlushItemWidths(EDITSTATE *es)
++{
++	if (es->item_widths)
++		memset(es->item_widths, 0, es->item_widths_size * sizeof(*es->item_widths));
++	es->item_widths_count = 0;
++	es->item_text_len = 0;
++	es->item_widths_skip = 0;
++}
++
++static void EDIT_FreeItemWidths(EDITSTATE *es)
++{
++	HeapFree(GetProcessHeap(), 0, es->item_widths);
++	HeapFree(GetProcessHeap(), 0, es->item_text);
++	HeapFree(GetProcessHeap(), 0, es->item_buf);
++	es->item_widths = NULL;
++	es->item_text = NULL;
++	es->item_buf = NULL;
++	es->item_widths_size = es->item_widths_count = 0;
++	es->item_text_len = es->item_text_size = 0;
++	es->item_buf_size = 0;
++}
++
++static UINT EDIT_ItemHash(const WCHAR *str, INT len, const SCRIPT_ANALYSIS *a)
++{
++	const BYTE *p = (const BYTE *)a;
++	UINT hash = 2166136261u, i;
++
++	for (i = 0; i < sizeof(*a); i++) hash = (hash ^ p[i]) * 16777619u;
++	while (len--) hash = (hash ^ *str++) * 16777619u;
++	return hash;
++}
++
++/* Analyse an item alone. FALSE if that is not the item of the paragraph. */
++static BOOL EDIT_MeasureItem(EDITSTATE *es, HDC dc, SCRIPT_TABDEF *tabdef, const WCHAR *str, INT len,
++                             const SCRIPT_ANALYSIS *a, INT *width)
++{
++	SCRIPT_ITEM buffer[ITEM_WIDTH_MAX_LEN + 1], *items = buffer;
++	SCRIPT_STRING_ANALYSIS ssa = NULL;
++	SCRIPT_CONTROL control;
++	SCRIPT_STATE state;
++	const SIZE *size;
++	BOOL ret = FALSE;
++	INT count = 0;
++
++	if (len > ITEM_WIDTH_MAX_LEN && !(items = HeapAlloc(GetProcessHeap(), 0, (len + 1) * sizeof(*items))))
++		return FALSE;
++
++	memset(&control, 0, sizeof(control));
++	memset(&state, 0, sizeof(state));
++	if (SUCCEEDED(ScriptItemize(str, len, len + 1, &control, &state, items, &count)) &&
++	    count == 1 && !memcmp(&items[0].a, a, sizeof(*a)))
++	{
++		if (tabdef->iScale < 0)
++			tabdef->iScale = GdiGetCharDimensions(dc, NULL, NULL);
++		if (SUCCEEDED(ScriptStringAnalyse(dc, str, len, (1.5*len+16), -1,
++		                                  SSA_LINK|SSA_FALLBACK|SSA_GLYPHS|SSA_TAB, -1,
++		                                  NULL, NULL, NULL, tabdef, NULL, &ssa)) && ssa)
++		{
++			if ((size = ScriptString_pSize(ssa)))
++			{
++				*width = size->cx;
++				ret = TRUE;
++			}
++			ScriptStringFree(&ssa);
++		}
++	}
++	if (items != buffer) HeapFree(GetProcessHeap(), 0, items);
++	return ret;
++}
++
++static struct item_width *EDIT_FindItemWidth(EDITSTATE *es, UINT hash, const WCHAR *str, INT len,
++                                             const SCRIPT_ANALYSIS *a)
++{
++	UINT i, mask = es->item_widths_size - 1;
++	struct item_width *entry;
++
++	for (i = hash & mask; ; i = (i + 1) & mask)
++	{
++		entry = &es->item_widths[i];
++		if (!entry->len) return entry;
++		if (entry->hash == hash && entry->len == len && !memcmp(&entry->a, a, sizeof(*a)) &&
++		    !memcmp(es->item_text + entry->text, str, len * sizeof(WCHAR)))
++			return entry;
++	}
++}
++
++/* make room for one more item of len characters */
++static BOOL EDIT_GrowItemWidths(EDITSTATE *es, INT len)
++{
++	if (es->item_text_len + len > ITEM_WIDTH_MAX_TEXT)
++		EDIT_FlushItemWidths(es);
++
++	if (es->item_text_len + len > es->item_text_size)
++	{
++		UINT size = max(es->item_text_size * 2, 4096);
++		WCHAR *text;
++
++		if (es->item_text)
++			text = HeapReAlloc(GetProcessHeap(), 0, es->item_text, size * sizeof(WCHAR));
++		else
++			text = HeapAlloc(GetProcessHeap(), 0, size * sizeof(WCHAR));
++		if (!text) return FALSE;
++		es->item_text = text;
++		es->item_text_size = size;
++	}
++
++	if ((es->item_widths_count + 1) * 2 > es->item_widths_size)
++	{
++		UINT i, old_size = es->item_widths_size, size = max(old_size * 2, 1024);
++		struct item_width *old = es->item_widths, *table;
++
++		if (!(table = HeapAlloc(GetProcessHeap(), HEAP_ZERO_MEMORY, size * sizeof(*table))))
++			return FALSE;
++		es->item_widths = table;
++		es->item_widths_size = size;
++		for (i = 0; i < old_size; i++)
++		{
++			if (!old[i].len) continue;
++			*EDIT_FindItemWidth(es, old[i].hash, es->item_text + old[i].text, old[i].len, &old[i].a) = old[i];
++		}
++		HeapFree(GetProcessHeap(), 0, old);
++	}
++	return TRUE;
++}
++
++static BOOL EDIT_GetLongParagraphWidth(EDITSTATE *es, const WCHAR *str, INT len, INT *ret_width)
++{
++	SCRIPT_CONTROL control;
++	SCRIPT_STATE state;
++	SCRIPT_TABDEF tabdef;
++	SCRIPT_ITEM *items;
++	struct item_width *entry;
++	HFONT old_font = NULL;
++	INT i, count = 0, width = 0, item_width;
++	BOOL ret = FALSE;
++	HDC dc = NULL;
++	UINT hash;
++
++	if (len < LONG_PARAGRAPH_MIN || (es->style & ES_PASSWORD))
++		return FALSE;
++	for (i = 0; i < len; i++)
++		if (str[i] == '\t') return FALSE;
++	if (es->item_widths_skip)
++	{
++		es->item_widths_skip--;
++		return FALSE;
++	}
++
++	if ((UINT)len + 1 > es->item_buf_size)
++	{
++		HeapFree(GetProcessHeap(), 0, es->item_buf);
++		es->item_buf_size = 0;
++		if (!(es->item_buf = HeapAlloc(GetProcessHeap(), 0, (len + 1 + len / 2) * sizeof(*es->item_buf))))
++			return FALSE;
++		es->item_buf_size = len + 1 + len / 2;
++	}
++	items = es->item_buf;
++
++	/* the same call as in ScriptStringAnalyse() */
++	memset(&control, 0, sizeof(control));
++	memset(&state, 0, sizeof(state));
++	if (FAILED(ScriptItemize(str, len, len + 1, &control, &state, items, &count)))
++		return FALSE;
++
++	tabdef.cTabStops = es->tabs_count;
++	tabdef.iScale = -1; /* set when it is needed */
++	tabdef.pTabStops = es->tabs;
++	tabdef.iTabOrigin = 0;
++
++	for (i = 0; i < count; i++)
++	{
++		const WCHAR *item_str = str + items[i].iCharPos;
++		INT item_len = items[i + 1].iCharPos - items[i].iCharPos;
++
++		if (item_len <= 0) goto done;
++		/* an item of most of the paragraph: nothing to gain */
++		if (item_len > ITEM_WIDTH_MAX_LEN && item_len > len / 4) goto done;
++
++		entry = NULL;
++		if (item_len <= ITEM_WIDTH_MAX_LEN)
++		{
++			if (!EDIT_GrowItemWidths(es, item_len)) goto done;
++			hash = EDIT_ItemHash(item_str, item_len, &items[i].a);
++			entry = EDIT_FindItemWidth(es, hash, item_str, item_len, &items[i].a);
++			if (entry->len)
++			{
++				if (!entry->alone) goto done;
++				width += entry->width;
++				continue;
++			}
++		}
++
++		if (!dc)
++		{
++			dc = NtUserGetDC(es->hwndSelf);
++			if (es->font)
++				old_font = SelectObject(dc, es->font);
++		}
++		item_width = 0;
++		if (entry)
++		{
++			entry->alone = EDIT_MeasureItem(es, dc, &tabdef, item_str, item_len, &items[i].a, &item_width);
++			entry->hash = hash;
++			entry->len = item_len;
++			entry->a = items[i].a;
++			entry->width = item_width;
++			entry->text = es->item_text_len;
++			memcpy(es->item_text + es->item_text_len, item_str, item_len * sizeof(WCHAR));
++			es->item_text_len += item_len;
++			es->item_widths_count++;
++			if (!entry->alone) goto done;
++		}
++		else if (!EDIT_MeasureItem(es, dc, &tabdef, item_str, item_len, &items[i].a, &item_width))
++			goto done;
++		width += item_width;
++	}
++	*ret_width = width;
++	ret = TRUE;
++
++done:
++	if (dc)
++	{
++		if (es->font)
++			SelectObject(dc, old_font);
++		NtUserReleaseDC(es->hwndSelf, dc);
++	}
++	if (!ret) es->item_widths_skip = 7;
++	return ret;
++}
++
+ /*********************************************************************
+  *
+  *	EDIT_BuildLineDefs_ML
+@@ -484,6 +757,10 @@ static void EDIT_BuildLineDefs_ML(EDITSTATE *es, INT istart, INT iend, INT delta
+ 	RECT rc;
+ 	INT vlc;
+ 
++	/* everything is built again: start from what the font gives now */
++	if (istart == 0 && delta == 0 && !hrgn)
++		EDIT_FlushItemWidths(es);
++
+ 	if (istart == iend && delta == 0)
+ 		return;
+ 
+@@ -584,15 +861,26 @@ static void EDIT_BuildLineDefs_ML(EDITSTATE *es, INT istart, INT iend, INT delta
+ 		if (current_line->net_length)
+ 		{
+ 			const SIZE *sz;
++			INT width;
+ 			EDIT_InvalidateUniscribeData_linedef(current_line);
+-			EDIT_UpdateUniscribeData_linedef(es, NULL, current_line);
+-			if (current_line->ssa)
++			/* A long paragraph that will wrap: only its width is needed here */
++			if (!(es->style & ES_AUTOHSCROLL) && fw > es->char_width &&
++			    EDIT_GetLongParagraphWidth(es, current_position, current_line->net_length, &width) &&
++			    width > fw)
++			{
++				current_line->width = width;
++			}
++			else
+ 			{
+-				sz = ScriptString_pSize(current_line->ssa);
+-				/* Calculate line width */
+-				current_line->width = sz->cx;
++				EDIT_UpdateUniscribeData_linedef(es, NULL, current_line);
++				if (current_line->ssa)
++				{
++					sz = ScriptString_pSize(current_line->ssa);
++					/* Calculate line width */
++					current_line->width = sz->cx;
++				}
++				else current_line->width = es->char_width * current_line->net_length;
+ 			}
+-			else current_line->width = es->char_width * current_line->net_length;
+ 		}
+ 		else current_line->width = 0;
+ 
+@@ -3886,6 +4174,7 @@ static void EDIT_WM_SetFont(EDITSTATE *es, HFONT font, BOOL redraw)
+ 
+ 	es->font = font;
+ 	EDIT_InvalidateUniscribeData(es);
++	EDIT_FlushItemWidths(es);
+ 	dc = NtUserGetDC(es->hwndSelf);
+ 	if (font)
+ 		old_font = SelectObject(dc, font);
+@@ -4575,6 +4864,7 @@ static LRESULT EDIT_WM_NCDestroy(EDITSTATE *es)
+ 	}
+ 
+ 	SetWindowLongPtrW( es->hwndSelf, 0, 0 );
++	EDIT_FreeItemWidths(es);
+ 	HeapFree(GetProcessHeap(), 0, es->undo_text);
+ 	HeapFree(GetProcessHeap(), 0, es);
+ 
+diff --git a/dlls/user32/misc.c b/dlls/user32/misc.c
+index c991fa0..1fd0e3e 100644
+--- a/dlls/user32/misc.c
++++ b/dlls/user32/misc.c
+@@ -786,7 +786,7 @@ BOOL WINAPI CalculatePopupWindowPosition( const POINT *anchor, const SIZE *size,
+  *
+  * Windows 7's desktop calls it for each monitor when it has a wallpaper.
+  * There is no public description; traces show a monitor, a memory DC and a
+- * rectangle in the desktop's coordinates, such as (0,0)-(1024,728) on a
++ * rectangle in screen coordinates, such as (0,0)-(1024,728) on a
+  * 1024x768 monitor and (1280,0)-(2560,800) on a second monitor right of a
+  * 1280x800 one, so the monitor's own wallpaper (fitted to that monitor, as
+  * Windows does on each) is drawn there, within the rectangle. Exported on
+@@ -803,9 +803,10 @@ BOOL WINAPI PaintMonitor( HMONITOR monitor, HDC hdc, const RECT *rect )
+ 
+     if (!GetMonitorInfoW( monitor, &info ) || !(saved = SaveDC( hdc ))) return FALSE;
+     if (rect) IntersectClipRect( hdc, rect->left, rect->top, rect->right, rect->bottom );
+-    /* the desktop's coordinates start at the virtual screen's corner */
++    /* in screen coordinates: with a monitor left of or above the primary
++     * one, Windows 7's desktop draws the left part of the primary monitor's
++     * wallpaper where the virtual screen's corner was taken off */
+     area = info.rcMonitor;
+-    OffsetRect( &area, -GetSystemMetrics( SM_XVIRTUALSCREEN ), -GetSystemMetrics( SM_YVIRTUALSCREEN ) );
+     ret = paint_desktop_area( hdc, &area );
+     RestoreDC( hdc, saved );
+     return ret;
+@@ -844,3 +845,17 @@ BOOL WINAPI User32Ordinal2001(void *transform)
+     FIXME("(%p), stub!\n", transform);
+     return TRUE;
+ }
++
++/***********************************************************************
++ *		User32Ordinal2002 (USER32.2002)
++ *
++ * win4wine: an unnamed export of Windows 7's user32, which its pen service
++ * (wisptis.exe) calls once at its start, with a 40-byte block: its size and
++ * zeros. It returns FALSE on the reference Windows 7, which has no pen or
++ * touch device (recorded at the call).
++ */
++BOOL WINAPI User32Ordinal2002(void *device)
++{
++    TRACE("(%p)\n", device);
++    return FALSE;
++}
+diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c
+index fdaa669..56d1f80 100644
+--- a/dlls/user32/uitools.c
++++ b/dlls/user32/uitools.c
+@@ -1510,6 +1510,9 @@ static BOOL UITOOLS95_DrawFrameScroll(HDC dc, LPRECT r, UINT uFlags)
+     case DFCS_SCROLLUP:
+         Line[2].x = myr.left + 470*SmallDiam/1000 + 2;
+         Line[2].y = myr.bottom - (687*SmallDiam/1000 + 1);
++        /* XP's 17-pixel button has it a pixel lower, the other three as here
++         * (a console with Luna's sizes on the reference XP machine) */
++        if (SmallDiam == 15 && win4wine_shell() == WIN4WINE_SHELL_XP) Line[2].y++;
+         Line[0].x = Line[2].x - tri;
+         Line[1].x = Line[2].x + tri;
+         Line[0].y = Line[1].y = Line[2].y + tri;
+@@ -2084,8 +2087,19 @@ static LRESULT CALLBACK animation_proc( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+     return DefWindowProcW( hwnd, msg, wparam, lparam );
+ }
+ 
++static RECT get_virtual_screen(void)
++{
++    RECT rect;
++    SetRect( &rect, 0, 0, GetSystemMetrics( SM_CXVIRTUALSCREEN ), GetSystemMetrics( SM_CYVIRTUALSCREEN ) );
++    OffsetRect( &rect, GetSystemMetrics( SM_XVIRTUALSCREEN ), GetSystemMetrics( SM_YVIRTUALSCREEN ) );
++    return rect;
++}
++
+ /* Draws one frame of the caption that flies between two rectangles: the
+- * window's own caption (Luna's when a visual style is active), icon and title. */
++ * window's own caption (Luna's when a visual style is active), icon and title.
++ * The popup is as large as the largest frame and its region is the frame: the
++ * new shape and picture are shown together. A popup that grew showed what was
++ * behind it in the new part until that was drawn. */
+ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
+ {
+     HTHEME (WINAPI *open_theme)( HWND, LPCWSTR );
+@@ -2094,15 +2108,25 @@ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
+     HMODULE uxtheme = GetModuleHandleW( L"uxtheme.dll" );
+     HTHEME theme = NULL;
+     RECT client = {0, 0, rect->right - rect->left, rect->bottom - rect->top};
++    RECT screen = get_virtual_screen(), shown;
+     NONCLIENTMETRICSW metrics = {.cbSize = sizeof(metrics)};
+     WCHAR title[256];
+     HFONT font = NULL, old_font;
+     HICON icon;
+     HDC dc;
+ 
+-    NtUserSetWindowPos( popup, HWND_TOPMOST, rect->left, rect->top, client.right, client.bottom,
+-                  SWP_NOACTIVATE | SWP_SHOWWINDOW );
+-    if (!(dc = NtUserGetDCEx( popup, 0, DCX_WINDOW | DCX_CACHE ))) return;
++    /* A maximized window's caption is wider than the screen; so large a window
++     * gets another surface, white at first, whenever it moves. */
++    if (!IntersectRect( &shown, rect, &screen )) return;
++    NtUserSetWindowPos( popup, HWND_TOPMOST, shown.left, shown.top, 0, 0,
++                  SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW );
++    NtUserCallHwndParam( popup, TRUE, NtUserCallHwndParam_HoldFrame );
++    NtUserSetWindowRgn( popup, CreateRectRgn( 0, 0, shown.right - shown.left, shown.bottom - shown.top ), FALSE );
++    /* All of it is drawn here: a window just shown that still has to paint is
++     * kept off the screen. */
++    NtUserRedrawWindow( popup, NULL, 0, RDW_VALIDATE | RDW_NOERASE | RDW_NOFRAME | RDW_NOINTERNALPAINT );
++    if (!(dc = NtUserGetDCEx( popup, 0, DCX_WINDOW | DCX_CACHE ))) goto done;
++    SetViewportOrgEx( dc, rect->left - shown.left, rect->top - shown.top, NULL );
+     if (uxtheme && (open_theme = (void *)GetProcAddress( uxtheme, "OpenThemeData" )) &&
+         (draw_theme = (void *)GetProcAddress( uxtheme, "DrawThemeBackground" )) &&
+         (close_theme = (void *)GetProcAddress( uxtheme, "CloseThemeData" )))
+@@ -2143,7 +2167,10 @@ static void draw_animation_frame( HWND window, HWND popup, const RECT *rect )
+         DeleteObject( font );
+     }
+     NtUserReleaseDC( popup, dc );
+-    GdiFlush();
++done:
++    NtUserCallHwndParam( popup, FALSE, NtUserCallHwndParam_HoldFrame );
++    /* The caller only sleeps between the frames, which shows nothing. */
++    NtUserCallHwndParam( popup, 0, NtUserCallHwndParam_FlushSurface );
+ }
+ 
+ BOOL WINAPI DrawAnimatedRects( HWND hwnd, INT idAni, const RECT* lprcFrom, const RECT* lprcTo )
+@@ -2167,7 +2194,10 @@ BOOL WINAPI DrawAnimatedRects( HWND hwnd, INT idAni, const RECT* lprcFrom, const
+     wc.hInstance = GetModuleHandleW( NULL );
+     RegisterClassW( &wc );
+     if (!(popup = CreateWindowExW( WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT,
+-                                   class_name, L"", WS_POPUP, lprcFrom->left, lprcFrom->top, 1, 1,
++                                   class_name, L"", WS_POPUP, lprcFrom->left, lprcFrom->top,
++                                   min( max( lprcFrom->right - lprcFrom->left, lprcTo->right - lprcTo->left ),
++                                        GetSystemMetrics( SM_CXVIRTUALSCREEN ) ),
++                                   max( lprcFrom->bottom - lprcFrom->top, lprcTo->bottom - lprcTo->top ),
+                                    NULL, NULL, wc.hInstance, NULL )))
+         return TRUE;
+     start = GetTickCount();
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index c028dde..22170e2 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -9,7 +9,7 @@
+ 
+ 2000 stdcall -noname User32Ordinal2000()
+ 2001 stdcall -noname User32Ordinal2001(ptr)
+-2002 stub @
++2002 stdcall -noname User32Ordinal2002(ptr)
+ 
+ 2005 stdcall -noname SetChildWindowNoActivate(long)
+ 
+diff --git a/dlls/user32/user_main.c b/dlls/user32/user_main.c
+index 9bcb08e..68cad75 100644
+--- a/dlls/user32/user_main.c
++++ b/dlls/user32/user_main.c
+@@ -27,6 +27,7 @@
+ #include "mmsystem.h"
+ #include "wine/win4wine.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(graphics);
+@@ -131,6 +132,13 @@ static NTSTATUS WINAPI User32LoadSysMenu( void *args, ULONG size )
+     HMENU ret = win4wine_win2() && !params->mdi ? load_win2_sys_menu() :
+                 LoadMenuW( user32_module, params->mdi ? L"SYSMENUMDI" : L"SYSMENU" );
+     if (!ret) return STATUS_NO_MEMORY;
++    /* Windows' ends with Close */
++    if (!params->mdi && win4wine_external_shell())
++    {
++        int count = GetMenuItemCount( ret );
++        NtUserDeleteMenu( ret, count - 1, MF_BYPOSITION );  /* About Wine */
++        NtUserDeleteMenu( ret, count - 2, MF_BYPOSITION );  /* its separator */
++    }
+     return NtCallbackReturn( &ret, sizeof(ret), STATUS_SUCCESS );
+ }
+ 
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index 15e61fc..181a122 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -709,6 +709,26 @@ void hold_window_frame( HWND hwnd, BOOL hold )
+     pthread_mutex_unlock( &held_surfaces_lock );
+ }
+ 
++/*******************************************************************
++ *           flush_window_surface
++ *
++ * win4wine: show what has been drawn into HWND, for a program that draws
++ * again and again without waiting for messages.
++ */
++void flush_window_surface( HWND hwnd )
++{
++    struct window_surface *surface;
++    WND *win;
++
++    if (!(win = get_win_ptr( hwnd ))) return;
++    if (win == WND_OTHER_PROCESS || win == WND_DESKTOP) return;
++    if ((surface = win->surface)) window_surface_add_ref( surface );
++    release_win_ptr( win );
++    if (!surface) return;
++    window_surface_flush( surface );
++    window_surface_release( surface );
++}
++
+ static BOOL frame_held( struct window_surface *surface )
+ {
+     DWORD now = NtGetTickCount();
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 05181b5..78dcb0e 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1837,6 +1837,16 @@ static void nt351_draw_icon( HWND hwnd, HDC hdc, const RECT *rect, BOOL active )
+ }
+ 
+ /* Draw the system icon */
++/* XP centres the classic caption's icon in a square as high as the caption,
++ * and the title follows the square: 5 and 27 pixels from the frame for Luna's
++ * SM_CYCAPTION of 26 (a console on the reference XP machine), and the usual 2
++ * and 20 for the classic look's 19. */
++static int caption_icon_space(void)
++{
++    if (win4wine_shell() != WIN4WINE_SHELL_XP) return 0;
++    return max( 0, get_system_metrics( SM_CYCAPTION ) - 1 - get_system_metrics( SM_CXSMICON ) - 2 );
++}
++
+ BOOL draw_nc_sys_button( HWND hwnd, HDC hdc, BOOL down )
+ {
+     HICON icon;
+@@ -1852,8 +1862,9 @@ BOOL draw_nc_sys_button( HWND hwnd, HDC hdc, BOOL down )
+         DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
+ 
+         get_inside_rect( hwnd, COORDS_WINDOW, &rect, style, ex_style );
+-        pt.x = rect.left + 2;
+-        pt.y = rect.top + (get_system_metrics( SM_CYCAPTION ) - get_system_metrics( SM_CYSMICON )) / 2;
++        pt.x = rect.left + 2 + caption_icon_space() / 2;
++        pt.y = rect.top + (get_system_metrics( SM_CYCAPTION ) - (win4wine_shell() == WIN4WINE_SHELL_XP)
++                           - get_system_metrics( SM_CYSMICON )) / 2;
+         NtUserDrawIconEx( hdc, pt.x, pt.y, icon,
+                           get_system_metrics( SM_CXSMICON ),
+                           get_system_metrics( SM_CYSMICON ), 0, 0, DI_NORMAL );
+@@ -2231,7 +2242,7 @@ static void draw_nc_caption( HDC hdc, RECT *rect, HWND hwnd, DWORD  style,
+     if ((style & WS_SYSMENU) && !(ex_style & WS_EX_TOOLWINDOW))
+     {
+         if (draw_nc_sys_button( hwnd, hdc, FALSE ))
+-            r.left += get_system_metrics( SM_CXSMICON ) + 2;
++            r.left += get_system_metrics( SM_CXSMICON ) + 2 + caption_icon_space();
+     }
+ 
+     if (style & WS_SYSMENU)
+@@ -2288,6 +2299,7 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
+                                    HICON icon, const WCHAR *str, UINT flags )
+ {
+     RECT rc = *rect;
++    BOOL ret = TRUE;
+ 
+     TRACE( "(%p,%p,%p,%p,%p,%s,%08x)\n", hwnd, hdc, rect, font, icon, debugstr_w(str), flags );
+ 
+@@ -2340,6 +2352,7 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
+         HFONT prev_font;
+         WCHAR text[128];
+         DWORD color;
++        RECT needed;
+ 
+         if (flags & DC_INBUTTON)
+             color = COLOR_BTNTEXT;
+@@ -2370,6 +2383,11 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
+             str = text;
+         }
+         rc.left += 2;
++        /* FALSE tells that the text does not fit. The room for the icon counts
++         * with and without DC_ICON (tests/drawcaptiontemp-return.c on Windows 2000). */
++        SetRectEmpty( &needed );
++        DrawTextW( hdc, str, -1, &needed, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT );
++        ret = needed.right + get_system_metrics( SM_CXSMICON ) + 6 <= rect->right - rect->left;
+         DrawTextW( hdc, str, -1, &rc, ((flags & 0x4000) ? DT_CENTER : DT_LEFT) |
+                    DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS );
+ 
+@@ -2380,7 +2398,7 @@ BOOL WINAPI NtUserDrawCaptionTemp( HWND hwnd, HDC hdc, const RECT *rect, HFONT f
+     }
+ 
+     if (flags & 0x2000) FIXME( "undocumented flag (0x2000)!\n" );
+-    return FALSE;
++    return ret;
+ }
+ 
+ /* Paint the non-client area for windows */
+@@ -3325,6 +3343,23 @@ static void change_ui_state( HWND hwnd, WPARAM wparam, LPARAM lparam )
+         send_message( hwnd, WM_UPDATEUISTATE, wparam, 0 );
+ }
+ 
++/* win4wine: WM_SETTEXT and WM_SETICON as in default_window_proc, without painting */
++LRESULT set_caption_data( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL ansi )
++{
++    LRESULT result;
++
++    if (msg == WM_SETICON) result = (LRESULT)set_window_icon( hwnd, wparam, (HICON)lparam );
++    else
++    {
++        if (!(result = set_window_text( hwnd, (void *)lparam, ansi ))) return result;
++        NtUserNotifyWinEvent( EVENT_OBJECT_NAMECHANGE, hwnd, OBJID_WINDOW, CHILDID_SELF );
++    }
++    if ((get_window_long( hwnd, GWL_STYLE ) & WS_VISIBLE) &&
++        NtUserGetAncestor( hwnd, GA_PARENT ) == get_desktop_window())
++        NtUserPostMessage( get_desktop_window(), WM_PARENTNOTIFY, WM_NCPAINT, (LPARAM)hwnd );
++    return result;
++}
++
+ LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL ansi )
+ {
+     LRESULT result = 0;
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index dcc3618..4073dd3 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -2763,6 +2763,7 @@ static void draw_bitmap_item( HWND hwnd, HDC hdc, struct menu_item *item, const
+         BOOL down = FALSE, grayed = FALSE;
+         enum NONCLIENT_BUTTON_TYPE type;
+         WCHAR bmchr = 0;
++        int lower = 0;
+         RECT r;
+ 
+         switch ((INT_PTR)bmp_to_draw)
+@@ -2857,10 +2858,16 @@ static void draw_bitmap_item( HWND hwnd, HDC hdc, struct menu_item *item, const
+             LOGFONTW logfont = { 0, 0, 0, 0, FW_NORMAL, 0, 0, 0, SYMBOL_CHARSET, 0, 0, 0, 0,
+                                  {'M','a','r','l','e','t','t'}};
+             logfont.lfHeight =  min( h, w) - 5 ;
++            /* win4wine: as Windows XP draws them, smaller and lower */
++            if (xp_popup_menus( menu ))
++            {
++                logfont.lfHeight -= 2;
++                lower = 3;
++            }
+             TRACE( " height %d rect %s\n", logfont.lfHeight, wine_dbgstr_rect( rect ));
+             hfont = NtGdiHfontCreate( &logfont, sizeof(logfont), 0, 0, NULL );
+             prev_font = NtGdiSelectFont( hdc, hfont );
+-            NtGdiExtTextOutW( hdc, rect->left, rect->top + 2, 0, NULL, &bmchr, 1, NULL, 0 );
++            NtGdiExtTextOutW( hdc, rect->left, rect->top + 2 + lower, 0, NULL, &bmchr, 1, NULL, 0 );
+             NtGdiSelectFont( hdc, prev_font );
+             NtGdiDeleteObjectApp( hfont );
+         }
+@@ -3423,6 +3430,17 @@ bk_mode_set:
+             rect.left += item->hbmpItem ? item->bmpsize.cx + 2 : 0;
+         else if (!(menu->dwStyle & MNS_CHECKORBMP))
+             rect.left += menu->textOffset;
++        else if (!menu_bar && xp_popup_menus( menu ))
++        {
++            /* win4wine: the text begins behind the wider of the check marks and
++             * the bitmaps, which share a column (the system menu's marks), and
++             * is a pixel lower beside one of those marks */
++            int check = menu->dwStyle & MNS_NOCHECK ? 0 : get_system_metrics( SM_CXMENUCHECK );
++            if (menu->textOffset > check) rect.left += menu->textOffset - check;
++            if (item->hbmpItem == HBMMENU_POPUP_CLOSE || item->hbmpItem == HBMMENU_POPUP_RESTORE ||
++                item->hbmpItem == HBMMENU_POPUP_MAXIMIZE || item->hbmpItem == HBMMENU_POPUP_MINIMIZE)
++                OffsetRect( &rect, 0, 1 );
++        }
+ 
+         if (item->fState & MFS_DEFAULT)
+         {
+@@ -4549,6 +4567,23 @@ void end_menu( HWND hwnd )
+     if (call_end) NtUserEndMenu();
+ }
+ 
++/***********************************************************************
++ *           end_minimized_menu
++ *
++ * win4wine: end the menu that the minimized window or a child of it opened.
++ */
++void end_minimized_menu( HWND hwnd )
++{
++    struct menu *menu;
++    HWND owner;
++
++    if (!top_popup_hmenu || !(menu = grab_menu_ptr( top_popup_hmenu ))) return;
++    /* a menu bar has no owner: its window is the one with the bar */
++    owner = menu->hwndOwner ? menu->hwndOwner : menu->hWnd;
++    release_menu_ptr( menu );
++    if (owner && NtUserGetAncestor( owner, GA_ROOT ) == hwnd) NtUserEndMenu();
++}
++
+ /***********************************************************************
+  *           menu_mouse_move
+  *
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 8768a26..49817be 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2343,7 +2343,7 @@ static LRESULT handle_internal_message( HWND hwnd, UINT msg, WPARAM wparam, LPAR
+         reload_sys_colors();
+         return 0;
+     case WM_WINE_SURFACEREGION:
+-        update_window_surface_region( hwnd );
++        update_window_surface_region( hwnd, !wparam );
+         return 0;
+     case WM_WINE_SETPIXELFORMAT:
+         set_window_pixel_format( hwnd, wparam, lparam );
+@@ -5042,6 +5042,9 @@ LRESULT WINAPI NtUserMessageCall( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lpa
+         return desktop_window_proc( hwnd, msg, wparam, lparam, ansi );
+ 
+     case NtUserDefWindowProc:
++        /* win4wine: user32 draws the theme's caption itself */
++        if (result_info && (msg == WM_SETTEXT || msg == WM_SETICON))
++            return set_caption_data( hwnd, msg, wparam, lparam, ansi );
+         return default_window_proc( hwnd, msg, wparam, lparam, ansi );
+ 
+     case NtUserCallWindowProc:
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 40a9781..6971602 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -868,7 +868,7 @@ static void prepare_devices(void)
+     reg_empty_key( enum_key, "DISPLAY", FALSE );
+     snprintf( buffer, sizeof(buffer), "Class\\%s", guid_devclass_monitorA );
+     hkey = reg_create_ascii_key( control_key, buffer, 0, NULL );
+-    reg_empty_key( hkey, NULL, FALSE );
++    reg_empty_key( hkey, NULL, TRUE ); /* the class keeps its name and icon */
+     set_reg_ascii_value( hkey, "", "Monitors" );
+     set_reg_ascii_value( hkey, "Class", "Monitor" );
+     NtClose( hkey );
+@@ -879,7 +879,7 @@ static void prepare_devices(void)
+     /* clean GPUs */
+     snprintf( buffer, sizeof(buffer), "Class\\%s", guid_devclass_displayA );
+     hkey = reg_create_ascii_key( control_key, buffer, 0, NULL );
+-    reg_empty_key( hkey, NULL, FALSE );
++    reg_empty_key( hkey, NULL, TRUE );
+     set_reg_ascii_value( hkey, "", "Display adapters" );
+     set_reg_ascii_value( hkey, "Class", "Display" );
+     NtClose( hkey );
+@@ -2600,6 +2600,34 @@ static BOOL update_display_cache_from_registry( UINT64 serial )
+         NtClose( hkey );
+     }
+ 
++    /* win4wine: as on Windows, a display change brings new monitor handles.
++     * Windows 7's desktop keeps the wallpaper it drew for each monitor while
++     * the handles stay the same, and showed the old arrangement when the
++     * monitors were arranged again. The handles come from the arrangement,
++     * the same in every process and for as long as it lasts. */
++    if (win4wine_external_shell() && monitor_count < 0x20)
++    {
++        UINT hash = 2166136261u;
++
++        LIST_FOR_EACH_ENTRY( monitor, &monitors, struct monitor, entry )
++        {
++            DEVMODEW mode = {.dmSize = sizeof(mode)};
++            INT values[4] = {0};
++
++            if (monitor->source && source_get_current_settings( monitor->source, &mode ))
++            {
++                values[0] = mode.dmPosition.x;
++                values[1] = mode.dmPosition.y;
++                values[2] = mode.dmPelsWidth;
++                values[3] = mode.dmPelsHeight;
++            }
++            for (UINT i = 0; i < sizeof(values); i++) hash = (hash ^ ((BYTE *)values)[i]) * 16777619u;
++        }
++        LIST_FOR_EACH_ENTRY( monitor, &monitors, struct monitor, entry )
++            if (monitor->handle)
++                monitor->handle = UlongToHandle( ((hash % 0x7ff) + 1) << 5 | HandleToUlong( monitor->handle ) );
++    }
++
+     if ((ret = !list_empty( &sources ) && !list_empty( &monitors )))
+         last_query_display_time = key.LastWriteTime.QuadPart;
+ 
+@@ -3456,19 +3484,29 @@ static void set_mode_target_info( DISPLAYCONFIG_MODE_INFO *info, const LUID *gpu
+                                   UINT32 flags, const DEVMODEW *devmode )
+ {
+     DISPLAYCONFIG_TARGET_MODE *mode = &info->targetMode;
++    DWORD width = devmode->dmPelsWidth, height = devmode->dmPelsHeight;
+ 
+     info->infoType = DISPLAYCONFIG_MODE_INFO_TYPE_TARGET;
+     info->adapterId = *gpu_luid;
+     info->id = target_id;
+ 
++    /* The target is the monitor's signal, which a turned desktop does not
++     * turn: 1024x768 for a 768x1024 desktop at DMDO_90. */
++    if (win4wine_external_shell() && (devmode->dmFields & DM_DISPLAYORIENTATION) &&
++        (devmode->dmDisplayOrientation == DMDO_90 || devmode->dmDisplayOrientation == DMDO_270))
++    {
++        width = devmode->dmPelsHeight;
++        height = devmode->dmPelsWidth;
++    }
++
+     /* FIXME: Populate pixelRate/hSyncFreq/totalSize with real data */
+-    mode->targetVideoSignalInfo.pixelRate = devmode->dmDisplayFrequency * devmode->dmPelsWidth * devmode->dmPelsHeight;
+-    mode->targetVideoSignalInfo.hSyncFreq.Numerator = devmode->dmDisplayFrequency * devmode->dmPelsWidth;
++    mode->targetVideoSignalInfo.pixelRate = devmode->dmDisplayFrequency * width * height;
++    mode->targetVideoSignalInfo.hSyncFreq.Numerator = devmode->dmDisplayFrequency * width;
+     mode->targetVideoSignalInfo.hSyncFreq.Denominator = 1;
+     mode->targetVideoSignalInfo.vSyncFreq.Numerator = devmode->dmDisplayFrequency;
+     mode->targetVideoSignalInfo.vSyncFreq.Denominator = 1;
+-    mode->targetVideoSignalInfo.activeSize.cx = devmode->dmPelsWidth;
+-    mode->targetVideoSignalInfo.activeSize.cy = devmode->dmPelsHeight;
++    mode->targetVideoSignalInfo.activeSize.cx = width;
++    mode->targetVideoSignalInfo.activeSize.cy = height;
+     if (flags & QDC_DATABASE_CURRENT)
+     {
+         mode->targetVideoSignalInfo.totalSize.cx = 0;
+@@ -3476,8 +3514,8 @@ static void set_mode_target_info( DISPLAYCONFIG_MODE_INFO *info, const LUID *gpu
+     }
+     else
+     {
+-        mode->targetVideoSignalInfo.totalSize.cx = devmode->dmPelsWidth;
+-        mode->targetVideoSignalInfo.totalSize.cy = devmode->dmPelsHeight;
++        mode->targetVideoSignalInfo.totalSize.cx = width;
++        mode->targetVideoSignalInfo.totalSize.cy = height;
+     }
+     mode->targetVideoSignalInfo.videoStandard = D3DKMDT_VSS_OTHER;
+     mode->targetVideoSignalInfo.scanLineOrdering = get_dc_scanline_ordering( devmode );
+@@ -3516,6 +3554,14 @@ static void set_mode_source_info( DISPLAYCONFIG_MODE_INFO *info, const LUID *gpu
+ 
+     mode->width = devmode->dmPelsWidth;
+     mode->height = devmode->dmPelsHeight;
++    /* Windows gives a turned source at its unturned size, with the turn in
++     * the path's rotation: Windows 7's Screen Resolution turns it back. */
++    if (win4wine_external_shell() && (devmode->dmFields & DM_DISPLAYORIENTATION) &&
++        (devmode->dmDisplayOrientation == DMDO_90 || devmode->dmDisplayOrientation == DMDO_270))
++    {
++        mode->width = devmode->dmPelsHeight;
++        mode->height = devmode->dmPelsWidth;
++    }
+     mode->pixelFormat = get_dc_pixelformat( devmode->dmBitsPerPel );
+     if (devmode->dmFields & DM_POSITION)
+     {
+@@ -3968,9 +4014,11 @@ static void trace_devmode( const DEVMODEW *devmode )
+ static const DEVMODEW *find_display_mode( const DEVMODEW *modes, DEVMODEW *devmode )
+ {
+     const DEVMODEW *mode;
++    BOOL turned = FALSE;
+ 
+     if (is_detached_mode( devmode )) return devmode;
+ 
++again:
+     for (mode = modes; mode && mode->dmSize; mode = NEXT_DEVMODEW(mode))
+     {
+         if ((mode->dmFields & DM_DISPLAYFLAGS) && (mode->dmDisplayFlags & WINE_DM_UNSUPPORTED))
+@@ -3996,6 +4044,26 @@ static const DEVMODEW *find_display_mode( const DEVMODEW *modes, DEVMODEW *devmo
+         return mode;
+     }
+ 
++    /* win4wine: Windows 7's Screen Resolution turns a monitor with the size
++     * it shows before: 1024x768 at DMDO_90 for portrait, 768x1024 at
++     * DMDO_DEFAULT back. Wine's modes have the size the rotation gives
++     * (768x1024 at DMDO_90); the other way round is the same mode. */
++    if (!turned && win4wine_external_shell() && (devmode->dmFields & DM_DISPLAYORIENTATION) &&
++        (devmode->dmFields & (DM_PELSWIDTH | DM_PELSHEIGHT)) == (DM_PELSWIDTH | DM_PELSHEIGHT))
++    {
++        DWORD width = devmode->dmPelsWidth;
++        devmode->dmPelsWidth = devmode->dmPelsHeight;
++        devmode->dmPelsHeight = width;
++        turned = TRUE;
++        goto again;
++    }
++    if (turned)
++    {
++        DWORD width = devmode->dmPelsWidth;
++        devmode->dmPelsWidth = devmode->dmPelsHeight;
++        devmode->dmPelsHeight = width;
++    }
++
+     return NULL;
+ }
+ 
+@@ -4301,6 +4369,55 @@ static BOOL get_primary_source_mode( DEVMODEW *mode )
+     return ret;
+ }
+ 
++/* win4wine: when a program last changed the display settings, on the desktop window */
++static const WCHAR settings_changedW[] = {'_','_','w','i','n','4','w','i','n','e','_','d','i','s','p','l','a','y','_',
++                                          's','e','t','t','i','n','g','s','_','c','h','a','n','g','e','d',0};
++
++static void mark_program_change(void)
++{
++    if (win4wine_external_shell())
++        NtUserSetProp( get_desktop_window(), settings_changedW, ULongToHandle( NtGetTickCount() | 1 ) );
++}
++
++/* Whether the driver's reports may come from a program's change: it can send
++ * several, some while the change is under way. */
++static BOOL is_program_change(void)
++{
++    ULONG time = HandleToULong( NtUserGetProp( get_desktop_window(), settings_changedW ) );
++    return time && NtGetTickCount() - time < 3000;
++}
++
++/* The modes the desktop's thread saw last. A mode set outside Wine (xrandr, the
++ * Linux display settings) is the user's setting, as one from Display Properties:
++ * it goes to the registry's settings, which ChangeDisplaySettings( NULL ) returns
++ * to and Windows 2000's taskbar compares the current mode with. */
++static void keep_host_modes( BOOL store )
++{
++    static DEVMODEW seen[16]; /* by the source's id */
++    struct source *source;
++
++    if (is_virtual_desktop() || emulate_modeset) return;
++    if (!lock_display_devices( FALSE )) return;
++    LIST_FOR_EACH_ENTRY( source, &sources, struct source, entry )
++    {
++        DEVMODEW mode = {.dmSize = sizeof(mode)}, *last;
++
++        if (source->id >= ARRAY_SIZE(seen)) continue;
++        last = &seen[source->id];
++        source_get_current_settings( source, &mode );
++        if (store && (last->dmPelsWidth != mode.dmPelsWidth || last->dmPelsHeight != mode.dmPelsHeight ||
++                      last->dmPosition.x != mode.dmPosition.x || last->dmPosition.y != mode.dmPosition.y ||
++                      last->dmDisplayOrientation != mode.dmDisplayOrientation ||
++                      last->dmDisplayFrequency != mode.dmDisplayFrequency))
++        {
++            TRACE( "source %u: %ux%u set outside Wine\n", source->id, mode.dmPelsWidth, mode.dmPelsHeight );
++            source_set_registry_settings( source, &mode );
++        }
++        *last = mode;
++    }
++    unlock_display_devices();
++}
++
+ static void display_mode_changed( BOOL broadcast )
+ {
+     DEVMODEW current_mode = {.dmSize = sizeof(DEVMODEW)};
+@@ -4330,9 +4447,125 @@ static void display_mode_changed( BOOL broadcast )
+                               SMTO_ABORTIFHUNG, 2000, FALSE );
+         /* post clip_fullscreen_window request to the foreground window */
+         NtUserPostMessage( NtUserGetForegroundWindow(), WM_WINE_CLIPCURSOR, SET_CURSOR_FSCLIP, 0 );
++        /* win4wine: the desktop is painted again whole, each monitor's
++         * wallpaper where the monitor is now: what the desktop kept where
++         * it was before (a turned monitor, one that moved) is not its place. */
++        if (win4wine_external_shell() && get_shell_window())
++            NtUserRedrawWindow( get_shell_window(), NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
+     }
+ }
+ 
++/* win4wine: the places of the active monitors, for move_windows_to_monitors() */
++struct monitor_places
++{
++    UINT count;
++    RECT rects[16];
++};
++
++static void get_monitor_places( struct monitor_places *places )
++{
++    struct monitor *monitor;
++
++    places->count = 0;
++    if (!lock_display_devices( FALSE )) return;
++    LIST_FOR_EACH_ENTRY( monitor, &monitors, struct monitor, entry )
++    {
++        RECT rect;
++
++        if (places->count == ARRAY_SIZE(places->rects)) break;
++        if (monitor->is_clone) continue;
++        rect = monitor_get_rect( monitor, get_thread_dpi(), MDT_DEFAULT );
++        if (!IsRectEmpty( &rect )) places->rects[places->count++] = rect;
++    }
++    unlock_display_devices();
++}
++
++/* the monitor that shows most of the rectangle, or NULL */
++static const RECT *find_monitor_place( const struct monitor_places *places, const RECT *rect )
++{
++    const RECT *found = NULL;
++    INT64 most = 0;
++    UINT i;
++
++    for (i = 0; i < places->count; i++)
++    {
++        INT64 size;
++        RECT part;
++
++        if (!intersect_rect( &part, &places->rects[i], rect )) continue;
++        size = (INT64)(part.right - part.left) * (part.bottom - part.top);
++        if (size > most)
++        {
++            most = size;
++            found = &places->rects[i];
++        }
++    }
++    return found;
++}
++
++/* As on Windows, the windows on a monitor that is gone move to the nearest one
++ * that is there. The driver hides a window that no monitor shows, so that the
++ * window manager could not bring it back. Windows that were on no monitor
++ * before stay where they are; minimized ones have their restored position
++ * corrected when they are restored (window_min_maximize). */
++static void move_windows_to_monitors( const struct monitor_places *before )
++{
++    static const WCHAR proxyW[] = {'W','i','n','4','W','i','n','e','P','r','o','x','y',0};
++    struct monitor_places now;
++    HWND *list;
++    int i;
++
++    get_monitor_places( &now );
++    if (!now.count || (now.count == before->count &&
++                       !memcmp( now.rects, before->rects, now.count * sizeof(*now.rects) ))) return;
++    if (!(list = list_window_children( 0 ))) return;
++
++    for (i = 0; list[i]; i++)
++    {
++        DWORD style = get_window_long( list[i], GWL_STYLE );
++        WCHAR class[32];
++        UNICODE_STRING name = {.Buffer = class, .MaximumLength = sizeof(class)};
++        const RECT *old;
++        MONITORINFO info;
++        RECT rect;
++        int width, height, len;
++
++        if (!(style & WS_VISIBLE) || (style & WS_MINIMIZE)) continue;
++        /* its borders are cut off at its monitor's edges (clip_to_monitor) */
++        if (style & WS_MAXIMIZE) send_notify_message( list[i], WM_WINE_SURFACEREGION, 1, 0, FALSE );
++        if (!get_window_rect( list[i], &rect, get_thread_dpi() )) continue;
++        if (!(old = find_monitor_place( before, &rect )) || find_monitor_place( &now, &rect )) continue;
++        /* the frames of Linux windows follow them, which the window manager moves */
++        len = NtUserGetClassName( list[i], FALSE, &name );
++        if (len == ARRAY_SIZE(proxyW) - 1 && !wcsnicmp( class, proxyW, len )) continue;
++
++        info = monitor_info_from_rect( rect, get_thread_dpi() );
++        if (style & WS_MAXIMIZE)
++        {
++            /* its borders are as far out of the new work area as they were out of the monitor */
++            int border = max( 0, old->left - rect.left );
++
++            rect = info.rcWork;
++            InflateRect( &rect, border, border );
++        }
++        else
++        {
++            width = rect.right - rect.left;
++            height = rect.bottom - rect.top;
++            rect.left = info.rcMonitor.left + rect.left - old->left;
++            rect.top = info.rcMonitor.top + rect.top - old->top;
++            rect.left = max( info.rcWork.left, min( rect.left, info.rcWork.right - width ));
++            rect.top = max( info.rcWork.top, min( rect.top, info.rcWork.bottom - height ));
++            rect.right = rect.left + width;
++            rect.bottom = rect.top + height;
++        }
++        TRACE( "%p to %s\n", list[i], wine_dbgstr_rect( &rect ));
++        NtUserSetWindowPos( list[i], 0, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
++                            SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_ASYNCWINDOWPOS );
++    }
++    free( list );
++}
++
+ static LONG apply_display_settings( struct source *target, const DEVMODEW *devmode,
+                                     HWND hwnd, DWORD flags, void *lparam )
+ {
+@@ -4372,7 +4605,12 @@ static LONG apply_display_settings( struct source *target, const DEVMODEW *devmo
+ 
+     /* use the default implementation in virtual desktop mode */
+     if (is_virtual_desktop() || emulate_modeset) ret = DISP_CHANGE_SUCCESSFUL;
+-    else ret = user_driver->pChangeDisplaySettings( displays, primary_name, hwnd, flags, lparam );
++    else
++    {
++        mark_program_change();
++        ret = user_driver->pChangeDisplaySettings( displays, primary_name, hwnd, flags, lparam );
++        mark_program_change();
++    }
+ 
+     if (ret == DISP_CHANGE_SUCCESSFUL)
+     {
+@@ -4453,6 +4691,17 @@ static BOOL source_enum_display_settings( const struct source *source, UINT inde
+         {
+             memcpy( &devmode->dmFields, &source_mode->dmFields, offsetof(DEVMODEW, dmICMMethod) - FIELD_OFFSET(DEVMODEW, dmFields) );
+             devmode->dmDisplayFlags &= ~WINE_DM_UNSUPPORTED;
++            /* With EDS_ROTATEDMODE, Windows lists a mode turned by 90 or 270
++             * degrees at the size of the unturned mode: 800x600 at DMDO_90,
++             * not 600x800. */
++            if (win4wine_external_shell() && (flags & EDS_ROTATEDMODE) &&
++                (devmode->dmFields & DM_DISPLAYORIENTATION) &&
++                (devmode->dmDisplayOrientation == DMDO_90 || devmode->dmDisplayOrientation == DMDO_270))
++            {
++                DWORD width = devmode->dmPelsWidth;
++                devmode->dmPelsWidth = devmode->dmPelsHeight;
++                devmode->dmPelsHeight = width;
++            }
+             /* Windows 2000 gives a listed mode's depth, size, flags and refresh
+              * rate, 1 (the adapter's default) where the rate is not known: its
+              * Display Properties needs the rate to list the modes. */
+@@ -6073,12 +6322,14 @@ void reload_desk_wallpaper( HWND hwnd )
+     NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN );
+ }
+ 
+-/* win4wine: Windows 7 refits the frames of all open windows, in every process,
++/* win4wine: Windows refits the frames of all open windows, in every process,
+  * when SPI_SETNONCLIENTMETRICS changes the sizes: a window keeps its position
+- * and its client size (the reference Windows 7, tests/ncm-frames.c; also
+- * without SPIF_SENDCHANGE and for a window that keeps WM_SETTINGCHANGE from
+- * DefWindowProc). Each process keeps the metrics it read first, so each
+- * window's thread reloads them before it refits the window. */
++ * and its client size (the reference Windows 7, XP and 2000, tests/ncm-frames.c;
++ * also without SPIF_SENDCHANGE and for a window that keeps WM_SETTINGCHANGE
++ * from DefWindowProc). XP's visual styles set their sizes this way, so a new
++ * style changes the open windows' captions too. Each process keeps the
++ * metrics it read first, so each window's thread reloads them before it
++ * refits the window. */
+ static void notify_nc_metrics(void)
+ {
+     HWND *list;
+@@ -6108,6 +6359,10 @@ void reload_nc_metrics( HWND hwnd )
+     reset_menu_fonts();
+ 
+     if (!(style & (WS_BORDER | WS_DLGFRAME | WS_THICKFRAME))) return;
++    /* a window shown with UpdateLayeredWindow has the size of its picture, and its client
++     * rectangle is not that of its frame: Sticky Notes' shadows grew with each theme */
++    if ((get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED) &&
++        !NtUserGetLayeredWindowAttributes( hwnd, NULL, NULL, NULL )) return;
+     get_window_rect( hwnd, &window, dpi );
+     get_client_rect( hwnd, &client, dpi );
+     NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE |
+@@ -6424,7 +6679,7 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+                   set_entry( &entry_SMCAPTIONLOGFONT, 0, &nm->lfSmCaptionFont, winini ) &&
+                   set_entry( &entry_STATUSLOGFONT, 0, &nm->lfStatusFont, winini ) &&
+                   set_entry( &entry_MESSAGELOGFONT, 0, &nm->lfMessageFont, winini );
+-            if (ret && (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_WIN2K))
++            if (ret && win4wine_shell() != WIN4WINE_SHELL_NONE && win4wine_shell() != WIN4WINE_SHELL_OTHER)
+                 notify_nc_metrics();
+         }
+         break;
+@@ -7127,6 +7382,9 @@ static BOOL xp_dpi_metric( int index, UINT dpi, int *ret )
+     {
+     case SM_CXICON:
+     case SM_CYICON:
++        /* Windows 7's grow with the DPI (40 at 120, 48 at 144), and its
++         * taskbar with them */
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7) return FALSE;
+         *ret = 32;
+         return TRUE;
+     case SM_CXSMICON:
+@@ -7920,7 +8178,24 @@ ULONG_PTR WINAPI NtUserCallNoParam( ULONG code )
+         /* win4wine: in the shells, a change made outside Wine (xrandr, the
+          * Linux display settings, a monitor plugged in) reaches every window,
+          * as on Windows: the shell's taskbar and desktop refit on it. */
+-        display_mode_changed( win4wine_external_shell() );
++        if (win4wine_external_shell())
++        {
++            /* (this is the desktop's thread only) */
++            static struct monitor_places places;
++            struct monitor_places before;
++
++            if (!places.count)
++            {
++                get_monitor_places( &places );
++                keep_host_modes( FALSE );
++            }
++            before = places;
++            if (update_display_cache( TRUE )) keep_host_modes( !is_program_change() );
++            display_mode_changed( TRUE );
++            move_windows_to_monitors( &before );
++            get_monitor_places( &places );
++        }
++        else display_mode_changed( FALSE );
+         return TRUE;
+ 
+     case NtUserCallNoParam_GetDeskWallpaperSerial:
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 7038720..ed35d83 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -52,6 +52,7 @@ extern void flush_window_surfaces( BOOL idle );
+ extern void hold_window_surface( struct window_surface *surface, HWND hwnd );
+ extern void hold_window_frame( HWND hwnd, BOOL hold );
+ extern BOOL animate_show_window( HWND hwnd, UINT time, UINT flags );
++extern void flush_window_surface( HWND hwnd );
+ extern void move_window_bits( HWND hwnd, const struct window_rects *rects, const RECT *valid_rects );
+ extern void move_window_bits_surface( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
+                                       const RECT *old_visible_rect, const RECT *valid_rects );
+@@ -64,6 +65,7 @@ extern BOOL has_wide_frame( UINT style, UINT ex_style );
+ extern BOOL adjust_window_rect( RECT *rect, DWORD style, BOOL menu, DWORD ex_style, UINT dpi );
+ extern LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
+                                     BOOL ansi );
++extern LRESULT set_caption_data( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL ansi );
+ extern LRESULT desktop_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, BOOL ansi );
+ extern void draw_menu_button( HWND hwnd, HDC dc, RECT *r, enum NONCLIENT_BUTTON_TYPE, BOOL down, BOOL grayed );
+ extern BOOL draw_frame_menu( HDC dc, RECT *r, UINT flags );
+@@ -119,6 +121,7 @@ extern USHORT map_scan_to_kbd_vkey( USHORT scan, HKL layout );
+ /* menu.c */
+ extern UINT draw_nc_menu_bar( HDC hdc, RECT *rect, HWND hwnd );
+ extern void end_menu( HWND hwnd );
++extern void end_minimized_menu( HWND hwnd );
+ extern HMENU get_menu( HWND hwnd );
+ extern UINT get_menu_bar_height( HWND hwnd, UINT width, INT org_x, INT org_y );
+ extern void reset_menu_fonts(void);
+@@ -185,7 +188,7 @@ extern HBITMAP get_display_bitmap(void);
+ extern void reload_desk_wallpaper( HWND hwnd );
+ extern void reload_nc_metrics( HWND hwnd );
+ extern void reload_sys_colors(void);
+-extern void update_window_surface_region( HWND hwnd );
++extern void update_window_surface_region( HWND hwnd, BOOL child );
+ extern BOOL replace_cursor( HCURSOR target, HCURSOR source );
+ extern INT get_display_depth( UNICODE_STRING *name );
+ extern RECT get_display_rect( const WCHAR *display );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 58d08a3..f57cd89 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2101,6 +2101,33 @@ static BOOL alpha_zero_window( HWND hwnd )
+     return (flags & LWA_ALPHA) && !alpha;
+ }
+ 
++/* win4wine: with more than one monitor, Windows (since Vista) does not show the
++ * borders of a maximized window, which lie outside its monitor, on the one beside
++ * it. GetWindowRgn does not tell of it. SHAPE may be 0, for the whole window. */
++static void clip_to_monitor( HWND hwnd, const WND *win, HRGN *shape )
++{
++    MONITORINFO info;
++    HRGN region;
++    RECT rect;
++
++    if (!win4wine_external_shell() || win->parent != get_desktop_window()) return;
++    if ((win->dwStyle & (WS_MAXIMIZE | WS_MINIMIZE)) != WS_MAXIMIZE) return;
++    if (get_system_metrics( SM_CMONITORS ) < 2) return;
++
++    info = monitor_info_from_rect( win->rects.window, get_dpi_for_window( hwnd ) );
++    if (!intersect_rect( &rect, &info.rcMonitor, &win->rects.visible )) return;
++    if (EqualRect( &rect, &win->rects.visible )) return;
++    /* the shape is relative to the visible rectangle */
++    OffsetRect( &rect, -win->rects.visible.left, -win->rects.visible.top );
++    region = NtGdiCreateRectRgn( rect.left, rect.top, rect.right, rect.bottom );
++    if (*shape)
++    {
++        NtGdiCombineRgn( *shape, *shape, region, RGN_AND );
++        NtGdiDeleteObjectApp( region );
++    }
++    else *shape = region;
++}
++
+ /***********************************************************************
+  *           update_surface_region
+  */
+@@ -2129,6 +2156,7 @@ static void update_surface_region( HWND hwnd )
+         if (win->dwExStyle & WS_EX_LAYOUTRTL) NtUserMirrorRgn( hwnd, shape );
+         NtGdiDeleteObjectApp( region );
+     }
++    clip_to_monitor( hwnd, win, &shape );
+     window_surface_set_shape( win->surface, shape );
+ 
+     if (get_window_region( hwnd, TRUE, &region, &visible )) goto done;
+@@ -2169,13 +2197,14 @@ done:
+     release_win_ptr( win );
+ }
+ 
+-/* WM_WINE_SURFACEREGION (win4wine), in the toplevel's thread */
+-void update_window_surface_region( HWND hwnd )
++/* WM_WINE_SURFACEREGION (win4wine), in the toplevel's thread; CHILD: for a
++ * child of another process, else for a change of the monitors */
++void update_window_surface_region( HWND hwnd, BOOL child )
+ {
+     WND *win = get_win_ptr( hwnd );
+ 
+     if (!win || win == WND_DESKTOP || win == WND_OTHER_PROCESS) return;
+-    win->flags |= WIN_OTHER_PROCESS_CHILD;
++    if (child) win->flags |= WIN_OTHER_PROCESS_CHILD;
+     release_win_ptr( win );
+     update_surface_region( hwnd );
+ }
+@@ -2986,6 +3015,32 @@ static void blend_tray_background( struct window_surface *surface, const RECT *r
+     }
+ }
+ 
++/* win4wine: another window with per-pixel alpha, on an X server without a compositor.
++ * Its shadow would be a black band: leave out the mostly transparent pixels, and the
++ * translucent black ones. An image that is mostly translucent itself, such as a dragged
++ * one, stays as it is. */
++static void leave_out_translucent_edge( struct window_surface *surface, const RECT *rect )
++{
++    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    UINT i, count, translucent = 0, solid = 0;
++    static const SIZE no_size;
++    static const POINT no_offset;
++    DWORD *color;
++
++    if (!(color = window_surface_get_color( surface, info ))) return;
++    if (info->bmiHeader.biBitCount != 32) return;
++    count = info->bmiHeader.biWidth * abs( info->bmiHeader.biHeight );
++    for (i = 0; i < count; i++)
++    {
++        if (color[i] >> 24 >= 0x80) solid++;
++        else if (color[i] >> 24) translucent++;
++    }
++    if (translucent >= solid) return;
++    for (i = 0; i < count; i++) if (!(color[i] & 0xffffff) && color[i] >> 24 != 0xff) color[i] = 0;
++    blend_tray_background( surface, rect, rect, no_offset, no_size, NULL );
++}
++
+ /* The premultiplied images of those windows, to blend them again when their owner
+  * shows new pixels: the Start menu's user picture is made before the menu draws. */
+ struct shell_overlay
+@@ -3231,6 +3286,9 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
+             blend_tray_background( surface, &rect, &new_rects.window, background_offset, background_size,
+                                    background );
+         }
++        else if (ret && (flags & ULW_ALPHA) && blend && (blend->AlphaFormat & AC_SRC_ALPHA) &&
++                 win4wine_external_shell() && !getenv( "WIN4WINE_COMPOSITED" ))
++            leave_out_translucent_edge( surface, &rect );
+         window_surface_unlock( surface );
+         if (overlay_bits) save_shell_overlay( tray, surface, &rect, &new_rects.window, overlay_bits );
+         free( background );
+@@ -5150,6 +5208,17 @@ static HWND enable_immersive_owner( HWND hwnd )
+     return 0;
+ }
+ 
++/* win4wine: a window that takes over from a closed or minimized one before the tool
++ * windows do: the taskbar is the next one below a topmost window */
++static BOOL is_program_window( HWND hwnd )
++{
++    DWORD ex_style;
++
++    if (!can_activate_window( hwnd )) return FALSE;
++    ex_style = get_window_long( hwnd, GWL_EXSTYLE );
++    return (ex_style & WS_EX_APPWINDOW) || !(ex_style & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE));
++}
++
+ static void activate_other_window( HWND hwnd )
+ {
+     activate_other_window_from( hwnd, FALSE );
+@@ -5177,6 +5246,15 @@ static void activate_other_window_from( HWND hwnd, BOOL from_taskbar )
+         (!is_iconic( hwnd ) || !(get_window_long( hwnd_to, GWL_EXSTYLE ) & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE))))
+         goto done;
+ 
++    if (win4wine_external_shell())
++    {
++        for (hwnd_to = hwnd; (hwnd_to = get_window_relative( hwnd_to, GW_HWNDNEXT )); )
++            if (is_program_window( hwnd_to )) goto done;
++        for (hwnd_to = get_window_relative( get_desktop_window(), GW_CHILD ); hwnd_to && hwnd_to != hwnd;
++             hwnd_to = get_window_relative( hwnd_to, GW_HWNDNEXT ))
++            if (is_program_window( hwnd_to )) goto done;
++    }
++
+     hwnd_to = hwnd;
+     for (;;)
+     {
+@@ -5255,7 +5333,10 @@ MINMAXINFO get_min_max_info( HWND hwnd )
+     if (has_wide_frame( style, exstyle )) adjusted_style |= WS_THICKFRAME;
+ 
+     get_client_rect( NtUserGetAncestor( hwnd, GA_PARENT ), &rc, get_thread_dpi() );
+-    adjust_window_rect( &rc, adjusted_style, (style & WS_POPUP) && get_menu( hwnd ), exstyle, get_system_dpi() );
++    /* win4wine: a menu does not move a maximized window on Windows, whatever its
++     * style; with it, the title bar of a WS_POPUP one was above the screen */
++    adjust_window_rect( &rc, adjusted_style, !win4wine_external_shell() && (style & WS_POPUP) && get_menu( hwnd ),
++                        exstyle, get_system_dpi() );
+ 
+     xinc = -rc.left;
+     yinc = -rc.top;
+@@ -5568,6 +5649,9 @@ static UINT window_min_maximize( HWND hwnd, UINT cmd, RECT *rect )
+         /* Restore to normal position */
+ 
+         *rect = wpl.rcNormalPosition;
++        /* win4wine: as on Windows, not where no monitor is any more */
++        if (win4wine_external_shell() && NtUserGetAncestor( hwnd, GA_PARENT ) == get_desktop_window())
++            make_rect_onscreen( rect );
+         break;
+     }
+     share_window_placement( hwnd );
+@@ -5847,6 +5931,10 @@ static BOOL show_window( HWND hwnd, INT cmd )
+             NtUserNotifyWinEvent( EVENT_SYSTEM_MINIMIZEEND, hwnd, OBJID_WINDOW, 0 );
+     }
+ 
++    /* win4wine: as on Windows, a menu of the window goes with it (Win+D with a
++     * menu open left the menu alone on the desktop) */
++    if (win4wine_external_shell() && !(style & WS_MINIMIZE) && (new_style & WS_MINIMIZE)) end_minimized_menu( hwnd );
++
+     /* win4wine: as on Windows, minimizing the active window activates the next
+      * window in the Z order (the taskbar button of the active window, its
+      * Minimize button); Wine left the minimized window active and the
+@@ -7254,6 +7342,10 @@ ULONG_PTR WINAPI NtUserCallHwndParam( HWND hwnd, DWORD_PTR param, DWORD code )
+     case NtUserCallHwndParam_AnimateShow:
+         return animate_show_window( hwnd, HIWORD(param), LOWORD(param) );
+ 
++    case NtUserCallHwndParam_FlushSurface:
++        flush_window_surface( hwnd );
++        return 0;
++
+     case NtUserCallHwndParam_ClientToScreen:
+         return client_to_screen( hwnd, (POINT *)param );
+ 
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index ea53b79..bf32589 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1654,6 +1654,102 @@ static int xshm_error_handler( Display *display, XErrorEvent *event, void *arg )
+     return 1;  /* FIXME: should check event contents */
+ }
+ 
++/* win4wine: shared memory of surfaces that are gone, still attached here and in
++ * the X server. A window that is maximized and restored gets a new surface each
++ * time, and the first touch of new memory took longer than drawing in it. */
++#define KEPT_SEGMENTS 3
++#define KEPT_BYTES (20 * 1024 * 1024)
++#define KEPT_MS 30000
++
++static struct
++{
++    XShmSegmentInfo info;
++    size_t size;            /* 0 if the entry is free */
++    DWORD time;
++} kept_segments[KEPT_SEGMENTS];
++static pthread_mutex_t kept_segments_lock = PTHREAD_MUTEX_INITIALIZER;
++
++static void free_segment( XShmSegmentInfo *info )
++{
++    XShmDetach( gdi_display, info );
++    shmdt( info->shmaddr );
++}
++
++static size_t get_segment_size( int shmid )
++{
++    struct shmid_ds ds;
++    return shmctl( shmid, IPC_STAT, &ds ) == -1 ? 0 : ds.shm_segsz;
++}
++
++/* frees what has been kept for too long */
++static void expire_segments(void)
++{
++    DWORD now = NtGetTickCount();
++    unsigned int i;
++
++    pthread_mutex_lock( &kept_segments_lock );
++    for (i = 0; i < KEPT_SEGMENTS; i++)
++    {
++        if (!kept_segments[i].size || now - kept_segments[i].time < KEPT_MS) continue;
++        free_segment( &kept_segments[i].info );
++        kept_segments[i].size = 0;
++    }
++    pthread_mutex_unlock( &kept_segments_lock );
++}
++
++/* keeps a segment, or frees it; the largest ones, which cost the most, stay */
++static void release_segment( XShmSegmentInfo *info )
++{
++    size_t size = win4wine_external_shell() ? get_segment_size( info->shmid ) : 0;
++    unsigned int i, slot = 0;
++    size_t total = size;
++
++    if (!size || size > KEPT_BYTES)
++    {
++        free_segment( info );
++        return;
++    }
++    expire_segments();
++    pthread_mutex_lock( &kept_segments_lock );
++    for (i = 0; i < KEPT_SEGMENTS; i++)
++    {
++        total += kept_segments[i].size;
++        if (kept_segments[i].size < kept_segments[slot].size) slot = i;
++    }
++    if (kept_segments[slot].size < size && total - kept_segments[slot].size <= KEPT_BYTES)
++    {
++        if (kept_segments[slot].size) free_segment( &kept_segments[slot].info );
++        kept_segments[slot].info = *info;
++        kept_segments[slot].size = size;
++        kept_segments[slot].time = NtGetTickCount();
++    }
++    else free_segment( info );
++    pthread_mutex_unlock( &kept_segments_lock );
++}
++
++/* a kept segment of at least SIZE bytes, but not one that is much too large */
++static BOOL reuse_segment( size_t size, XShmSegmentInfo *info )
++{
++    unsigned int i, best = KEPT_SEGMENTS;
++
++    pthread_mutex_lock( &kept_segments_lock );
++    for (i = 0; i < KEPT_SEGMENTS; i++)
++    {
++        if (kept_segments[i].size < size || kept_segments[i].size / 4 > size) continue;
++        if (best == KEPT_SEGMENTS || kept_segments[i].size < kept_segments[best].size) best = i;
++    }
++    if (best < KEPT_SEGMENTS)
++    {
++        *info = kept_segments[best].info;
++        kept_segments[best].size = 0;
++    }
++    pthread_mutex_unlock( &kept_segments_lock );
++    if (best == KEPT_SEGMENTS) return FALSE;
++    /* the X server may still have to read the old picture */
++    XSync( gdi_display, False );
++    return TRUE;
++}
++
+ static XImage *create_shm_image( const XVisualInfo *vis, int width, int height, x11drv_xshm_info_t *shminfo )
+ {
+     XImage *image;
+@@ -1663,6 +1759,12 @@ static XImage *create_shm_image( const XVisualInfo *vis, int width, int height,
+     if (!image) return NULL;
+     if (image->bytes_per_line & 3) goto failed;  /* we need 32-bit alignment */
+ 
++    if (reuse_segment( image->bytes_per_line * height, shminfo ))
++    {
++        image->data = shminfo->shmaddr;
++        return image;
++    }
++
+     shminfo->shmid = shmget( IPC_PRIVATE, image->bytes_per_line * height, IPC_CREAT | 0700 );
+     if (shminfo->shmid == -1) goto failed;
+ 
+@@ -1695,9 +1797,7 @@ static BOOL destroy_shm_image( XImage *image, x11drv_xshm_info_t *shminfo )
+ {
+     if (shminfo->shmid == -1) return FALSE;
+ 
+-    XShmDetach( gdi_display, shminfo );
+-    shmdt( shminfo->shmaddr );
+-
++    release_segment( shminfo );
+     return TRUE;
+ }
+ 
+diff --git a/dlls/winex11.drv/event.c b/dlls/winex11.drv/event.c
+index 1d376b0..d4c66bc 100644
+--- a/dlls/winex11.drv/event.c
++++ b/dlls/winex11.drv/event.c
+@@ -104,7 +104,7 @@ static x11drv_event_handler handlers[MAX_EVENT_HANDLERS] =
+     X11DRV_ButtonRelease,     /*  5 ButtonRelease */
+     X11DRV_MotionNotify,      /*  6 MotionNotify */
+     X11DRV_EnterNotify,       /*  7 EnterNotify */
+-    NULL,                     /*  8 LeaveNotify */
++    X11DRV_LeaveNotify,       /*  8 LeaveNotify */
+     X11DRV_FocusIn,           /*  9 FocusIn */
+     X11DRV_FocusOut,          /* 10 FocusOut */
+     X11DRV_KeymapNotify,      /* 11 KeymapNotify */
+diff --git a/dlls/winex11.drv/mouse.c b/dlls/winex11.drv/mouse.c
+index 1ddd302..2951452 100644
+--- a/dlls/winex11.drv/mouse.c
++++ b/dlls/winex11.drv/mouse.c
+@@ -53,6 +53,7 @@ MAKE_FUNCPTR(XcursorLibraryLoadCursor);
+ #include "x11drv.h"
+ #include "winreg.h"
+ #include "wine/server.h"
++#include "wine/win4wine.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(cursor);
+@@ -1647,6 +1648,41 @@ BOOL X11DRV_EnterNotify( HWND hwnd, XEvent *xev )
+     return TRUE;
+ }
+ 
++/***********************************************************************
++ *           X11DRV_LeaveNotify
++ *
++ * win4wine: in an external shell session the pointer can leave a Wine
++ * window for a Linux window, which sends Wine no motion. Windows sends the
++ * mouse move to the window the cursor is over now, so the window left gets
++ * WM_MOUSELEAVE and its tooltips close; without the move Wine kept the
++ * cursor on the window left, and a toolbar's tooltip stayed open (and even
++ * opened later) over the Linux window. */
++BOOL X11DRV_LeaveNotify( HWND hwnd, XEvent *xev )
++{
++    XCrossingEvent *event = &xev->xcrossing;
++    INPUT input;
++
++    if (win4wine_shell() == WIN4WINE_SHELL_NONE) return FALSE;
++
++    TRACE( "hwnd %p/%lx pos %d,%d mode %d detail %d\n", hwnd, event->window,
++           event->x, event->y, event->mode, event->detail );
++
++    if (event->mode != NotifyNormal || event->detail == NotifyInferior) return FALSE;
++    if (hwnd == x11drv_thread_data()->grab_hwnd) return FALSE;
++    if (is_old_motion_event( event->serial )) return FALSE;
++
++    input.mi.dx          = event->x;
++    input.mi.dy          = event->y;
++    input.mi.mouseData   = 0;
++    input.mi.dwFlags     = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE;
++    input.mi.time        = EVENT_x11_time_to_win32_time( event->time );
++    input.mi.dwExtraInfo = 0;
++
++    map_event_coords( hwnd, event->window, event->root, event->x_root, event->y_root, &input );
++    send_mouse_input( hwnd, event->window, event->state, &input );
++    return TRUE;
++}
++
+ #ifdef HAVE_X11_EXTENSIONS_XINPUT2_H
+ 
+ /***********************************************************************
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 58f1612..5a0ffd4 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -563,6 +563,9 @@ static int get_window_attributes( struct x11drv_win_data *data, XSetWindowAttrib
+     /* for transparent windows, exclude mouse events to allow mouse pass-through */
+     if (!(ex_style & WS_EX_TRANSPARENT)) attr->event_mask |= (PointerMotionMask | ButtonPressMask |
+                                                               ButtonReleaseMask | EnterWindowMask);
++    /* win4wine: the pointer leaving for a Linux window (X11DRV_LeaveNotify) */
++    if (!(ex_style & WS_EX_TRANSPARENT) && win4wine_shell() != WIN4WINE_SHELL_NONE)
++        attr->event_mask |= LeaveWindowMask;
+ 
+     return (CWSaveUnder | CWColormap | CWBorderPixel |
+             (data->preserve_no_redraw || data->show_through ? CWBackPixmap : CWBackPixel) |
+@@ -1788,6 +1791,13 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+     BOOL old_above = data->pending_state.above;
+     XWindowChanges changes;
+     RECT *new_rect = &rect;
++    POINT origin = virtual_screen_to_root( 0, 0 );
++    /* win4wine: when the outputs are arranged again, the virtual screen's
++     * corner moves in the root while the windows keep their places on their
++     * monitors: the shell's windows (the taskbar on the primary monitor) go
++     * with them. */
++    BOOL moved = win4wine_external_shell() && data->whole_window != root_window && !data->embedded &&
++                 (origin.x != data->config_origin.x || origin.y != data->config_origin.y);
+ 
+     /* The companion WM delegates maximized geometry to the Wine owner thread.
+      * Other WMs retain the usual managed-window resize policy. */
+@@ -1806,7 +1816,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+     data->desired_state.above = above;
+     if (!data->whole_window) return; /* no window, nothing to update */
+     /* a window of the shell's bands (user32's CreateWindowInBand) is raised here, not by the window manager */
+-    if (EqualRect( old_rect, new_rect ) && !(above && data->managed && data->band) &&
++    if (EqualRect( old_rect, new_rect ) && !moved && !(above && data->managed && data->band) &&
+         (old_above || !above || data->managed)) return; /* rects are the same, no need to be raised, nothing to update */
+     if (!EqualRect( old_rect, new_rect )) outdate_drop_shadow( data );
+     if (window_needs_config_change_delay( data ))
+@@ -1832,7 +1842,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+         new_rect->bottom = new_rect->top + old_rect->bottom - old_rect->top;
+     }
+ 
+-    if (old_rect->left != new_rect->left || old_rect->top != new_rect->top)
++    if (old_rect->left != new_rect->left || old_rect->top != new_rect->top || moved)
+     {
+         POINT pt = virtual_screen_to_root( new_rect->left, new_rect->top );
+         changes.x = pt.x;
+@@ -1852,6 +1862,7 @@ static void window_set_config( struct x11drv_win_data *data, RECT rect, BOOL abo
+ 
+     data->pending_state.rect = *new_rect;
+     data->pending_state.above = above;
++    data->config_origin = origin;
+     data->configure_serial = NextRequest( data->display );
+     TRACE( "window %p/%lx, requesting config %s mask %#x above %u, serial %lu\n", data->hwnd, data->whole_window,
+            wine_dbgstr_rect(new_rect), mask, above, data->configure_serial );
+@@ -2450,21 +2461,47 @@ void window_configure_notify( struct x11drv_win_data *data, unsigned long serial
+     window_set_config( data, data->desired_state.rect, FALSE );
+ }
+ 
++/* win4wine: whether the window manager has not shown HWND's window yet */
++static BOOL window_awaits_map( HWND hwnd )
++{
++    struct x11drv_win_data *data;
++    BOOL awaits;
++
++    if (!(data = get_win_data( hwnd ))) return FALSE;
++    awaits = data->current_state.wm_state != NormalState;
++    release_win_data( data );
++    return awaits;
++}
++
+ void net_active_window_notify( unsigned long serial, Window value, Time time )
+ {
+     struct x11drv_thread_data *data = x11drv_thread_data();
+     Window *desired = &data->desired_state.net_active_window, *pending = &data->pending_state.net_active_window, *current = &data->current_state.net_active_window;
+     unsigned long *expect_serial = &data->net_active_window_serial;
+-    const char *expected, *received;
++    const char *expected, *received, *reason = NULL;
+     HWND current_hwnd, pending_hwnd;
+ 
+     current_hwnd = hwnd_from_window( data->display, value );
+     pending_hwnd = hwnd_from_window( data->display, *pending );
+ 
++    /* win4wine: the window manager activates a window when it maps. When that
++     * window owns the one that is to be active and is not mapped yet (its
++     * request was skipped in set_net_active_window), this is not the answer
++     * to it, however late it comes: the owned window stays the foreground
++     * one. XP's log off dialog, shown over its dimmed screen, closes when it
++     * loses the activation. */
++    if (win4wine_external_shell() && *expect_serial && serial >= *expect_serial && current_hwnd && pending_hwnd &&
++        current_hwnd != pending_hwnd && window_awaits_map( pending_hwnd ))
++    {
++        HWND owner = pending_hwnd;
++        while ((owner = NtUserGetWindowRelative( owner, GW_OWNER )) && owner != current_hwnd) {}
++        if (owner) reason = "the owner's ";
++    }
++
+     received = wine_dbg_sprintf( "_NET_ACTIVE_WINDOW %p/%lx serial %lu time %lu", current_hwnd, value, serial, time );
+     expected = *expect_serial ? wine_dbg_sprintf( ", expected %p/%lx serial %lu", pending_hwnd, *pending, *expect_serial ) : "";
+     if (!handle_state_change( serial, expect_serial, sizeof(value), &value, desired, pending,
+-                              current, expected, "", received, NULL ))
++                              current, expected, "", received, reason ))
+         return;
+ 
+     NtUserPostMessage( NtUserGetForegroundWindow(), WM_WINE_WINDOW_STATE_CHANGED, 0, 0 );
+@@ -3015,6 +3052,7 @@ static void create_whole_window( struct x11drv_win_data *data )
+     else if (cy > 65535) cy = 65535;
+ 
+     pos = virtual_screen_to_root( data->rects.visible.left, data->rects.visible.top );
++    data->config_origin = virtual_screen_to_root( 0, 0 );
+     data->whole_window = XCreateWindow( data->display, root_window, pos.x, pos.y,
+                                         cx, cy, 0, data->vis.depth, InputOutput,
+                                         data->vis.visual, mask, &attr );
+@@ -4875,6 +4913,17 @@ static LRESULT start_screensaver(void)
+ }
+ 
+ 
++/* win4wine: the genuine shell's taskbar. Only Explorer knows where it may go and how tall it is. */
++static BOOL is_external_taskbar( HWND hwnd )
++{
++    static const WCHAR shell_traywndW[] = {'S','h','e','l','l','_','T','r','a','y','W','n','d'};
++    WCHAR buffer[32];
++    UNICODE_STRING name = { .MaximumLength = sizeof(buffer), .Buffer = buffer };
++
++    return win4wine_external_shell() && NtUserGetClassName( hwnd, FALSE, &name ) == ARRAY_SIZE(shell_traywndW) &&
++           !memcmp( buffer, shell_traywndW, sizeof(shell_traywndW) );
++}
++
+ /***********************************************************************
+  *           SysCommand   (X11DRV.@)
+  *
+@@ -4933,6 +4982,7 @@ LRESULT X11DRV_SysCommand( HWND hwnd, WPARAM wparam, LPARAM lparam, const POINT
+     }
+ 
+     if (NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_MAXIMIZE) goto failed;
++    if (is_external_taskbar( hwnd )) goto failed;
+ 
+     if (!is_net_supported( x11drv_atom(_NET_WM_MOVERESIZE) ))
+     {
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 3393bf0..70c0dd6 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -677,6 +677,7 @@ extern BOOL X11DRV_ButtonPress( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_ButtonRelease( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_MotionNotify( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_EnterNotify( HWND hwnd, XEvent *event );
++extern BOOL X11DRV_LeaveNotify( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_KeyEvent( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_KeymapNotify( HWND hwnd, XEvent *event );
+ extern BOOL X11DRV_DestroyNotify( HWND hwnd, XEvent *event );
+@@ -785,6 +786,7 @@ struct x11drv_win_data
+     unsigned long mwm_hints_serial;    /* serial of last pending _MOTIF_WM_HINTS request */
+     unsigned long wm_normal_hints_serial;/* serial of last pending WM_NORMAL_HINTS request */
+     unsigned long configure_serial;    /* serial of last pending configure request */
++    POINT          config_origin;      /* win4wine: the virtual screen's corner in the root at the last request */
+     unsigned long net_wm_icon_serial;  /* serial of last pending _NET_WM_ICON request */
+     BOOL preserve_no_redraw;          /* opt-in popup shown without redrawing */
+     BOOL show_through;                /* opt-in popup: no X background */
+diff --git a/dlls/winex11.drv/xrandr.c b/dlls/winex11.drv/xrandr.c
+index b147b95..a240d85 100644
+--- a/dlls/winex11.drv/xrandr.c
++++ b/dlls/winex11.drv/xrandr.c
+@@ -624,6 +624,22 @@ static RRCrtc get_output_free_crtc( XRRScreenResources *resources, XRROutputInfo
+     return 0;
+ }
+ 
++/* A monitor that was unplugged keeps its CRTC until somebody turns it off. */
++static BOOL is_crtc_connected( XRRScreenResources *resources, const XRRCrtcInfo *crtc_info )
++{
++    XRROutputInfo *output_info;
++    BOOL connected = FALSE;
++    INT i;
++
++    for (i = 0; i < crtc_info->noutput && !connected; ++i)
++    {
++        if (!(output_info = pXRRGetOutputInfo( gdi_display, resources, crtc_info->outputs[i] ))) continue;
++        connected = output_info->connection == RR_Connected;
++        pXRRFreeOutputInfo( output_info );
++    }
++    return connected;
++}
++
+ static RECT get_primary_rect( XRRScreenResources *resources )
+ {
+     XRROutputInfo *output_info = NULL;
+@@ -666,7 +682,7 @@ fallback:
+         if (!crtc_info)
+             continue;
+ 
+-        if (!crtc_info->mode)
++        if (!crtc_info->mode || !is_crtc_connected( resources, crtc_info ))
+         {
+             pXRRFreeCrtcInfo( crtc_info );
+             continue;
+diff --git a/include/ntuser.h b/include/ntuser.h
+index 7b8bc28..c876565 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -1498,6 +1498,7 @@ enum
+     NtUserCallHwndParam_SetRawWindowPos,
+     NtUserCallHwndParam_HoldFrame,
+     NtUserCallHwndParam_AnimateShow,
++    NtUserCallHwndParam_FlushSurface,
+ };
+ 
+ struct get_window_rects_params
+diff --git a/include/wine/win4wine.h b/include/wine/win4wine.h
+index 26f8f5f..acd393e 100644
+--- a/include/wine/win4wine.h
++++ b/include/wine/win4wine.h
+@@ -5,6 +5,8 @@
+  * have WIN4WINE_EXTERNAL_SHELL in their environment (with any value), so
+  * that ordinary Wine applications keep Wine's behaviour. Unix libraries
+  * read the Unix environment, PE modules (ntdll through Rtl) the process
++ * environment. Each source file looks once and keeps the answer: painting a
++ * window's frame asks thousands of times, and a lookup walks the whole
+  * environment.
+  *
+  * WIN4WINE_SHELL names the session's shell when it is not XP's: win7,
+@@ -38,7 +40,10 @@ enum win4wine_shell
+ 
+ static inline BOOL win4wine_external_shell(void)
+ {
+-    return getenv( "WIN4WINE_EXTERNAL_SHELL" ) != NULL;
++    static int external = -1;
++
++    if (external < 0) external = getenv( "WIN4WINE_EXTERNAL_SHELL" ) != NULL;
++    return external;
+ }
+ 
+ static inline BOOL win4wine_shell_name_is( const char *name, size_t len, const char *expected )
+@@ -88,8 +93,14 @@ static inline BOOL win4wine_shell_name_is( const WCHAR *name, unsigned int len,
+ 
+ static inline BOOL win4wine_external_shell(void)
+ {
+-    UNICODE_STRING name = RTL_CONSTANT_STRING( L"WIN4WINE_EXTERNAL_SHELL" ), value = { 0 };
+-    return RtlQueryEnvironmentVariable_U( NULL, &name, &value ) != STATUS_VARIABLE_NOT_FOUND;
++    static int external = -1;
++
++    if (external < 0)
++    {
++        UNICODE_STRING name = RTL_CONSTANT_STRING( L"WIN4WINE_EXTERNAL_SHELL" ), value = { 0 };
++        external = RtlQueryEnvironmentVariable_U( NULL, &name, &value ) != STATUS_VARIABLE_NOT_FOUND;
++    }
++    return external;
+ }
+ 
+ static inline enum win4wine_shell win4wine_shell(void)

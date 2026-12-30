@@ -1,0 +1,1035 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] gdi32, win32u, winex11, gdiplus, wineps: text and pictures
+
+Purpose: characters above U+FFFF, scaled pictures, printing.
+Windows behavior: ExtTextOutW and DrawTextW draw a surrogate pair as one character.
+Change: so they do here; a font that a registry link names is opened again; the console
+finds its fonts; pictures are scaled faster with the same result; PostScript output has
+the outlines of CFF fonts.
+Origin: Based on win4wine by mikuta0407 (https://github.com/mikuta0407/win4wine), whose
+patches these are, fitted to the ones before: win32u-surrogate-pairs,
+win32u-registry-link-reopen, gdi32-win32u-console-font-list,
+win32u-faster-halftone-stretch, gdiplus-blend-bitmap-rows,
+gdiplus-sample-fewer-rounding-switches, wineps-cff-outlines.
+Scope: all programs.
+---
+ dlls/gdi32/text.c               |   3 +-
+ dlls/gdiplus/graphics.c         | 237 ++++++++++++++++++++++++++++++++++++++--
+ dlls/win32u/dibdrv/graphics.c   |  33 +++++-
+ dlls/win32u/dibdrv/primitives.c | 102 +++++++++++------
+ dlls/win32u/font.c              |  40 +++++--
+ dlls/win32u/gdiobj.c            |   4 +
+ dlls/wineps.drv/type1.c         | 102 ++++++++++++++++-
+ dlls/winex11.drv/xrender.c      | 113 ++++++++++++-------
+ include/wine/gdi_driver.h       |  19 ++++
+ 9 files changed, 553 insertions(+), 100 deletions(-)
+
+diff --git a/dlls/gdi32/text.c b/dlls/gdi32/text.c
+index 6cb8977..7e461d9 100644
+--- a/dlls/gdi32/text.c
++++ b/dlls/gdi32/text.c
+@@ -2020,7 +2020,8 @@ DWORD WINAPI GetGlyphOutlineA( HDC hdc, UINT ch, UINT format, GLYPHMETRICS *metr
+ DWORD WINAPI GetGlyphOutlineW( HDC hdc, UINT ch, UINT format, GLYPHMETRICS *metrics,
+                                DWORD size, void *buffer, const MAT2 *mat2 )
+ {
+-    return NtGdiGetGlyphOutline( hdc, ch, format, metrics, size, buffer, mat2, FALSE );
++    /* only the lower 16 bits count; win32u takes surrogate pairs as one character */
++    return NtGdiGetGlyphOutline( hdc, ch & 0xffff, format, metrics, size, buffer, mat2, FALSE );
+ }
+ 
+ /*************************************************************************
+diff --git a/dlls/gdiplus/graphics.c b/dlls/gdiplus/graphics.c
+index caff8a8..e648e3d 100644
+--- a/dlls/gdiplus/graphics.c
++++ b/dlls/gdiplus/graphics.c
+@@ -511,6 +511,157 @@ static GpStatus get_clip_hrgn(GpGraphics *graphics, HRGN *hrgn)
+     return stat;
+ }
+ 
++/* Blend one colour channel onto an opaque destination. The result of
++ * color_over() and color_over_fgpremult() when the destination alpha is 255:
++ * the background weight is 255 - fg_alpha and the divisor is always 255. */
++static inline BYTE blend_opaque_channel(UINT bg, UINT fg, UINT bg_alpha, UINT fg_weight)
++{
++    return (bg * bg_alpha + fg * fg_weight) / 0xff;
++}
++
++/* src over an opaque dst; the alpha of the result is 255 and is not returned */
++static inline ARGB color_over_opaque(ARGB bg, ARGB fg, BOOL fg_premult)
++{
++    UINT fg_alpha = fg >> 24;
++    UINT bg_alpha = 0xff - fg_alpha;
++    UINT fg_weight = fg_premult ? 0xff : fg_alpha;
++
++    return (blend_opaque_channel((bg >> 16) & 0xff, (fg >> 16) & 0xff, bg_alpha, fg_weight) << 16) |
++           (blend_opaque_channel((bg >> 8) & 0xff, (fg >> 8) & 0xff, bg_alpha, fg_weight) << 8) |
++           blend_opaque_channel(bg & 0xff, fg & 0xff, bg_alpha, fg_weight);
++}
++
++/* same as getpixel_32bppPARGB() */
++static inline ARGB pargb_to_argb(ARGB color)
++{
++    BYTE a = color >> 24, r = color >> 16, g = color >> 8, b = color;
++
++    if (a)
++    {
++        DWORD scaled_q = (255 << 15) / a;
++        r = (r > a) ? 0xff : (r * scaled_q) >> 15;
++        g = (g > a) ? 0xff : (g * scaled_q) >> 15;
++        b = (b > a) ? 0xff : (b * scaled_q) >> 15;
++    }
++    return (a << 24) | (r << 16) | (g << 8) | b;
++}
++
++/* same as setpixel_32bppPARGB() */
++static inline ARGB argb_to_pargb(ARGB color)
++{
++    BYTE a = color >> 24, r = color >> 16, g = color >> 8, b = color;
++
++    if (a == 0xff) return color;
++    r = (r * a + 127) / 255;
++    g = (g * a + 127) / 255;
++    b = (b * a + 127) / 255;
++    return (a << 24) | (r << 16) | (g << 8) | b;
++}
++
++/* One row of alpha_blend_bmp_pixels for the common destination formats.
++ * Gives the same bytes as GdipBitmapGetPixel, color_over and
++ * GdipBitmapSetPixel for every pixel. */
++static void alpha_blend_bmp_row(BYTE *dst_row, PixelFormat dst_format, const ARGB *src,
++    INT width, CompositingMode comp_mode, BOOL fg_premult)
++{
++    INT x;
++
++    if (comp_mode == CompositingModeSourceCopy)
++    {
++        switch (dst_format)
++        {
++        case PixelFormat24bppRGB:
++            for (x = 0; x < width; x++, dst_row += 3)
++            {
++                ARGB color = (src[x] & 0xff000000) ? src[x] : 0;
++                dst_row[0] = color;
++                dst_row[1] = color >> 8;
++                dst_row[2] = color >> 16;
++            }
++            break;
++        case PixelFormat32bppRGB:
++            for (x = 0; x < width; x++)
++                ((ARGB *)dst_row)[x] = (src[x] & 0xff000000) ? (src[x] & 0xffffff) : 0;
++            break;
++        case PixelFormat32bppARGB:
++            for (x = 0; x < width; x++)
++                ((ARGB *)dst_row)[x] = (src[x] & 0xff000000) ? src[x] : 0;
++            break;
++        default: /* PixelFormat32bppPARGB */
++            for (x = 0; x < width; x++)
++                ((ARGB *)dst_row)[x] = (src[x] & 0xff000000) ? argb_to_pargb(src[x]) : 0;
++            break;
++        }
++        return;
++    }
++
++    switch (dst_format)
++    {
++    case PixelFormat24bppRGB:
++        for (x = 0; x < width; x++, dst_row += 3)
++        {
++            ARGB color = src[x];
++
++            if (!(color & 0xff000000)) continue;
++            if ((color >> 24) != 0xff || fg_premult)
++                color = color_over_opaque(dst_row[0] | (dst_row[1] << 8) | (dst_row[2] << 16), color, fg_premult);
++            dst_row[0] = color;
++            dst_row[1] = color >> 8;
++            dst_row[2] = color >> 16;
++        }
++        break;
++    case PixelFormat32bppRGB:
++        for (x = 0; x < width; x++)
++        {
++            ARGB color = src[x];
++
++            if (!(color & 0xff000000)) continue;
++            if ((color >> 24) != 0xff || fg_premult)
++                color = color_over_opaque(((ARGB *)dst_row)[x], color, fg_premult);
++            ((ARGB *)dst_row)[x] = color & 0xffffff;
++        }
++        break;
++    case PixelFormat32bppARGB:
++        for (x = 0; x < width; x++)
++        {
++            ARGB color = src[x], dst_color;
++
++            if (!(color & 0xff000000)) continue;
++            if ((color >> 24) != 0xff || fg_premult)
++            {
++                dst_color = ((ARGB *)dst_row)[x];
++                if ((dst_color >> 24) == 0xff)
++                    color = 0xff000000 | color_over_opaque(dst_color, color, fg_premult);
++                else if (fg_premult)
++                    color = color_over_fgpremult(dst_color, color);
++                else
++                    color = color_over(dst_color, color);
++            }
++            ((ARGB *)dst_row)[x] = color;
++        }
++        break;
++    default: /* PixelFormat32bppPARGB */
++        for (x = 0; x < width; x++)
++        {
++            ARGB color = src[x], dst_color;
++
++            if (!(color & 0xff000000)) continue;
++            if ((color >> 24) != 0xff || fg_premult)
++            {
++                dst_color = ((ARGB *)dst_row)[x];
++                if ((dst_color >> 24) == 0xff)
++                    color = 0xff000000 | color_over_opaque(dst_color, color, fg_premult);
++                else if (fg_premult)
++                    color = argb_to_pargb(color_over_fgpremult(pargb_to_argb(dst_color), color));
++                else
++                    color = argb_to_pargb(color_over(pargb_to_argb(dst_color), color));
++            }
++            ((ARGB *)dst_row)[x] = color;
++        }
++        break;
++    }
++}
++
+ /* Draw ARGB data to the given graphics object */
+ static GpStatus alpha_blend_bmp_pixels(GpGraphics *graphics, INT dst_x, INT dst_y,
+     const BYTE *src, INT src_width, INT src_height, INT src_stride, const PixelFormat fmt)
+@@ -519,6 +670,32 @@ static GpStatus alpha_blend_bmp_pixels(GpGraphics *graphics, INT dst_x, INT dst_
+     INT x, y;
+     CompositingMode comp_mode = graphics->compmode;
+ 
++    switch (dst_bitmap->format)
++    {
++    case PixelFormat24bppRGB:
++    case PixelFormat32bppRGB:
++    case PixelFormat32bppARGB:
++    case PixelFormat32bppPARGB:
++    {
++        /* pixels outside the bitmap are dropped, as GdipBitmapSetPixel does */
++        INT left = max(dst_x, 0), top = max(dst_y, 0);
++        INT right = min(dst_x + src_width, dst_bitmap->width);
++        INT bottom = min(dst_y + src_height, dst_bitmap->height);
++        INT bytes = PIXELFORMATBPP(dst_bitmap->format) / 8;
++
++        if (left >= right) return Ok;
++
++        for (y = top; y < bottom; y++)
++            alpha_blend_bmp_row(dst_bitmap->bits + dst_bitmap->stride * y + left * bytes,
++                dst_bitmap->format,
++                (const ARGB *)(src + src_stride * (y - dst_y)) + (left - dst_x),
++                right - left, comp_mode, (fmt & PixelFormatPAlpha) != 0);
++        return Ok;
++    }
++    default:
++        break;
++    }
++
+     for (y=0; y<src_height; y++)
+     {
+         for (x=0; x<src_width; x++)
+@@ -737,12 +914,41 @@ static GpStatus alpha_blend_pixels(GpGraphics *graphics, INT dst_x, INT dst_y,
+     return alpha_blend_pixels_hrgn(graphics, dst_x, dst_y, src, src_width, src_height, src_stride, NULL, fmt);
+ }
+ 
+-static ARGB blend_colors(ARGB start, ARGB end, REAL position)
++/* (INT)floorf(x) for the per-pixel loops, with a truncation only.
++ *
++ * On i386 the compiler expands floorf() and ceilf() inline, each with its own
++ * x87 control word (round down, round up), and the conversion to an integer
++ * with a third (truncate). Sampling one pixel with bilinear filtering loaded
++ * the control word about 30 times with four different values, which took most
++ * of the time of a scaled DrawImage in 32-bit programs. A truncation and a
++ * comparison give the same integer. */
++static inline INT floor_to_int(REAL x)
++{
++    INT i = (INT)x;
++
++    if (i == INT_MIN) return (INT)floorf(x); /* out of range, or exactly this */
++    if (i > x) i--;
++    return i;
++}
++
++/* Not inline: on i386 the callers round the position to a float by passing it. */
++static DECLSPEC_NOINLINE ARGB blend_colors(ARGB start, ARGB end, REAL position)
+ {
+     INT start_a, end_a, final_a;
+     INT pos;
+ 
+-    pos = gdip_round(position * 0xff);
++    pos = floor_to_int(position * 0xff + 0.5); /* gdip_round() */
++
++    if ((start & end) >= 0xff000000 && !(pos & ~0xff))
++    {
++        /* Both opaque: start_a + end_a below is 255 * 255, so the result is
++         * opaque and the channels divide by a constant. */
++        UINT rev = pos ^ 0xff;
++        return 0xff000000 |
++            ((((start >> 16) & 0xff) * rev + ((end >> 16) & 0xff) * pos) / 0xff) << 16 |
++            ((((start >> 8) & 0xff) * rev + ((end >> 8) & 0xff) * pos) / 0xff) << 8 |
++            (((start & 0xff) * rev + (end & 0xff) * pos) / 0xff);
++    }
+ 
+     start_a = ((start >> 24) & 0xff) * (pos ^ 0xff);
+     end_a = ((end >> 24) & 0xff) * pos;
+@@ -1148,6 +1354,21 @@ static ARGB sample_bitmap_pixel(GDIPCONST GpRect *src_rect, LPBYTE bits, UINT wi
+     return ((DWORD*)(bits))[(x - src_rect->X) + (y - src_rect->Y) * src_rect->Width];
+ }
+ 
++/* floorf(x) and its value as an integer, see floor_to_int() */
++static inline INT floor_coord(REAL x, REAL *floor_x)
++{
++    INT i = (INT)x;
++
++    if (i == INT_MIN) /* out of range, or exactly this */
++    {
++        *floor_x = floorf(x);
++        return (INT)*floor_x;
++    }
++    if (i > x) i--;
++    *floor_x = i;
++    return i;
++}
++
+ static ARGB resample_bitmap_pixel(GDIPCONST GpRect *src_rect, LPBYTE bits, UINT width,
+     UINT height, GpPointF *point, GDIPCONST GpImageAttributes *attributes,
+     InterpolationMode interpolation, PixelOffsetMode offset_mode)
+@@ -1168,12 +1389,10 @@ static ARGB resample_bitmap_pixel(GDIPCONST GpRect *src_rect, LPBYTE bits, UINT
+         ARGB top, bottom;
+         float x_offset;
+ 
+-        leftxf = floorf(point->X);
+-        leftx = (INT)leftxf;
+-        rightx = (INT)ceilf(point->X);
+-        topyf = floorf(point->Y);
+-        topy = (INT)topyf;
+-        bottomy = (INT)ceilf(point->Y);
++        leftx = floor_coord(point->X, &leftxf);
++        rightx = leftx + (point->X > leftxf);
++        topy = floor_coord(point->Y, &topyf);
++        bottomy = topy + (point->Y > topyf);
+ 
+         if (leftx == rightx && topy == bottomy)
+             return sample_bitmap_pixel(src_rect, bits, width, height,
+@@ -1211,7 +1430,7 @@ static ARGB resample_bitmap_pixel(GDIPCONST GpRect *src_rect, LPBYTE bits, UINT
+             break;
+         }
+         return sample_bitmap_pixel(src_rect, bits, width, height,
+-            floorf(point->X + pixel_offset), floorf(point->Y + pixel_offset), attributes);
++            floor_to_int(point->X + pixel_offset), floor_to_int(point->Y + pixel_offset), attributes);
+     }
+ 
+     }
+diff --git a/dlls/win32u/dibdrv/graphics.c b/dlls/win32u/dibdrv/graphics.c
+index 92dea91..e9dd8f6 100644
+--- a/dlls/win32u/dibdrv/graphics.c
++++ b/dlls/win32u/dibdrv/graphics.c
+@@ -41,6 +41,8 @@ enum glyph_type
+ {
+     GLYPH_INDEX,
+     GLYPH_WCHAR,
++    GLYPH_PLANE1,  /* U+1xxxx */
++    GLYPH_PLANE2,  /* U+2xxxx */
+     GLYPH_NBTYPES
+ };
+ 
+@@ -621,12 +623,18 @@ void release_cached_font( struct cached_font *font )
+     if (font) InterlockedDecrement( &font->ref );
+ }
+ 
++static inline enum glyph_type get_glyph_type( UINT index, UINT flags )
++{
++    if (flags & ETO_GLYPH_INDEX) return GLYPH_INDEX;
++    return GLYPH_WCHAR + (index >> 16);
++}
++
+ static struct cached_glyph *add_cached_glyph( struct cached_font *font, UINT index, UINT flags,
+                                               struct cached_glyph *glyph )
+ {
+     struct cached_glyph *ret;
+-    enum glyph_type type = (flags & ETO_GLYPH_INDEX) ? GLYPH_INDEX : GLYPH_WCHAR;
+-    UINT page = index / GLYPH_CACHE_PAGE_SIZE;
++    enum glyph_type type = get_glyph_type( index, flags );
++    UINT page = (index & 0xffff) / GLYPH_CACHE_PAGE_SIZE;
+     UINT entry = index % GLYPH_CACHE_PAGE_SIZE;
+ 
+     if (!font->glyphs[type][page])
+@@ -650,8 +658,8 @@ static struct cached_glyph *add_cached_glyph( struct cached_font *font, UINT ind
+ 
+ static struct cached_glyph *get_cached_glyph( struct cached_font *font, UINT index, UINT flags )
+ {
+-    enum glyph_type type = (flags & ETO_GLYPH_INDEX) ? GLYPH_INDEX : GLYPH_WCHAR;
+-    UINT page = index / GLYPH_CACHE_PAGE_SIZE;
++    enum glyph_type type = get_glyph_type( index, flags );
++    UINT page = (index & 0xffff) / GLYPH_CACHE_PAGE_SIZE;
+ 
+     if (!font->glyphs[type][page]) return NULL;
+     return font->glyphs[type][page][index % GLYPH_CACHE_PAGE_SIZE];
+@@ -832,8 +840,21 @@ static void render_string( DC *dc, dib_info *dib, struct cached_font *font, INT
+ 
+     for (i = 0; i < count; i++)
+     {
+-        if (!(glyph = get_cached_glyph( font, str[i], flags )) &&
+-            !(glyph = cache_glyph_bitmap( dc, font, str[i], flags ))) continue;
++        UINT ch = get_text_char( str, count, i, flags );
++
++        if (ch == TEXT_CHAR_NONE)
++        {
++            if (dx && (flags & ETO_PDY))
++            {
++                x += dx[ i * 2 ];
++                y += dx[ i * 2 + 1];
++            }
++            else if (dx) x += dx[ i ];
++            continue;
++        }
++
++        if (!(glyph = get_cached_glyph( font, ch, flags )) &&
++            !(glyph = cache_glyph_bitmap( dc, font, ch, flags ))) continue;
+ 
+         glyph_dib.width       = glyph->metrics.gmBlackBoxX;
+         glyph_dib.height      = glyph->metrics.gmBlackBoxY;
+diff --git a/dlls/win32u/dibdrv/primitives.c b/dlls/win32u/dibdrv/primitives.c
+index a9da7e2..6b58853 100644
+--- a/dlls/win32u/dibdrv/primitives.c
++++ b/dlls/win32u/dibdrv/primitives.c
+@@ -23,6 +23,9 @@
+ #endif
+ 
+ #include <assert.h>
++#ifdef __SSE2__
++#include <emmintrin.h>
++#endif
+ 
+ #include "ntgdi_private.h"
+ #include "dibdrv.h"
+@@ -7550,23 +7553,75 @@ static void halftone_sample( BOOL stable, float *pos, int start, int index, int
+     *fraction = position < minimum || position >= maximum ? 0 : (float)remainder / denominator;
+ }
+ 
++/* one step of the interpolation of a line: a source pixel, the next one, the weight of the next one */
++struct halftone_column
++{
++    int   lower, upper;
++    float fraction;
++};
++
++/* What halftone_sample gives for each column is the same in each line. */
++static struct halftone_column *get_halftone_columns( BOOL stable, int start, float inc, int offset, int count,
++                                                     int source_size, int destination_size, int minimum, int maximum )
++{
++    struct halftone_column *columns;
++    float pos = start;
++    int i;
++
++    if (count <= 0 || !(columns = malloc( count * sizeof(*columns) ))) return NULL;
++    for (i = 0; i < count; i++)
++    {
++        halftone_sample( stable, &pos, start, i + offset, source_size, destination_size, minimum, maximum,
++                         &columns[i].lower, &columns[i].upper, &columns[i].fraction );
++        pos += inc;
++    }
++    return columns;
++}
++
++static DWORD halftone_pixel_888( DWORD c00, DWORD c01, DWORD c10, DWORD c11, float dx, float dy )
++{
++#ifdef __SSE2__
++    /* bilinear_interpolate for the three colors together, with the same steps and roundings */
++    const __m128i zero = _mm_setzero_si128();
++    const __m128 half = _mm_set1_ps( 0.5f ), x = _mm_set1_ps( dx ), y = _mm_set1_ps( dy );
++    __m128 upper, lower;
++#define COLORS(c) _mm_cvtepi32_ps( _mm_unpacklo_epi16( _mm_unpacklo_epi8( _mm_cvtsi32_si128( c ), zero ), zero ))
++#define MIX(c0,c1,delta) _mm_cvttps_epi32( _mm_add_ps( _mm_add_ps( c0, _mm_mul_ps( _mm_sub_ps( c1, c0 ), delta )), half ))
++    __m128 p00 = COLORS( c00 ), p01 = COLORS( c01 ), p10 = COLORS( c10 ), p11 = COLORS( c11 );
++    __m128i ret;
++
++    upper = _mm_cvtepi32_ps( MIX( p00, p01, x ));
++    lower = _mm_cvtepi32_ps( MIX( p10, p11, x ));
++    ret = _mm_packs_epi32( MIX( upper, lower, y ), zero );
++    return _mm_cvtsi128_si32( _mm_packus_epi16( ret, zero )) & 0xffffff;
++#undef COLORS
++#undef MIX
++#else
++    BYTE r = bilinear_interpolate( c00 >> 16, c01 >> 16, c10 >> 16, c11 >> 16, dx, dy );
++    BYTE g = bilinear_interpolate( c00 >> 8, c01 >> 8, c10 >> 8, c11 >> 8, dx, dy );
++    BYTE b = bilinear_interpolate( c00, c01, c10, c11, dx, dy );
++    return (r << 16) | (g << 8) | b;
++#endif
++}
++
+ static void halftone_888( const dib_info *dst_dib, const struct bitblt_coords *dst,
+                           const dib_info *src_dib, const struct bitblt_coords *src )
+ {
+-    int src_start_x, src_start_y, src_ptr_dy, dst_x, dst_y, x0, x1, y0, y1;
+-    DWORD *dst_ptr, *src_ptr, *c00_ptr, *c01_ptr, *c10_ptr, *c11_ptr;
+-    float src_inc_x, src_inc_y, float_x, float_y, dx, dy;
+-    BYTE c00_r, c01_r, c10_r, c11_r;
+-    BYTE c00_g, c01_g, c10_g, c11_g;
+-    BYTE c00_b, c01_b, c10_b, c11_b;
++    int src_start_x, src_start_y, dst_x, dst_y, y0, y1, width;
++    DWORD *dst_ptr, *src_ptr, *next_ptr;
++    float src_inc_x, src_inc_y, float_y, dy;
++    struct halftone_column *columns;
+     RECT dst_rect, src_rect;
+     POINT sample_offset;
+     BOOL stable;
+-    BYTE r, g, b;
+ 
+     stable = calc_halftone_params( dst, src, &dst_rect, &src_rect, &src_start_x, &src_start_y, &src_inc_x,
+                                    &src_inc_y, &sample_offset );
+ 
++    width = dst_rect.right - dst_rect.left;
++    if (!(columns = get_halftone_columns( stable, src_start_x, src_inc_x, sample_offset.x, width, src->width,
++                                          dst->width, src_rect.left, src_rect.right - 1 ))) return;
++
+     float_y = src_start_y;
+     dst_ptr = get_pixel_ptr_32( dst_dib, dst_rect.left, dst_rect.top );
+     for (dst_y = 0; dst_y < dst_rect.bottom - dst_rect.top; ++dst_y)
+@@ -7574,41 +7629,20 @@ static void halftone_888( const dib_info *dst_dib, const struct bitblt_coords *d
+         halftone_sample( stable, &float_y, src_start_y, dst_y + sample_offset.y, src->height, dst->height,
+                          src_rect.top, src_rect.bottom - 1, &y0, &y1, &dy );
+ 
+-        float_x = src_start_x;
+         src_ptr = get_pixel_ptr_32( src_dib, 0, y0 );
+-        src_ptr_dy = (y1 - y0) * src_dib->stride / 4;
+-        for (dst_x = 0; dst_x < dst_rect.right - dst_rect.left; ++dst_x)
++        next_ptr = src_ptr + (y1 - y0) * src_dib->stride / 4;
++        for (dst_x = 0; dst_x < width; ++dst_x)
+         {
+-            halftone_sample( stable, &float_x, src_start_x, dst_x + sample_offset.x, src->width, dst->width,
+-                             src_rect.left, src_rect.right - 1, &x0, &x1, &dx );
++            const struct halftone_column *c = &columns[dst_x];
+ 
+-            c00_ptr = src_ptr + x0;
+-            c01_ptr = src_ptr + x1;
+-            c10_ptr = c00_ptr + src_ptr_dy;
+-            c11_ptr = c01_ptr + src_ptr_dy;
+-            c00_r = (*c00_ptr >> 16) & 0xff;
+-            c01_r = (*c01_ptr >> 16) & 0xff;
+-            c10_r = (*c10_ptr >> 16) & 0xff;
+-            c11_r = (*c11_ptr >> 16) & 0xff;
+-            c00_g = (*c00_ptr >> 8) & 0xff;
+-            c01_g = (*c01_ptr >> 8) & 0xff;
+-            c10_g = (*c10_ptr >> 8) & 0xff;
+-            c11_g = (*c11_ptr >> 8) & 0xff;
+-            c00_b = *c00_ptr & 0xff;
+-            c01_b = *c01_ptr & 0xff;
+-            c10_b = *c10_ptr & 0xff;
+-            c11_b = *c11_ptr & 0xff;
+-            r = bilinear_interpolate( c00_r, c01_r, c10_r, c11_r, dx, dy );
+-            g = bilinear_interpolate( c00_g, c01_g, c10_g, c11_g, dx, dy );
+-            b = bilinear_interpolate( c00_b, c01_b, c10_b, c11_b, dx, dy );
+-            dst_ptr[dst_x] = ((r << 16) & 0xff0000) | ((g << 8) & 0x00ff00) | (b & 0x0000ff);
+-
+-            float_x += src_inc_x;
++            dst_ptr[dst_x] = halftone_pixel_888( src_ptr[c->lower], src_ptr[c->upper],
++                                                 next_ptr[c->lower], next_ptr[c->upper], c->fraction, dy );
+         }
+ 
+         dst_ptr += dst_dib->stride / 4;
+         float_y += src_inc_y;
+     }
++    free( columns );
+ }
+ 
+ static void halftone_32( const dib_info *dst_dib, const struct bitblt_coords *dst,
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index ecea3ea..d07db55 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -556,7 +556,8 @@ HKEY reg_create_key( HKEY root, const WCHAR *name, ULONG name_len,
+     attr.Length = sizeof(attr);
+     attr.RootDirectory = root;
+     attr.ObjectName = &nameW;
+-    attr.Attributes = 0;
++    /* the server opens the link itself, not its target, only with the attribute */
++    attr.Attributes = (options & REG_OPTION_OPEN_LINK) ? OBJ_OPENLINK : 0;
+     attr.SecurityDescriptor = NULL;
+     attr.SecurityQualityOfService = NULL;
+ 
+@@ -577,6 +578,7 @@ HKEY reg_create_key( HKEY root, const WCHAR *name, ULONG name_len,
+         {
+             unsigned int subkey_options = options;
+             if (i < len) subkey_options &= ~(REG_OPTION_CREATE_LINK | REG_OPTION_OPEN_LINK);
++            attr.Attributes = (subkey_options & REG_OPTION_OPEN_LINK) ? OBJ_OPENLINK : 0;
+             nameW.Buffer = (WCHAR *)name + pos;
+             nameW.Length = (i - pos) * sizeof(WCHAR);
+             status = NtCreateKey( &ret, MAXIMUM_ALLOWED, &attr, 0, NULL, subkey_options, disposition );
+@@ -3409,6 +3411,8 @@ static BOOL get_face_enum_data( struct gdi_font_face *face, ENUMLOGFONTEXW *elf,
+         ntm->ntmTm.ntmSizeEM = ntm->ntmTm.tmHeight - ntm->ntmTm.tmInternalLeading;
+         ntm->ntmTm.ntmCellHeight = ntm->ntmTm.tmHeight;
+         ntm->ntmTm.ntmAvgWidth = ntm->ntmTm.tmAveCharWidth;
++        /* no character of a bitmap font leaves its cell; Windows' console looks for this */
++        if (win4wine_external_shell()) font->ntmFlags |= NTM_NONNEGATIVE_AC;
+     }
+     ntm->ntmTm.ntmFlags = font->ntmFlags;
+     ntm->ntmFontSig = font->fs;
+@@ -3802,6 +3806,7 @@ static UINT get_glyph_index( struct gdi_font *font, UINT glyph )
+     unsigned char ch;
+ 
+     if (font_funcs->get_glyph_index( font, &glyph, TRUE )) return glyph;
++    if (glyph > 0xffff) return 0;
+ 
+     if (font->codepage == CP_SYMBOL)
+     {
+@@ -3993,7 +3998,7 @@ static DWORD get_glyph_outline( struct gdi_font *font, UINT glyph, UINT format,
+         {
+             UINT orig = index;
+             index = get_GSUB_vert_glyph( font, index );
+-            if (index == orig) tategaki = check_unicode_tategaki( glyph );
++            if (index == orig) tategaki = glyph > 0xffff || check_unicode_tategaki( glyph );
+         }
+     }
+ 
+@@ -4472,8 +4477,13 @@ static BOOL font_GetTextExtentExPoint( PHYSDEV dev, const WCHAR *str, INT count,
+     pthread_mutex_lock( &font_lock );
+     for (i = pos = 0; i < count; i++)
+     {
+-        get_glyph_outline( physdev->font, str[i], GGO_METRICS, NULL, &abc, 0, NULL, NULL );
+-        pos += abc.abcA + abc.abcB + abc.abcC;
++        UINT ch = get_text_char( str, count, i, 0 );
++
++        if (ch != TEXT_CHAR_NONE)
++        {
++            get_glyph_outline( physdev->font, ch, GGO_METRICS, NULL, &abc, 0, NULL, NULL );
++            pos += abc.abcA + abc.abcB + abc.abcC;
++        }
+         dxs[i] = pos;
+     }
+     pthread_mutex_unlock( &font_lock );
+@@ -5794,15 +5804,16 @@ static RECT get_total_extents( HDC hdc, INT x, INT y, UINT flags, UINT aa_flags,
+     reset_bounds( &bounds );
+     for (i = 0; i < count; i++)
+     {
+-        GLYPHMETRICS metrics;
++        GLYPHMETRICS metrics = {0};
++        UINT ch = get_text_char( str, count, i, flags );
+ 
+-        if (get_glyph_bitmap( hdc, str[i], flags, aa_flags, &metrics, NULL )) continue;
++        if (ch != TEXT_CHAR_NONE && get_glyph_bitmap( hdc, ch, flags, aa_flags, &metrics, NULL )) continue;
+ 
+         rect.left   = x + metrics.gmptGlyphOrigin.x;
+         rect.top    = y - metrics.gmptGlyphOrigin.y;
+         rect.right  = rect.left + metrics.gmBlackBoxX;
+         rect.bottom = rect.top  + metrics.gmBlackBoxY;
+-        add_bounds_rect( &bounds, &rect );
++        if (ch != TEXT_CHAR_NONE) add_bounds_rect( &bounds, &rect );
+ 
+         if (dx)
+         {
+@@ -5985,11 +5996,15 @@ BOOL nulldrv_ExtTextOut( PHYSDEV dev, INT x, INT y, UINT flags, const RECT *rect
+ 
+     for (i = 0; i < count; i++)
+     {
+-        GLYPHMETRICS metrics;
+-        struct gdi_image_bits image;
++        GLYPHMETRICS metrics = {0};
++        struct gdi_image_bits image = {0};
++        UINT ch = get_text_char( str, count, i, flags );
+ 
+-        err = get_glyph_bitmap( dev->hdc, str[i], flags, GGO_BITMAP, &metrics, &image );
+-        if (err) continue;
++        if (ch != TEXT_CHAR_NONE)
++        {
++            err = get_glyph_bitmap( dev->hdc, ch, flags, GGO_BITMAP, &metrics, &image );
++            if (err) continue;
++        }
+ 
+         if (image.ptr) draw_glyph( dc, x, y, &metrics, &image, (flags & ETO_CLIPPED) ? rect : NULL );
+         if (image.free) image.free( &image );
+@@ -6505,12 +6520,13 @@ DWORD WINAPI NtGdiGetGlyphOutline( HDC hdc, UINT ch, UINT format, GLYPHMETRICS *
+     TRACE( "(%p, %04x, %04x, %p, %d, %p, %p)\n", hdc, ch, format, metrics, size, buffer, mat2 );
+ 
+     if (!mat2) return GDI_ERROR;
++    if (ch > 0x2ffff || (format & GGO_GLYPH_INDEX)) ch &= 0xffff;  /* see get_text_char */
+ 
+     dc = get_dc_ptr(hdc);
+     if(!dc) return GDI_ERROR;
+ 
+     dev = GET_DC_PHYSDEV( dc, pGetGlyphOutline );
+-    ret = dev->funcs->pGetGlyphOutline( dev, ch & 0xffff, format, metrics, size, buffer, mat2 );
++    ret = dev->funcs->pGetGlyphOutline( dev, ch, format, metrics, size, buffer, mat2 );
+     release_dc_ptr( dc );
+     return ret;
+ }
+diff --git a/dlls/win32u/gdiobj.c b/dlls/win32u/gdiobj.c
+index 21b3445..1965183 100644
+--- a/dlls/win32u/gdiobj.c
++++ b/dlls/win32u/gdiobj.c
+@@ -719,6 +719,10 @@ static void init_stock_objects( unsigned int dpi )
+             default_gui = &JapaneseDefaultGuiFont;
+         }
+     }
++    /* win4wine: Windows 7's console properties take the OEM font for the raster
++     * fonts' face; the fallback for it was MS Gothic, which then had one size */
++    else if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && deffonts->charset == SHIFTJIS_CHARSET)
++        oem_fixed = &JapaneseOEMFixedFont;
+ 
+     /* slot 9 is not used for non-scaled stock objects */
+     create_scaled_font( oem_fixed, dpi );
+diff --git a/dlls/wineps.drv/type1.c b/dlls/wineps.drv/type1.c
+index 1e69a51..ebc6339 100644
+--- a/dlls/wineps.drv/type1.c
++++ b/dlls/wineps.drv/type1.c
+@@ -530,6 +530,101 @@ static inline BOOL on_point(const glyph_outline *outline, WORD pt)
+     return outline->flags[pt] & 1;
+ }
+ 
++static BOOL has_cff_outlines(HDC hdc)
++{
++    return GetFontData(hdc, MS_MAKE_TAG('l','o','c','a'), 0, NULL, 0) == GDI_ERROR &&
++           GetFontData(hdc, MS_MAKE_TAG('C','F','F',' '), 0, NULL, 0) != GDI_ERROR;
++}
++
++static inline POINT point_from_fixed(const POINTFX *pt)
++{
++    POINT ret;
++
++    ret.x = pt->x.value + (pt->x.fract >= 0x8000);
++    ret.y = pt->y.value + (pt->y.fract >= 0x8000);
++    return ret;
++}
++
++/* The outline of a glyph of a CFF font, which has no glyf table: GDI gives it, for a font as
++ * high as the em square, in the font's own units. */
++static BOOL append_cff_outline(HDC hdc, DWORD index, STR *charstring, POINT *curpos)
++{
++    static const MAT2 identity = { {0, 1}, {0, 0}, {0, 0}, {0, 1} };
++    const UINT format = GGO_BEZIER | GGO_GLYPH_INDEX | GGO_UNHINTED;
++    HFONT font = NULL, old = NULL;
++    BYTE head[54], mem_head[54], *buf = NULL;
++    GLYPHMETRICS gm;
++    BOOL ret = FALSE;
++    OUTLINETEXTMETRICW *otm;
++    DWORD len, pos;
++    LOGFONTW lf;
++    HDC mem_dc;
++
++    if (GetFontData(hdc, MS_MAKE_TAG('h','e','a','d'), 0, head, sizeof(head)) != sizeof(head)) return FALSE;
++    if (!GetObjectW(GetCurrentObject(hdc, OBJ_FONT), sizeof(lf), &lf)) return FALSE;
++    lf.lfHeight = -(LONG)get_be_word(head + 18); /* unitsPerEm */
++    lf.lfWidth = lf.lfEscapement = lf.lfOrientation = 0;
++    /* The font that the printer's DC took: for a raster font's name (Fixedsys), a memory DC
++     * takes the raster font. */
++    if (!(len = GetOutlineTextMetricsW(hdc, 0, NULL)) || !(otm = HeapAlloc(GetProcessHeap(), 0, len)))
++        return FALSE;
++    if (GetOutlineTextMetricsW(hdc, len, otm))
++    {
++        lstrcpynW(lf.lfFaceName, (WCHAR *)((char *)otm + (UINT_PTR)otm->otmpFamilyName), LF_FACESIZE);
++        lf.lfCharSet = otm->otmTextMetrics.tmCharSet;
++        lf.lfOutPrecision = OUT_OUTLINE_PRECIS;
++    }
++    HeapFree(GetProcessHeap(), 0, otm);
++    /* A font without an italic face is slanted by its matrix, see is_fake_italic */
++    if (!(get_be_word(head + 44) & 2)) lf.lfItalic = FALSE;
++
++    if (!(mem_dc = CreateCompatibleDC(0))) return FALSE;
++    if (!(font = CreateFontIndirectW(&lf))) goto done;
++    old = SelectObject(mem_dc, font);
++    /* The glyph's index is of no use in another font */
++    if (GetFontData(mem_dc, MS_MAKE_TAG('h','e','a','d'), 0, mem_head, sizeof(mem_head)) != sizeof(mem_head) ||
++        memcmp(head, mem_head, sizeof(head))) goto done;
++
++    len = GetGlyphOutlineW(mem_dc, index, format, &gm, 0, NULL, &identity);
++    if (len == GDI_ERROR) goto done;
++    if (len)
++    {
++        if (!(buf = HeapAlloc(GetProcessHeap(), 0, len))) goto done;
++        if (GetGlyphOutlineW(mem_dc, index, format, &gm, len, buf, &identity) == GDI_ERROR) goto done;
++    }
++
++    for (pos = 0; pos < len;)
++    {
++        const TTPOLYGONHEADER *header = (const TTPOLYGONHEADER *)(buf + pos);
++        DWORD end = pos + header->cb;
++
++        str_add_point(charstring, point_from_fixed(&header->pfxStart), curpos);
++        str_add_cmd(charstring, rmoveto);
++        for (pos += sizeof(*header); pos < end;)
++        {
++            const TTPOLYCURVE *curve = (const TTPOLYCURVE *)(buf + pos);
++            WORD i;
++
++            for (i = 0; i < curve->cpfx; i++)
++            {
++                str_add_point(charstring, point_from_fixed(&curve->apfx[i]), curpos);
++                if (curve->wType == TT_PRIM_LINE) str_add_cmd(charstring, rlineto);
++                else if (i % 3 == 2) str_add_cmd(charstring, rrcurveto);
++            }
++            pos += FIELD_OFFSET(TTPOLYCURVE, apfx[curve->cpfx]);
++        }
++        str_add_cmd(charstring, closepath);
++    }
++    ret = TRUE;
++
++done:
++    HeapFree(GetProcessHeap(), 0, buf);
++    if (old) SelectObject(mem_dc, old);
++    if (font) DeleteObject(font);
++    DeleteDC(mem_dc);
++    return ret;
++}
++
+ BOOL T1_download_glyph(print_ctx *ctx, DOWNLOAD *pdl, DWORD index, char *glyph_name)
+ {
+     DWORD len;
+@@ -540,6 +635,7 @@ BOOL T1_download_glyph(print_ctx *ctx, DOWNLOAD *pdl, DWORD index, char *glyph_n
+     BYTE *bytes;
+     POINT curpos;
+     glyph_outline outline;
++    BOOL cff;
+ 
+     static const char glyph_def_begin[] =
+       "/%s findfont dup\n"
+@@ -570,7 +666,8 @@ BOOL T1_download_glyph(print_ctx *ctx, DOWNLOAD *pdl, DWORD index, char *glyph_n
+     outline.pts = NULL;
+     get_hmetrics(ctx->hdc, index, &outline.lsb, &outline.advance);
+ 
+-    if(!append_glyph_outline(ctx->hdc, index, &outline)) return FALSE;
++    cff = has_cff_outlines(ctx->hdc);
++    if(!cff && !append_glyph_outline(ctx->hdc, index, &outline)) return FALSE;
+ 
+     charstring = str_init(100);
+     curpos.x = outline.lsb;
+@@ -580,6 +677,9 @@ BOOL T1_download_glyph(print_ctx *ctx, DOWNLOAD *pdl, DWORD index, char *glyph_n
+     str_add_num(charstring, outline.advance);
+     str_add_cmd(charstring, hsbw);
+ 
++    if (cff && !append_cff_outline(ctx->hdc, index, charstring, &curpos))
++        WARN("no outline for glyph %04lx\n", index);
++
+     for(cur_pt = 0, cont = 0; cont < outline.num_conts; cont++)
+     {
+         POINT start_pos = outline.pts[cur_pt++];
+diff --git a/dlls/winex11.drv/xrender.c b/dlls/winex11.drv/xrender.c
+index dd3f596..cadaecd 100644
+--- a/dlls/winex11.drv/xrender.c
++++ b/dlls/winex11.drv/xrender.c
+@@ -119,7 +119,7 @@ typedef struct
+ 
+ #define INITIAL_REALIZED_BUF_SIZE 128
+ 
+-enum glyph_type { GLYPH_INDEX, GLYPH_WCHAR, GLYPH_NBTYPES };
++enum glyph_type { GLYPH_INDEX, GLYPH_WCHAR, GLYPH_PLANE1, GLYPH_PLANE2, GLYPH_NBTYPES };
+ 
+ typedef enum { AA_None = 0, AA_Grey, AA_RGB, AA_BGR, AA_VRGB, AA_VBGR, AA_MAXVALUE } AA_Type;
+ 
+@@ -1033,7 +1033,7 @@ static void xrenderdrv_SetDeviceClipping( PHYSDEV dev, HRGN rgn )
+  */
+ static void UploadGlyph(struct xrender_physdev *physDev, UINT glyph, enum glyph_type type)
+ {
+-    unsigned int buflen;
++    unsigned int buflen, code;
+     char *buf;
+     Glyph gid;
+     GLYPHMETRICS gm;
+@@ -1079,6 +1079,10 @@ static void UploadGlyph(struct xrender_physdev *physDev, UINT glyph, enum glyph_
+     }
+     formatEntry = entry->format[type][format];
+ 
++    /* the entries of the types for planes 1 and 2 are the lower 16 bits */
++    code = glyph;
++    glyph &= 0xffff;
++
+     if(formatEntry->nrealized <= glyph) {
+         size_t new_size = (glyph / 128 + 1) * 128;
+ 
+@@ -1122,7 +1126,7 @@ static void UploadGlyph(struct xrender_physdev *physDev, UINT glyph, enum glyph_
+ 
+     buf = calloc( 1, buflen );
+     if (buflen)
+-        NtGdiGetGlyphOutline( physDev->dev.hdc, glyph, ggo_format, &gm, buflen, buf, &identity, FALSE );
++        NtGdiGetGlyphOutline( physDev->dev.hdc, code, ggo_format, &gm, buflen, buf, &identity, FALSE );
+     else
+         gm.gmBlackBoxX = gm.gmBlackBoxY = 0;  /* empty glyph */
+     formatEntry->realized[glyph] = TRUE;
+@@ -1299,6 +1303,21 @@ static Picture get_mask_pict( int alpha )
+     return pict;
+ }
+ 
++static inline enum glyph_type get_glyph_type( UINT ch, UINT flags )
++{
++    if (flags & ETO_GLYPH_INDEX) return GLYPH_INDEX;
++    return GLYPH_WCHAR + (ch >> 16);
++}
++
++/* the cached glyphs that hold a character, NULL if it is not there yet */
++static gsCacheEntryFormat *get_realized_glyph( gsCacheEntry *entry, UINT ch, UINT flags, UINT aa_flags )
++{
++    gsCacheEntryFormat *ret = entry->format[get_glyph_type( ch, flags )][aa_type_from_flags( aa_flags )];
++
++    ch &= 0xffff;
++    return ret && ch < ret->nrealized && ret->realized[ch] ? ret : NULL;
++}
++
+ /***********************************************************************
+  *           xrenderdrv_ExtTextOut
+  */
+@@ -1307,7 +1326,7 @@ static BOOL xrenderdrv_ExtTextOut( PHYSDEV dev, INT x, INT y, UINT flags,
+ {
+     struct xrender_physdev *physdev = get_xrender_dev( dev );
+     gsCacheEntry *entry;
+-    gsCacheEntryFormat *formatEntry;
++    gsCacheEntryFormat *formatEntry, *glyphs;
+     unsigned int idx;
+     DWORD text_color;
+     Picture pict, tile_pict = 0;
+@@ -1316,7 +1335,8 @@ static BOOL xrenderdrv_ExtTextOut( PHYSDEV dev, INT x, INT y, UINT flags,
+     int render_op = PictOpOver;
+     XRenderColor col;
+     RECT rect, bounds;
+-    enum glyph_type type = (flags & ETO_GLYPH_INDEX) ? GLYPH_INDEX : GLYPH_WCHAR;
++    UINT aa_flags, ch, nb_elts = 0;
++    WCHAR *chars;
+ 
+     NtGdiGetDCDword( physdev->dev.hdc, NtGdiGetTextColor, &text_color );
+     get_xrender_color( physdev, text_color, &col );
+@@ -1350,17 +1370,23 @@ static BOOL xrenderdrv_ExtTextOut( PHYSDEV dev, INT x, INT y, UINT flags,
+     pthread_mutex_lock( &xrender_mutex );
+ 
+     entry = glyphsetCache + physdev->cache_index;
+-    formatEntry = entry->format[type][aa_type_from_flags( physdev->aa_flags )];
+-
+-    for(idx = 0; idx < count; idx++) {
+-        if( !formatEntry ) {
+-	    UploadGlyph(physdev, wstr[idx], type);
+-            /* re-evaluate format entry since aa_flags may have changed */
+-            formatEntry = entry->format[type][aa_type_from_flags( physdev->aa_flags )];
+-        } else if( wstr[idx] >= formatEntry->nrealized || formatEntry->realized[wstr[idx]] == FALSE) {
+-	    UploadGlyph(physdev, wstr[idx], type);
+-	}
+-    }
++    formatEntry = NULL;
++
++    do  /* aa_flags may change while uploading: all glyphs are needed in the same format */
++    {
++        aa_flags = physdev->aa_flags;
++        for (idx = 0; idx < count; idx++)
++        {
++            if ((ch = get_text_char( wstr, count, idx, flags )) == TEXT_CHAR_NONE) continue;
++            if (!(glyphs = get_realized_glyph( entry, ch, flags, aa_flags )))
++            {
++                UploadGlyph( physdev, ch, get_glyph_type( ch, flags ));
++                if (aa_flags != physdev->aa_flags) break;
++                glyphs = get_realized_glyph( entry, ch, flags, aa_flags );
++            }
++            if (glyphs) formatEntry = glyphs;
++        }
++    } while (aa_flags != physdev->aa_flags);
+     if (!formatEntry)
+     {
+         WARN("could not upload requested glyphs\n");
+@@ -1371,7 +1397,8 @@ static BOOL xrenderdrv_ExtTextOut( PHYSDEV dev, INT x, INT y, UINT flags,
+     TRACE("Writing %s at %d,%d\n", debugstr_wn(wstr,count),
+            physdev->x11dev->dc_rect.left + x, physdev->x11dev->dc_rect.top + y);
+ 
+-    elts = malloc( sizeof(XGlyphElt16) * count );
++    elts = malloc( (sizeof(XGlyphElt16) + sizeof(WCHAR)) * count );
++    chars = (WCHAR *)(elts + count);
+ 
+     /* There's a bug in XRenderCompositeText that ignores the xDst and yDst parameters.
+        So we pass zeros to the function and move to our starting position using the first
+@@ -1392,27 +1419,39 @@ static BOOL xrenderdrv_ExtTextOut( PHYSDEV dev, INT x, INT y, UINT flags,
+     reset_bounds( &bounds );
+     for(idx = 0; idx < count; idx++)
+     {
+-        elts[idx].glyphset = formatEntry->glyphset;
+-        elts[idx].chars = wstr + idx;
+-        elts[idx].nchars = 1;
+-        elts[idx].xOff = desired.x - current.x;
+-        elts[idx].yOff = desired.y - current.y;
+-
+-        current.x += (elts[idx].xOff + formatEntry->gis[wstr[idx]].xOff);
+-        current.y += (elts[idx].yOff + formatEntry->gis[wstr[idx]].yOff);
+-
+-        rect.left   = desired.x - physdev->x11dev->dc_rect.left - formatEntry->gis[wstr[idx]].x;
+-        rect.top    = desired.y - physdev->x11dev->dc_rect.top - formatEntry->gis[wstr[idx]].y;
+-        rect.right  = rect.left + formatEntry->gis[wstr[idx]].width;
+-        rect.bottom = rect.top  + formatEntry->gis[wstr[idx]].height;
+-        add_bounds_rect( &bounds, &rect );
+-
+-        if(!lpDx)
++        ch = get_text_char( wstr, count, idx, flags );
++        if (ch != TEXT_CHAR_NONE && (glyphs = get_realized_glyph( entry, ch, flags, aa_flags )))
+         {
+-            desired.x += formatEntry->gis[wstr[idx]].xOff;
+-            desired.y += formatEntry->gis[wstr[idx]].yOff;
++            XGlyphElt16 *elt = &elts[nb_elts];
++            const XGlyphInfo *gi;
++
++            chars[nb_elts] = ch & 0xffff;
++            gi = &glyphs->gis[chars[nb_elts]];
++
++            elt->glyphset = glyphs->glyphset;
++            elt->chars = chars + nb_elts;
++            elt->nchars = 1;
++            elt->xOff = desired.x - current.x;
++            elt->yOff = desired.y - current.y;
++            nb_elts++;
++
++            current.x += elt->xOff + gi->xOff;
++            current.y += elt->yOff + gi->yOff;
++
++            rect.left   = desired.x - physdev->x11dev->dc_rect.left - gi->x;
++            rect.top    = desired.y - physdev->x11dev->dc_rect.top - gi->y;
++            rect.right  = rect.left + gi->width;
++            rect.bottom = rect.top  + gi->height;
++            add_bounds_rect( &bounds, &rect );
++
++            if (!lpDx)
++            {
++                desired.x += gi->xOff;
++                desired.y += gi->yOff;
++            }
+         }
+-        else
++
++        if (lpDx)
+         {
+             if(flags & ETO_PDY)
+             {
+@@ -1432,7 +1471,7 @@ static BOOL xrenderdrv_ExtTextOut( PHYSDEV dev, INT x, INT y, UINT flags,
+                             tile_pict,
+                             pict,
+                             formatEntry->font_format,
+-                            0, 0, 0, 0, elts, count);
++                            0, 0, 0, 0, elts, nb_elts);
+     free( elts );
+ 
+     pthread_mutex_unlock( &xrender_mutex );
+diff --git a/include/wine/gdi_driver.h b/include/wine/gdi_driver.h
+index 135581f..afa0228 100644
+--- a/include/wine/gdi_driver.h
++++ b/include/wine/gdi_driver.h
+@@ -226,6 +226,25 @@ struct gdi_dc_funcs
+ #define GDI_PRIORITY_DIB_DRV       300  /* the DIB driver */
+ #define GDI_PRIORITY_PATH_DRV      400  /* the path driver */
+ 
++/* The character to draw for str[i]: both halves of a surrogate pair are one
++   character, drawn for the first half. The second half has nothing to draw. */
++#define TEXT_CHAR_NONE (~0u)
++
++static inline UINT get_text_char( const WCHAR *str, UINT count, UINT i, UINT flags )
++{
++    UINT ch = str[i];
++
++    if ((ch & 0xf800) != 0xd800 || (flags & ETO_GLYPH_INDEX)) return ch;
++    if (ch < 0xdc00)
++    {
++        /* planes 1 and 2 only: the others have hardly any characters, and no font */
++        if (ch < 0xd880 && i + 1 < count && (str[i + 1] & 0xfc00) == 0xdc00)
++            return 0x10000 + ((ch - 0xd800) << 10) + (str[i + 1] - 0xdc00);
++    }
++    else if (i && str[i - 1] >= 0xd800 && str[i - 1] < 0xd880) return TEXT_CHAR_NONE;
++    return ch;
++}
++
+ static inline PHYSDEV get_physdev_entry_point( PHYSDEV dev, size_t offset )
+ {
+     while (!((void **)dev->funcs)[offset / sizeof(void *)]) dev = dev->next;
