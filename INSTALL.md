@@ -11,7 +11,7 @@
 
 | 項目 | 内容 |
 |---|---|
-| OS | Debian 13（推奨）・12、Ubuntu 24.04・26.04、Fedora 45、Arch Linux（NixOS は[実験的に対応](docs/nixos.md)。手順が異なります） |
+| OS | Debian 13（推奨）・12、Ubuntu 24.04・26.04、Fedora 45、Arch Linux（Solus は実験的に対応。NixOS も[実験的に対応](docs/nixos.md)、手順が異なります） |
 | CPU | x86_64（ARM64 は[実験的に対応](docs/setup.md#arm64-のマシン)） |
 | 空き容量 | リリースバージョン: 10 GB 以上<br>ソースからビルドする場合（master、Debian 12）: 40 GB 以上 |
 | ユーザー | `sudo` を使える一般ユーザー |
