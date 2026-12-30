@@ -233,3 +233,27 @@ Arch / CachyOS などで、いま使っているデスクトップ（KDE など�
 ```sh
 .local/bin/w4w hive-to-reg --software .../SOFTWARE --system .../SYSTEM --output .local/shell-hive.reg
 ```
+
+## Experimental Vista hardware inventory
+
+Generate a registry snapshot for a disposable Vista Wine prefix:
+
+```sh
+inventory_dir=$(mktemp -d)
+python3 scripts/vista-device-inventory.py "$inventory_dir/devices.reg"
+WINEPREFIX=/path/to/vista-test-prefix wine reg import "$inventory_dir/devices.reg"
+```
+
+The generator reads Linux CPU, PCI, disk and audio information. Install
+`lspci` to include PCI devices. The snapshot adds synthetic display entries
+under `Enum\ROOT\W4W_*` and uses the prefix's existing class definitions.
+Start with a fresh test prefix for each snapshot so entries from previous
+runs do not stay in the inventory.
+
+Run `python3 tests/vista_device_inventory.py` for the fixture tests. To check
+that SetupAPI can enumerate the imported entries and read their names:
+
+```sh
+x86_64-w64-mingw32-gcc -o "$inventory_dir/probe.exe" tests/vista-device-inventory.c -lsetupapi
+WINEPREFIX=/path/to/vista-test-prefix wine "$inventory_dir/probe.exe"
+```
