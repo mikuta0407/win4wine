@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Wine's stored access list: the extended attribute user.wine.dacl (patch 0121).
+"""Wine's stored access list: the extended attribute user.wine.dacl (patch server-external-stored-dacl).
 
-Format (Wine patch 0121): 4 bytes of control flags (little-endian), then the ACL as
-Windows has it, for the tests of what reads it (session/smb-share.c, Wine's server). Nothing runs
+Format (Wine patch server-external-stored-dacl): 4 bytes of control flags (little-endian), then the ACL
+as Windows has it, for the tests of what reads it (session/smb-share.c, Wine's server). Nothing runs
 from the command line; tests/wine_dacl.py checks it.
 
   parse(data)               (control, [(type, flags, mask, 'S-1-...')]); Malformed when a size or count

@@ -1,6 +1,7 @@
 /* windows-folder-comctl32: whether a program with a Common Controls 6 manifest
  * gets that version and its controls, wherever it is run from (Wine patches
- * 0154, 0155: the Windows folder holds XP's 32-bit comctl32.dll for rundll32).
+ * ntdll-external-xp-comctl32-beside-exe, user32-external-xp-plain-comctl32-classes: the Windows folder holds
+ * XP's 32-bit comctl32.dll for rundll32).
  *   windows-folder-comctl32-test
  * Copy it to C:\windows and to another folder and run both; each prints PASS. */
 #include <windows.h>

@@ -1,17 +1,8 @@
 /* Report where CW_USEDEFAULT places successive top-level windows.
  * Usage: default-position [COM1|FILE] [--sizes|--metrics]. Self-authored windows only. */
 #include <windows.h>
-#include <stdio.h>
 #include <string.h>
-
-static HANDLE out = INVALID_HANDLE_VALUE;
-
-static void emit(const char *text)
-{
-    DWORD written;
-    if (out == INVALID_HANDLE_VALUE) fputs(text, stdout);
-    else WriteFile(out, text, (DWORD)strlen(text), &written, NULL);
-}
+#include "probe-output.h"
 
 int wmain(int argc, WCHAR **argv)
 {
@@ -21,21 +12,7 @@ int wmain(int argc, WCHAR **argv)
     char line[256];
     int count = 0;
 
-    if (argc > 1)
-    {
-        out = CreateFileW(argv[1], GENERIC_WRITE, 0, NULL,
-                          wcsncmp(argv[1], L"COM", 3) ? CREATE_ALWAYS : OPEN_EXISTING, 0, NULL);
-        if (out != INVALID_HANDLE_VALUE && !wcsncmp(argv[1], L"COM", 3))
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     wc.lpfnWndProc = DefWindowProcW;
     wc.hInstance = GetModuleHandleW(NULL);
     wc.hCursor = LoadCursorW(NULL, (LPCWSTR)IDC_ARROW);
@@ -114,6 +91,5 @@ int wmain(int argc, WCHAR **argv)
         SystemParametersInfoW(SPI_SETNONCLIENTMETRICS, sizeof(saved), &saved, 0);
     }
     emit("DEFAULTPOS complete\r\n");
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
     return 0;
 }

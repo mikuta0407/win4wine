@@ -4,20 +4,8 @@
  * of the pixels that differ, with the text extents before and through the
  * underlined character. Public user32 and gdi32 calls only. */
 #include <windows.h>
-#include <stdio.h>
 #include <string.h>
-
-static HANDLE out = INVALID_HANDLE_VALUE;
-
-static void emit(const WCHAR *text)
-{
-    char utf8[1024];
-    DWORD written;
-    int length = WideCharToMultiByte(CP_UTF8, 0, text, -1, utf8, sizeof(utf8), NULL, NULL);
-    if (length <= 1) return;
-    if (out == INVALID_HANDLE_VALUE) fputs(utf8, stdout);
-    else WriteFile(out, utf8, length - 1, &written, NULL);
-}
+#include "probe-output.h"
 
 #define W 200
 #define H 40
@@ -82,10 +70,10 @@ static void measure(HDC dc, const WCHAR *font, int height, int weight, BOOL ital
         }
     swprintf(line, ARRAYSIZE(line), L"%ls %d w%d i%d '%ls' rect=%d..%d flags=%x before=%ld through=%ld underline=",
              font, height, weight, italic, text, left, right, flags, before.cx, through.cx);
-    emit(line);
+    emit_wide(line);
     if (x1 < 0) swprintf(line, ARRAYSIZE(line), L"none ink=x%d..%d\r\n", ink0, ink1);
     else swprintf(line, ARRAYSIZE(line), L"x%d..%d y%d..%d ink=x%d..%d\r\n", x0, x1, y0, y1, ink0, ink1);
-    emit(line);
+    emit_wide(line);
     SelectObject(dc, old);
     DeleteObject(hfont);
 }
@@ -104,22 +92,8 @@ int wmain(int argc, WCHAR **argv)
     HDC dc = CreateCompatibleDC(NULL);
     HBITMAP bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
 
-    if (argc > 1)
-    {
-        int serial = !lstrcmpiW(argv[1], L"COM1");
-        out = CreateFileW(argv[1], GENERIC_WRITE, 0, NULL, serial ? OPEN_EXISTING : CREATE_ALWAYS, 0, NULL);
-        if (serial && out != INVALID_HANDLE_VALUE)
-        {
-            DCB dcb = {.DCBlength = sizeof(dcb)};
-            GetCommState(out, &dcb);
-            dcb.BaudRate = CBR_115200;
-            dcb.ByteSize = 8;
-            dcb.Parity = NOPARITY;
-            dcb.StopBits = ONESTOPBIT;
-            SetCommState(out, &dcb);
-        }
-    }
-    emit(L"TEXTUNDERLINE\r\n");
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
+    emit_wide(L"TEXTUNDERLINE\r\n");
     SelectObject(dc, bitmap);
     SetTextColor(dc, RGB(0, 0, 0));
     SetBkMode(dc, TRANSPARENT);
@@ -146,9 +120,8 @@ int wmain(int argc, WCHAR **argv)
     measure(dc, L"MS UI Gothic", -12, FW_NORMAL, FALSE, L"&", 10, 200 - 10, DT_SINGLELINE);
     measure(dc, L"MS UI Gothic", -12, FW_NORMAL, FALSE, L"a&b&", 10, 200 - 10, DT_SINGLELINE);
     measure(dc, L"MS UI Gothic", -12, FW_NORMAL, FALSE, L"ab&\ncd", 10, 200 - 10, 0);
-    emit(L"TEXTUNDERLINE complete\r\n");
+    emit_wide(L"TEXTUNDERLINE complete\r\n");
     DeleteDC(dc);
     DeleteObject(bitmap);
-    if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
     return 0;
 }

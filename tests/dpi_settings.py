@@ -21,7 +21,7 @@ lib.dpi_prefix_cleartype.argtypes = [ctypes.c_char_p]
 lib.dpi_prefix_cleartype.restype = ctypes.c_bool
 lib.dpi_environment.restype = ctypes.POINTER(ctypes.c_char_p)
 lib.dpi_environment.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_bool]
-lib.dpi_set_xft.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_bool]
+lib.dpi_set_xft.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_bool, ctypes.c_char_p]
 
 
 class dpi:
@@ -50,13 +50,13 @@ class dpi:
         return result
 
     @staticmethod
-    def set_xft(d, value, cleartype=False):
+    def set_xft(d, value, cleartype=False, cursors=None):
         xcb = ctypes.CDLL('libxcb.so.1')
         xcb.xcb_connect.restype = ctypes.c_void_p
         xcb.xcb_disconnect.argtypes = [ctypes.c_void_p]
         d.sync()  # what the test set first, on its own connection
         connection = xcb.xcb_connect(None, None)
-        lib.dpi_set_xft(connection, d.screen().root.id, value, cleartype)
+        lib.dpi_set_xft(connection, d.screen().root.id, value, cleartype, cursors and cursors.encode())
         xcb.xcb_get_input_focus_reply.restype = ctypes.c_void_p
         ctypes.CDLL(None).free(ctypes.c_void_p(xcb.xcb_get_input_focus_reply(
             connection, xcb.xcb_get_input_focus(connection), None)))  # done before the test reads
@@ -170,6 +170,15 @@ class XftDpi(unittest.TestCase):
             # A later session with standard smoothing on the same server takes them back ...
             dpi.set_xft(d, 96)
             self.assertEqual(resources(), ['*customization:\t-color', 'Xft.dpi:\t96'])
+            # The cursor theme, which Qt 6 reads only here, in place of the user's; a session without one
+            # takes back only what an earlier session set.
+            dpi.set_xft(d, 96, cursors='win4wine-vista')
+            self.assertEqual(resources()[1:], ['Xft.dpi:\t96', 'Xcursor.theme:\twin4wine-vista', 'Xcursor.size:\t32'])
+            dpi.set_xft(d, 96)
+            self.assertNotIn('Xcursor.theme:\twin4wine-vista', resources())
+            root.change_property(atom, Xatom.STRING, 8, b'Xcursor.theme:\tAdwaita\n')
+            dpi.set_xft(d, 96)
+            self.assertIn('Xcursor.theme:\tAdwaita', resources())
             # ... but not the user's own.
             root.change_property(atom, Xatom.STRING, 8, b'Xft.rgba:\tbgr\n')
             dpi.set_xft(d, 96)

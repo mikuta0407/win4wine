@@ -29,7 +29,7 @@ static UINT CALLBACK count_media(PVOID context, UINT notification, UINT_PTR para
 
 static void check_missing_file(void)
 {
-    char temp[MAX_PATH], source[MAX_PATH], what[128];
+    char temp[MAX_PATH], source[MAX_PATH + 32], what[128];
     HWND hidden = CreateWindowExA(0, "STATIC", "setupapi-delreg", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100,
                                   NULL, NULL, NULL, NULL);
     HSPFILEQ queue = SetupOpenFileQueue();

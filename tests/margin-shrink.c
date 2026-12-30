@@ -1,21 +1,14 @@
 /* Draw theme parts narrower than their sizing margins and print the pixels.
- * Usage: margin-shrink [COM1]. Uses public uxtheme calls only; the parts are
+ * Usage: margin-shrink [COM1|FILE]. Uses public uxtheme calls only; the parts are
  * Luna's toolbar separators and rebar gripper, compared with XP's output. */
 #include <windows.h>
 #include <uxtheme.h>
-#include <stdio.h>
-#include <string.h>
-static HANDLE out = INVALID_HANDLE_VALUE;
-static void emit(const char *t) { DWORD w; if (out == INVALID_HANDLE_VALUE) fputs(t, stdout); else WriteFile(out, t, (DWORD)strlen(t), &w, NULL); }
-int main(int argc, char **argv)
+#include "probe-output.h"
+int wmain(int argc, WCHAR **argv)
 {
     HWND hwnd; HTHEME t; char line[256];
     static const struct { const char *cls; int part, state; } parts[] = {{"Toolbar", 5, 1}, {"Toolbar", 6, 1}, {"Rebar", 1, 0}};
-    if (argc > 1)
-    {
-        out = CreateFileA(argv[1], GENERIC_WRITE, 0, NULL, OPEN_EXISTING, 0, NULL);
-        if (out != INVALID_HANDLE_VALUE) { DCB d = {.DCBlength = sizeof(d)}; GetCommState(out, &d); d.BaudRate = CBR_115200; d.ByteSize = 8; d.Parity = NOPARITY; d.StopBits = ONESTOPBIT; SetCommState(out, &d); }
-    }
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     hwnd = CreateWindowA("STATIC", "", WS_POPUP, 0, 0, 1, 1, NULL, NULL, NULL, NULL);
     emit("SEPDRAW\r\n");
     for (unsigned p = 0; p < sizeof(parts) / sizeof(parts[0]); p++)

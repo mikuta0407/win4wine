@@ -219,8 +219,9 @@ class Settings(unittest.TestCase):
         self.assertEqual(self.run_settings('display').returncode, 0)
         saved = json.loads((self.dir / 'state/win4wine/displays.json').read_text())
         self.assertEqual(saved, {
-            'eDP-1': {'mode': '1024x768', 'rate': '60.00', 'position': '0,0', 'primary': True},
-            'HDMI-1': {'mode': '1280x720', 'rate': '60.00', 'position': '1024,0', 'primary': False}})
+            'eDP-1': {'mode': '1024x768', 'rate': '60.00', 'position': '0,0', 'primary': True, 'rotation': 'normal'},
+            'HDMI-1': {'mode': '1280x720', 'rate': '60.00', 'position': '1024,0', 'primary': False,
+                       'rotation': 'normal'}})
         # Set again as recorded: nothing to do but the probe.
         self.assertEqual(self.run_settings('display-restore').returncode, 0)
         self.assertEqual(self.calls(), ['xrandr'])
@@ -235,7 +236,120 @@ class Settings(unittest.TestCase):
             'VGA-1': {'mode': '640x480', 'rate': '60.00', 'position': '0,0', 'primary': False}}))
         self.assertEqual(self.run_settings('display-restore').returncode, 0)
         # Unchanged HDMI-1, disconnected DP-1 and VGA-1 without the mode are left alone.
-        self.assertEqual(self.calls(), ['xrandr', 'xrandr --output eDP-1 --mode 1280x800 --pos 0x0 --rate 74.99 --primary'])
+        self.assertEqual(self.calls(), ['xrandr', 'xrandr --output eDP-1 --mode 1280x800 --pos 0x0 --rate 74.99 '
+                                                  '--rotate normal --primary'])
+
+    def test_display_new_monitor(self):
+        # The X server duplicates the outputs it has no places for, at one common mode.
+        (self.dir / 'screen').write_text('''Screen 0: minimum 320 x 200, current 1280 x 800, maximum 8192 x 8192
+eDP-1 connected primary 1280x800+0+0 (normal left inverted right x axis y axis) 300mm x 190mm
+   1280x800      59.91 +  74.99*
+   1024x768      60.00    75.03
+HDMI-1 connected 1280x800+0+0 (normal left inverted right x axis y axis) 520mm x 290mm
+   1920x1080     60.00 +  50.00
+   1280x800      74.99*
+''')
+        path = self.dir / 'state/win4wine/displays.json'
+        path.parent.mkdir(parents=True)
+        record = {'eDP-1': {'mode': '1024x768', 'rate': '60.00', 'position': '0,0', 'primary': True}}
+        path.write_text(json.dumps(record))
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        # Beside the recorded one, not partly under it.
+        self.assertEqual(self.calls(), ['xrandr', 'xrandr --output eDP-1 --mode 1024x768 --pos 0x0 --rate 60.00 '
+                                                  '--rotate normal --primary --output HDMI-1 --auto --right-of eDP-1'])
+        # Still a duplicate with the recorded mode: left so.
+        record['eDP-1'].update(mode='1280x800', rate='74.99')
+        path.write_text(json.dumps(record))
+        (self.dir / 'calls').unlink()
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        self.assertFalse(any('HDMI-1' in call for call in self.calls()), self.calls())
+
+    def hotplug(self, screen, *plugged):
+        """The xrandr commands of display-hotplug with these outputs."""
+        (self.dir / 'screen').write_text(screen)
+        (self.dir / 'calls').unlink(missing_ok=True)
+        done = self.run_settings('display-hotplug', str(self.dir / 'before.json'), *plugged)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return self.calls()
+
+    def test_display_hotplug(self):
+        rest = ' (normal left inverted right x axis y axis) 300mm x 190mm\n'
+        panel, off = '   1366x768      60.00*+\n', '   1366x768      60.00 +\n'
+        monitor, dark = '   1920x1080     60.00*+  50.00\n', '   1920x1080     60.00 +  50.00\n'
+        alone = 'eDP-1 connected primary 1366x768+0+0' + rest + panel
+        # New: lit to the right of the others.
+        self.assertEqual(self.hotplug(alone + 'HDMI-1 connected' + rest + dark, 'HDMI-1'),
+                         ['xrandr --output HDMI-1 --auto --right-of eDP-1'])
+        # Off, but not just connected (switched off by the user), or lit by another program: left alone.
+        self.assertEqual(self.hotplug(alone + 'HDMI-1 connected' + rest + dark), [])
+        self.assertEqual(self.hotplug(alone + 'HDMI-1 connected 1920x1080+0+0' + rest + monitor, 'HDMI-1'), [])
+        # The primary monitor, on the left, pulled out: the panel moves to 0,0 and is the primary one.
+        gone = ('eDP-1 connected 1366x768+1920+0' + rest + panel +
+                'HDMI-1 disconnected primary 1920x1080+0+0' + rest)
+        self.assertEqual(self.hotplug(gone), ['xrandr --output HDMI-1 --off --output eDP-1 --pos 0x0 --primary'])
+        # Back in: as it was before.
+        self.assertEqual(self.hotplug(alone + 'HDMI-1 connected' + rest + dark, 'HDMI-1'),
+                         ['xrandr --output eDP-1 --mode 1366x768 --pos 1920x0 --rate 60.00 --rotate normal '
+                          '--output HDMI-1 --mode 1920x1080 --pos 0x0 --rotate normal --primary'])
+        self.assertFalse((self.dir / 'before.json').exists())
+        # The only one (a monitor switched off may say so): kept.
+        self.assertEqual(self.hotplug('HDMI-1 disconnected primary 1920x1080+0+0' + rest), [])
+        # Recorded: as recorded.
+        path = self.dir / 'state/win4wine/displays.json'
+        path.write_text(json.dumps({
+            'HDMI-1': {'mode': '1920x1080', 'rate': '50.00', 'position': '0,0', 'primary': False},
+            'eDP-1': {'mode': '1366x768', 'rate': '60.00', 'position': '0,1080', 'primary': True}}))
+        self.assertEqual(self.hotplug(alone + 'HDMI-1 connected' + rest + dark, 'HDMI-1'),
+                         ['xrandr --output HDMI-1 --mode 1920x1080 --pos 0x0 --rate 50.00 --rotate normal '
+                          '--output eDP-1 --mode 1366x768 --pos 0x1080 --rate 60.00 --rotate normal --primary'])
+        # At logon without it, the panel starts at the top left.
+        (self.dir / 'screen').write_text('eDP-1 connected primary 1366x768+0+0' + rest + off.replace('60.00 ', '60.00*'))
+        (self.dir / 'calls').unlink()
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        self.assertEqual([c for c in self.calls() if '1080' in c], [])
+
+    def test_display_rotation(self):
+        # HDMI-1 turned to portrait: its mode keeps its name, the place shows it turned.
+        (self.dir / 'screen').write_text(SCREEN.replace('HDMI-1 connected 1280x720+1024+0 (',
+                                                        'HDMI-1 connected 720x1280+1024+0 left ('))
+        self.assertEqual(self.run_settings('display').returncode, 0)
+        path = self.dir / 'state/win4wine/displays.json'
+        saved = json.loads(path.read_text())
+        self.assertEqual(saved['HDMI-1'], {'mode': '1280x720', 'rate': '60.00', 'position': '1024,0',
+                                           'primary': False, 'rotation': 'left'})
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        self.assertEqual(self.calls(), ['xrandr'])
+        # Turned back at logon.
+        (self.dir / 'screen').write_text(SCREEN)
+        (self.dir / 'calls').unlink()
+        self.assertEqual(self.run_settings('display-restore').returncode, 0)
+        self.assertEqual(self.calls(), ['xrandr', 'xrandr --output HDMI-1 --mode 1280x720 --pos 1024x0 --rate 60.00 '
+                                                  '--rotate left'])
+
+    def test_display_logoff(self):
+        path = self.dir / 'state/win4wine/displays.json'
+        path.parent.mkdir(parents=True)
+        recorded = {
+            'eDP-1': {'mode': '1280x800', 'rate': '74.99', 'position': '0,0', 'primary': True},
+            'DP-1': {'mode': '1920x1080', 'rate': '60.00', 'position': '1024,0', 'primary': False}}
+        path.write_text(json.dumps(recorded))
+        # Nothing turned: a mode that a program set and did not keep is not recorded.
+        (self.dir / 'screen').write_text(SCREEN)
+        self.assertEqual(self.run_settings('display-logoff').returncode, 0)
+        self.assertEqual(json.loads(path.read_text()), recorded)
+        # Turned from Linux: the rotation and the places, not the mode; disconnected DP-1 kept.
+        (self.dir / 'screen').write_text(SCREEN.replace('eDP-1 connected primary 1024x768+0+0 (',
+                                                        'eDP-1 connected primary 768x1024+0+0 right (')
+                                               .replace('HDMI-1 connected 1280x720+1024+0 (',
+                                                        'HDMI-1 connected 720x1280+768+0 inverted ('))
+        self.assertEqual(self.run_settings('display-logoff').returncode, 0)
+        self.assertEqual(json.loads(path.read_text()), {
+            'eDP-1': {'mode': '1280x800', 'rate': '74.99', 'position': '0,0', 'primary': True, 'rotation': 'right'},
+            'HDMI-1': {'mode': '1280x720', 'rate': '60.00', 'position': '768,0', 'primary': False,
+                       'rotation': 'inverted'},
+            'DP-1': {'mode': '1920x1080', 'rate': '60.00', 'position': '1024,0', 'primary': False,
+                     'rotation': 'normal'}})
+        self.assertEqual(self.calls(), [])
 
     def test_display_none(self):
         # The outputs are probed (their EDID for Wine) also when nothing was recorded.
@@ -386,12 +500,10 @@ case "$*" in *enp1s0*) echo ID_VENDOR_FROM_DATABASE=Intel Corporation; echo ID_M
 """)
         (self.dir / 'nmcli').write_text(f"""#!/bin/sh
 case "$*" in
-*"--active"*) echo "{UUID}:enp1s0" ;;
-*"-g UUID connection show") echo {UUID}; echo 11111111-2222-3333-4444-555555555555 ;;
-*"ipv4.method"*"uuid {UUID}") cat "$(dirname "$0")/profile" ;;
-*"ipv4.method"*) printf 'auto\\n\\n\\n\\nno\\n\\n-1\\n\\nwlan0\\nactivated\\n' ;;
-*"connection.interface-name connection show uuid 1111"*) echo wlan0 ;;
-*"connection.interface-name"*) echo enp1s0 ;;
+*"-f UUID,DEVICE connection show") echo {UUID}:enp1s0; echo 11111111-2222-3333-4444-555555555555: ;;
+*"-g connection.uuid,connection.interface-name,ipv4.method,"*",GENERAL.STATE connection show uuid {UUID} uuid 1111"*)
+    printf '{UUID}\\n\\n'; cat "$(dirname "$0")/profile"
+    printf '\\n11111111-2222-3333-4444-555555555555\\nwlan0\\nauto\\n\\n\\n\\nno\\n\\n-1\\n\\nwlan0\\n' ;;
 esac
 """)
         for name in ('udevadm', 'nmcli'):
@@ -406,7 +518,7 @@ esac
              'gateway=192.168.50.2/50', 'dns=1.1.1.1', 'dns=8.8.8.8', 'dns-auto=0', 'search=example.com',
              'metric=-1', 'active=1'],
             ['index=5', 'name=wlan0', 'model=', 'uuid=11111111-2222-3333-4444-555555555555', 'wireless=1',
-             'method=auto', 'dns-auto=1', 'metric=-1', 'active=1'],
+             'method=auto', 'dns-auto=1', 'metric=-1', 'active=0'],
             ['index=7', 'name=eth9', 'model=', 'uuid=', 'wireless=0']])
 
     def test_ipv4_wrong(self):

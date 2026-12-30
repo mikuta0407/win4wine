@@ -1,4 +1,4 @@
-/* Wine's move loop reports drags for window snapping (patch 0038): EVENT_SYSTEM_MOVESIZESTART
+/* Wine's move loop reports drags for window snapping (patch win32u-external-window-snap): EVENT_SYSTEM_MOVESIZESTART
  * and EVENT_SYSTEM_MOVESIZEEND, "Win4WineSizeMove" (the hit test while the loop runs, then
  * with 0x1000 ended, 0x100 moved), and a window with "Win4WineSnapRestore" gets that size
  * back on the first mouse move, the pointer staying on its caption. With
@@ -90,7 +90,9 @@ int main(void)
                            NULL, NULL, NULL, NULL);
     SetForegroundWindow(window);
     pump(300);
-    SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, NULL, on_event, 0, 0, WINEVENT_OUTOFCONTEXT);
+    /* In context, at once: the session's proxy removes the property when it hears of the end. */
+    SetWinEventHook(EVENT_SYSTEM_MOVESIZESTART, EVENT_SYSTEM_MOVESIZEEND, GetModuleHandleW(NULL), on_event,
+                    GetCurrentProcessId(), GetCurrentThreadId(), WINEVENT_INCONTEXT);
 
     /* A click on the caption: a loop that did not move. */
     GetWindowRect(window, &before);

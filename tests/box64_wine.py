@@ -4,7 +4,8 @@ and the prefix tools' lookups (wineserver beside wine, Wine's lib/ and share/
 beside its bin/) find the wrappers, and the wrappers run Wine's programs
 through box64 with WINELOADER, WINESERVER and BOX64_LD_LIBRARY_PATH; and
 win4wine-wine (session/wine.c, .local/bridge/win4wine-wine) runs the wrapper
-with its bin/ first in PATH."""
+with its bin/ first in PATH. scripts/box64-libs.sh refuses a wrong download, and
+scripts/setup.sh stops at once on ARM64 without a Box64 that is new enough."""
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/box64-wine.sh'
+LIBS = ROOT / 'scripts/box64-libs.sh'
+SETUP = ROOT / 'scripts/setup.sh'
 WINE = ROOT / '.local/bridge/win4wine-wine'
 
 
@@ -94,6 +97,36 @@ class Box64WineTests(unittest.TestCase):
         self.assertNotEqual(self.run_script(self.install, self.out, '--box64', self.box64, check=False).returncode, 0)
         self.assertNotEqual(self.run_script(self.libs, self.out / 'x', '--box64', self.box64,
                                             check=False).returncode, 0)
+
+    def test_libraries_wrong_download(self):
+        commands = Path(self.temp.name) / 'commands'
+        # The last argument but one is -o's file.
+        executable(commands / 'curl', '#!/bin/bash\necho wrong > "${@: -2:1}"\n')
+        out = Path(self.temp.name) / 'libs'
+        done = subprocess.run([str(LIBS), str(out)], capture_output=True, text=True,
+                              env=dict(os.environ, PATH=f'{commands}:{os.environ["PATH"]}'))
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn('is not the expected file', done.stderr)
+        self.assertEqual(list(out.iterdir()), [])
+
+    def setup_on_arm64(self, box64):
+        commands = Path(self.temp.name) / 'commands'
+        executable(commands / 'uname', '#!/bin/sh\necho aarch64\n')
+        # Reached only if setup.sh goes on: it must not change this machine.
+        executable(commands / 'sudo', '#!/bin/sh\necho "sudo was run" >&2\nexit 1\n')
+        executable(commands / 'box64', f'#!/bin/sh\n{box64}\n')
+        return subprocess.run([str(SETUP), '--shell', 'reactos', '--lang', 'en'], capture_output=True, text=True,
+                              env=dict(os.environ, PATH=f'{commands}:{os.environ["PATH"]}'))
+
+    @unittest.skipIf(os.geteuid() == 0, 'setup.sh does not run as root')
+    def test_setup_old_box64(self):
+        for line in ('[BOX64] Box64 with Dynarec v0.3.4 nogit built on Apr 24 2025 09:54:47',
+                     'Box64 arm64 v0.2.8 2f130fa with Dynarec built on Dec 28 2026 21:52:53'):
+            done = self.setup_on_arm64(f'echo "{line}"')
+            self.assertEqual(done.returncode, 1, done.stderr)
+            self.assertIn('cannot run this Wine', done.stderr)
+            self.assertNotIn('=== Packages', done.stdout)
+            self.assertNotIn('sudo was run', done.stderr)
 
 
 if __name__ == '__main__':

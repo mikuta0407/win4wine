@@ -1,4 +1,4 @@
-/* List view icon positions set before the first paint (Wine 0202).
+/* List view icon positions set before the first paint (Wine patch comctl32-listview-early-positions).
  *
  * Windows 7's Desktop Icon Settings places its five icons three to a row
  * with LVM_SETITEMPOSITION right after adding them, before the list is

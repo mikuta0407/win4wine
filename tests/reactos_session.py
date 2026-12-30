@@ -4,8 +4,8 @@
 Run on the display of a session that session/supervisor.c --config CONFIG
 started, with the same CONFIG; build the probes first (tests/build.sh). It
 checks that ReactOS's explorer is the taskbar and the desktop, that a folder
-opened by running explorer.exe opens in ReactOS's explorer (Wine patch 0090),
-and that a log off ends the session (patch 0024). The session ends."""
+opened by running explorer.exe opens in ReactOS's explorer (Wine patch explorer-external-folder-shell),
+and that a log off ends the session (patch user32-external-session-request). The session ends."""
 import argparse
 import json
 import os

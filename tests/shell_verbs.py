@@ -14,9 +14,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL_VERBS = ROOT / '.local/bridge/shell-verbs'
-VERSION = 4
+VERSION = 7
 STATE = 'drive_c/xp/linux-apps'
 ISO_CLASS = 'Win4Wine.DiscImage'
+LINUX_RUN = '{3BD1F6A4-52C7-4E0B-8D5E-961A7C40E2B8}'
 LINUX_TERMINAL = '{8524E83F-A4B4-4B25-8120-520029CC6172}'
 
 # Records each call; "reg query HKCR\.iso /ve" answers with $ISO_CLASS (none when empty),
@@ -55,6 +56,8 @@ class ShellVerbs(unittest.TestCase):
         (self.bridge / 'iso-mount').chmod(0o755)
         (self.bridge / 'iso-disc.ico').write_bytes(b'icon')
         (self.bridge / 'linuxcols.dll').write_bytes(b'MZ stand-in')
+        (self.bridge / 'linuxrun.dll').write_bytes(b'MZ 32')
+        (self.bridge / 'linuxrun64.dll').write_bytes(b'MZ 64')
         os.environ['FAKE_LOG'] = str(self.log)
         os.environ['ISO_CLASS'] = ''
         os.environ['WIN4WINE_BRIDGE'] = str(self.bridge)
@@ -86,16 +89,27 @@ class ShellVerbs(unittest.TestCase):
         self.assertTrue(self.install())
         calls = self.log.read_text().splitlines()
         self.assertTrue(calls[0].startswith('reg query HKCR\\.iso'))
-        self.assertTrue(calls[1].startswith('regedit /S '))
-        self.assertTrue(calls[2].startswith('C:\\windows\\syswow64\\regedit.exe /S '))
+        self.assertTrue(calls[1].startswith('reg query HKCR\\.desktop'))
+        self.assertTrue(calls[2].startswith('regedit /S '))
+        self.assertTrue(calls[3].startswith('C:\\windows\\syswow64\\regedit.exe /S '))
         regs = self.regs()
-        self.assertEqual(len(regs), 2)
+        self.assertEqual(len(regs), 3)
         text = regs[0]
+        # The Run dialog's hook, in the view of Windows 7's 64-bit explorer only.
+        self.assertEqual(len(calls), 5)
+        self.assertTrue(calls[4].startswith('regedit /S '))
+        self.assertIn(f'[HKEY_CLASSES_ROOT\\CLSID\\{LINUX_RUN}\\InprocServer32]\r\n'
+                      '@="C:\\\\xp\\\\linux-apps\\\\linuxrun64.dll"', regs[2])
+        self.assertIn('"EnableShellExecuteHooks"=dword:00000001', regs[2])
+        self.assertEqual((self.prefix / STATE / 'linuxrun64.dll').read_bytes(), b'MZ 64')
+        self.assertFalse((self.prefix / STATE / 'linuxrun.dll').exists())
         self.assertTrue(text.startswith('Windows Registry Editor Version 5.00\r\n'))
         self.assertIn('[HKEY_CLASSES_ROOT\\Directory\\Background\\shell\\LinuxTerminal\\command]', text)
         self.assertIn('--terminal \\"%V\\"', text)
         self.assertIn('--mount-iso \\"%1\\"', text)
         self.assertIn('[HKEY_CLASSES_ROOT\\.iso]\r\n@="Win4Wine.DiscImage"', text)
+        self.assertIn('--desktop \\"%1\\"', text)
+        self.assertIn('[HKEY_CLASSES_ROOT\\.desktop]\r\n@="Win4Wine.DesktopEntry"', text)
         # Never on folders or drives themselves: it would become their default verb.
         self.assertNotIn('[HKEY_CLASSES_ROOT\\Directory\\shell', text)
         self.assertNotIn('[HKEY_CLASSES_ROOT\\Drive\\shell', text)
@@ -115,7 +129,7 @@ class ShellVerbs(unittest.TestCase):
         self.install()
         (self.prefix / 'win7-shell.json').write_text('{"lang": "ja"}')
         self.assertTrue(self.install())
-        text = self.regs()[-1]
+        text = self.regs()[-3]
         self.assertIn('@="Linux の端末で開く"', text)
         self.assertIn('@="マウント(&M)"', text)
 
@@ -136,6 +150,14 @@ class ShellVerbs(unittest.TestCase):
         self.assertNotIn('[HKEY_CLASSES_ROOT\\.iso]', text)
         self.assertIn('[HKEY_CLASSES_ROOT\\Win4Wine.DiscImage\\shell\\mount\\command]', text)
 
+    def test_key_without_a_class(self):
+        # reg.exe says so in the user's language.
+        for text in ('(value not set)', '(値の設定なし)'):
+            os.environ['ISO_CLASS'] = text
+            (self.prefix / STATE / 'shell-verbs.json').unlink(missing_ok=True)
+            self.install()
+            self.assertIn('[HKEY_CLASSES_ROOT\\.iso]', self.regs()[-3], text)
+
     def test_own_class_taken_again(self):
         os.environ['ISO_CLASS'] = ISO_CLASS
         self.install()
@@ -147,7 +169,10 @@ class ShellVerbs(unittest.TestCase):
         text = self.regs()[-1]
         self.assertIn('[-HKEY_CLASSES_ROOT\\Directory\\Background\\shell\\LinuxTerminal]', text)
         self.assertIn('[-HKEY_CLASSES_ROOT\\Win4Wine.DiscImage]', text)
-        for name in ('shell-verbs.json', 'iso-mount', 'iso-disc.ico'):
+        self.assertIn('[-HKEY_CLASSES_ROOT\\Win4Wine.DesktopEntry]', text)
+        self.assertIn(f'[-HKEY_CLASSES_ROOT\\CLSID\\{LINUX_RUN}]', text)
+        self.assertIn(f'"{LINUX_RUN}"=-', text)
+        for name in ('shell-verbs.json', 'iso-mount', 'iso-disc.ico', 'linuxrun64.dll'):
             self.assertFalse((self.prefix / STATE / name).exists(), name)
 
     def test_reactos_menu_handler(self):
@@ -158,6 +183,11 @@ class ShellVerbs(unittest.TestCase):
         self.assertTrue(self.install())
         text = self.regs()[0]
         self.assertEqual((self.prefix / STATE / 'linuxcols.dll').read_bytes(), b'MZ stand-in')
+        # The Run dialog's hook, in the 32-bit view only.
+        self.assertTrue(self.log.read_text().splitlines()[-1].startswith('C:\\windows\\syswow64\\regedit.exe /S '))
+        self.assertIn('linuxrun.dll"', self.regs()[-1])
+        self.assertNotIn('EnableShellExecuteHooks', self.regs()[-1])
+        self.assertEqual((self.prefix / STATE / 'linuxrun.dll').read_bytes(), b'MZ 32')
         self.assertIn('[-HKEY_CLASSES_ROOT\\Directory\\Background\\shell\\LinuxTerminal]', text)
         self.assertNotIn('[HKEY_CLASSES_ROOT\\Directory\\Background\\shell\\LinuxTerminal]', text)
         for key in ('Directory', 'Drive', 'Directory\\Background'):

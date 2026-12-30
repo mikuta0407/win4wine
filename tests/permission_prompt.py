@@ -9,7 +9,8 @@ helper.
     tests/permission_prompt.py ASSETS...
 
 Each ASSETS is the output of `w4w extract` (XP, with credui.dll and
-luna.msstyles), `w4w extract-reactos`, `w4w extract-win7` or `w4w extract-win2k`; the look is chosen by
+luna.msstyles), `w4w extract-reactos`, `w4w extract-win7` or `w4w extract-win2k` (or of an
+older Windows); the look is chosen by
 the files, as the prompt chooses it. It runs .local/bridge/xp-permission
 (bridge-wm/build.sh), or $WIN4WINE_XP_PERMISSION.
 """
@@ -48,6 +49,9 @@ def shell_of(assets):
         return 'win7'
     # Windows 2000's: its msgina.dll without XP's logonui.exe.
     if (assets / 'system32/msgina.dll').is_file() and not (assets / 'system32/logonui.exe').is_file():
+        return 'win2k'
+    # Those of Windows Me and before, which have neither (w4w extract-winme ... extract-win101).
+    if (assets / 'drive_c/win2k/res/user32-win2k.dll').is_file() or (assets / 'resources/user32-win2k.dll').is_file():
         return 'win2k'
     return 'xp'
 
@@ -351,7 +355,9 @@ def load_tests(loader, tests, pattern):
     suite = unittest.TestSuite()
     for assets in ASSETS:
         shell = shell_of(assets)
-        bases = (Windows7, Look) if shell == 'win7' else (Windows2000, Padlock, Look) if shell == 'win2k' \
+        # NT 4.0's and 3.51's icon is in their msgina.dll; the older ones' prompt has none.
+        padlock = () if shell == 'win2k' and not (assets / 'resources/mshtml.dll').is_file() else (Padlock,)
+        bases = (Windows7, Look) if shell == 'win7' else (Windows2000, *padlock, Look) if shell == 'win2k' \
             else (Padlock, Look)
         case = type(f'{shell.capitalize()}Look', (*bases, unittest.TestCase), {'ASSETS': assets, 'SHELL': shell})
         suite.addTests(loader.loadTestsFromTestCase(case))

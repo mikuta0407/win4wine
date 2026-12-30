@@ -7,12 +7,8 @@
 #include <windows.h>
 #include <uxtheme.h>
 #include <vssym32.h>
-#include <stdio.h>
-#include <stdint.h>
-#include <io.h>
-#include <fcntl.h>
+#include "probe-output.h"
 
-static FILE *out;
 static const WCHAR title[]=L"Agjp WIN4WINE title";
 static void face(const char *label,const LOGFONTW *f)
 {
@@ -51,21 +47,7 @@ int wmain(int argc,WCHAR **argv)
     HBITMAP bmp,old_bitmap;BITMAPINFO info={0};DWORD *bits;WCHAR realized[LF_FACESIZE];SIZE extent;
     COLORREF color;POINT point;int value,state,i;char label[80],name[128];HRESULT hr;
     if(argc>2)return 2;
-    if(argc>1&&!lstrcmpiW(argv[1],L"COM1"))
-    {
-        HANDLE port=CreateFileW(L"\\\\.\\COM1",GENERIC_WRITE,0,NULL,OPEN_EXISTING,0,NULL);
-        DCB settings={0};COMMTIMEOUTS timeouts={0};int descriptor;
-        if(port==INVALID_HANDLE_VALUE)return 2;
-        settings.DCBlength=sizeof(settings);if(!GetCommState(port,&settings)){CloseHandle(port);return 2;}
-        settings.BaudRate=115200;settings.ByteSize=8;settings.Parity=NOPARITY;settings.StopBits=ONESTOPBIT;
-        settings.fOutxCtsFlow=FALSE;settings.fOutxDsrFlow=FALSE;settings.fOutX=FALSE;settings.fInX=FALSE;
-        settings.fDtrControl=DTR_CONTROL_DISABLE;settings.fRtsControl=RTS_CONTROL_DISABLE;timeouts.WriteTotalTimeoutConstant=2000;
-        if(!SetCommState(port,&settings)||!SetCommTimeouts(port,&timeouts)){CloseHandle(port);return 2;}
-        descriptor=_open_osfhandle((intptr_t)port,_O_WRONLY|_O_BINARY);if(descriptor<0){CloseHandle(port);return 2;}
-        out=_fdopen(descriptor,"wb");if(!out){_close(descriptor);return 2;}
-    }
-    else out=argc>1?_wfopen(argv[1],L"wb"):stdout;
-    if(!out)return 2;
+    if (!open_output(argc > 1 ? argv[1] : NULL)) return 2;
     { BOOL (WINAPI *aware)(void)=(void *)GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetProcessDPIAware");
       if(aware)aware(); }
     /* XP initializes its theme context after an ordinary application window
