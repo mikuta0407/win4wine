@@ -395,7 +395,8 @@ arch_packages() {
         # (libpulse: Wine plays through PipeWire or PulseAudio and sets the system volume)
         freetype2 fontconfig gnutls libglvnd alsa-lib libpulse dbus systemd-libs libcups
         # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
-        gstreamer gst-plugins-base gst-plugins-good gst-plugins-ugly gst-libav
+        # (plugins-bad-libs has the reader of MPEG files, .mpg)
+        gstreamer gst-plugins-base gst-plugins-good gst-plugins-bad-libs gst-plugins-ugly gst-libav
         # extraction, prefix creation (xvfb-run is in xorg-server-xvfb)
         cabextract xorg-server-xvfb xorg-xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
@@ -471,8 +472,9 @@ fedora_packages() {
         freetype fontconfig gnutls libglvnd-glx libglvnd-egl alsa-lib pulseaudio-libs
         dbus-libs systemd-libs cups-libs libunwind
         # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
+        # (plugins-bad has the reader of MPEG files, .mpg)
         gstreamer1 gstreamer1-plugins-base gstreamer1-plugins-good
-        gstreamer1-plugins-ugly-free gstreamer1-plugin-libav
+        gstreamer1-plugins-bad-free gstreamer1-plugins-ugly-free gstreamer1-plugin-libav
         # extraction, prefix creation
         cabextract xorg-x11-server-Xvfb xorg-x11-xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
@@ -606,8 +608,8 @@ else
         libunwind8
         # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
         libgstreamer1.0-0 libgstreamer-plugins-base1.0-0
-        # (plugins-ugly has the ASF reader of .wma files, libav their decoder)
-        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libav
+        # (plugins-ugly has the ASF reader of .wma files, plugins-bad the reader of .mpg files, libav their decoders)
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav
         # extraction, prefix creation
         cabextract xvfb xauth
         # the session: X, the WM and tray bridge, recovery terminal, root cursor,
