@@ -908,8 +908,35 @@ static void show_aero(struct buffer *b)
                 xcb_rectangle_t gr = {(int16_t)w->sx, (int16_t)w->sy, (uint16_t)sw, (uint16_t)sh};
                 apply_aero_glass(b->picture, w->region, &gr, true, dark);
                 xcb_xfixes_set_picture_clip_region(conn, b->picture, w->region, 0, 0);
-                xcb_render_composite(conn, XCB_RENDER_PICT_OP_OVER, w->picture, XCB_NONE, b->picture,
-                                     0, 0, 0, 0, (int16_t)w->x, (int16_t)w->y, (uint16_t)fw, (uint16_t)fh);
+                if (w->is_taskbar && fw > 64 && fh <= 96)
+                {
+                    /* Composite taskbar content up to the 14px Show Desktop peek button so its
+                     * opaque GDI fallback fill does not paint a solid grey block over Aero glass. */
+                    int sd_w = 14;
+                    xcb_render_composite(conn, XCB_RENDER_PICT_OP_OVER, w->picture, XCB_NONE, b->picture,
+                                         0, 0, 0, 0, (int16_t)w->x, (int16_t)w->y,
+                                         (uint16_t)(fw - sd_w), (uint16_t)fh);
+                    /* Render authentic translucent Windows 7 Aero Glass Show Desktop peek strip */
+                    int sx = w->x + fw - sd_w, sy = w->y;
+                    xcb_render_color_t sheen = {0x2400, 0x2c00, 0x3400, 0x2400};
+                    xcb_render_color_t dark_l = {0x0000, 0x0000, 0x0000, 0x5800};
+                    xcb_render_color_t glow_l = {0x6000, 0x6800, 0x7000, 0x6800};
+                    xcb_rectangle_t r_body = {(int16_t)(sx + 1), (int16_t)(sy + 1), (uint16_t)(sd_w - 2), (uint16_t)(fh - 2)};
+                    xcb_rectangle_t r_div  = {(int16_t)sx, (int16_t)sy, 1, (uint16_t)fh};
+                    xcb_rectangle_t r_hi[3] = {
+                        {(int16_t)(sx + 1), (int16_t)(sy + 1), 1, (uint16_t)(fh - 2)},
+                        {(int16_t)(sx + 1), (int16_t)(sy + 1), (uint16_t)(sd_w - 2), 1},
+                        {(int16_t)(sx + sd_w - 1), (int16_t)(sy + 1), 1, (uint16_t)(fh - 2)},
+                    };
+                    xcb_render_fill_rectangles(conn, XCB_RENDER_PICT_OP_OVER, b->picture, sheen, 1, &r_body);
+                    xcb_render_fill_rectangles(conn, XCB_RENDER_PICT_OP_OVER, b->picture, dark_l, 1, &r_div);
+                    xcb_render_fill_rectangles(conn, XCB_RENDER_PICT_OP_OVER, b->picture, glow_l, 3, r_hi);
+                }
+                else
+                {
+                    xcb_render_composite(conn, XCB_RENDER_PICT_OP_OVER, w->picture, XCB_NONE, b->picture,
+                                         0, 0, 0, 0, (int16_t)w->x, (int16_t)w->y, (uint16_t)fw, (uint16_t)fh);
+                }
             }
         }
         else if (w->has_margins && w->depth == 32)
