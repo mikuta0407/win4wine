@@ -667,6 +667,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   supervisor の `dpi_prefix` も同じ順で読みます）。
 - supervisor は同じ値を Linux のアプリに渡します（`session/dpi.c`）。`Xft.dpi`、fontconfig の dpi、`XCURSOR_SIZE`、
   192 以上では GTK の `GDK_SCALE` も設定します。
+- XP のようこそ画面のアカウントは、上下の帯の間に入らない数になるとスクロールします（Luna のスクロール バー、ホイール、
+  矢印キー。800x600、15 人の実機で測りました）。入らない名前は「...」で切ります。
 - ようこそ画面の DPI は `/etc/win4wine/greeter.json` の `dpi` で決めます（XP でもマシン全体の設定です）。
 
 ## フォントのスムージング（ClearType）

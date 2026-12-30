@@ -47,10 +47,17 @@ enum { TILE_X = -96, TILE_Y = -124, EDIT_X = -113, EDIT_Y = 107 };
  * frame, the picture 48x48 inside a 16 padding, the name below), in name order,
  * one row centred, the frames 180 apart (measured with 2 and 4 users, short
  * and long names); the frames' top 31 below the centre. A chosen user's tile
+ * More users make rows of at most five, 133 apart, the last one where the only
+ * one is. Above 445 pixels the list scrolls, beside a bar 12 right of it, and
+ * is centred with the bar's 17 (measured with 15 and 27 users at 1280x800,
+ * 1024x768 and 800x600). A name wider than its 180 ends in "...". A chosen user's tile
  * is zoomed as with one user, 15 higher, with "Switch User" (GenericButton:
  * at least 93x28, the text with 17 beside it) where a failed logon's OK is. */
 enum { LIST_NORMAL = 12222, LIST_HOT = 12218, LIST_SELECTED = 12219, LIST_SELECTEDHOT = 12220 };
-enum { LIST_SIZE = 80, LIST_INSET = 16, LIST_PICTURE = 48, LIST_STEP = 180, LIST_Y = 31, LIST_ROW = 143 };
+enum { LIST_SIZE = 80, LIST_INSET = 16, LIST_PICTURE = 48, LIST_STEP = 180, LIST_TILE = 123, LIST_ROW = 133,
+       LIST_BOTTOM = 154, LIST_HIGHEST = 445, LIST_COLUMNS = 5 };
+/* The list's scroll bar: authui's bitmaps, each normal, hot and pressed */
+enum { SCROLL_W = 17, SCROLL_GAP = 12, THUMB = 12201, ARROW_UP = 12204, ARROW_DOWN = 12207, GRIPPER = 12210 };
 enum { SWITCH_SHIFT = -15 };
 /* The locked computer (measured on Windows 7 SP1 at 1280x800, Win+L): the
  * chosen user's layout with Switch User, the tile and the name 18 higher,
@@ -531,19 +538,47 @@ static char *button_label(W7Screen *s, guint32 number)
     return g_string_free(out, FALSE);
 }
 
-/* The listed users' frames, in rows as wide as the screen allows. */
+int w7_columns(const W7Screen *s, int width)
+{
+    return MAX(1, MIN(MIN(s->count, LIST_COLUMNS), floor_div(width - SCROLL_W, LIST_STEP)));
+}
+
+/* The listed users' tiles from LEFT on; the area's bar has the view's top and height, also without a bar. */
+static ScrollArea list_area(W7Screen *s, int width, int height, int *left)
+{
+    int columns = w7_columns(s, width), rows = floor_div(s->count + columns - 1, columns);
+    ScrollArea a = {{0, 0, 0, 0}, rows * LIST_ROW - (LIST_ROW - LIST_TILE)};
+    gboolean scrolls = a.content > LIST_HIGHEST;
+    *left = floor_div(width - columns * LIST_STEP - (scrolls ? SCROLL_W : 0), 2);
+    a.bar.h = MIN(a.content, LIST_HIGHEST);
+    a.bar.y = floor_div(height, 2) + LIST_BOTTOM - a.bar.h;
+    if (scrolls)
+        a.bar.x = MIN(*left + columns * LIST_STEP + SCROLL_GAP, width - SCROLL_W), a.bar.w = SCROLL_W;
+    return a;
+}
+
+ScrollArea w7_scroll_area(W7Screen *s, int width, int height)
+{
+    int left;
+    return list_area(s, width, height, &left);
+}
+
+void w7_show_selected(W7Screen *s, int width, int height)
+{
+    ScrollArea area = w7_scroll_area(s, width, height);
+    int top = s->selected / w7_columns(s, width) * LIST_ROW;
+    scroll_show(&s->scroll, &area, top, top + LIST_TILE);
+}
+
+/* The listed users' frames. */
 static void list_rects(W7Screen *s, int width, int height, Rect *rects)
 {
-    int count = s->count;
-    int per_row = MAX(1, MIN(count, floor_div(width + LIST_STEP - LIST_SIZE, LIST_STEP)));
-    int rows = floor_div(count + per_row - 1, per_row);
-    int top = floor_div(height, 2) + LIST_Y - floor_div((rows - 1) * LIST_ROW, 2);
-    for (int index = 0; index < count; index++) {
-        int row = index / per_row, column = index % per_row;
-        int in_row = MIN(per_row, count - row * per_row);
-        int left = floor_div(width, 2) - floor_div(in_row * LIST_SIZE + (in_row - 1) * (LIST_STEP - LIST_SIZE), 2);
-        rects[index] = (Rect){left + column * LIST_STEP, top + row * LIST_ROW, LIST_SIZE, LIST_SIZE};
-    }
+    int left, columns = w7_columns(s, width);
+    ScrollArea area = list_area(s, width, height, &left);
+    int offset = area.bar.w ? CLAMP(s->scroll.offset, 0, area.content - area.bar.h) : 0;
+    for (int i = 0; i < s->count; i++)
+        rects[i] = (Rect){left + floor_div(LIST_STEP - LIST_SIZE, 2) + i % columns * LIST_STEP,
+                          area.bar.y - offset + i / columns * LIST_ROW, LIST_SIZE, LIST_SIZE};
 }
 
 static Rect switch_rect(W7Screen *s, int width, int height)
@@ -576,12 +611,16 @@ static int places(W7Screen *s, int width, int height, Place **out)
 #define ADD(n, r) (w7_set(p.name, (n)), p.rect = (r), g_array_append_val(list, p))
     if (s->listing) {
         Rect *frames = g_new(Rect, s->count);
+        ScrollArea area = w7_scroll_area(s, width, height);
         list_rects(s, width, height, frames);
         for (int i = 0; i < s->count; i++) {
             /* A user's tile takes its frame and the name below (UserTile: 123 high) */
             char name[16];
             g_snprintf(name, sizeof(name), "tile:%d", i);
-            ADD(name, ((Rect){frames[i].x - floor_div(LIST_STEP - LIST_SIZE, 2), frames[i].y, LIST_STEP, 123 - 20}));
+            int top = MAX(frames[i].y, area.bar.y);
+            int bottom = MIN(frames[i].y + LIST_TILE - 20, area.bar.y + area.bar.h);
+            if (bottom > top)
+                ADD(name, ((Rect){frames[i].x - floor_div(LIST_STEP - LIST_SIZE, 2), top, LIST_STEP, bottom - top}));
         }
         g_free(frames);
         ADD("accessibility", accessibility);
@@ -725,13 +764,55 @@ static gboolean find(Place *list, int count, const char *name, Rect *rect)
     return FALSE;
 }
 
+/* TEXT, or as much of it as fits in ROOM with "..." (to be freed). */
+static char *fit(W7Screen *s, const char *text, guint32 font, int room)
+{
+    char *shown = g_strdup(text);
+    int w;
+    w7_text_size(s, shown, font, &w, NULL);
+    for (glong length = g_utf8_strlen(text, -1) - 1; w > room && length > 0; length--) {
+        char *start = g_utf8_substring(text, 0, length);
+        g_free(shown);
+        shown = g_strconcat(start, "...", NULL);
+        g_free(start);
+        w7_text_size(s, shown, font, &w, NULL);
+    }
+    return shown;
+}
+
+static void draw_scroll(W7Screen *s, cairo_t *cr, const ScrollArea *area)
+{
+    Rect bar = area->bar, thumb = scroll_thumb(&s->scroll, area);
+    const struct { ScrollPart part; guint32 bitmap; Rect r; } parts[] = {
+        {SCROLL_UP, ARROW_UP, {bar.x, bar.y, bar.w, bar.w}},
+        {SCROLL_DOWN, ARROW_DOWN, {bar.x, bar.y + bar.h - bar.w, bar.w, bar.w}},
+        {SCROLL_THUMB, THUMB, thumb}, {SCROLL_THUMB, GRIPPER, thumb}};
+    for (gsize i = 0; i < G_N_ELEMENTS(parts); i++) {
+        int state = s->scroll.pressed == parts[i].part ? 2 : s->scroll.hover == parts[i].part ? 1 : 0;
+        Bitmap *b = w7_bitmap(s->assets, parts[i].bitmap + state, FALSE);
+        Rect r = parts[i].r;
+        if (b && parts[i].bitmap == GRIPPER)
+            paint(cr, b->surface, r.x + floor_div(r.w - b->width, 2), r.y + floor_div(r.h - b->height, 2));
+        else
+            nine_grid(cr, b, r.x, r.y, r.w, r.h, 4, 4, 4, 4);
+    }
+}
+
 static void draw_list(W7Screen *s, cairo_t *cr, int width, int height)
 {
+    ScrollArea area = w7_scroll_area(s, width, height);
     /* The users to choose from: pictures in small frames, names below. */
     Rect *frames = g_new(Rect, s->count);
     list_rects(s, width, height, frames);
+    cairo_save(cr);
+    if (area.bar.w) {
+        cairo_rectangle(cr, 0, area.bar.y, width, area.bar.h);
+        cairo_clip(cr);
+    }
     for (int i = 0; i < s->count; i++) {
         Rect r = frames[i];
+        if (area.bar.w && (r.y + LIST_TILE <= area.bar.y || r.y >= area.bar.y + area.bar.h))
+            continue;
         paint(cr, picture(s->assets, s->users[i].picture, LIST_PICTURE), r.x + LIST_INSET, r.y + LIST_INSET);
         gboolean selected = i == s->selected && is(s->focus, "tiles");
         char name[16];
@@ -741,9 +822,13 @@ static void draw_list(W7Screen *s, cairo_t *cr, int width, int height)
                                                           : hot ? LIST_HOT : LIST_NORMAL, FALSE);
         if (frame)
             paint(cr, frame->surface, r.x, r.y);
-        w7_text(s, cr, s->users[i].name, W7_FONT_SMALL, r.x + floor_div(r.w, 2) - 500, r.y + r.w + LIST_NAME_Y,
-                NULL, 1000, -1);
+        char *shown = fit(s, s->users[i].name, W7_FONT_SMALL, LIST_STEP);
+        w7_text(s, cr, shown, W7_FONT_SMALL, r.x + floor_div(r.w, 2) - 500, r.y + r.w + LIST_NAME_Y, NULL, 1000, -1);
+        g_free(shown);
     }
+    cairo_restore(cr);
+    if (area.bar.w)
+        draw_scroll(s, cr, &area);
     g_free(frames);
 }
 
@@ -884,7 +969,9 @@ cairo_surface_t *w7_render(W7Screen *s, int width, int height)
         Bitmap *frame = w7_bitmap(s->assets, TILE_FRAME, FALSE);
         if (frame)
             paint(cr, frame->surface, tile.x, tile.y);
-        w7_text(s, cr, s->user, W7_FONT_LARGE, -1, tile.y + TILE_SIZE - 1, NULL, width, -1);
+        char *shown = fit(s, s->user, W7_FONT_LARGE, width - 2 * OPTIONS_PADDING);
+        w7_text(s, cr, shown, W7_FONT_LARGE, -1, tile.y + TILE_SIZE - 1, NULL, width, -1);
+        g_free(shown);
         if (s->locked) {
             char *locked = w7_string(s->assets, W7_IDS_LOCKED);
             w7_text(s, cr, locked, W7_FONT_SMALL, -1, tile.y + TILE_SIZE - 1 + LOCKED_Y, NULL, width, -1);

@@ -60,6 +60,7 @@ typedef struct {
     char *user, *picture;     /* the chosen user (picture: NULL for Windows 7's default) */
     gboolean listing;         /* the users to choose from */
     int selected;             /* the listed user with the selection */
+    Scroll scroll;            /* the list's */
     GString *password;
     char focus[16], hover[16], pressed[16];
     gboolean caret;
@@ -87,6 +88,10 @@ void w7_set(char target[16], const char *name);
 void w7_hit(W7Screen *screen, int width, int height, int x, int y, char target[16]);
 /* A target's rectangle; FALSE when the screen has none. */
 gboolean w7_rect(W7Screen *screen, int width, int height, const char *name, Rect *rect);
+/* The list's scroll bar, its users in a row, and showing the selected one. */
+ScrollArea w7_scroll_area(W7Screen *screen, int width, int height);
+int w7_columns(const W7Screen *screen, int width);
+void w7_show_selected(W7Screen *screen, int width, int height);
 /* The menu's item at the point, or -1. */
 int w7_menu_hit(W7Screen *screen, int width, int height, int x, int y);
 cairo_surface_t *w7_render(W7Screen *screen, int width, int height);

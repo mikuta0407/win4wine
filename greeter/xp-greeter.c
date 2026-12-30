@@ -82,6 +82,7 @@ static void select_user(int index)
     screen->caret = TRUE;
     if (index >= 0)
         ldm_authenticate(accounts[index].name);
+    welcome_show_user(screen, width, height, index);
     refresh();
 }
 
@@ -189,7 +190,8 @@ static Target target_at(int x, int y)
     if (screen->selected >= 0 && screen->prompt) {
         Rect edit, go;
         welcome_password_rects(screen, width, height, &edit, &go);
-        if (inside(go, x, y))
+        Rect view = welcome_scroll_area(screen, width, height).bar;
+        if (inside(go, x, y) && (!view.w || (y >= view.y && y < view.y + view.h)))
             return (Target){GO, 0};
     }
     int index = welcome_item_at(screen, width, height, x, y);
@@ -218,6 +220,16 @@ static gboolean motion(int x, int y)
     gboolean power = target.kind == POWER;
 
     pointer_x = x, pointer_y = y;
+    if (screen->mode == MODE_LIST && !screen->dialog) {
+        ScrollArea area = welcome_scroll_area(screen, width, height);
+        ScrollPart part = scroll_part_at(&screen->scroll, &area, x, y);
+        if (scroll_drag(&screen->scroll, &area, y) || part != screen->scroll.hover) {
+            screen->scroll.hover = part;
+            refresh();
+        }
+        if (screen->scroll.pressed != SCROLL_NONE)
+            return FALSE;
+    }
     if (dialog_hover != screen->dialog_hover) {
         /* The dialog's buttons explain themselves after the pointer rests on them. */
         if (tooltip_timer)
@@ -273,6 +285,13 @@ static Target pressed;
 /* The left button went down. */
 static void press(int x, int y)
 {
+    if (screen->mode == MODE_LIST && !screen->dialog) {
+        ScrollArea area = welcome_scroll_area(screen, width, height);
+        if (scroll_press(&screen->scroll, &area, x, y)) {
+            refresh();
+            return;
+        }
+    }
     pressed = target_at(x, y);
     if (pressed.kind == DIALOG) {
         screen->dialog_pressed = pressed.index;
@@ -285,6 +304,11 @@ static void release(int x, int y)
 {
     Target target = target_at(x, y), was = pressed;
 
+    if (screen->scroll.pressed != SCROLL_NONE) {
+        screen->scroll.pressed = SCROLL_NONE;
+        refresh();
+        return;
+    }
     screen->dialog_pressed = BUTTON_NONE;
     pressed = (Target){NOTHING, 0};
     if (!same(target, was)) {
@@ -304,6 +328,24 @@ static void release(int x, int y)
     } else {
         dialog_action(target.index);
     }
+    refresh();
+}
+
+static gboolean held(void)
+{
+    ScrollArea area = welcome_scroll_area(screen, width, height);
+    if (scroll_repeat(&screen->scroll, &area, pointer_x, pointer_y))
+        refresh();
+    return screen->scroll.pressed != SCROLL_NONE;
+}
+
+static void wheel(int step)
+{
+    if (screen->mode != MODE_LIST || screen->dialog)
+        return;
+    ScrollArea area = welcome_scroll_area(screen, width, height);
+    scroll_to(&screen->scroll, &area, screen->scroll.offset + step * SCROLL_WHEEL);
+    motion(pointer_x, pointer_y);
     refresh();
 }
 
@@ -355,6 +397,7 @@ static void key(const char *name, gunichar character, unsigned int state)
         gboolean down = !strcmp(name, "Down");
         int current = screen->hover >= 0 ? screen->hover : down ? -1 : screen->count;
         screen->hover = CLAMP(current + (down ? 1 : -1), 0, screen->count - 1);
+        welcome_show_user(screen, width, height, screen->hover);
         refresh();
     } else if (is(name, "Return", "KP_Enter", "space") && (screen->hover >= 0 || screen->count == 1)) {
         select_user(MAX(screen->hover, 0));
@@ -402,7 +445,8 @@ int main(int argc, char **argv)
         .name = "xp-greeter", .summary = "A LightDM greeter that looks like XP's Welcome screen.",
         .config = WELCOME_CONFIG, .unavailable = "the Welcome screen is not available", .cursor_theme = "win4wine-xp",
         .large_cursors = TRUE, .needs_users = TRUE, .open = open_files, .begin = begin, .render = render,
-        .caret = caret, .key = key, .motion = motion, .press = press, .release = release, .resized = resized,
+        .caret = caret, .key = key, .motion = motion, .press = press, .release = release,
+        .wheel = wheel, .held = held, .resized = resized,
         .ldm = {on_prompt, NULL, on_complete},
     };
     /* For tests: the session a user gets (SAVED, DEFAULT, the installed ones). */

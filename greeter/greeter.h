@@ -30,6 +30,8 @@ typedef struct {
     gboolean (*motion)(int x, int y);   /* the pointer moved; whether it is now a hand. Or NULL */
     void (*press)(int x, int y);        /* the left button */
     void (*release)(int x, int y);
+    void (*wheel)(int step);            /* -1 up, 1 down; or NULL */
+    gboolean (*held)(void);             /* the left button stays down: whether to go on. Or NULL */
     void (*resized)(void);              /* or NULL */
     LdmCallbacks ldm;
 } GreeterScreen;

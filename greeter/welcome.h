@@ -108,6 +108,37 @@ typedef struct {
     int x, y, w, h;
 } Rect;
 
+/* ---- a vertical scroll bar: the list of accounts when it is higher than its place ---- */
+
+typedef enum { SCROLL_NONE, SCROLL_UP, SCROLL_DOWN, SCROLL_PAGE_UP, SCROLL_PAGE_DOWN, SCROLL_THUMB } ScrollPart;
+
+typedef struct {
+    int offset;                  /* the pixels scrolled away above */
+    ScrollPart hover, pressed;
+    int grip;                    /* SCROLL_THUMB pressed: the pointer below the thumb's top */
+} Scroll;
+
+typedef struct {
+    Rect bar;                    /* as high as the view; w 0: everything fits */
+    int content;                 /* the list's height */
+} ScrollArea;
+
+/* Windows' DirectUI: a line is 10 pixels, a page 10 less than the view, and a
+ * notch of the wheel 3 lines (measured on XP and Windows 7). */
+enum { SCROLL_LINE = 10, SCROLL_WHEEL = 30 };
+
+void scroll_to(Scroll *s, const ScrollArea *a, int offset);
+/* Scroll as little as shows the list's pixels from TOP to BOTTOM. */
+void scroll_show(Scroll *s, const ScrollArea *a, int top, int bottom);
+Rect scroll_thumb(const Scroll *s, const ScrollArea *a);
+ScrollPart scroll_part_at(const Scroll *s, const ScrollArea *a, int x, int y);
+/* The left button went down at X, Y; whether that was on the bar. While it is
+ * held, scroll_drag follows the pointer and scroll_repeat goes on with the
+ * arrow or the page; both tell whether the list moved. */
+gboolean scroll_press(Scroll *s, const ScrollArea *a, int x, int y);
+gboolean scroll_drag(Scroll *s, const ScrollArea *a, int y);
+gboolean scroll_repeat(Scroll *s, const ScrollArea *a, int x, int y);
+
 /* The Welcome screen's state. mode: MODE_LIST (choose an account, maybe with
  * the password box of the selected one), MODE_LOGON (Welcome, after a
  * successful password), MODE_WELCOME (the big "welcome" alone, as XP shows
@@ -132,6 +163,7 @@ typedef struct {
     int tooltip_x, tooltip_y;
     gboolean can_standby;
     gboolean caret;
+    Scroll scroll;                /* the list of accounts */
     /* private */
     cairo_surface_t *layers[2];
     int layer_width, layer_height;
@@ -149,6 +181,9 @@ int welcome_px(const WelcomeScreen *s, int value);
 int welcome_pt(const WelcomeScreen *s, int points);
 /* The account under the pointer, or -1. */
 int welcome_item_at(WelcomeScreen *s, int width, int height, int x, int y);
+/* The list's scroll bar, and showing the account INDEX. */
+ScrollArea welcome_scroll_area(WelcomeScreen *s, int width, int height);
+void welcome_show_user(WelcomeScreen *s, int width, int height, int index);
 Rect welcome_power_rect(WelcomeScreen *s, int width, int height);
 void welcome_password_rects(WelcomeScreen *s, int width, int height, Rect *edit, Rect *go);
 /* The shutdown dialog's button (BUTTON_STANDBY... BUTTON_CANCEL) or its frame (BUTTON_NONE). */
