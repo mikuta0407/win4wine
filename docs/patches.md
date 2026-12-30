@@ -203,6 +203,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `ntdll-program-windows-version` | ntdll: 利用者のアプリに見せる Windows の版（`HKCU\Software\Wine` の `ProgramVersion`）を、シェルの版（`Version`）と分ける。`ShellPaths` のフォルダにあるプログラムはシェルの版、ほかと msiexec は `ProgramVersion`。アプリごとの設定（AppDefaults）が先。値は `w4w shared` が書き、無ければ何も変わらない | 外部シェル（共通の prefix のとき） |
 | `win32u-external-layered-shadow` | win32u: 合成のない X11 では、`UpdateLayeredWindow` のウィンドウの半透明の影を描かない。前は黒い帯になっていた（Windows 7 の付箋、ペイントとワードパッドのリボンのメニュー）。全体が半透明の絵（ドラッグ中のアイコン）は今までどおり | 外部シェルの X11 のセッション（Wayland は影を合成する） |
 | `win32u-winex11-external-active-window-on-top` | win32u・winex11: アクティブになった窓を、Win32 の Z オーダーでも一番上にする（自分のダイアログは除く。デスクトップの窓は対象外）。画面で窓を上げるのはウィンドウ マネージャーだけで、Win32 の順は古いままだった。winex11 が Expose・EnterNotify・LeaveNotify から順を推測して窓を動かすのをやめ、実際のマウスの移動とクリックだけで直す。Win+D で戻した窓の順が変わっていた | 外部シェル |
+| `win32u-external-foreground-event` | win32u: スレッドのアクティブな窓のままだった窓が前面に戻ったときも、EVENT_SYSTEM_FOREGROUND を送る。セッションのプロキシがクリックを知らず、Win+D で古い順に戻すことがあった | 外部シェル |
 
 ### `display`: bridge、X11、Wayland、複数モニター
 
