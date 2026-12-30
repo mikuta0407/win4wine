@@ -1,0 +1,127 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwrite, uxtheme, gdi32: small parts of drawing
+
+Purpose: texts in the apps and the shell of Windows 8.1.
+Wine before: text under a left-to-right override was laid out from right to left; title
+bars that give their colour with 0xff on top got a wrong one.
+Change: both are right; GDI tells the display's scale (GetCurrentDpiInfo()).
+Evidence: Calculator's digits; the module's own tests as before.
+Scope: every program.
+---
+ dlls/dwrite/bidi.c    |  2 +-
+ dlls/gdi32/gdi32.spec |  1 +
+ dlls/gdi32/objects.c  | 50 +++++++++++++++++++++++++++++++++++++++++++++-----
+ dlls/uxtheme/draw.c   |  3 +++
+ 4 files changed, 50 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/dwrite/bidi.c b/dlls/dwrite/bidi.c
+index 63c3412..23db5fb 100644
+--- a/dlls/dwrite/bidi.c
++++ b/dlls/dwrite/bidi.c
+@@ -362,7 +362,7 @@ static void bidi_resolve_explicit(struct bidi_char *chars, unsigned int count, U
+         case WS:
+             c->resolved = stack[stack_top].level;
+             if (stack[stack_top].override != NI)
+-                c->resolved = stack[stack_top].override;
++                c->bidi_class = stack[stack_top].override;
+             break;
+ 
+         /* X6a */
+diff --git a/dlls/gdi32/gdi32.spec b/dlls/gdi32/gdi32.spec
+index fdf9f0e..720ff38 100644
+--- a/dlls/gdi32/gdi32.spec
++++ b/dlls/gdi32/gdi32.spec
+@@ -121,6 +121,7 @@
+ @ stdcall D3DKMTEnumAdapters(ptr) win32u.NtGdiDdDDIEnumAdapters
+ @ stdcall D3DKMTEnumAdapters2(ptr) win32u.NtGdiDdDDIEnumAdapters2
+ @ stdcall D3DKMTEscape(ptr) win32u.NtGdiDdDDIEscape
++@ stdcall D3DKMTNetDispQueryMiracastDisplayDeviceSupport(ptr)
+ @ stdcall D3DKMTOpenAdapterFromDeviceName(ptr) win32u.NtGdiDdDDIOpenAdapterFromDeviceName
+ @ stdcall D3DKMTOpenAdapterFromGdiDisplayName(ptr)
+ @ stdcall D3DKMTOpenAdapterFromHdc(ptr) win32u.NtGdiDdDDIOpenAdapterFromHdc
+diff --git a/dlls/gdi32/objects.c b/dlls/gdi32/objects.c
+index be37023..c7979a2 100644
+--- a/dlls/gdi32/objects.c
++++ b/dlls/gdi32/objects.c
+@@ -908,6 +908,15 @@ UINT WINAPI SetDIBColorTable( HDC hdc, UINT start, UINT count, const RGBQUAD *co
+     return NtGdiDoPalette( hdc, start, count, (void *)colors, NtGdiSetDIBColorTable, FALSE );
+ }
+ 
++/***********************************************************************
++ *           D3DKMTNetDispQueryMiracastDisplayDeviceSupport    (GDI32.@)
++ */
++NTSTATUS WINAPI D3DKMTNetDispQueryMiracastDisplayDeviceSupport( void *support )
++{
++    TRACE( "%p: no wireless displays\n", support );
++    return STATUS_NOT_SUPPORTED;
++}
++
+ /***********************************************************************
+  *           D3DKMTOpenAdapterFromGdiDisplayName    (GDI32.@)
+  */
+@@ -1133,15 +1142,46 @@ BOOL WINAPI GdiDllInitialize( HINSTANCE inst, DWORD reason, LPVOID reserved )
+     return TRUE;
+ }
+ 
++/* What Windows 8.1 knows of a monitor's scale, as its callers read it */
++struct dpi_info
++{
++    UINT immersive_scale[2];    /* of apps and Start, in percent */
++    UINT desktop_scale;         /* of the desktop's programs, in percent */
++    UINT unknown1;
++    UINT physical_size[2];      /* in tenths of a millimetre, with flag 4 */
++    UINT size[2];
++    UINT raw_dpi[2];
++    UINT unknown2[9];
++    UINT flags;
++};
++
++C_ASSERT( sizeof(struct dpi_info) == 0x50 );
++
+ /***********************************************************************
+  *           GetCurrentDpiInfo    (GDI32.@)
+  *
+- * The scale factors of a monitor that Windows 8.1 scales by itself: there
+- * are none, and its callers use the system's DPI.
++ * Every monitor has the system's scale. Windows 8.1's own Start screen and apps
++ * need an answer; elsewhere there is none, and the callers use the system's DPI.
+  */
+-BOOL WINAPI GetCurrentDpiInfo( HMONITOR monitor, void *info )
++BOOL WINAPI GetCurrentDpiInfo( HMONITOR monitor, struct dpi_info *info )
+ {
++    const PEB *peb = NtCurrentTeb()->Peb;
++
+     TRACE( "%p %p\n", monitor, info );
+-    SetLastError( ERROR_NOT_SUPPORTED );
+-    return FALSE;
++
++    if (peb->OSMajorVersion != 6 || peb->OSMinorVersion != 3)
++    {
++        SetLastError( ERROR_NOT_SUPPORTED );
++        return FALSE;
++    }
++    if (!monitor || !info)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    memset( info, 0, sizeof(*info) );
++    info->immersive_scale[0] = info->immersive_scale[1] = 100;
++    info->desktop_scale = MulDiv( GetDpiForSystem(), 100, USER_DEFAULT_SCREEN_DPI );
++    info->raw_dpi[0] = info->raw_dpi[1] = USER_DEFAULT_SCREEN_DPI;
++    return TRUE;
+ }
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+index 003e859..7de5531 100644
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -2382,6 +2382,9 @@ HRESULT WINAPI DrawThemeTextEx(HTHEME hTheme, HDC hdc, int iPartId, int iStateId
+             fontProp = options->iFontPropId;
+         if(options->dwFlags & DTT_TEXTCOLOR)
+             textColor = options->crText;
++        /* the shell's title bars pass the immersive colours as they are, 0xffBBGGRR */
++        if((options->dwFlags & DTT_TEXTCOLOR) && textColor >> 24 == 0xff)
++            textColor &= 0xffffff;
+     }
+ 
+     if(!options || !(options->dwFlags & DTT_TEXTCOLOR)) {

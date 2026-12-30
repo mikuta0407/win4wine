@@ -1,0 +1,89 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] deviceaccess: ask only for the devices that an app declares
+
+Purpose: Windows 10's Voice Recorder, which looked for a camera and made win4wine ask
+the user for it.
+
+Change: An app whose manifest does not declare the capability is refused without a
+question, as on Windows.
+
+Origin: win4wine.
+---
+ dlls/deviceaccess/main.c | 55 ++++++++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 48 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/deviceaccess/main.c b/dlls/deviceaccess/main.c
+index d2b1df5..9ca7ea6 100644
+--- a/dlls/deviceaccess/main.c
++++ b/dlls/deviceaccess/main.c
+@@ -214,15 +214,55 @@ static BOOL get_app_name( WCHAR *name, UINT len )
+     return name[0] != 0;
+ }
+ 
+-static enum answer ask( const WCHAR *class )
++static const struct { const WCHAR *class; UINT text; const char *capability; } names[] =
+ {
+-    static const struct { const WCHAR *class; UINT text; } names[] =
++    { L"{2EEF81BE-33FA-4800-9670-1CD474972C3F}", IDS_MICROPHONE, "\"microphone\"" },
++    { L"{E5323777-F976-4F5B-9B55-B94699C46E44}", IDS_CAMERA,     "\"webcam\"" },
++    { L"{E6327CAD-DCEC-4949-AE8A-991E976A79D2}", IDS_LOCATION,   "\"location\"" },
++    { L"{BFA794E4-F964-4FDB-90F6-51056BFE4B44}", IDS_LOCATION,   "\"location\"" },
++};
++
++/* An app may only use the devices in its manifest: <DeviceCapability Name="microphone"/>.  The user isn't
++ * asked about others. */
++static BOOL is_declared( const WCHAR *class )
++{
++    WCHAR path[MAX_PATH + 32];
++    UINT32 len = MAX_PATH;
++    LARGE_INTEGER size;
++    BOOL ret = FALSE;
++    HANDLE file;
++    char *text;
++    DWORD read;
++    UINT i;
++
++    for (i = 0; i < ARRAY_SIZE(names); i++) if (!wcsicmp( class, names[i].class )) break;
++    if (i == ARRAY_SIZE(names) || GetCurrentPackagePath( &len, path )) return TRUE;
++    wcscat( path, L"\\AppxManifest.xml" );
++    file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, 0, 0 );
++    if (file == INVALID_HANDLE_VALUE) return TRUE;
++    if (GetFileSizeEx( file, &size ) && size.QuadPart < 0x1000000 && (text = malloc( size.QuadPart + 1 )))
+     {
+-        { L"{2EEF81BE-33FA-4800-9670-1CD474972C3F}", IDS_MICROPHONE },
+-        { L"{E5323777-F976-4F5B-9B55-B94699C46E44}", IDS_CAMERA },
+-        { L"{E6327CAD-DCEC-4949-AE8A-991E976A79D2}", IDS_LOCATION },
+-        { L"{BFA794E4-F964-4FDB-90F6-51056BFE4B44}", IDS_LOCATION },
+-    };
++        if (ReadFile( file, text, size.QuadPart, &read, NULL ))
++        {
++            const char *pos = text, *end, *name;
++
++            text[read] = 0;
++            while (!ret && (pos = strstr( pos, "DeviceCapability " )) && (end = strchr( pos, '>' )))
++            {
++                name = strstr( pos, names[i].capability );
++                ret = name && name < end;
++                pos = end;
++            }
++        }
++        free( text );
++    }
++    CloseHandle( file );
++    TRACE( "%s: %d\n", names[i].capability, ret );
++    return ret;
++}
++
++static enum answer ask( const WCHAR *class )
++{
+     WCHAR format[128], app[128], device[128], text[512];
+     DWORD_PTR args[] = { (DWORD_PTR)app, (DWORD_PTR)device };
+     UINT i, name = IDS_DEVICE;
+@@ -254,6 +294,7 @@ static HRESULT check_access( const WCHAR *class )
+     if (!class) return E_INVALIDARG;
+     if (GetCurrentPackageFullName( &len, NULL ) == APPMODEL_ERROR_NO_PACKAGE) return S_OK;
+     if (is_free_class( class )) return S_OK;
++    if (!is_declared( class )) return E_ACCESSDENIED;
+     if (get_answer( L"Global", class ) == ANSWER_DENY) return E_ACCESSDENIED;
+     if (!(sid = get_package_sid())) return E_ACCESSDENIED;
+ 

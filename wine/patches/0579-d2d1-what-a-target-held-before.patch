@@ -1,0 +1,231 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] d2d1: pictures keep what is in them when drawing begins
+
+Purpose: programs that draw into a WIC bitmap in several goes, or draw into it
+themselves in between.
+Wine before: a target for a WIC bitmap started empty and wrote all of itself back, so
+that earlier content was wiped.
+Change: the content of the bitmap is loaded as drawing begins.
+Evidence: PC settings and Reader of Windows 8; the module's own tests.
+Scope: every program.
+---
+ dlls/d2d1/d2d1_private.h      |  2 ++
+ dlls/d2d1/device.c            | 43 +++++++++++++++++++++++--
+ dlls/d2d1/wic_render_target.c | 75 +++++++++++++++++++++++++++++++++++++++++--
+ 3 files changed, 116 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/d2d1/d2d1_private.h b/dlls/d2d1/d2d1_private.h
+index 51bf830..042bee8 100644
+--- a/dlls/d2d1/d2d1_private.h
++++ b/dlls/d2d1/d2d1_private.h
+@@ -144,6 +144,7 @@ struct d2d_vs_cb
+ struct d2d_device_context_ops
+ {
+     HRESULT (*device_context_present)(IUnknown *outer_unknown);
++    void (*device_context_begin_draw)(IUnknown *outer_unknown);
+ };
+ 
+ enum d2d_device_context_sampler_limits
+@@ -246,6 +247,7 @@ struct d2d_wic_render_target
+     unsigned int width;
+     unsigned int height;
+     unsigned int bpp;
++    BYTE *loaded;
+ };
+ 
+ HRESULT d2d_wic_render_target_init(struct d2d_wic_render_target *render_target, ID2D1Factory1 *factory,
+diff --git a/dlls/d2d1/device.c b/dlls/d2d1/device.c
+index 3969046..d7f81bc 100644
+--- a/dlls/d2d1/device.c
++++ b/dlls/d2d1/device.c
+@@ -1992,6 +1992,9 @@ static void STDMETHODCALLTYPE d2d_device_context_BeginDraw(ID2D1DeviceContext6 *
+     if (context->target.type == D2D_TARGET_COMMAND_LIST)
+         d2d_command_list_begin_draw(context->target.command_list, context);
+ 
++    if (context->ops && context->ops->device_context_begin_draw)
++        context->ops->device_context_begin_draw(context->outer_unknown);
++
+     memset(&context->error, 0, sizeof(context->error));
+ }
+ 
+@@ -2409,10 +2412,46 @@ static HRESULT STDMETHODCALLTYPE d2d_device_context_GetGlyphRunWorldBounds(ID2D1
+         D2D1_POINT_2F baseline_origin, const DWRITE_GLYPH_RUN *glyph_run,
+         DWRITE_MEASURING_MODE measuring_mode, D2D1_RECT_F *bounds)
+ {
+-    FIXME("iface %p, baseline_origin %s, glyph_run %p, measuring_mode %#x, bounds %p stub!\n",
++    struct d2d_device_context *context = impl_from_ID2D1DeviceContext(iface);
++    const D2D1_MATRIX_3X2_F *transform = &context->drawing_state.transform;
++    float scale_x = 1.0f, scale_y = 1.0f;
++    IDWriteGlyphRunAnalysis *analysis;
++    IDWriteFactory2 *dwrite_factory;
++    D2D1_MATRIX_3X2_F m;
++    RECT rect;
++    HRESULT hr;
++
++    TRACE("iface %p, baseline_origin %s, glyph_run %p, measuring_mode %#x, bounds %p.\n",
+             iface, debug_d2d_point_2f(&baseline_origin), glyph_run, measuring_mode, bounds);
+ 
+-    return E_NOTIMPL;
++    if (FAILED(hr = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED,
++            &IID_IDWriteFactory2, (IUnknown **)&dwrite_factory)))
++        return hr;
++
++    if (context->drawing_state.unitMode == D2D1_UNIT_MODE_DIPS)
++    {
++        scale_x = context->desc.dpiX / 96.0f;
++        scale_y = context->desc.dpiY / 96.0f;
++    }
++    m._11 = transform->_11 * scale_x;
++    m._21 = transform->_21 * scale_x;
++    m._31 = transform->_31 * scale_x;
++    m._12 = transform->_12 * scale_y;
++    m._22 = transform->_22 * scale_y;
++    m._32 = transform->_32 * scale_y;
++
++    hr = IDWriteFactory2_CreateGlyphRunAnalysis(dwrite_factory, glyph_run, (DWRITE_MATRIX *)&m,
++            DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC, measuring_mode, DWRITE_GRID_FIT_MODE_DEFAULT,
++            DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE, baseline_origin.x, baseline_origin.y, &analysis);
++    IDWriteFactory2_Release(dwrite_factory);
++    if (FAILED(hr))
++        return hr;
++
++    if (SUCCEEDED(hr = IDWriteGlyphRunAnalysis_GetAlphaTextureBounds(analysis, DWRITE_TEXTURE_ALIASED_1x1, &rect)))
++        d2d_rect_set(bounds, rect.left / scale_x, rect.top / scale_y, rect.right / scale_x, rect.bottom / scale_y);
++    IDWriteGlyphRunAnalysis_Release(analysis);
++
++    return hr;
+ }
+ 
+ static void STDMETHODCALLTYPE d2d_device_context_GetDevice(ID2D1DeviceContext6 *iface, ID2D1Device **device)
+diff --git a/dlls/d2d1/wic_render_target.c b/dlls/d2d1/wic_render_target.c
+index c0720e6..2665e9f 100644
+--- a/dlls/d2d1/wic_render_target.c
++++ b/dlls/d2d1/wic_render_target.c
+@@ -27,6 +27,66 @@ static inline struct d2d_wic_render_target *impl_from_IUnknown(IUnknown *iface)
+     return CONTAINING_RECORD(iface, struct d2d_wic_render_target, IUnknown_iface);
+ }
+ 
++/* What is drawn goes on top of what the bitmap has, which the application may have changed. It may also
++ * change other parts of it until EndDraw(): only what was drawn goes back to the bitmap then. */
++static void d2d_wic_render_target_begin_draw(IUnknown *outer_unknown)
++{
++    struct d2d_wic_render_target *render_target = impl_from_IUnknown(outer_unknown);
++    ID3D10Resource *dst_resource;
++    IWICBitmapLock *bitmap_lock;
++    UINT size, pitch;
++    unsigned int row_size, i;
++    ID3D10Device *device;
++    WICRect rect;
++    HRESULT hr;
++    BYTE *data;
++
++    rect.X = 0;
++    rect.Y = 0;
++    rect.Width = render_target->width;
++    rect.Height = render_target->height;
++    if (FAILED(hr = IWICBitmap_Lock(render_target->bitmap, &rect, WICBitmapLockRead, &bitmap_lock)))
++    {
++        WARN("Failed to lock source bitmap, hr %#lx.\n", hr);
++        return;
++    }
++
++    if (SUCCEEDED(hr = IWICBitmapLock_GetDataPointer(bitmap_lock, &size, &data))
++            && SUCCEEDED(hr = IWICBitmapLock_GetStride(bitmap_lock, &pitch))
++            && SUCCEEDED(hr = IDXGISurface_QueryInterface(render_target->dxgi_surface,
++            &IID_ID3D10Resource, (void **)&dst_resource)))
++    {
++        ID3D10Texture2D_GetDevice(render_target->readback_texture, &device);
++        ID3D10Device_UpdateSubresource(device, dst_resource, 0, NULL, data, pitch, 0);
++        ID3D10Device_Release(device);
++        ID3D10Resource_Release(dst_resource);
++
++        row_size = render_target->bpp * render_target->width;
++        if (!render_target->loaded)
++            render_target->loaded = malloc(row_size * render_target->height);
++        for (i = 0; render_target->loaded && i < render_target->height; ++i)
++            memcpy(&render_target->loaded[i * row_size], &data[i * pitch], row_size);
++    }
++    if (FAILED(hr))
++        WARN("Failed to load bitmap, hr %#lx.\n", hr);
++
++    IWICBitmapLock_Release(bitmap_lock);
++}
++
++static void copy_changed_pixels(BYTE *dst, const BYTE *src, const BYTE *old, unsigned int size, unsigned int bpp)
++{
++    unsigned int i;
++
++    if (!memcmp(src, old, size))
++        return;
++
++    for (i = 0; i < size; i += bpp)
++    {
++        if (memcmp(src + i, old + i, bpp))
++            memcpy(dst + i, src + i, bpp);
++    }
++}
++
+ static HRESULT d2d_wic_render_target_present(IUnknown *outer_unknown)
+ {
+     struct d2d_wic_render_target *render_target = impl_from_IUnknown(outer_unknown);
+@@ -36,8 +96,8 @@ static HRESULT d2d_wic_render_target_present(IUnknown *outer_unknown)
+     UINT dst_size, dst_pitch;
+     ID3D10Device *device;
+     WICRect dst_rect;
++    unsigned int row_size, i;
+     BYTE *src, *dst;
+-    unsigned int i;
+     HRESULT hr;
+ 
+     if (FAILED(hr = IDXGISurface_QueryInterface(render_target->dxgi_surface,
+@@ -84,10 +144,14 @@ static HRESULT d2d_wic_render_target_present(IUnknown *outer_unknown)
+     }
+ 
+     src = mapped_texture.pData;
++    row_size = render_target->bpp * render_target->width;
+ 
+     for (i = 0; i < render_target->height; ++i)
+     {
+-        memcpy(dst, src, render_target->bpp * render_target->width);
++        if (render_target->loaded)
++            copy_changed_pixels(dst, src, &render_target->loaded[i * row_size], row_size, render_target->bpp);
++        else
++            memcpy(dst, src, row_size);
+         src += mapped_texture.RowPitch;
+         dst += dst_pitch;
+     }
+@@ -131,6 +195,7 @@ static ULONG STDMETHODCALLTYPE d2d_wic_render_target_Release(IUnknown *iface)
+         ID3D10Texture2D_Release(render_target->readback_texture);
+         IUnknown_Release(render_target->dxgi_inner);
+         IDXGISurface_Release(render_target->dxgi_surface);
++        free(render_target->loaded);
+         free(render_target);
+     }
+ 
+@@ -147,6 +212,7 @@ static const struct IUnknownVtbl d2d_wic_render_target_vtbl =
+ static const struct d2d_device_context_ops d2d_wic_render_target_ops =
+ {
+     d2d_wic_render_target_present,
++    d2d_wic_render_target_begin_draw,
+ };
+ 
+ static HRESULT d2d_wic_resolve_pixel_format(D2D1_PIXEL_FORMAT *pixel_format,
+@@ -159,6 +225,7 @@ static HRESULT d2d_wic_resolve_pixel_format(D2D1_PIXEL_FORMAT *pixel_format,
+     }
+     formats[] =
+     {
++        { &GUID_WICPixelFormat8bppAlpha, { DXGI_FORMAT_A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED } },
+         { &GUID_WICPixelFormat32bppBGR, { DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE } },
+         { &GUID_WICPixelFormat32bppRGB, { DXGI_FORMAT_R8G8B8A8_UNORM, D2D1_ALPHA_MODE_IGNORE } },
+         { &GUID_WICPixelFormat32bppPBGRA, { DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED } },
+@@ -228,6 +295,10 @@ HRESULT d2d_wic_render_target_init(struct d2d_wic_render_target *render_target,
+             render_target->bpp = 4;
+             break;
+ 
++        case DXGI_FORMAT_A8_UNORM:
++            render_target->bpp = 1;
++            break;
++
+         default:
+             FIXME("Unhandled format %#x.\n", texture_desc.Format);
+             return D2DERR_UNSUPPORTED_PIXEL_FORMAT;

@@ -1,0 +1,129 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: the events of Windows' modules as debugging output
+
+Purpose: to see what Microsoft's own modules say about themselves.
+Change: with WINEDEBUG=+etw every event provider is enabled and its events are shown.
+Evidence: the immersive shell's error events led to most of the patches from 0557 on.
+Scope: nothing without the channel.
+---
+ dlls/ntdll/misc.c | 58 ++++++++++++++++++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 55 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/ntdll/misc.c b/dlls/ntdll/misc.c
+index 0d94a44..c3997e6 100644
+--- a/dlls/ntdll/misc.c
++++ b/dlls/ntdll/misc.c
+@@ -30,6 +30,7 @@
+ #include "evntprov.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ntdll);
++WINE_DECLARE_DEBUG_CHANNEL(etw);
+ 
+ LPCSTR debugstr_us( const UNICODE_STRING *us )
+ {
+@@ -327,6 +328,41 @@ void WINAPI WinSqmSetIfMaxDWORD(DWORD unk1, DWORD unk2, DWORD unk3)
+     FIXME("(0x%lx, 0x%lx, 0x%lx): stub\n", unk1, unk2, unk3);
+ }
+ 
++/* Windows' modules report what they do as events. Nobody collects them, but the +etw channel
++ * enables every provider and shows the events, as debugging help. */
++static GUID etw_providers[256];
++static LONG etw_provider_count;
++
++static void trace_event( REGHANDLE handle, const EVENT_DESCRIPTOR *descriptor, ULONG count, const EVENT_DATA_DESCRIPTOR *data )
++{
++    char buffer[400], *ptr = buffer;
++    ULONG i, j;
++
++    if (!TRACE_ON(etw) || !descriptor) return;
++    *ptr = 0;
++    for (i = 0; i < count && data && ptr < buffer + 200; i++)
++    {
++        const BYTE *bytes = (const BYTE *)(ULONG_PTR)data[i].Ptr;
++        ULONG size = data[i].Size;
++
++        if (size == 4) ptr += sprintf( ptr, " %lx", *(const DWORD *)bytes );
++        else if (size == 8) ptr += sprintf( ptr, " %s", wine_dbgstr_longlong( *(const ULONGLONG *)bytes ) );
++        else if (size > 4 && !(size & 1) && !((const WCHAR *)bytes)[size / 2 - 1])
++        {
++            const char *str = debugstr_wn( (const WCHAR *)bytes, min( size / 2 - 1, 60 ) );
++            if (strlen( str ) < 180) ptr += sprintf( ptr, " %s", str );
++        }
++        else
++        {
++            *ptr++ = ' ';
++            for (j = 0; j < min( size, 24 ); j++) ptr += sprintf( ptr, "%02x", bytes[j] );
++        }
++    }
++    TRACE_(etw)( "%s id %u v%u task %u op %u level %u:%s\n",
++                 handle && handle <= ARRAY_SIZE(etw_providers) ? debugstr_guid( &etw_providers[handle - 1] ) : "?",
++                 descriptor->Id, descriptor->Version, descriptor->Task, descriptor->Opcode, descriptor->Level, buffer );
++}
++
+ /******************************************************************************
+  *                  EtwEventActivityIdControl (NTDLL.@)
+  */
+@@ -343,6 +379,7 @@ ULONG WINAPI EtwEventActivityIdControl(ULONG code, GUID *guid)
+  */
+ BOOLEAN WINAPI EtwEventProviderEnabled( REGHANDLE handle, UCHAR level, ULONGLONG keyword )
+ {
++    if (TRACE_ON(etw)) return TRUE;
+     WARN("%s, %u, %s: stub\n", wine_dbgstr_longlong(handle), level, wine_dbgstr_longlong(keyword));
+     return FALSE;
+ }
+@@ -358,6 +395,17 @@ ULONG WINAPI EtwEventRegister( LPCGUID provider, PENABLECALLBACK callback, PVOID
+     if (!handle) return ERROR_INVALID_PARAMETER;
+ 
+     *handle = 0xdeadbeef;
++    if (TRACE_ON(etw) && etw_provider_count < ARRAY_SIZE(etw_providers))
++    {
++        LONG idx = InterlockedIncrement( &etw_provider_count );
++
++        if (idx <= ARRAY_SIZE(etw_providers))
++        {
++            etw_providers[idx - 1] = *provider;
++            *handle = idx;
++            if (callback) callback( provider, 1 /* EVENT_CONTROL_CODE_ENABLE_PROVIDER */, 5, ~(ULONGLONG)0, 0, NULL, context );
++        }
++    }
+     return ERROR_SUCCESS;
+ }
+ 
+@@ -396,7 +444,8 @@ ULONG WINAPI EtwEventWriteString( REGHANDLE handle, UCHAR level, ULONGLONG keywo
+ ULONG WINAPI EtwEventWriteTransfer( REGHANDLE handle, PCEVENT_DESCRIPTOR descriptor, LPCGUID activity,
+                                     LPCGUID related, ULONG count, PEVENT_DATA_DESCRIPTOR data )
+ {
+-    FIXME("%s, %p, %s, %s, %lu, %p: stub\n", wine_dbgstr_longlong(handle), descriptor,
++    if (TRACE_ON(etw)) trace_event( handle, descriptor, count, data );
++    else FIXME("%s, %p, %s, %s, %lu, %p: stub\n", wine_dbgstr_longlong(handle), descriptor,
+           debugstr_guid(activity), debugstr_guid(related), count, data);
+     return ERROR_SUCCESS;
+ }
+@@ -474,6 +523,7 @@ ULONG WINAPI EtwUnregisterTraceGuids( TRACEHANDLE RegistrationHandle )
+  */
+ BOOLEAN WINAPI EtwEventEnabled( REGHANDLE handle, const EVENT_DESCRIPTOR *descriptor )
+ {
++    if (TRACE_ON(etw)) return TRUE;
+     WARN("(%s, %p): stub\n", wine_dbgstr_longlong(handle), descriptor);
+     return FALSE;
+ }
+@@ -484,7 +534,8 @@ BOOLEAN WINAPI EtwEventEnabled( REGHANDLE handle, const EVENT_DESCRIPTOR *descri
+ ULONG WINAPI EtwEventWrite( REGHANDLE handle, const EVENT_DESCRIPTOR *descriptor, ULONG count,
+     EVENT_DATA_DESCRIPTOR *data )
+ {
+-    FIXME("(%s, %p, %lu, %p): stub\n", wine_dbgstr_longlong(handle), descriptor, count, data);
++    if (TRACE_ON(etw)) trace_event( handle, descriptor, count, data );
++    else FIXME("(%s, %p, %lu, %p): stub\n", wine_dbgstr_longlong(handle), descriptor, count, data);
+     return ERROR_SUCCESS;
+ }
+ 
+@@ -495,7 +546,8 @@ ULONG WINAPI EtwEventWriteEx( REGHANDLE handle, const EVENT_DESCRIPTOR *descript
+                             ULONG flags, const GUID *activity_id, const GUID *related_activity_id,
+                             ULONG data_count, EVENT_DATA_DESCRIPTOR *data )
+ {
+-    FIXME( "(%s, %p, %#I64x, %lu, %p, %p, %lu, %p): stub\n", wine_dbgstr_longlong(handle), descriptor, filter,
++    if (TRACE_ON(etw)) trace_event( handle, descriptor, data_count, data );
++    else FIXME( "(%s, %p, %#I64x, %lu, %p, %p, %lu, %p): stub\n", wine_dbgstr_longlong(handle), descriptor, filter,
+            flags, activity_id, related_activity_id, data_count, data );
+     return ERROR_SUCCESS;
+ }

@@ -1,0 +1,90 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] secur32, netapi32: what the Start screen asks about the user
+
+Purpose: the user's name beside the picture on the Start screen.
+Windows behavior: GetUserNameEx with 0x10000 gives a local account's name alone;
+NetUserGetInfo's level 24 tells whether it is a Microsoft account.
+Wine before: a failure for both, and no name.
+Change: both, for a local account.
+Evidence: name and picture as in a virtual machine of Windows 8.
+Scope: these two forms.
+---
+ dlls/netapi32/netapi32.c | 19 +++++++++++++++++++
+ dlls/secur32/secur32.c   | 27 ++++++++++++++++++++++++++-
+ 2 files changed, 45 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/netapi32/netapi32.c b/dlls/netapi32/netapi32.c
+index 5c37f35..27366a9 100644
+--- a/dlls/netapi32/netapi32.c
++++ b/dlls/netapi32/netapi32.c
+@@ -1876,6 +1876,25 @@ NetUserGetInfo(LPCWSTR servername, LPCWSTR username, DWORD level,
+         ui->usri1_script_path[0] = 0;
+         break;
+       }
++    case 24:
++    {
++        /* whether it is a Microsoft account: a local one */
++        struct
++        {
++            BOOL internet_identity;
++            DWORD flags;
++            WCHAR *provider_name;
++            WCHAR *principal_name;
++            PSID sid;
++        } *info;
++
++        NetApiBufferAllocate( sizeof(*info) + 2 * sizeof(WCHAR), (void **)bufptr );
++        info = (void *)*bufptr;
++        memset( info, 0, sizeof(*info) + 2 * sizeof(WCHAR) );
++        info->provider_name = (WCHAR *)(info + 1);
++        info->principal_name = info->provider_name + 1;
++        break;
++    }
+     case 2:
+     case 3:
+     case 4:
+diff --git a/dlls/secur32/secur32.c b/dlls/secur32/secur32.c
+index f757ea6..ca5d2ad 100644
+--- a/dlls/secur32/secur32.c
++++ b/dlls/secur32/secur32.c
+@@ -1127,6 +1127,29 @@ BOOLEAN WINAPI GetUserNameExW(
+ {
+     TRACE("(%s %p %p)\n", debugstr_NameFormat(NameFormat), lpNameBuffer, nSize);
+ 
++    /* Windows 8's shell asks for the account's name alone this way, to show it beside the user's picture.
++     * With this flag the other forms are unknown for a local account. */
++    if (NameFormat & 0x10000)
++    {
++        WCHAR name[UNLEN + 1];
++        DWORD len = ARRAY_SIZE(name);
++
++        if ((NameFormat & 0xffff) != NameSamCompatible || !GetUserNameW( name, &len ))
++        {
++            SetLastError( ERROR_NONE_MAPPED );
++            return FALSE;
++        }
++        if (!lpNameBuffer || *nSize < len)
++        {
++            *nSize = len;
++            SetLastError( ERROR_INSUFFICIENT_BUFFER );
++            return FALSE;
++        }
++        *nSize = len;
++        lstrcpyW( lpNameBuffer, name );
++        return TRUE;
++    }
++
+     switch (NameFormat)
+     {
+     case NameSamCompatible:
+@@ -1167,7 +1190,9 @@ BOOLEAN WINAPI GetUserNameExW(
+     case NameCanonicalEx:
+     case NameServicePrincipal:
+     case NameDnsDomain:
+-        FIXME("NameFormat %d not implemented\n", NameFormat);
++    case NameDnsDomain + 1:  /* given name */
++    case NameDnsDomain + 2:  /* surname */
++        TRACE("a local account has no name of format %d\n", NameFormat);
+         SetLastError(ERROR_NONE_MAPPED);
+         return FALSE;
+ 

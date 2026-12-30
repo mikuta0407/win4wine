@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: do not activate a cloaked window by itself
+
+Purpose: The desktop of Windows 8 once its last window is minimized or closed.
+
+Change: The search for the window that takes over from one that is minimized, hidden or
+destroyed passes by cloaked windows. It found the shell's "Snapped Desktop", at which
+the shell put the empty background of Start over the desktop.
+
+Origin: win4wine.
+---
+ dlls/win32u/window.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 433b091..5373399 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -5164,6 +5164,12 @@ static BOOL can_activate_window( HWND hwnd )
+     if (!(style & WS_VISIBLE)) return FALSE;
+     if ((style & (WS_POPUP|WS_CHILD)) == WS_CHILD) return FALSE;
+     if (style & WS_MINIMIZE) return FALSE;
++    /* win4wine: nor a window that only programs see, such as Windows 8's "Snapped Desktop" */
++    if (win4wine_external_shell())
++    {
++        static const WCHAR cloakedW[] = {'W','i','n','4','W','i','n','e','C','l','o','a','k','e','d',0};
++        if (NtUserGetProp( hwnd, cloakedW )) return FALSE;
++    }
+     return !(style & WS_DISABLED);
+ }
+ 

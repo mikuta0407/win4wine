@@ -1,0 +1,1629 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mmdevapi, msauddecmft, winegstreamer, windows.media.mediacontrol: recording and playing in apps
+
+Purpose: Sound Recorder of Windows 8.1, which uses Windows' Media Foundation over Wine's
+devices.
+Change: ActivateAudioInterfaceAsync() calls back where it should; Wine's AAC decoder
+takes the raw AAC that Windows' media sources give, and its media type has the right
+size; the MediaControl class is there.
+Evidence: recording, playing, trimming.
+Scope: programs that use them.
+---
+ dlls/mmdevapi/devenum.c                        |  27 +-
+ dlls/mmdevapi/main.c                           |  54 ++
+ dlls/mmdevapi/mmdevapi.spec                    |   4 +-
+ dlls/msauddecmft/Makefile.in                   |   1 +
+ dlls/msauddecmft/aacpayload.c                  | 652 +++++++++++++++++++++++++
+ dlls/msauddecmft/msauddecmft.c                 |  24 +
+ dlls/msauddecmft/msauddecmft.idl               |   6 +
+ dlls/msauddecmft/msauddecmft_private.h         |  13 +
+ dlls/windows.media.mediacontrol/Makefile.in    |   3 +-
+ dlls/windows.media.mediacontrol/classes.idl    |   1 +
+ dlls/windows.media.mediacontrol/main.c         | 176 ++++++-
+ dlls/windows.media.mediacontrol/mediacontrol.c | 294 +++++++++++
+ dlls/windows.media.mediacontrol/private.h      |   4 +
+ dlls/winegstreamer/aac_decoder.c               |   1 +
+ include/windows.media.idl                      |  53 ++
+ 15 files changed, 1283 insertions(+), 30 deletions(-)
+
+diff --git a/dlls/mmdevapi/devenum.c b/dlls/mmdevapi/devenum.c
+index f183918..5f1b2cc 100644
+--- a/dlls/mmdevapi/devenum.c
++++ b/dlls/mmdevapi/devenum.c
+@@ -802,13 +802,38 @@ static HRESULT WINAPI win7_device_ninth(IUnknown *iface, DWORD *value)
+     return S_OK;
+ }
+ 
++/* Windows 8.1's mfcore.dll takes the 13th for the name of the endpoint's
++ * device interface, which ActivateAudioInterfaceAsync() accepts. */
++static HRESULT WINAPI win7_device_interface(IUnknown *iface, WCHAR **path)
++{
++    static const WCHAR prefixW[] = L"\\\\?\\SWD#MMDEVAPI#";
++    MMDevice *This = impl_from_win7_iface(iface);
++    WCHAR *id, *str;
++    HRESULT hr;
++
++    TRACE("(%p, %p)\n", iface, path);
++    if (!path) return E_POINTER;
++    *path = NULL;
++    if (FAILED(hr = IMMDevice_GetId(&This->IMMDevice_iface, &id))) return hr;
++    if ((str = CoTaskMemAlloc(sizeof(prefixW) + (wcslen(id) + 1 + 38) * sizeof(WCHAR))))
++    {
++        wcscpy(str, prefixW);
++        wcscat(str, id);
++        wcscat(str, This->flow == eCapture ? L"#{2eef81be-33fa-4800-9670-1cd474972c3f}"
++                                           : L"#{e6327cad-dcec-4949-ae8a-991e976a79d2}");
++    }
++    CoTaskMemFree(id);
++    *path = str;
++    return str ? S_OK : E_OUTOFMEMORY;
++}
++
+ /* more methods are given in case */
+ static const void *win7_device_vtbl[19] =
+ {
+     win7_device_QueryInterface, win7_device_AddRef, win7_device_Release,
+     win7_device_method, win7_device_state, win7_device_method, win7_device_method,
+     win7_device_method, win7_device_ninth, win7_device_method, win7_device_method,
+-    win7_device_method, win7_device_method, win7_device_method, win7_device_method,
++    win7_device_method, win7_device_interface, win7_device_method, win7_device_method,
+     win7_device_method, win7_device_method, win7_device_method, win7_device_method,
+ };
+ 
+diff --git a/dlls/mmdevapi/main.c b/dlls/mmdevapi/main.c
+index 66a6327..458c5d9 100644
+--- a/dlls/mmdevapi/main.c
++++ b/dlls/mmdevapi/main.c
+@@ -643,3 +643,57 @@ HRESULT WINAPI ActivateAudioInterfaceAsync(const WCHAR *path, REFIID riid,
+ 
+     return S_OK;
+ }
++
++/* Who wants to know of the volume and the mute state of devices, for Windows' own programs */
++struct device_callback
++{
++    struct list entry;
++    IUnknown *callback;
++    DWORD events;
++};
++
++static struct list device_callbacks = LIST_INIT(device_callbacks);
++static SRWLOCK device_callbacks_lock = SRWLOCK_INIT;
++
++/***********************************************************************
++ *           RegisterDeviceCallback (mmdevapi.10)
++ */
++HRESULT WINAPI RegisterDeviceCallback(DWORD events, IUnknown *callback)
++{
++    struct device_callback *entry;
++
++    FIXME("%#lx, %p: no events are sent\n", events, callback);
++
++    if (!(entry = malloc(sizeof(*entry)))) return E_OUTOFMEMORY;
++    entry->events = events;
++    entry->callback = callback;
++    IUnknown_AddRef(callback);
++    AcquireSRWLockExclusive(&device_callbacks_lock);
++    list_add_tail(&device_callbacks, &entry->entry);
++    ReleaseSRWLockExclusive(&device_callbacks_lock);
++    return S_OK;
++}
++
++/***********************************************************************
++ *           UnregisterDeviceCallback (mmdevapi.11)
++ */
++HRESULT WINAPI UnregisterDeviceCallback(IUnknown *callback)
++{
++    struct device_callback *entry, *found = NULL;
++
++    TRACE("%p\n", callback);
++
++    AcquireSRWLockExclusive(&device_callbacks_lock);
++    LIST_FOR_EACH_ENTRY(entry, &device_callbacks, struct device_callback, entry)
++    {
++        if (entry->callback != callback) continue;
++        list_remove(&entry->entry);
++        found = entry;
++        break;
++    }
++    ReleaseSRWLockExclusive(&device_callbacks_lock);
++    if (!found) return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
++    IUnknown_Release(found->callback);
++    free(found);
++    return S_OK;
++}
+diff --git a/dlls/mmdevapi/mmdevapi.spec b/dlls/mmdevapi/mmdevapi.spec
+index e8f3782..840e006 100644
+--- a/dlls/mmdevapi/mmdevapi.spec
++++ b/dlls/mmdevapi/mmdevapi.spec
+@@ -6,8 +6,8 @@
+  7 stub @
+  8 stub @
+  9 stub @
+-10 stub @
+-11 stub @
++10 stdcall -noname RegisterDeviceCallback( long ptr )
++11 stdcall -noname UnregisterDeviceCallback( ptr )
+ 12 stub @
+ 13 stub @
+ 14 stub @
+diff --git a/dlls/msauddecmft/Makefile.in b/dlls/msauddecmft/Makefile.in
+index e8590cb..10e9d60 100644
+--- a/dlls/msauddecmft/Makefile.in
++++ b/dlls/msauddecmft/Makefile.in
+@@ -2,5 +2,6 @@ MODULE    = msauddecmft.dll
+ IMPORTS   = combase mfplat mfuuid dmoguids strmiids wmcodecdspuuid uuid
+ 
+ SOURCES = \
++	aacpayload.c \
+ 	msauddecmft.c \
+ 	msauddecmft.idl
+diff --git a/dlls/msauddecmft/aacpayload.c b/dlls/msauddecmft/aacpayload.c
+new file mode 100644
+index 0000000..552ddc1
+--- /dev/null
++++ b/dlls/msauddecmft/aacpayload.c
+@@ -0,0 +1,652 @@
++/*
++ * AAC packaging transform: frames with ADTS headers to raw frames and back
++ *
++ * Copyright 2026 the win4wine project
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* Windows 8.1's MFTranscode.dll puts this between a source and a sink that both have AAC, but with
++ * different MF_MT_AAC_PAYLOAD_TYPE (an .aac file has ADTS headers, an MP4 file raw frames), so that
++ * nothing has to be decoded and encoded again. */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++
++#include "mfapi.h"
++#include "mferror.h"
++#include "mftransform.h"
++
++#include "wine/debug.h"
++
++#include "msauddecmft_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(dmo);
++
++#define PAYLOAD_RAW  0
++#define PAYLOAD_ADTS 1
++
++#define ADTS_HEADER_SIZE 7
++#define MAX_FRAME_SIZE   0x1fff  /* the length has 13 bits, header included */
++
++/* what follows the WAVEFORMATEX in a HEAACWAVEINFO; an AudioSpecificConfig comes after it */
++struct aac_user_data
++{
++    WORD payload_type;
++    WORD profile_level;
++    WORD struct_type;
++    WORD reserved1;
++    DWORD reserved2;
++};
++
++static const UINT32 sample_rates[] =
++    { 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350 };
++
++struct aac_payload
++{
++    IMFTransform IMFTransform_iface;
++    LONG refcount;
++    CRITICAL_SECTION cs;
++
++    IMFMediaType *input_type;
++    IMFMediaType *output_type;
++    UINT32 input_payload;
++    UINT32 rate_index, channels, object_type;
++
++    BYTE *data;           /* not handed out yet */
++    DWORD size, capacity;
++    LONGLONG time;        /* of the first frame in data */
++};
++
++static struct aac_payload *impl_from_IMFTransform( IMFTransform *iface )
++{
++    return CONTAINING_RECORD( iface, struct aac_payload, IMFTransform_iface );
++}
++
++static UINT32 get_payload_type( IMFMediaType *type )
++{
++    struct aac_user_data *user;
++    UINT32 value, size;
++    BYTE buffer[64];
++
++    if (SUCCEEDED(IMFMediaType_GetUINT32( type, &MF_MT_AAC_PAYLOAD_TYPE, &value ))) return value;
++    if (SUCCEEDED(IMFMediaType_GetBlob( type, &MF_MT_USER_DATA, buffer, sizeof(buffer), &size )) && size >= sizeof(*user))
++    {
++        user = (struct aac_user_data *)buffer;
++        return user->payload_type;
++    }
++    return PAYLOAD_RAW;
++}
++
++static BOOL is_aac( IMFMediaType *type )
++{
++    GUID guid;
++
++    return SUCCEEDED(IMFMediaType_GetGUID( type, &MF_MT_MAJOR_TYPE, &guid )) && IsEqualGUID( &guid, &MFMediaType_Audio )
++            && SUCCEEDED(IMFMediaType_GetGUID( type, &MF_MT_SUBTYPE, &guid )) && IsEqualGUID( &guid, &MFAudioFormat_AAC );
++}
++
++/* The length of the frame at the start of the data, 0 when it is not complete. Rubbish is skipped. */
++static DWORD get_frame( struct aac_payload *transform, DWORD *header, UINT32 *rate )
++{
++    DWORD skip = 0, length;
++
++    *rate = sample_rates[transform->rate_index];
++    if (transform->input_payload == PAYLOAD_RAW)
++    {
++        *header = 0;
++        return transform->size;
++    }
++
++    for (;;)
++    {
++        const BYTE *p = transform->data + skip;
++
++        if (transform->size - skip < ADTS_HEADER_SIZE) { length = 0; break; }
++        if (p[0] == 0xff && (p[1] & 0xf6) == 0xf0 && ((p[2] >> 2) & 15) < ARRAY_SIZE(sample_rates))
++        {
++            *header = (p[1] & 1) ? ADTS_HEADER_SIZE : ADTS_HEADER_SIZE + 2; /* a checksum follows */
++            *rate = sample_rates[(p[2] >> 2) & 15];
++            length = (p[3] & 3) << 11 | p[4] << 3 | p[5] >> 5;
++            if (length > *header)
++            {
++                if (length > transform->size - skip) length = 0;
++                break;
++            }
++        }
++        skip++;
++    }
++    if (skip)
++    {
++        WARN( "Skipped %lu bytes.\n", skip );
++        transform->size -= skip;
++        memmove( transform->data, transform->data + skip, transform->size );
++    }
++    return length;
++}
++
++static void clear_input_type( struct aac_payload *transform )
++{
++    if (transform->input_type) IMFMediaType_Release( transform->input_type );
++    if (transform->output_type) IMFMediaType_Release( transform->output_type );
++    transform->input_type = transform->output_type = NULL;
++    transform->size = 0;
++}
++
++static HRESULT create_output_type( struct aac_payload *transform, IMFMediaType **ret )
++{
++    struct { struct aac_user_data info; BYTE config[2]; } user = {{0}};
++    UINT32 payload = transform->input_payload == PAYLOAD_RAW ? PAYLOAD_ADTS : PAYLOAD_RAW, size;
++    BYTE buffer[128];
++    IMFMediaType *type;
++    HRESULT hr;
++
++    if (FAILED(hr = MFCreateMediaType( &type ))) return hr;
++    if (SUCCEEDED(hr = IMFMediaType_CopyAllItems( transform->input_type, (IMFAttributes *)type )))
++        hr = IMFMediaType_SetUINT32( type, &MF_MT_AAC_PAYLOAD_TYPE, payload );
++
++    if (SUCCEEDED(IMFMediaType_GetBlob( type, &MF_MT_USER_DATA, buffer, sizeof(buffer), &size )) && size > sizeof(user.info))
++        ((struct aac_user_data *)buffer)->payload_type = payload;
++    else
++    {
++        user.info.payload_type = payload;
++        user.info.profile_level = SUCCEEDED(IMFMediaType_GetUINT32( type, &MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION, &size )) ? size : 0;
++        user.config[0] = transform->object_type << 3 | transform->rate_index >> 1;
++        user.config[1] = transform->rate_index << 7 | transform->channels << 3;
++        size = offsetof( typeof(user), config[2] );
++        memcpy( buffer, &user, size );
++    }
++    if (SUCCEEDED(hr)) hr = IMFMediaType_SetBlob( type, &MF_MT_USER_DATA, buffer, size );
++    /* the type of the MP4 sink has the first but not the others, and the two have to be the same
++     * but for the user data */
++    IMFMediaType_SetUINT32( type, &MF_MT_AUDIO_BITS_PER_SAMPLE, 16 );
++    IMFMediaType_DeleteItem( type, &MF_MT_AUDIO_BLOCK_ALIGNMENT );
++    IMFMediaType_DeleteItem( type, &MF_MT_AAC_AUDIO_PROFILE_LEVEL_INDICATION );
++
++    if (SUCCEEDED(hr)) *ret = type;
++    else IMFMediaType_Release( type );
++    return hr;
++}
++
++static HRESULT WINAPI transform_QueryInterface( IMFTransform *iface, REFIID iid, void **out )
++{
++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid(iid), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IMFTransform ))
++    {
++        IMFTransform_AddRef( iface );
++        *out = iface;
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI transform_AddRef( IMFTransform *iface )
++{
++    return InterlockedIncrement( &impl_from_IMFTransform( iface )->refcount );
++}
++
++static ULONG WINAPI transform_Release( IMFTransform *iface )
++{
++    struct aac_payload *transform = impl_from_IMFTransform( iface );
++    ULONG refcount = InterlockedDecrement( &transform->refcount );
++
++    if (!refcount)
++    {
++        clear_input_type( transform );
++        DeleteCriticalSection( &transform->cs );
++        free( transform->data );
++        free( transform );
++    }
++    return refcount;
++}
++
++static HRESULT WINAPI transform_GetStreamLimits( IMFTransform *iface, DWORD *input_minimum, DWORD *input_maximum,
++                                                 DWORD *output_minimum, DWORD *output_maximum )
++{
++    *input_minimum = *input_maximum = *output_minimum = *output_maximum = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetStreamCount( IMFTransform *iface, DWORD *inputs, DWORD *outputs )
++{
++    *inputs = *outputs = 1;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetStreamIDs( IMFTransform *iface, DWORD input_size, DWORD *inputs,
++                                              DWORD output_size, DWORD *outputs )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetInputStreamInfo( IMFTransform *iface, DWORD id, MFT_INPUT_STREAM_INFO *info )
++{
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    memset( info, 0, sizeof(*info) );
++    if (impl_from_IMFTransform( iface )->input_payload == PAYLOAD_RAW)
++        info->dwFlags = MFT_INPUT_STREAM_WHOLE_SAMPLES | MFT_INPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetOutputStreamInfo( IMFTransform *iface, DWORD id, MFT_OUTPUT_STREAM_INFO *info )
++{
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    memset( info, 0, sizeof(*info) );
++    info->dwFlags = MFT_OUTPUT_STREAM_WHOLE_SAMPLES | MFT_OUTPUT_STREAM_SINGLE_SAMPLE_PER_BUFFER;
++    info->cbSize = MAX_FRAME_SIZE;
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetAttributes( IMFTransform *iface, IMFAttributes **attributes )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetInputStreamAttributes( IMFTransform *iface, DWORD id, IMFAttributes **attributes )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetOutputStreamAttributes( IMFTransform *iface, DWORD id, IMFAttributes **attributes )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_DeleteInputStream( IMFTransform *iface, DWORD id )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_AddInputStreams( IMFTransform *iface, DWORD streams, DWORD *ids )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_GetInputAvailableType( IMFTransform *iface, DWORD id, DWORD index, IMFMediaType **ret )
++{
++    static const UINT32 payloads[] = { PAYLOAD_ADTS, PAYLOAD_RAW };
++    IMFMediaType *type;
++    HRESULT hr;
++
++    TRACE( "iface %p, id %lu, index %lu, ret %p.\n", iface, id, index, ret );
++
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    if (index >= ARRAY_SIZE(payloads)) return MF_E_NO_MORE_TYPES;
++    if (FAILED(hr = MFCreateMediaType( &type ))) return hr;
++    if (SUCCEEDED(hr = IMFMediaType_SetGUID( type, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio ))
++            && SUCCEEDED(hr = IMFMediaType_SetGUID( type, &MF_MT_SUBTYPE, &MFAudioFormat_AAC ))
++            && SUCCEEDED(hr = IMFMediaType_SetUINT32( type, &MF_MT_AAC_PAYLOAD_TYPE, payloads[index] )))
++        *ret = type;
++    else IMFMediaType_Release( type );
++    return hr;
++}
++
++static HRESULT WINAPI transform_GetOutputAvailableType( IMFTransform *iface, DWORD id, DWORD index, IMFMediaType **ret )
++{
++    struct aac_payload *transform = impl_from_IMFTransform( iface );
++    HRESULT hr;
++
++    TRACE( "iface %p, id %lu, index %lu, ret %p.\n", iface, id, index, ret );
++
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    EnterCriticalSection( &transform->cs );
++    if (!transform->input_type) hr = MF_E_TRANSFORM_TYPE_NOT_SET;
++    else if (index) hr = MF_E_NO_MORE_TYPES;
++    else hr = create_output_type( transform, ret );
++    LeaveCriticalSection( &transform->cs );
++    return hr;
++}
++
++static HRESULT WINAPI transform_SetInputType( IMFTransform *iface, DWORD id, IMFMediaType *type, DWORD flags )
++{
++    struct aac_payload *transform = impl_from_IMFTransform( iface );
++    UINT32 payload, rate, channels, object_type = 2 /* LC */, size, i;
++    BYTE buffer[128];
++
++    TRACE( "iface %p, id %lu, type %p, flags %#lx.\n", iface, id, type, flags );
++
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    if (!type)
++    {
++        if (flags & MFT_SET_TYPE_TEST_ONLY) return S_OK;
++        EnterCriticalSection( &transform->cs );
++        clear_input_type( transform );
++        LeaveCriticalSection( &transform->cs );
++        return S_OK;
++    }
++
++    if (!is_aac( type )) return MF_E_INVALIDMEDIATYPE;
++    if ((payload = get_payload_type( type )) != PAYLOAD_RAW && payload != PAYLOAD_ADTS) return MF_E_INVALIDMEDIATYPE;
++    if (FAILED(IMFMediaType_GetUINT32( type, &MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate ))
++            || FAILED(IMFMediaType_GetUINT32( type, &MF_MT_AUDIO_NUM_CHANNELS, &channels )))
++        return MF_E_INVALIDMEDIATYPE;
++
++    for (i = 0; i < ARRAY_SIZE(sample_rates); i++) if (sample_rates[i] == rate) break;
++    if (i == ARRAY_SIZE(sample_rates) || !channels || channels > 8 || channels == 7) return MF_E_INVALIDMEDIATYPE;
++    if (channels == 8) channels = 7; /* the number that stands for 7.1 */
++
++    /* the stream's own description knows better: the core of an HE-AAC stream has half the rate */
++    if (SUCCEEDED(IMFMediaType_GetBlob( type, &MF_MT_USER_DATA, buffer, sizeof(buffer), &size ))
++            && size >= sizeof(struct aac_user_data) + 2)
++    {
++        const BYTE *config = buffer + sizeof(struct aac_user_data);
++        UINT32 index = (config[0] & 7) << 1 | config[1] >> 7;
++
++        if (index < ARRAY_SIZE(sample_rates))
++        {
++            i = index;
++            object_type = config[0] >> 3;
++            channels = (config[1] >> 3) & 15;
++        }
++    }
++    /* an ADTS header has two bits for the kind of AAC; HE-AAC is LC there */
++    if (!object_type || object_type > 4) object_type = 2;
++
++    if (flags & MFT_SET_TYPE_TEST_ONLY) return S_OK;
++
++    EnterCriticalSection( &transform->cs );
++    clear_input_type( transform );
++    IMFMediaType_AddRef( (transform->input_type = type) );
++    transform->input_payload = payload;
++    transform->rate_index = i;
++    transform->channels = channels;
++    transform->object_type = object_type;
++    LeaveCriticalSection( &transform->cs );
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_SetOutputType( IMFTransform *iface, DWORD id, IMFMediaType *type, DWORD flags )
++{
++    struct aac_payload *transform = impl_from_IMFTransform( iface );
++    static const GUID *const same[] = { &MF_MT_AUDIO_SAMPLES_PER_SECOND, &MF_MT_AUDIO_NUM_CHANNELS };
++    UINT32 value, input, i;
++    HRESULT hr = S_OK;
++
++    TRACE( "iface %p, id %lu, type %p, flags %#lx.\n", iface, id, type, flags );
++
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    EnterCriticalSection( &transform->cs );
++    if (!transform->input_type) hr = MF_E_TRANSFORM_TYPE_NOT_SET;
++    else if (type)
++    {
++        value = is_aac( type ) ? get_payload_type( type ) : ~0u;
++        if ((value != PAYLOAD_RAW && value != PAYLOAD_ADTS) || value == transform->input_payload) hr = MF_E_INVALIDMEDIATYPE;
++        for (i = 0; i < ARRAY_SIZE(same); i++)
++            if (SUCCEEDED(IMFMediaType_GetUINT32( type, same[i], &value ))
++                    && SUCCEEDED(IMFMediaType_GetUINT32( transform->input_type, same[i], &input )) && value != input)
++                hr = MF_E_INVALIDMEDIATYPE;
++    }
++    if (SUCCEEDED(hr) && !(flags & MFT_SET_TYPE_TEST_ONLY))
++    {
++        if (type) IMFMediaType_AddRef( type );
++        if (transform->output_type) IMFMediaType_Release( transform->output_type );
++        transform->output_type = type;
++    }
++    LeaveCriticalSection( &transform->cs );
++    return hr;
++}
++
++static HRESULT get_current_type( struct aac_payload *transform, IMFMediaType **current, IMFMediaType **ret )
++{
++    IMFMediaType *type;
++    HRESULT hr;
++
++    EnterCriticalSection( &transform->cs );
++    if (!*current) hr = MF_E_TRANSFORM_TYPE_NOT_SET;
++    else if (SUCCEEDED(hr = MFCreateMediaType( &type )))
++    {
++        if (SUCCEEDED(hr = IMFMediaType_CopyAllItems( *current, (IMFAttributes *)type ))) *ret = type;
++        else IMFMediaType_Release( type );
++    }
++    LeaveCriticalSection( &transform->cs );
++    return hr;
++}
++
++static HRESULT WINAPI transform_GetInputCurrentType( IMFTransform *iface, DWORD id, IMFMediaType **type )
++{
++    struct aac_payload *transform = impl_from_IMFTransform( iface );
++    return id ? MF_E_INVALIDSTREAMNUMBER : get_current_type( transform, &transform->input_type, type );
++}
++
++static HRESULT WINAPI transform_GetOutputCurrentType( IMFTransform *iface, DWORD id, IMFMediaType **type )
++{
++    struct aac_payload *transform = impl_from_IMFTransform( iface );
++    return id ? MF_E_INVALIDSTREAMNUMBER : get_current_type( transform, &transform->output_type, type );
++}
++
++static HRESULT WINAPI transform_GetInputStatus( IMFTransform *iface, DWORD id, DWORD *flags )
++{
++    struct aac_payload *transform = impl_from_IMFTransform( iface );
++    DWORD header;
++    UINT32 rate;
++
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    EnterCriticalSection( &transform->cs );
++    *flags = get_frame( transform, &header, &rate ) ? 0 : MFT_INPUT_STATUS_ACCEPT_DATA;
++    LeaveCriticalSection( &transform->cs );
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_GetOutputStatus( IMFTransform *iface, DWORD *flags )
++{
++    struct aac_payload *transform = impl_from_IMFTransform( iface );
++    DWORD header;
++    UINT32 rate;
++
++    EnterCriticalSection( &transform->cs );
++    *flags = get_frame( transform, &header, &rate ) ? MFT_OUTPUT_STATUS_SAMPLE_READY : 0;
++    LeaveCriticalSection( &transform->cs );
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_SetOutputBounds( IMFTransform *iface, LONGLONG lower, LONGLONG upper )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_ProcessEvent( IMFTransform *iface, DWORD id, IMFMediaEvent *event )
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI transform_ProcessMessage( IMFTransform *iface, MFT_MESSAGE_TYPE message, ULONG_PTR param )
++{
++    struct aac_payload *transform = impl_from_IMFTransform( iface );
++
++    TRACE( "iface %p, message %#x, param %#Ix.\n", iface, message, param );
++
++    if (message == MFT_MESSAGE_COMMAND_FLUSH)
++    {
++        EnterCriticalSection( &transform->cs );
++        transform->size = 0;
++        LeaveCriticalSection( &transform->cs );
++    }
++    return S_OK;
++}
++
++static HRESULT append_sample( struct aac_payload *transform, IMFSample *sample )
++{
++    IMFMediaBuffer *buffer;
++    LONGLONG time;
++    DWORD size;
++    BYTE *data;
++    HRESULT hr;
++
++    if (FAILED(hr = IMFSample_ConvertToContiguousBuffer( sample, &buffer ))) return hr;
++    if (SUCCEEDED(hr = IMFMediaBuffer_Lock( buffer, &data, NULL, &size )))
++    {
++        if (transform->size + size > transform->capacity)
++        {
++            BYTE *new_data = realloc( transform->data, transform->size + size );
++            if (new_data)
++            {
++                transform->data = new_data;
++                transform->capacity = transform->size + size;
++            }
++            else hr = E_OUTOFMEMORY;
++        }
++        if (SUCCEEDED(hr))
++        {
++            /* the end of a frame that began in the last sample keeps that one's time */
++            if (!transform->size && SUCCEEDED(IMFSample_GetSampleTime( sample, &time ))) transform->time = time;
++            memcpy( transform->data + transform->size, data, size );
++            transform->size += size;
++        }
++        IMFMediaBuffer_Unlock( buffer );
++    }
++    IMFMediaBuffer_Release( buffer );
++    return hr;
++}
++
++static HRESULT WINAPI transform_ProcessInput( IMFTransform *iface, DWORD id, IMFSample *sample, DWORD flags )
++{
++    struct aac_payload *transform = impl_from_IMFTransform( iface );
++    DWORD header;
++    UINT32 rate;
++    HRESULT hr;
++
++    TRACE( "iface %p, id %lu, sample %p, flags %#lx.\n", iface, id, sample, flags );
++
++    if (id) return MF_E_INVALIDSTREAMNUMBER;
++    EnterCriticalSection( &transform->cs );
++    if (!transform->input_type || !transform->output_type) hr = MF_E_TRANSFORM_TYPE_NOT_SET;
++    else if (get_frame( transform, &header, &rate )) hr = MF_E_NOTACCEPTING;
++    else hr = append_sample( transform, sample );
++    LeaveCriticalSection( &transform->cs );
++    return hr;
++}
++
++static HRESULT write_frame( struct aac_payload *transform, IMFSample *sample, DWORD length, DWORD header, UINT32 rate )
++{
++    DWORD size = length - header, extra = transform->input_payload == PAYLOAD_RAW ? ADTS_HEADER_SIZE : 0, capacity;
++    LONGLONG duration = (LONGLONG)1024 * 10000000 / rate;
++    IMFMediaBuffer *buffer;
++    BYTE *data;
++    HRESULT hr;
++
++    if (size + extra > MAX_FRAME_SIZE) return E_FAIL;
++    if (FAILED(hr = IMFSample_ConvertToContiguousBuffer( sample, &buffer ))) return hr;
++    if (SUCCEEDED(hr = IMFMediaBuffer_Lock( buffer, &data, &capacity, NULL )))
++    {
++        if (capacity < size + extra) hr = MF_E_BUFFERTOOSMALL;
++        else
++        {
++            if (extra)
++            {
++                DWORD total = size + extra;
++
++                data[0] = 0xff;
++                data[1] = 0xf1; /* MPEG 4, no checksum */
++                data[2] = (transform->object_type - 1) << 6 | transform->rate_index << 2 | transform->channels >> 2;
++                data[3] = transform->channels << 6 | total >> 11;
++                data[4] = total >> 3;
++                data[5] = total << 5 | 0x1f;
++                data[6] = 0xfc;
++            }
++            memcpy( data + extra, transform->data + header, size );
++        }
++        IMFMediaBuffer_Unlock( buffer );
++    }
++    if (SUCCEEDED(hr)) hr = IMFMediaBuffer_SetCurrentLength( buffer, size + extra );
++    IMFMediaBuffer_Release( buffer );
++    if (FAILED(hr)) return hr;
++
++    IMFSample_SetSampleTime( sample, transform->time );
++    IMFSample_SetSampleDuration( sample, duration );
++    IMFSample_SetUINT32( sample, &MFSampleExtension_CleanPoint, 1 );
++
++    transform->time += duration;
++    transform->size -= length;
++    memmove( transform->data, transform->data + length, transform->size );
++    return S_OK;
++}
++
++static HRESULT WINAPI transform_ProcessOutput( IMFTransform *iface, DWORD flags, DWORD count,
++                                               MFT_OUTPUT_DATA_BUFFER *samples, DWORD *status )
++{
++    struct aac_payload *transform = impl_from_IMFTransform( iface );
++    DWORD length, header;
++    UINT32 rate;
++    HRESULT hr;
++
++    TRACE( "iface %p, flags %#lx, count %lu, samples %p, status %p.\n", iface, flags, count, samples, status );
++
++    if (count != 1) return E_INVALIDARG;
++    *status = 0;
++    samples->dwStatus = 0;
++
++    EnterCriticalSection( &transform->cs );
++    if (!transform->input_type || !transform->output_type) hr = MF_E_TRANSFORM_TYPE_NOT_SET;
++    else if (!(length = get_frame( transform, &header, &rate ))) hr = MF_E_TRANSFORM_NEED_MORE_INPUT;
++    else if (!samples->pSample) hr = E_INVALIDARG;
++    else hr = write_frame( transform, samples->pSample, length, header, rate );
++    if (SUCCEEDED(hr) && get_frame( transform, &header, &rate )) samples->dwStatus = MFT_OUTPUT_DATA_BUFFER_INCOMPLETE;
++    LeaveCriticalSection( &transform->cs );
++    return hr;
++}
++
++static const IMFTransformVtbl transform_vtbl =
++{
++    transform_QueryInterface,
++    transform_AddRef,
++    transform_Release,
++    transform_GetStreamLimits,
++    transform_GetStreamCount,
++    transform_GetStreamIDs,
++    transform_GetInputStreamInfo,
++    transform_GetOutputStreamInfo,
++    transform_GetAttributes,
++    transform_GetInputStreamAttributes,
++    transform_GetOutputStreamAttributes,
++    transform_DeleteInputStream,
++    transform_AddInputStreams,
++    transform_GetInputAvailableType,
++    transform_GetOutputAvailableType,
++    transform_SetInputType,
++    transform_SetOutputType,
++    transform_GetInputCurrentType,
++    transform_GetOutputCurrentType,
++    transform_GetInputStatus,
++    transform_GetOutputStatus,
++    transform_SetOutputBounds,
++    transform_ProcessEvent,
++    transform_ProcessMessage,
++    transform_ProcessInput,
++    transform_ProcessOutput,
++};
++
++HRESULT aac_payload_create( IUnknown *outer, REFIID iid, void **out )
++{
++    struct aac_payload *transform;
++    HRESULT hr;
++
++    *out = NULL;
++    if (outer) return CLASS_E_NOAGGREGATION;
++    if (!(transform = calloc( 1, sizeof(*transform) ))) return E_OUTOFMEMORY;
++    transform->IMFTransform_iface.lpVtbl = &transform_vtbl;
++    transform->refcount = 1;
++    InitializeCriticalSection( &transform->cs );
++
++    hr = IMFTransform_QueryInterface( &transform->IMFTransform_iface, iid, out );
++    IMFTransform_Release( &transform->IMFTransform_iface );
++    return hr;
++}
+diff --git a/dlls/msauddecmft/msauddecmft.c b/dlls/msauddecmft/msauddecmft.c
+index 813d813..10cc521 100644
+--- a/dlls/msauddecmft/msauddecmft.c
++++ b/dlls/msauddecmft/msauddecmft.c
+@@ -29,12 +29,17 @@
+ 
+ #include "wine/debug.h"
+ 
++#include "msauddecmft_private.h"
++
+ WINE_DEFAULT_DEBUG_CHANNEL(dmo);
+ 
+ #include "initguid.h"
+ 
+ DEFINE_MEDIATYPE_GUID(MFAudioFormat_RAW_AAC,WAVE_FORMAT_RAW_AAC1);
+ 
++/* changes the packaging of AAC; see aacpayload.c */
++DEFINE_GUID(CLSID_AACPayload, 0xbba922ed, 0x0ab7, 0x40a7, 0x9e, 0x69, 0x49, 0x59, 0x84, 0x86, 0x6a, 0x23);
++
+ static HRESULT WINAPI aac_decoder_factory_CreateInstance(IClassFactory *iface, IUnknown *outer,
+         REFIID riid, void **out)
+ {
+@@ -71,6 +76,23 @@ static const IClassFactoryVtbl aac_decoder_factory_vtbl =
+ 
+ static IClassFactory aac_decoder_factory = {&aac_decoder_factory_vtbl};
+ 
++static HRESULT WINAPI aac_payload_factory_CreateInstance(IClassFactory *iface, IUnknown *outer,
++        REFIID riid, void **out)
++{
++    return aac_payload_create(outer, riid, out);
++}
++
++static const IClassFactoryVtbl aac_payload_factory_vtbl =
++{
++    class_factory_QueryInterface,
++    class_factory_AddRef,
++    class_factory_Release,
++    aac_payload_factory_CreateInstance,
++    class_factory_LockServer,
++};
++
++static IClassFactory aac_payload_factory = {&aac_payload_factory_vtbl};
++
+ /***********************************************************************
+  *              DllGetClassObject (msauddecmft.@)
+  */
+@@ -78,6 +100,8 @@ HRESULT WINAPI DllGetClassObject(REFCLSID clsid, REFIID riid, void **out)
+ {
+     if (IsEqualGUID(clsid, &CLSID_MSAACDecMFT))
+         return IClassFactory_QueryInterface(&aac_decoder_factory, riid, out);
++    if (IsEqualGUID(clsid, &CLSID_AACPayload))
++        return IClassFactory_QueryInterface(&aac_payload_factory, riid, out);
+ 
+     *out = NULL;
+     FIXME("Unknown clsid %s.\n", debugstr_guid(clsid));
+diff --git a/dlls/msauddecmft/msauddecmft.idl b/dlls/msauddecmft/msauddecmft.idl
+index f1b2a62..3f2fb88 100644
+--- a/dlls/msauddecmft/msauddecmft.idl
++++ b/dlls/msauddecmft/msauddecmft.idl
+@@ -23,3 +23,9 @@
+     uuid(32d186a7-218f-4c75-8876-dd77273a8999)
+ ]
+ coclass CMSAACDecMFT {}
++
++[
++    threading(both),
++    uuid(bba922ed-0ab7-40a7-9e69-495984866a23)
++]
++coclass AACPayload {}
+diff --git a/dlls/msauddecmft/msauddecmft_private.h b/dlls/msauddecmft/msauddecmft_private.h
+new file mode 100644
+index 0000000..676c391
+--- /dev/null
++++ b/dlls/msauddecmft/msauddecmft_private.h
+@@ -0,0 +1,13 @@
++/*
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ */
++
++#ifndef __WINE_MSAUDDECMFT_PRIVATE_H
++#define __WINE_MSAUDDECMFT_PRIVATE_H
++
++extern HRESULT aac_payload_create( IUnknown *outer, REFIID iid, void **out );
++
++#endif
+diff --git a/dlls/windows.media.mediacontrol/Makefile.in b/dlls/windows.media.mediacontrol/Makefile.in
+index f43097a..704d439 100644
+--- a/dlls/windows.media.mediacontrol/Makefile.in
++++ b/dlls/windows.media.mediacontrol/Makefile.in
+@@ -3,4 +3,5 @@ IMPORTS = combase
+ 
+ SOURCES = \
+ 	classes.idl \
+-	main.c
++	main.c \
++	mediacontrol.c
+diff --git a/dlls/windows.media.mediacontrol/classes.idl b/dlls/windows.media.mediacontrol/classes.idl
+index c6d4ac4..1c79a31 100644
+--- a/dlls/windows.media.mediacontrol/classes.idl
++++ b/dlls/windows.media.mediacontrol/classes.idl
+@@ -25,5 +25,6 @@ import "systemmediatransportcontrolsinterop.idl";
+ import "windows.media.idl";
+ 
+ namespace Windows.Media {
++    runtimeclass MediaControl;
+     runtimeclass SystemMediaTransportControls;
+ }
+diff --git a/dlls/windows.media.mediacontrol/main.c b/dlls/windows.media.mediacontrol/main.c
+index 2bc0224..dda0b83 100644
+--- a/dlls/windows.media.mediacontrol/main.c
++++ b/dlls/windows.media.mediacontrol/main.c
+@@ -30,6 +30,7 @@ struct media_control_statics
+ {
+     IActivationFactory IActivationFactory_iface;
+     ISystemMediaTransportControlsInterop ISystemMediaTransportControlsInterop_iface;
++    ISystemMediaTransportControlsStatics ISystemMediaTransportControlsStatics_iface;
+     LONG ref;
+ };
+ 
+@@ -61,6 +62,13 @@ static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID
+         return S_OK;
+     }
+ 
++    if (IsEqualGUID( iid, &IID_ISystemMediaTransportControlsStatics ))
++    {
++        *out = &impl->ISystemMediaTransportControlsStatics_iface;
++        IInspectable_AddRef( *out );
++        return S_OK;
++    }
++
+     FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
+     *out = NULL;
+     return E_NOINTERFACE;
+@@ -520,6 +528,11 @@ struct media_control
+     boolean is_pause_enabled;
+     boolean is_previous_enabled;
+     boolean is_next_enabled;
++    boolean is_record_enabled;
++    boolean is_fast_forward_enabled;
++    boolean is_rewind_enabled;
++    boolean is_channel_up_enabled;
++    boolean is_channel_down_enabled;
+     boolean is_enabled;
+ };
+ 
+@@ -625,9 +638,10 @@ static HRESULT WINAPI media_control_get_DisplayUpdater( ISystemMediaTransportCon
+ 
+ static HRESULT WINAPI media_control_get_SoundLevel( ISystemMediaTransportControls *iface, SoundLevel *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
+-}
++    TRACE( "iface %p, value %p.\n", iface, value );
++
++    *value = SoundLevel_Full;
++    return S_OK;}
+ 
+ static HRESULT WINAPI media_control_get_IsEnabled( ISystemMediaTransportControls *iface, boolean *value )
+ {
+@@ -711,38 +725,62 @@ static HRESULT WINAPI media_control_put_IsPauseEnabled( ISystemMediaTransportCon
+ 
+ static HRESULT WINAPI media_control_get_IsRecordEnabled( ISystemMediaTransportControls *iface, boolean *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++
++    *value = impl->is_record_enabled;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI media_control_put_IsRecordEnabled( ISystemMediaTransportControls *iface, boolean value )
+ {
+-    FIXME( "iface %p, value %d stub!\n", iface, value );
+-    return E_NOTIMPL;
++    struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
++
++    TRACE( "iface %p, value %d.\n", iface, value );
++
++    impl->is_record_enabled = value;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI media_control_get_IsFastForwardEnabled( ISystemMediaTransportControls *iface, boolean *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++
++    *value = impl->is_fast_forward_enabled;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI media_control_put_IsFastForwardEnabled( ISystemMediaTransportControls *iface, boolean value )
+ {
+-    FIXME( "iface %p, value %d stub!\n", iface, value );
+-    return E_NOTIMPL;
++    struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
++
++    TRACE( "iface %p, value %d.\n", iface, value );
++
++    impl->is_fast_forward_enabled = value;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI media_control_get_IsRewindEnabled( ISystemMediaTransportControls *iface, boolean *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++
++    *value = impl->is_rewind_enabled;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI media_control_put_IsRewindEnabled( ISystemMediaTransportControls *iface, boolean value )
+ {
+-    FIXME( "iface %p, value %d stub!\n", iface, value );
+-    return E_NOTIMPL;
++    struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
++
++    TRACE( "iface %p, value %d.\n", iface, value );
++
++    impl->is_rewind_enabled = value;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI media_control_get_IsPreviousEnabled( ISystemMediaTransportControls *iface, boolean *value )
+@@ -787,26 +825,42 @@ static HRESULT WINAPI media_control_put_IsNextEnabled( ISystemMediaTransportCont
+ 
+ static HRESULT WINAPI media_control_get_IsChannelUpEnabled( ISystemMediaTransportControls *iface, boolean *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++
++    *value = impl->is_channel_up_enabled;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI media_control_put_IsChannelUpEnabled( ISystemMediaTransportControls *iface, boolean value )
+ {
+-    FIXME( "iface %p, value %d stub!\n", iface, value );
+-    return E_NOTIMPL;
++    struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
++
++    TRACE( "iface %p, value %d.\n", iface, value );
++
++    impl->is_channel_up_enabled = value;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI media_control_get_IsChannelDownEnabled( ISystemMediaTransportControls *iface, boolean *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++
++    *value = impl->is_channel_down_enabled;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI media_control_put_IsChannelDownEnabled( ISystemMediaTransportControls *iface, boolean value )
+ {
+-    FIXME( "iface %p, value %d stub!\n", iface, value );
+-    return E_NOTIMPL;
++    struct media_control *impl = impl_from_ISystemMediaTransportControls( iface );
++
++    TRACE( "iface %p, value %d.\n", iface, value );
++
++    impl->is_channel_down_enabled = value;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI media_control_add_ButtonPressed( ISystemMediaTransportControls *iface,
+@@ -827,13 +881,13 @@ static HRESULT WINAPI media_control_add_PropertyChanged( ISystemMediaTransportCo
+     ITypedEventHandler_SystemMediaTransportControls_SystemMediaTransportControlsPropertyChangedEventArgs *handler, EventRegistrationToken *token )
+ {
+     FIXME( "iface %p, handler %p, token %p stub!\n", iface, handler, token );
+-    return E_NOTIMPL;
+-}
++    *token = dummy_token;
++    return S_OK;}
+ 
+ static HRESULT WINAPI media_control_remove_PropertyChanged( ISystemMediaTransportControls *iface, EventRegistrationToken token )
+ {
+     FIXME( "iface %p, token %#I64x stub!\n", iface, token.value );
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static const struct ISystemMediaTransportControlsVtbl media_control_vtbl =
+@@ -914,10 +968,78 @@ static const struct ISystemMediaTransportControlsInteropVtbl media_control_stati
+     media_control_statics_GetForWindow,
+ };
+ 
++DEFINE_IINSPECTABLE( view_statics, ISystemMediaTransportControlsStatics, struct media_control_statics, IActivationFactory_iface )
++
++/* a view of an app has the same one each time */
++struct view_control
++{
++    struct list entry;
++    DWORD tid;
++    ISystemMediaTransportControls *control;
++};
++
++static struct list view_controls = LIST_INIT( view_controls );
++static SRWLOCK view_controls_lock = SRWLOCK_INIT;
++
++static HRESULT WINAPI view_statics_GetForCurrentView( ISystemMediaTransportControlsStatics *iface, ISystemMediaTransportControls **controls )
++{
++    struct media_control *impl;
++    struct view_control *view;
++    HRESULT hr = S_OK;
++
++    TRACE( "iface %p, controls %p\n", iface, controls );
++
++    if (!controls) return E_POINTER;
++    *controls = NULL;
++
++    AcquireSRWLockExclusive( &view_controls_lock );
++    LIST_FOR_EACH_ENTRY( view, &view_controls, struct view_control, entry )
++        if (view->tid == GetCurrentThreadId())
++        {
++            *controls = view->control;
++            break;
++        }
++    if (!*controls)
++    {
++        view = malloc( sizeof(*view) );
++        if (view && (impl = calloc( 1, sizeof(*impl) )))
++        {
++            impl->ISystemMediaTransportControls_iface.lpVtbl = &media_control_vtbl;
++            impl->ref = 1;
++            impl->is_enabled = TRUE;
++            view->tid = GetCurrentThreadId();
++            view->control = *controls = &impl->ISystemMediaTransportControls_iface;
++            list_add_head( &view_controls, &view->entry );
++        }
++        else
++        {
++            free( view );
++            hr = E_OUTOFMEMORY;
++        }
++    }
++    if (*controls) ISystemMediaTransportControls_AddRef( *controls );
++    ReleaseSRWLockExclusive( &view_controls_lock );
++    return hr;
++}
++
++static const struct ISystemMediaTransportControlsStaticsVtbl view_statics_vtbl =
++{
++    view_statics_QueryInterface,
++    view_statics_AddRef,
++    view_statics_Release,
++    /* IInspectable methods */
++    view_statics_GetIids,
++    view_statics_GetRuntimeClassName,
++    view_statics_GetTrustLevel,
++    /* ISystemMediaTransportControlsStatics methods */
++    view_statics_GetForCurrentView,
++};
++
+ static struct media_control_statics media_control_statics =
+ {
+     {&factory_vtbl},
+     {&media_control_statics_vtbl},
++    {&view_statics_vtbl},
+     1,
+ };
+ 
+@@ -939,6 +1061,8 @@ HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **fa
+ 
+     if (!wcscmp( buffer, RuntimeClass_Windows_Media_SystemMediaTransportControls ))
+         IActivationFactory_QueryInterface( media_control_factory, &IID_IActivationFactory, (void **)factory );
++    else if (!wcscmp( buffer, RuntimeClass_Windows_Media_MediaControl ))
++        IActivationFactory_QueryInterface( legacy_media_control_factory, &IID_IActivationFactory, (void **)factory );
+ 
+     if (*factory) return S_OK;
+     return CLASS_E_CLASSNOTAVAILABLE;
+diff --git a/dlls/windows.media.mediacontrol/mediacontrol.c b/dlls/windows.media.mediacontrol/mediacontrol.c
+new file mode 100644
+index 0000000..7c6a562
+--- /dev/null
++++ b/dlls/windows.media.mediacontrol/mediacontrol.c
+@@ -0,0 +1,294 @@
++/* WinRT Windows.Media.MediaControl implementation: the media keys as Windows 8 had them
++ *
++ * Copyright 2026 the win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "private.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(mediacontrol);
++
++struct legacy_statics
++{
++    IActivationFactory IActivationFactory_iface;
++    IMediaControl IMediaControl_iface;
++    LONG ref;
++
++    SRWLOCK lock;
++    HSTRING track;
++    HSTRING artist;
++    __x_ABI_CWindows_CFoundation_CIUriRuntimeClass *album_art;
++    boolean is_playing;
++};
++
++static inline struct legacy_statics *impl_from_IActivationFactory( IActivationFactory *iface )
++{
++    return CONTAINING_RECORD( iface, struct legacy_statics, IActivationFactory_iface );
++}
++
++static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID iid, void **out )
++{
++    struct legacy_statics *impl = impl_from_IActivationFactory( iface );
++
++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
++
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IActivationFactory ))
++        *out = &impl->IActivationFactory_iface;
++    else if (IsEqualGUID( iid, &IID_IMediaControl ))
++        *out = &impl->IMediaControl_iface;
++    else
++    {
++        FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    IInspectable_AddRef( (IInspectable *)*out );
++    return S_OK;
++}
++
++static ULONG WINAPI factory_AddRef( IActivationFactory *iface )
++{
++    return InterlockedIncrement( &impl_from_IActivationFactory( iface )->ref );
++}
++
++static ULONG WINAPI factory_Release( IActivationFactory *iface )
++{
++    return InterlockedDecrement( &impl_from_IActivationFactory( iface )->ref );
++}
++
++static HRESULT WINAPI factory_GetIids( IActivationFactory *iface, ULONG *iid_count, IID **iids )
++{
++    FIXME( "iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI factory_GetRuntimeClassName( IActivationFactory *iface, HSTRING *class_name )
++{
++    FIXME( "iface %p, class_name %p stub!\n", iface, class_name );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI factory_GetTrustLevel( IActivationFactory *iface, TrustLevel *trust_level )
++{
++    FIXME( "iface %p, trust_level %p stub!\n", iface, trust_level );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI factory_ActivateInstance( IActivationFactory *iface, IInspectable **instance )
++{
++    *instance = NULL;
++    return E_NOTIMPL; /* it has statics only */
++}
++
++static const struct IActivationFactoryVtbl factory_vtbl =
++{
++    factory_QueryInterface,
++    factory_AddRef,
++    factory_Release,
++    /* IInspectable methods */
++    factory_GetIids,
++    factory_GetRuntimeClassName,
++    factory_GetTrustLevel,
++    /* IActivationFactory methods */
++    factory_ActivateInstance,
++};
++
++DEFINE_IINSPECTABLE( legacy, IMediaControl, struct legacy_statics, IActivationFactory_iface )
++
++/* No media keys are delivered, and the sound level stays the same: the handlers would never be called */
++#define DEFINE_EVENT( name )                                                                       \
++    static HRESULT WINAPI legacy_add_##name( IMediaControl *iface, IEventHandler_IInspectable *handler, \
++                                             EventRegistrationToken *token )                       \
++    {                                                                                              \
++        static LONG64 last;                                                                        \
++        TRACE( "iface %p, handler %p, token %p.\n", iface, handler, token );                       \
++        if (!handler || !token) return E_POINTER;                                                  \
++        token->value = InterlockedIncrement64( &last );                                            \
++        return S_OK;                                                                               \
++    }                                                                                              \
++    static HRESULT WINAPI legacy_remove_##name( IMediaControl *iface, EventRegistrationToken token ) \
++    {                                                                                              \
++        TRACE( "iface %p, token %#I64x.\n", iface, token.value );                                  \
++        return S_OK;                                                                               \
++    }
++
++DEFINE_EVENT( SoundLevelChanged )
++DEFINE_EVENT( PlayPressed )
++DEFINE_EVENT( PausePressed )
++DEFINE_EVENT( StopPressed )
++DEFINE_EVENT( PlayPauseTogglePressed )
++DEFINE_EVENT( RecordPressed )
++DEFINE_EVENT( NextTrackPressed )
++DEFINE_EVENT( PreviousTrackPressed )
++DEFINE_EVENT( FastForwardPressed )
++DEFINE_EVENT( RewindPressed )
++DEFINE_EVENT( ChannelUpPressed )
++DEFINE_EVENT( ChannelDownPressed )
++
++static HRESULT WINAPI legacy_get_SoundLevel( IMediaControl *iface, SoundLevel *value )
++{
++    TRACE( "iface %p, value %p.\n", iface, value );
++    *value = SoundLevel_Full;
++    return S_OK;
++}
++
++static HRESULT put_string( struct legacy_statics *impl, HSTRING *dst, HSTRING value )
++{
++    HSTRING copy;
++    HRESULT hr;
++
++    if (FAILED(hr = WindowsDuplicateString( value, &copy ))) return hr;
++    AcquireSRWLockExclusive( &impl->lock );
++    WindowsDeleteString( *dst );
++    *dst = copy;
++    ReleaseSRWLockExclusive( &impl->lock );
++    return S_OK;
++}
++
++static HRESULT get_string( struct legacy_statics *impl, HSTRING *src, HSTRING *value )
++{
++    HRESULT hr;
++
++    AcquireSRWLockShared( &impl->lock );
++    hr = WindowsDuplicateString( *src, value );
++    ReleaseSRWLockShared( &impl->lock );
++    return hr;
++}
++
++static HRESULT WINAPI legacy_put_TrackName( IMediaControl *iface, HSTRING value )
++{
++    struct legacy_statics *impl = impl_from_IMediaControl( iface );
++    TRACE( "iface %p, value %s.\n", iface, debugstr_hstring( value ) );
++    return put_string( impl, &impl->track, value );
++}
++
++static HRESULT WINAPI legacy_get_TrackName( IMediaControl *iface, HSTRING *value )
++{
++    struct legacy_statics *impl = impl_from_IMediaControl( iface );
++    TRACE( "iface %p, value %p.\n", iface, value );
++    return get_string( impl, &impl->track, value );
++}
++
++static HRESULT WINAPI legacy_put_ArtistName( IMediaControl *iface, HSTRING value )
++{
++    struct legacy_statics *impl = impl_from_IMediaControl( iface );
++    TRACE( "iface %p, value %s.\n", iface, debugstr_hstring( value ) );
++    return put_string( impl, &impl->artist, value );
++}
++
++static HRESULT WINAPI legacy_get_ArtistName( IMediaControl *iface, HSTRING *value )
++{
++    struct legacy_statics *impl = impl_from_IMediaControl( iface );
++    TRACE( "iface %p, value %p.\n", iface, value );
++    return get_string( impl, &impl->artist, value );
++}
++
++static HRESULT WINAPI legacy_put_IsPlaying( IMediaControl *iface, boolean value )
++{
++    TRACE( "iface %p, value %d.\n", iface, value );
++    impl_from_IMediaControl( iface )->is_playing = value;
++    return S_OK;
++}
++
++static HRESULT WINAPI legacy_get_IsPlaying( IMediaControl *iface, boolean *value )
++{
++    TRACE( "iface %p, value %p.\n", iface, value );
++    *value = impl_from_IMediaControl( iface )->is_playing;
++    return S_OK;
++}
++
++static HRESULT WINAPI legacy_put_AlbumArt( IMediaControl *iface, __x_ABI_CWindows_CFoundation_CIUriRuntimeClass *value )
++{
++    struct legacy_statics *impl = impl_from_IMediaControl( iface );
++    IInspectable *old;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (value) IInspectable_AddRef( (IInspectable *)value );
++    AcquireSRWLockExclusive( &impl->lock );
++    old = (IInspectable *)impl->album_art;
++    impl->album_art = value;
++    ReleaseSRWLockExclusive( &impl->lock );
++    if (old) IInspectable_Release( old );
++    return S_OK;
++}
++
++static HRESULT WINAPI legacy_get_AlbumArt( IMediaControl *iface, __x_ABI_CWindows_CFoundation_CIUriRuntimeClass **value )
++{
++    struct legacy_statics *impl = impl_from_IMediaControl( iface );
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    AcquireSRWLockShared( &impl->lock );
++    if ((*value = impl->album_art)) IInspectable_AddRef( (IInspectable *)*value );
++    ReleaseSRWLockShared( &impl->lock );
++    return S_OK;
++}
++
++static const struct IMediaControlVtbl legacy_vtbl =
++{
++    legacy_QueryInterface,
++    legacy_AddRef,
++    legacy_Release,
++    /* IInspectable methods */
++    legacy_GetIids,
++    legacy_GetRuntimeClassName,
++    legacy_GetTrustLevel,
++    /* IMediaControl methods */
++    legacy_add_SoundLevelChanged,
++    legacy_remove_SoundLevelChanged,
++    legacy_add_PlayPressed,
++    legacy_remove_PlayPressed,
++    legacy_add_PausePressed,
++    legacy_remove_PausePressed,
++    legacy_add_StopPressed,
++    legacy_remove_StopPressed,
++    legacy_add_PlayPauseTogglePressed,
++    legacy_remove_PlayPauseTogglePressed,
++    legacy_add_RecordPressed,
++    legacy_remove_RecordPressed,
++    legacy_add_NextTrackPressed,
++    legacy_remove_NextTrackPressed,
++    legacy_add_PreviousTrackPressed,
++    legacy_remove_PreviousTrackPressed,
++    legacy_add_FastForwardPressed,
++    legacy_remove_FastForwardPressed,
++    legacy_add_RewindPressed,
++    legacy_remove_RewindPressed,
++    legacy_add_ChannelUpPressed,
++    legacy_remove_ChannelUpPressed,
++    legacy_add_ChannelDownPressed,
++    legacy_remove_ChannelDownPressed,
++    legacy_get_SoundLevel,
++    legacy_put_TrackName,
++    legacy_get_TrackName,
++    legacy_put_ArtistName,
++    legacy_get_ArtistName,
++    legacy_put_IsPlaying,
++    legacy_get_IsPlaying,
++    legacy_put_AlbumArt,
++    legacy_get_AlbumArt,
++};
++
++static struct legacy_statics legacy_statics =
++{
++    {&factory_vtbl},
++    {&legacy_vtbl},
++    1,
++    SRWLOCK_INIT,
++};
++
++IActivationFactory *legacy_media_control_factory = &legacy_statics.IActivationFactory_iface;
+diff --git a/dlls/windows.media.mediacontrol/private.h b/dlls/windows.media.mediacontrol/private.h
+index 4291ab4..b9c674e 100644
+--- a/dlls/windows.media.mediacontrol/private.h
++++ b/dlls/windows.media.mediacontrol/private.h
+@@ -32,12 +32,16 @@
+ #define WIDL_using_Windows_Foundation
+ #define WIDL_using_Windows_Foundation_Collections
+ #include "windows.foundation.h"
++#include "wine/list.h"
++
+ #define WIDL_using_Windows_Media
+ #define WIDL_using_Windows_Storage
+ #define WIDL_using_Windows_Storage_Streams
+ #include "windows.media.h"
+ #include "systemmediatransportcontrolsinterop.h"
+ 
++extern IActivationFactory *legacy_media_control_factory;
++
+ #define DEFINE_IINSPECTABLE_( pfx, iface_type, impl_type, impl_from, iface_mem, expr )             \
+     static inline impl_type *impl_from( iface_type *iface )                                        \
+     {                                                                                              \
+diff --git a/dlls/winegstreamer/aac_decoder.c b/dlls/winegstreamer/aac_decoder.c
+index 9e6c5c2..769538f 100644
+--- a/dlls/winegstreamer/aac_decoder.c
++++ b/dlls/winegstreamer/aac_decoder.c
+@@ -289,6 +289,7 @@ static HRESULT WINAPI transform_GetOutputAvailableType(IMFTransform *iface, DWOR
+         wfx.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+         wfx.dwChannelMask = default_channel_mask[wfx.Format.nChannels];
+     }
++    else wfx.Format.cbSize = 0;
+ 
+     if (FAILED(hr = MFCreateAudioMediaType(&wfx.Format, (IMFAudioMediaType **)&media_type)))
+         return hr;
+diff --git a/include/windows.media.idl b/include/windows.media.idl
+index e6514df..c3a76e3 100644
+--- a/include/windows.media.idl
++++ b/include/windows.media.idl
+@@ -40,6 +40,7 @@ namespace Windows.Media
+     interface IImageDisplayProperties;
+     interface IMediaControl;
+     interface IMediaMarker;
++    interface IMediaControl;
+     interface IMusicDisplayProperties;
+     interface IMusicDisplayProperties2;
+     interface IMusicDisplayProperties3;
+@@ -58,6 +59,7 @@ namespace Windows.Media
+ 
+     runtimeclass AutoRepeatModeChangeRequestedEventArgs;
+     runtimeclass ImageDisplayProperties;
++    runtimeclass MediaControl;
+     runtimeclass MusicDisplayProperties;
+     runtimeclass PlaybackPositionChangeRequestedEventArgs;
+     runtimeclass PlaybackRateChangeRequestedEventArgs;
+@@ -375,6 +377,48 @@ namespace Windows.Media
+         [propget] HRESULT Property([out, retval] Windows.Media.SystemMediaTransportControlsProperty *value);
+     }
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        exclusiveto(Windows.Media.MediaControl),
++        uuid(98f1fbe1-7a8d-42cb-b6fe-8fe698264f13)
++    ]
++    interface IMediaControl : IInspectable
++    {
++        [eventadd] HRESULT SoundLevelChanged([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT SoundLevelChanged([in] EventRegistrationToken token);
++        [eventadd] HRESULT PlayPressed([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT PlayPressed([in] EventRegistrationToken token);
++        [eventadd] HRESULT PausePressed([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT PausePressed([in] EventRegistrationToken token);
++        [eventadd] HRESULT StopPressed([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT StopPressed([in] EventRegistrationToken token);
++        [eventadd] HRESULT PlayPauseTogglePressed([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT PlayPauseTogglePressed([in] EventRegistrationToken token);
++        [eventadd] HRESULT RecordPressed([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT RecordPressed([in] EventRegistrationToken token);
++        [eventadd] HRESULT NextTrackPressed([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT NextTrackPressed([in] EventRegistrationToken token);
++        [eventadd] HRESULT PreviousTrackPressed([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT PreviousTrackPressed([in] EventRegistrationToken token);
++        [eventadd] HRESULT FastForwardPressed([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT FastForwardPressed([in] EventRegistrationToken token);
++        [eventadd] HRESULT RewindPressed([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT RewindPressed([in] EventRegistrationToken token);
++        [eventadd] HRESULT ChannelUpPressed([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT ChannelUpPressed([in] EventRegistrationToken token);
++        [eventadd] HRESULT ChannelDownPressed([in] Windows.Foundation.EventHandler<IInspectable *> *handler, [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT ChannelDownPressed([in] EventRegistrationToken token);
++        [propget] HRESULT SoundLevel([out, retval] Windows.Media.SoundLevel *value);
++        [propput] HRESULT TrackName([in] HSTRING value);
++        [propget] HRESULT TrackName([out, retval] HSTRING *value);
++        [propput] HRESULT ArtistName([in] HSTRING value);
++        [propget] HRESULT ArtistName([out, retval] HSTRING *value);
++        [propput] HRESULT IsPlaying([in] boolean value);
++        [propget] HRESULT IsPlaying([out, retval] boolean *value);
++        [propput] HRESULT AlbumArt([in] Windows.Foundation.Uri *value);
++        [propget] HRESULT AlbumArt([out, retval] Windows.Foundation.Uri **value);
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 1.0),
+         exclusiveto(Windows.Media.SystemMediaTransportControls),
+@@ -475,6 +519,15 @@ namespace Windows.Media
+         [default] interface Windows.Media.IShuffleEnabledChangeRequestedEventArgs;
+     }
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        marshaling_behavior(agile),
++        static(Windows.Media.IMediaControl, Windows.Foundation.UniversalApiContract, 1.0)
++    ]
++    runtimeclass MediaControl
++    {
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 1.0),
+         marshaling_behavior(agile),

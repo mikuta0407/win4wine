@@ -1,0 +1,776 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] twinapi.appcore: the lifetime of packaged applications
+
+Purpose: the immersive shell asks which applications run and in what state they are.
+Windows behavior: a service puts an application's processes into a job, freezes them and
+tells the shell when they end; another one runs background tasks.
+Wine before: stubs.
+Change: Psm* functions that find an application's processes by the names of 0560, and
+the broker's functions (Bi*, BiPt*) for no background task at all.
+Evidence: the shell starts, and lists no running application.
+Scope: programs that import these functions. Nothing is frozen.
+---
+ dlls/twinapi.appcore/Makefile.in          |   3 +-
+ dlls/twinapi.appcore/main.c               |  12 -
+ dlls/twinapi.appcore/psm.c                | 596 ++++++++++++++++++++++++++++++
+ dlls/twinapi.appcore/twinapi.appcore.spec |  40 +-
+ 4 files changed, 618 insertions(+), 33 deletions(-)
+
+diff --git a/dlls/twinapi.appcore/Makefile.in b/dlls/twinapi.appcore/Makefile.in
+index 9fbd1a4..f8ea25a 100644
+--- a/dlls/twinapi.appcore/Makefile.in
++++ b/dlls/twinapi.appcore/Makefile.in
+@@ -1,6 +1,6 @@
+ EXTRADEFS = -D_CONTRACT_GEN
+ MODULE    = twinapi.appcore.dll
+-IMPORTS   = combase user32 advapi32
++IMPORTS   = combase user32 advapi32 ntdll
+ 
+ SOURCES = \
+ 	advertising_manager.c \
+@@ -9,4 +9,5 @@ SOURCES = \
+ 	classes.idl \
+ 	client_device_information.c \
+ 	main.c \
++	psm.c \
+ 	services.c
+diff --git a/dlls/twinapi.appcore/main.c b/dlls/twinapi.appcore/main.c
+index 3b942cd..eab55d3 100644
+--- a/dlls/twinapi.appcore/main.c
++++ b/dlls/twinapi.appcore/main.c
+@@ -81,15 +81,3 @@ HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **fa
+     if (*factory) return S_OK;
+     return CLASS_E_CLASSNOTAVAILABLE;
+ }
+-
+-LONG WINAPI BiChangeSessionState( ULONG session, ULONG state )
+-{
+-    FIXME( "session %lu, state %lu: stub\n", session, state );
+-    return 0;
+-}
+-
+-LONG WINAPI BiUpdateLockScreenApplications( const WCHAR **names, ULONG count )
+-{
+-    FIXME( "names %p, count %lu: stub\n", names, count );
+-    return 0;
+-}
+diff --git a/dlls/twinapi.appcore/psm.c b/dlls/twinapi.appcore/psm.c
+new file mode 100644
+index 0000000..4ae5902
+--- /dev/null
++++ b/dlls/twinapi.appcore/psm.c
+@@ -0,0 +1,596 @@
++/*
++ * Lifetime of packaged applications
++ *
++ * Copyright 2026 the win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* The process state manager and the broker of background tasks, as the immersive shell uses them.
++ * On Windows they are services: they put the processes of an application into a job, freeze them when
++ * the application is not on the screen and tell the shell when the last one ended.
++ *
++ * Here an application is the processes with its name (see kernelbase's package.c). The shell is the only
++ * one that changes states, so that they are kept in its process; an application out of sight counts as
++ * suspended, but goes on running. There are no background tasks. */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "appmodel.h"
++
++#include "wine/debug.h"
++#include "wine/list.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(twinapi);
++
++#define PSM_NAME_LEN 128
++
++enum app_state
++{
++    STATE_RUNNING,
++    STATE_SUSPENDING,
++    STATE_SUSPENDED,
++    STATE_3,
++    STATE_TERMINATED,
++    STATE_NONE,
++};
++
++struct app_entry
++{
++    DWORD state;
++    WCHAR name[PSM_NAME_LEN];
++};
++
++struct app_information
++{
++    DWORD  state;
++    HANDLE handles[3];
++};
++
++/* what a callback gets; nothing at all when the application ended */
++struct app_notification
++{
++    DWORD type;        /* 1: another state */
++    DWORD reserved;
++    DWORD state;
++    DWORD unknown[3];
++};
++
++typedef void (WINAPI *app_callback)( const WCHAR *name, const struct app_notification *info, void *context );
++
++struct process
++{
++    struct list entry;
++    DWORD       pid;
++    FILETIME    created;
++    BOOL        seen;
++    WCHAR       name[PSM_NAME_LEN];  /* empty for one without a package */
++};
++
++struct app
++{
++    struct list  entry;
++    WCHAR        name[PSM_NAME_LEN];
++    DWORD        state;
++    app_callback callback;
++    void        *context;
++};
++
++static CRITICAL_SECTION psm_cs;
++static CRITICAL_SECTION_DEBUG psm_cs_debug =
++{
++    0, 0, &psm_cs,
++    { &psm_cs_debug.ProcessLocksList, &psm_cs_debug.ProcessLocksList },
++    0, 0, { (DWORD_PTR)(__FILE__ ": psm_cs") }
++};
++static CRITICAL_SECTION psm_cs = { &psm_cs_debug, -1, 0, 0, 0, 0 };
++
++static struct list processes = LIST_INIT( processes );
++static struct list apps = LIST_INIT( apps );
++
++static void get_process_app( DWORD pid, WCHAR name[PSM_NAME_LEN] )
++{
++    UINT32 len = PSM_NAME_LEN;
++    HANDLE process;
++
++    name[0] = 0;
++    if (!(process = OpenProcess( PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid ))) return;
++    if (GetApplicationUserModelId( process, &len, name )) name[0] = 0;
++    CloseHandle( process );
++}
++
++/* reading another process's name takes a while: each one is asked once */
++static BOOL update_processes(void)
++{
++    SYSTEM_PROCESS_INFORMATION *info, *spi;
++    struct process *process, *next;
++    ULONG size = 0x10000;
++    NTSTATUS status;
++
++    for (;;)
++    {
++        if (!(info = malloc( size ))) return FALSE;
++        if (!(status = NtQuerySystemInformation( SystemProcessInformation, info, size, &size ))) break;
++        free( info );
++        if (status != STATUS_INFO_LENGTH_MISMATCH) return FALSE;
++        size += 0x4000;
++    }
++
++    LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry ) process->seen = FALSE;
++    for (spi = info;; spi = (SYSTEM_PROCESS_INFORMATION *)((char *)spi + spi->NextEntryOffset))
++    {
++        DWORD pid = HandleToULong( spi->UniqueProcessId );
++        FILETIME created = { spi->CreationTime.LowPart, spi->CreationTime.HighPart };
++        BOOL found = FALSE;
++
++        LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++        {
++            if (process->pid != pid || CompareFileTime( &process->created, &created )) continue;
++            found = process->seen = TRUE;
++            break;
++        }
++        if (!found && pid && (process = calloc( 1, sizeof(*process) )))
++        {
++            process->pid = pid;
++            process->created = created;
++            process->seen = TRUE;
++            get_process_app( pid, process->name );
++            list_add_tail( &processes, &process->entry );
++        }
++        if (!spi->NextEntryOffset) break;
++    }
++    LIST_FOR_EACH_ENTRY_SAFE( process, next, &processes, struct process, entry )
++    {
++        if (process->seen) continue;
++        list_remove( &process->entry );
++        free( process );
++    }
++    free( info );
++    return TRUE;
++}
++
++static struct app *find_app( const WCHAR *name )
++{
++    struct app *app;
++
++    LIST_FOR_EACH_ENTRY( app, &apps, struct app, entry ) if (!wcsicmp( app->name, name )) return app;
++    return NULL;
++}
++
++/* the applications with a process are there, the others are forgotten once nobody waits for their end */
++static void update_apps(void)
++{
++    struct process *process;
++    struct app *app, *next;
++
++    if (!update_processes()) return;
++    LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++    {
++        if (!process->name[0] || find_app( process->name )) continue;
++        if (!(app = calloc( 1, sizeof(*app) ))) return;
++        wcscpy( app->name, process->name );
++        list_add_tail( &apps, &app->entry );
++    }
++    LIST_FOR_EACH_ENTRY_SAFE( app, next, &apps, struct app, entry )
++    {
++        BOOL running = FALSE;
++
++        LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++            if ((running = !wcsicmp( process->name, app->name ))) break;
++        if (running || app->callback) continue;
++        list_remove( &app->entry );
++        free( app );
++    }
++}
++
++static struct app *get_app( const WCHAR *name )
++{
++    update_apps();
++    return find_app( name );
++}
++
++/***********************************************************************
++ *           PsmQueryApplicationList   (twinapi.appcore.@)
++ */
++NTSTATUS WINAPI PsmQueryApplicationList( struct app_entry *list, UINT *count )
++{
++    NTSTATUS status = STATUS_SUCCESS;
++    struct app *app;
++    UINT needed;
++
++    TRACE( "%p, %p\n", list, count );
++
++    EnterCriticalSection( &psm_cs );
++    update_apps();
++    needed = list_count( &apps );
++    if (*count < needed || (!list && needed)) status = STATUS_BUFFER_OVERFLOW;
++    else LIST_FOR_EACH_ENTRY( app, &apps, struct app, entry )
++    {
++        list->state = app->state;
++        wcscpy( list->name, app->name );
++        list++;
++    }
++    *count = needed;
++    LeaveCriticalSection( &psm_cs );
++    return status;
++}
++
++/***********************************************************************
++ *           PsmQueryProcessList   (twinapi.appcore.@)
++ */
++NTSTATUS WINAPI PsmQueryProcessList( const WCHAR *name, DWORD *list, UINT *count )
++{
++    NTSTATUS status = STATUS_SUCCESS;
++    struct process *process;
++    UINT needed = 0;
++
++    TRACE( "%s, %p, %p\n", debugstr_w(name), list, count );
++
++    EnterCriticalSection( &psm_cs );
++    update_apps();
++    LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++    {
++        if (!process->name[0] || wcsicmp( process->name, name )) continue;
++        if (list && needed < *count) list[needed] = process->pid;
++        needed++;
++    }
++    if (!needed) status = STATUS_NOT_FOUND;
++    else if (needed > *count || !list) status = STATUS_BUFFER_OVERFLOW;
++    *count = needed;
++    LeaveCriticalSection( &psm_cs );
++    return status;
++}
++
++/***********************************************************************
++ *           PsmIsProcessInApplication   (twinapi.appcore.@)
++ */
++BOOLEAN WINAPI PsmIsProcessInApplication( const WCHAR *name, HANDLE process )
++{
++    WCHAR id[PSM_NAME_LEN];
++
++    TRACE( "%s, %p\n", debugstr_w(name), process );
++
++    get_process_app( GetProcessId( process ), id );
++    return id[0] && !wcsicmp( id, name );
++}
++
++/***********************************************************************
++ *           PsmQueryApplicationInformation   (twinapi.appcore.@)
++ */
++NTSTATUS WINAPI PsmQueryApplicationInformation( const WCHAR *name, struct app_information *info, DWORD *state )
++{
++    NTSTATUS status = STATUS_NOT_FOUND;
++    struct app *app;
++
++    TRACE( "%s, %p, %p\n", debugstr_w(name), info, state );
++
++    EnterCriticalSection( &psm_cs );
++    if ((app = get_app( name )))
++    {
++        if (info)
++        {
++            memset( info, 0, sizeof(*info) );
++            info->state = app->state;
++        }
++        if (state) *state = app->state;
++        status = STATUS_SUCCESS;
++    }
++    LeaveCriticalSection( &psm_cs );
++    return status;
++}
++
++/* wait for the end of an application's last process */
++static DWORD WINAPI app_thread( void *arg )
++{
++    WCHAR *name = arg;
++    app_callback callback = NULL;
++    void *context = NULL;
++    struct app *app;
++
++    SetThreadDescription( GetCurrentThread(), L"wine_psm_application" );
++    for (;;)
++    {
++        struct process *process;
++        HANDLE handle = NULL;
++        BOOL found = FALSE;
++
++        EnterCriticalSection( &psm_cs );
++        update_apps();
++        LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++        {
++            if (wcsicmp( process->name, name )) continue;
++            found = TRUE;
++            if ((handle = OpenProcess( SYNCHRONIZE, FALSE, process->pid ))) break;
++        }
++        if (!found && (app = find_app( name )))
++        {
++            callback = app->callback;
++            context = app->context;
++            list_remove( &app->entry );
++            free( app );
++        }
++        LeaveCriticalSection( &psm_cs );
++        if (!found) break;
++        if (handle)
++        {
++            WaitForSingleObject( handle, INFINITE );
++            CloseHandle( handle );
++        }
++        else Sleep( 100 );
++    }
++    TRACE( "%s ended\n", debugstr_w(name) );
++    if (callback) callback( name, NULL, context );
++    free( name );
++    return 0;
++}
++
++/***********************************************************************
++ *           PsmRegisterApplicationNotification   (twinapi.appcore.@)
++ */
++NTSTATUS WINAPI PsmRegisterApplicationNotification( const WCHAR *name, app_callback callback, void *context )
++{
++    NTSTATUS status = STATUS_NOT_FOUND;
++    struct app *app;
++    HANDLE thread;
++    WCHAR *copy;
++
++    TRACE( "%s, %p, %p\n", debugstr_w(name), callback, context );
++
++    EnterCriticalSection( &psm_cs );
++    if ((app = callback ? get_app( name ) : find_app( name )))
++    {
++        if (!callback)
++        {
++            app->callback = NULL;
++            status = STATUS_SUCCESS;
++        }
++        else if (app->callback) status = STATUS_ALREADY_REGISTERED;
++        else if (!(copy = wcsdup( name ))) status = STATUS_NO_MEMORY;
++        else
++        {
++            app->callback = callback;
++            app->context = context;
++            if ((thread = CreateThread( NULL, 0, app_thread, copy, 0, NULL )))
++            {
++                CloseHandle( thread );
++                status = STATUS_SUCCESS;
++            }
++            else
++            {
++                app->callback = NULL;
++                free( copy );
++                status = STATUS_NO_MEMORY;
++            }
++        }
++    }
++    LeaveCriticalSection( &psm_cs );
++    return status;
++}
++
++/* the change is done: here nothing takes time */
++static void CALLBACK state_changed( TP_CALLBACK_INSTANCE *instance, void *arg )
++{
++    struct app_notification info = { 1 };
++    app_callback callback = NULL;
++    void *context = NULL;
++    WCHAR *name = arg;
++    struct app *app;
++
++    EnterCriticalSection( &psm_cs );
++    if ((app = find_app( name )))
++    {
++        if (app->state == STATE_SUSPENDING) app->state = STATE_SUSPENDED;
++        info.state = app->state;
++        callback = app->callback;
++        context = app->context;
++    }
++    LeaveCriticalSection( &psm_cs );
++    if (callback) callback( name, &info, context );
++    free( name );
++}
++
++/***********************************************************************
++ *           PsmSetApplicationState   (twinapi.appcore.@)
++ */
++NTSTATUS WINAPI PsmSetApplicationState( const WCHAR *name, DWORD state )
++{
++    NTSTATUS status = STATUS_NOT_FOUND;
++    struct process *process;
++    struct app *app;
++    HANDLE handle;
++    WCHAR *copy;
++
++    TRACE( "%s, %lu\n", debugstr_w(name), state );
++
++    EnterCriticalSection( &psm_cs );
++    if ((app = get_app( name )))
++    {
++        status = STATUS_SUCCESS;
++        app->state = state;
++        if (state == STATE_TERMINATED)
++        {
++            LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++            {
++                if (wcsicmp( process->name, name )) continue;
++                if (!(handle = OpenProcess( PROCESS_TERMINATE, FALSE, process->pid ))) continue;
++                TerminateProcess( handle, 1 );
++                CloseHandle( handle );
++            }
++        }
++        else if (state == STATE_SUSPENDING && (copy = wcsdup( name )))
++        {
++            if (!TrySubmitThreadpoolCallback( state_changed, copy, NULL )) free( copy );
++        }
++    }
++    LeaveCriticalSection( &psm_cs );
++    return status;
++}
++
++/***********************************************************************
++ *           PsmShutdownApplication   (twinapi.appcore.@)
++ */
++void WINAPI PsmShutdownApplication(void)
++{
++    TRACE( "\n" );
++}
++
++/***********************************************************************
++ *           BiNotifyNewSession   (twinapi.appcore.@)
++ */
++LONG WINAPI BiNotifyNewSession(void)
++{
++    TRACE( "\n" );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiChangeSessionState   (twinapi.appcore.@)
++ */
++LONG WINAPI BiChangeSessionState( ULONG session, ULONG state )
++{
++    TRACE( "session %lu, state %lu\n", session, state );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiUpdateLockScreenApplications   (twinapi.appcore.@)
++ */
++LONG WINAPI BiUpdateLockScreenApplications( const WCHAR **names, ULONG count )
++{
++    TRACE( "names %p, count %lu\n", names, count );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiSetActiveSessionForPackage   (twinapi.appcore.@)
++ */
++LONG WINAPI BiSetActiveSessionForPackage( const WCHAR *name, ULONG session )
++{
++    TRACE( "%s, session %lu\n", debugstr_w(name), session );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiResetActiveSessionForPackage   (twinapi.appcore.@)
++ */
++LONG WINAPI BiResetActiveSessionForPackage( const WCHAR *name )
++{
++    TRACE( "%s\n", debugstr_w(name) );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiChangeApplicationStateForPackageName   (twinapi.appcore.@)
++ */
++LONG WINAPI BiChangeApplicationStateForPackageName( const UNICODE_STRING *name, ULONG state, BOOLEAN *done )
++{
++    TRACE( "%s, state %lu\n", debugstr_wn( name->Buffer, name->Length / sizeof(WCHAR) ), state );
++    if (done) *done = TRUE;  /* no task of the package runs */
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtEnumerateWorkItemsForPackageName   (twinapi.appcore.@)
++ */
++LONG WINAPI BiPtEnumerateWorkItemsForPackageName( const UNICODE_STRING *name, ULONG access, ULONG *count, GUID **items )
++{
++    TRACE( "%s, access %#lx\n", debugstr_wn( name->Buffer, name->Length / sizeof(WCHAR) ), access );
++    *count = 0;
++    *items = NULL;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtQueryWorkItem   (twinapi.appcore.@)
++ */
++LONG WINAPI BiPtQueryWorkItem( const GUID *item, void **info, void **more )
++{
++    TRACE( "%s\n", debugstr_guid(item) );
++    return STATUS_NOT_FOUND;
++}
++
++/***********************************************************************
++ *           BiPtActivateWorkItem   (twinapi.appcore.@)
++ */
++LONG WINAPI BiPtActivateWorkItem( const GUID *item )
++{
++    TRACE( "%s\n", debugstr_guid(item) );
++    return STATUS_NOT_FOUND;
++}
++
++/***********************************************************************
++ *           BiPtEnumerateBrokeredEvents   (twinapi.appcore.@)
++ */
++LONG WINAPI BiPtEnumerateBrokeredEvents( const GUID *broker, ULONG *count, GUID **events )
++{
++    TRACE( "%s\n", debugstr_guid(broker) );
++    *count = 0;
++    *events = NULL;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtQueryBrokeredEvent   (twinapi.appcore.@)
++ */
++LONG WINAPI BiPtQueryBrokeredEvent( const GUID *event, ULONG *size, void **info )
++{
++    TRACE( "%s\n", debugstr_guid(event) );
++    return STATUS_NOT_FOUND;
++}
++
++/***********************************************************************
++ *           BiPtDeleteEvent   (twinapi.appcore.@)
++ */
++LONG WINAPI BiPtDeleteEvent( const GUID *event )
++{
++    TRACE( "%s\n", debugstr_guid(event) );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtDisassociateWorkItem   (twinapi.appcore.@)
++ */
++LONG WINAPI BiPtDisassociateWorkItem( const GUID *item, BOOLEAN cancel )
++{
++    TRACE( "%s\n", debugstr_guid(item) );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtQuerySystemStateBroadcastChannels   (twinapi.appcore.@)
++ */
++LONG WINAPI BiPtQuerySystemStateBroadcastChannels( ULONG64 *channels )
++{
++    unsigned int i;
++
++    TRACE( "%p\n", channels );
++    /* names of the states where the broker tells about network, user presence, lock screen
++     * apps..; nothing publishes them here, so those who listen see them empty */
++    for (i = 0; i < 8; i++) channels[i] = 0x41c61629a3bc0000ull | (0x35 + 0x40 * i);
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtFreeMemory   (twinapi.appcore.@)
++ */
++void WINAPI BiPtFreeMemory( void *ptr )
++{
++    HeapFree( GetProcessHeap(), 0, ptr );
++}
+diff --git a/dlls/twinapi.appcore/twinapi.appcore.spec b/dlls/twinapi.appcore/twinapi.appcore.spec
+index f03c164..b2d5ca2 100644
+--- a/dlls/twinapi.appcore/twinapi.appcore.spec
++++ b/dlls/twinapi.appcore/twinapi.appcore.spec
+@@ -12,7 +12,7 @@
+ 12 stdcall -noname is_immersive_window(ptr)
+ @ stub ValidateSystemShutdown
+ @ stub BiActivateWorkItemForUser
+-@ stub BiChangeApplicationStateForPackageName
++@ stdcall BiChangeApplicationStateForPackageName(ptr long ptr)
+ @ stub BiChangeApplicationStateForPackageNameForUser
+ @ stub BiChangeApplicationStateForPsmKey
+ @ stub BiChangeApplicationStateForPsmKeyForUser
+@@ -24,14 +24,14 @@
+ @ stub BiGetCancellationTimeoutInMs
+ @ stub BiIsApplicationTerminateSensitive
+ @ stub BiIsApplicationTerminateSensitiveForUser
+-@ stub BiNotifyNewSession
++@ stdcall BiNotifyNewSession()
+ @ stub BiNotifyNewSessionComplete
+ @ stub BiNotifyNewUser
+ @ stub BiPlmFreeMemory
+ @ stub BiPtActivateDeferredWorkItem
+ @ stub BiPtActivateInBackground
+ @ stub BiPtActivateInBackgroundEx
+-@ stub BiPtActivateWorkItem
++@ stdcall BiPtActivateWorkItem(ptr)
+ @ stub BiPtAssociateActivationProxy
+ @ stub BiPtAssociateApplicationEntryPoint
+ @ stub BiPtAssociateApplicationExtensionClass
+@@ -40,21 +40,21 @@
+ @ stub BiPtCreateEvent
+ @ stub BiPtCreateEventForApp
+ @ stub BiPtCreateEventForPackageName
+-@ stub BiPtDeleteEvent
++@ stdcall BiPtDeleteEvent(ptr)
+ @ stub BiPtDisableWorkItem
+-@ stub BiPtDisassociateWorkItem
++@ stdcall BiPtDisassociateWorkItem(ptr long)
+ @ stub BiPtDisassociateWorkItemEx
+ @ stub BiPtEnableWorkItem
+-@ stub BiPtEnumerateBrokeredEvents
++@ stdcall BiPtEnumerateBrokeredEvents(ptr ptr ptr)
+ @ stub BiPtEnumerateBrokeredEventsEx
+-@ stub BiPtEnumerateWorkItemsForPackageName
++@ stdcall BiPtEnumerateWorkItemsForPackageName(ptr long ptr ptr)
+ @ stub BiPtEnumerateWorkItemsForPackageNameEx
+-@ stub BiPtFreeMemory
++@ stdcall BiPtFreeMemory(ptr)
+ @ stub BiPtGetStatusStateNameFromBrokerEventId
+ @ stub BiPtQueryBrokerEventId
+-@ stub BiPtQueryBrokeredEvent
+-@ stub BiPtQuerySystemStateBroadcastChannels
+-@ stub BiPtQueryWorkItem
++@ stdcall BiPtQueryBrokeredEvent(ptr ptr ptr)
++@ stdcall BiPtQuerySystemStateBroadcastChannels(ptr)
++@ stdcall BiPtQueryWorkItem(ptr ptr ptr)
+ @ stub BiPtQueryWorkItemEx
+ @ stub BiPtQueryWorkItemStatusStateName
+ @ stub BiPtSignalEvent
+@@ -63,9 +63,9 @@
+ @ stub BiPtSignalTriggerEvent
+ @ stub BiPtSignalTriggerEventEx
+ @ stub BiQueryWorkItemForUser
+-@ stub BiResetActiveSessionForPackage
++@ stdcall BiResetActiveSessionForPackage(wstr)
+ @ stub BiResetActiveUserForPackage
+-@ stub BiSetActiveSessionForPackage
++@ stdcall BiSetActiveSessionForPackage(wstr long)
+ @ stub BiSetActiveUserForPackage
+ @ stub BiTerminateApplicationHost
+ @ stub BiTerminateApplicationHost2
+@@ -80,13 +80,13 @@
+ @ stub PsmDisconnect
+ @ stub PsmGetSessionInfo
+ @ stub PsmInitializeExtension
+-@ stub PsmIsProcessInApplication
++@ stdcall PsmIsProcessInApplication(wstr ptr)
+ @ stub PsmIsProcessInApplication2
+-@ stub PsmQueryApplicationInformation
++@ stdcall PsmQueryApplicationInformation(wstr ptr ptr)
+ @ stub PsmQueryApplicationInformation2
+ @ stub PsmQueryApplicationInterferenceCount
+ @ stub PsmQueryApplicationInterferenceCount2
+-@ stub PsmQueryApplicationList
++@ stdcall PsmQueryApplicationList(ptr ptr)
+ @ stub PsmQueryApplicationList2
+ @ stub PsmQueryApplicationProperties
+ @ stub PsmQueryApplicationProperties2
+@@ -101,14 +101,14 @@
+ @ stub PsmQueryMemoryUsage
+ @ stub PsmQueryMemoryUsage2
+ @ stub PsmQueryMemoryUsageByUser
+-@ stub PsmQueryProcessList
++@ stdcall PsmQueryProcessList(wstr ptr ptr)
+ @ stub PsmQueryProcessList2
+ @ stub PsmQuerySharedCommitByUser
+ @ stub PsmQueryTaskCompletionInformation
+ @ stub PsmQueryTaskCompletionInformation2
+ @ stub PsmRegisterAppPriorityNotification
+ @ stub PsmRegisterAppStateChangeNotification
+-@ stub PsmRegisterApplicationNotification
++@ stdcall PsmRegisterApplicationNotification(wstr ptr ptr)
+ @ stub PsmRegisterApplicationNotification2
+ @ stub PsmRegisterDynamicProcess
+ @ stub PsmRegisterKeyNotification
+@@ -122,9 +122,9 @@
+ @ stub PsmSetApplicationProperties2
+ @ stub PsmSetApplicationProperties3
+ @ stub PsmSetApplicationPropertiesByUser
+-@ stub PsmSetApplicationState
++@ stdcall PsmSetApplicationState(wstr long)
+ @ stub PsmSetApplicationState2
+-@ stub PsmShutdownApplication
++@ stdcall PsmShutdownApplication()
+ @ stub PsmTimerCleanup
+ @ stub PsmTimerElapsedResourceTimeGet
+ @ stub PsmTimerInitialize

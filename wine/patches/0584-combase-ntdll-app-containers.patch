@@ -1,0 +1,303 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase, ntdll: apps know their container, their servers are not in it
+
+Purpose: the token of an app of Windows 8 has the SID of its app container.
+Change: the SID comes with the environment, as the package's name does; COM servers that
+an app starts do not get any of these. There is no container behind it: nothing is kept
+from the app.
+Evidence: Reader of Windows 8 and its file picker.
+Scope: apps started from a package.
+---
+ dlls/combase/activation.c      | 43 ++++++++++++++++++++++++++++++-----
+ dlls/combase/combase_private.h |  1 +
+ dlls/combase/rpc.c             | 23 +++++++++++++++----
+ dlls/ntdll/unix/security.c     | 51 ++++++++++++++++++++++++++++++++++--------
+ dlls/wow64/security.c          |  7 +++++-
+ 5 files changed, 105 insertions(+), 20 deletions(-)
+
+diff --git a/dlls/combase/activation.c b/dlls/combase/activation.c
+index c2b9ddd..f9e87f3 100644
+--- a/dlls/combase/activation.c
++++ b/dlls/combase/activation.c
+@@ -23,6 +23,7 @@
+ 
+ #define COBJMACROS
+ #include "objbase.h"
++#include "sddl.h"
+ #include "appmodel.h"
+ #include "roapi.h"
+ #include "winstring.h"
+@@ -184,12 +185,13 @@ HRESULT winrt_get_class_location( const WCHAR *classid, WCHAR **dll, CLSID *clsi
+  * Starting an application's program
+  */
+ 
+-/* The environment of this program with the package's name in it */
+-static WCHAR *create_environment( const WCHAR *package, const WCHAR *app )
++/* The environment of this program with the package's name in it, or without any for what is no part of an application */
++WCHAR *winrt_create_environment( const WCHAR *package, const WCHAR *app, const WCHAR *sid )
+ {
+-    static const WCHAR *const names[] = { L"WINE_PACKAGE_FULL_NAME=", L"WINE_APP_USER_MODEL_ID=" };
++    static const WCHAR *const names[] = { L"WINE_PACKAGE_FULL_NAME=", L"WINE_APP_USER_MODEL_ID=",
++                                          L"WINE_APP_CONTAINER_SID=" };
+     WCHAR *env = GetEnvironmentStringsW(), *ret, *ptr, *dst;
+-    const WCHAR *values[] = { package, app };
++    const WCHAR *values[] = { package, app, sid };
+     size_t len = 1;
+     unsigned int i;
+ 
+@@ -219,10 +221,37 @@ static WCHAR *create_environment( const WCHAR *package, const WCHAR *app )
+     return ret;
+ }
+ 
++/* The SID of a package's app container, for ntdll's token information. The packages
++ * in the Windows folder, such as the settings, are part of the system and have none. */
++static WCHAR *get_container_sid( const WCHAR *package, const WCHAR *folder )
++{
++    static const HKEY hives[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
++    WCHAR path[512], windows[MAX_PATH], *str, *ret = NULL;
++    BYTE sid[SECURITY_MAX_SID_SIZE];
++    unsigned int i;
++    DWORD size;
++    UINT len;
++
++    len = GetWindowsDirectoryW( windows, ARRAY_SIZE(windows) );
++    if (!wcsnicmp( folder, windows, len ) && folder[len] == '\\') return NULL;
++    swprintf( path, ARRAY_SIZE(path), L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion"
++              "\\AppModel\\Repository\\Packages\\%s", package );
++    for (i = 0; i < ARRAY_SIZE(hives); i++)
++    {
++        size = sizeof(sid);
++        if (RegGetValueW( hives[i], path, L"PackageSid", RRF_RT_REG_BINARY, NULL, sid, &size )) continue;
++        if (!IsValidSid( sid ) || !ConvertSidToStringSidW( sid, &str )) break;
++        ret = wcsdup( str );
++        LocalFree( str );
++        break;
++    }
++    return ret;
++}
++
+ HRESULT winrt_create_server( REFCLSID clsid, HANDLE *process )
+ {
+     static const HKEY hives[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
+-    WCHAR path[160], *classid = NULL, *package = NULL, *server = NULL, *exe = NULL, *app = NULL, *command = NULL;
++    WCHAR path[160], *classid = NULL, *package = NULL, *server = NULL, *exe = NULL, *app = NULL, *command = NULL, *sid = NULL;
+     WCHAR folder[MAX_PATH], *env = NULL;
+     STARTUPINFOW startup = { sizeof(startup) };
+     PROCESS_INFORMATION pi;
+@@ -265,8 +294,9 @@ HRESULT winrt_create_server( REFCLSID clsid, HANDLE *process )
+         free( exe );
+         exe = full;
+     }
++    if (package) sid = get_container_sid( package, folder );
+     len = wcslen( exe ) + wcslen( server ) + 32;
+-    if (!(command = malloc( len * sizeof(WCHAR) )) || !(env = create_environment( package, app )))
++    if (!(command = malloc( len * sizeof(WCHAR) )) || !(env = winrt_create_environment( package, app, sid )))
+     {
+         hr = E_OUTOFMEMORY;
+         goto done;
+@@ -293,6 +323,7 @@ done:
+     free( exe );
+     free( app );
+     free( command );
++    free( sid );
+     free( env );
+     return hr;
+ }
+diff --git a/dlls/combase/combase_private.h b/dlls/combase/combase_private.h
+index 0e9e3ef..e817bbb 100644
+--- a/dlls/combase/combase_private.h
++++ b/dlls/combase/combase_private.h
+@@ -287,3 +287,4 @@ HRESULT apartment_remove_shutdown_callback(void *cookie);
+ /* activation.c */
+ HRESULT winrt_get_class_location(const WCHAR *classid, WCHAR **dll, CLSID *clsid);
+ HRESULT winrt_create_server(REFCLSID clsid, HANDLE *process);
++WCHAR *winrt_create_environment(const WCHAR *package, const WCHAR *app, const WCHAR *sid);
+diff --git a/dlls/combase/rpc.c b/dlls/combase/rpc.c
+index 691361d..df47f12 100644
+--- a/dlls/combase/rpc.c
++++ b/dlls/combase/rpc.c
+@@ -476,6 +476,21 @@ static HRESULT create_local_service(REFCLSID rclsid)
+     return hr;
+ }
+ 
++/* a server is not part of the application that asks for it */
++static BOOL start_server(WCHAR *command, STARTUPINFOW *startup, PROCESS_INFORMATION *info)
++{
++    WCHAR *env = winrt_create_environment(NULL, NULL, NULL);
++    DWORD error;
++    BOOL ret;
++
++    ret = CreateProcessW(NULL, command, NULL, NULL, FALSE, DETACHED_PROCESS | CREATE_UNICODE_ENVIRONMENT, env, NULL,
++            startup, info);
++    error = GetLastError();
++    free(env);
++    SetLastError(error);
++    return ret;
++}
++
+ static HRESULT create_server(REFCLSID rclsid, HANDLE *process)
+ {
+     static const WCHAR  embeddingW[] = L" -Embedding";
+@@ -537,7 +552,7 @@ static HRESULT create_server(REFCLSID rclsid, HANDLE *process)
+     {
+         void *cookie;
+         Wow64DisableWow64FsRedirection(&cookie);
+-        if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &sinfo, &pinfo))
++        if (!start_server(command, &sinfo, &pinfo))
+         {
+             WARN("failed to run local server %s\n", debugstr_w(command));
+             hr = HRESULT_FROM_WIN32(GetLastError());
+@@ -545,7 +560,7 @@ static HRESULT create_server(REFCLSID rclsid, HANDLE *process)
+         Wow64RevertWow64FsRedirection(cookie);
+         if (FAILED(hr)) return hr;
+     }
+-    else if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &sinfo, &pinfo))
++    else if (!start_server(command, &sinfo, &pinfo))
+     {
+         WARN("failed to run local server %s\n", debugstr_w(command));
+         return HRESULT_FROM_WIN32(GetLastError());
+@@ -636,14 +651,14 @@ static HRESULT create_surrogate_server(REFCLSID rclsid, DWORD clscontext, HANDLE
+     {
+         void *cookie;
+         Wow64DisableWow64FsRedirection(&cookie);
+-        if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &si, &pi))
++        if (!start_server(command, &si, &pi))
+         {
+             WARN("failed to run surrogate local server %s\n", debugstr_w(command));
+             hr = HRESULT_FROM_WIN32(GetLastError());
+         }
+         Wow64RevertWow64FsRedirection(cookie);
+     }
+-    else if (!CreateProcessW(NULL, command, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &si, &pi))
++    else if (!start_server(command, &si, &pi))
+     {
+         WARN("failed to run surrogate local server %s\n", debugstr_w(command));
+         hr = HRESULT_FROM_WIN32(GetLastError());
+diff --git a/dlls/ntdll/unix/security.c b/dlls/ntdll/unix/security.c
+index 8f4e7c9..5163e2b 100644
+--- a/dlls/ntdll/unix/security.c
++++ b/dlls/ntdll/unix/security.c
+@@ -214,7 +214,7 @@ static WCHAR *get_process_variable( const WCHAR *env, SIZE_T size, const char *n
+     return NULL;
+ }
+ 
+-static void get_token_package( HANDLE token, WCHAR **package, WCHAR **app )
++static void get_token_package( HANDLE token, WCHAR **package, WCHAR **app, WCHAR **sid )
+ {
+     RTL_USER_PROCESS_PARAMETERS params, *ptr;
+     PROCESS_BASIC_INFORMATION basic;
+@@ -225,7 +225,7 @@ static void get_token_package( HANDLE token, WCHAR **package, WCHAR **app )
+     WCHAR *env;
+     SIZE_T size;
+ 
+-    *package = *app = NULL;
++    *package = *app = *sid = NULL;
+     if (!pid) return;
+     if (pid != GetCurrentProcessId() &&
+         NtOpenProcess( &process, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, &attr, &id )) return;
+@@ -238,12 +238,44 @@ static void get_token_package( HANDLE token, WCHAR **package, WCHAR **app )
+         {
+             *package = get_process_variable( env, size, "WINE_PACKAGE_FULL_NAME" );
+             *app = get_process_variable( env, size, "WINE_APP_USER_MODEL_ID" );
++            *sid = get_process_variable( env, size, "WINE_APP_CONTAINER_SID" );
+         }
+         free( env );
+     }
+     if (process != GetCurrentProcess()) NtClose( process );
+ }
+ 
++#define APP_CONTAINER_RID_COUNT 8  /* SECURITY_APP_PACKAGE_RID_COUNT */
++
++/* The SID of the container that the application's package says it runs in. There
++ * is no such container in Wine: nothing is kept from the application. */
++static BOOL get_token_container_sid( HANDLE token, SID *sid, unsigned int max_count )
++{
++    WCHAR *package, *app, *str, *ptr;
++    unsigned int count = 0;
++    ULONG value;
++
++    get_token_package( token, &package, &app, &str );
++    free( package );
++    free( app );
++    if (!str) return FALSE;
++    memset( sid, 0, offsetof( SID, SubAuthority[max_count] ));
++    /* S-1-15-2-... */
++    if (str[0] == 'S' && str[1] == '-' && str[2] == '1' && str[3] == '-' && str[4] == '1' && str[5] == '5')
++    {
++        sid->Revision = SID_REVISION;
++        sid->IdentifierAuthority.Value[5] = 15; /* SECURITY_APP_PACKAGE_AUTHORITY */
++        for (ptr = str + 6; *ptr == '-' && count < max_count; count++)
++        {
++            for (ptr++, value = 0; *ptr >= '0' && *ptr <= '9'; ptr++) value = value * 10 + *ptr - '0';
++            sid->SubAuthority[count] = value;
++        }
++        sid->SubAuthorityCount = count;
++    }
++    free( str );
++    return count != 0;
++}
++
+ struct security_attribute
+ {
+     UNICODE_STRING name;
+@@ -267,10 +299,11 @@ static NTSTATUS get_token_security_attributes( HANDLE token, struct security_att
+     static const WCHAR nameW[] = {'W','I','N',':','/','/','S','Y','S','A','P','P','I','D'};
+     ULONG needed = sizeof(*info), package_len, app_len;
+     struct security_attribute *attribute;
+-    WCHAR *package, *app, *relative = NULL, *ptr;
++    WCHAR *package, *app, *sid, *relative = NULL, *ptr;
+     UNICODE_STRING *strings;
+ 
+-    get_token_package( token, &package, &app );
++    get_token_package( token, &package, &app, &sid );
++    free( sid );
+     if (app) for (relative = app; *relative && *relative != '!'; relative++) ;
+     if (package && relative && *relative++)
+     {
+@@ -514,7 +547,7 @@ NTSTATUS WINAPI NtQueryInformationToken( HANDLE token, TOKEN_INFORMATION_CLASS c
+         0,    /* TokenLogonSid */
+         sizeof(DWORD), /* TokenIsAppContainer */
+         0,    /* TokenCapabilities */
+-        sizeof(TOKEN_APPCONTAINER_INFORMATION) + sizeof(SID), /* TokenAppContainerSid */
++        sizeof(TOKEN_APPCONTAINER_INFORMATION) + offsetof( SID, SubAuthority[APP_CONTAINER_RID_COUNT] ), /* TokenAppContainerSid */
+         0,    /* TokenAppContainerNumber */
+         0,    /* TokenUserClaimAttributes*/
+         0,    /* TokenDeviceClaimAttributes */
+@@ -791,15 +824,15 @@ NTSTATUS WINAPI NtQueryInformationToken( HANDLE token, TOKEN_INFORMATION_CLASS c
+     case TokenAppContainerSid:
+         {
+             TOKEN_APPCONTAINER_INFORMATION *container = info;
+-            FIXME("QueryInformationToken( ..., TokenAppContainerSid, ...) semi-stub\n");
+-            container->TokenAppContainer = NULL;
++            SID *sid = (SID *)(container + 1);
++            container->TokenAppContainer = get_token_container_sid( token, sid, APP_CONTAINER_RID_COUNT ) ? sid : NULL;
+         }
+         break;
+ 
+     case TokenIsAppContainer:
+         {
+-            TRACE("TokenIsAppContainer semi-stub\n");
+-            *(DWORD *)info = 0;
++            char buffer[SECURITY_MAX_SID_SIZE];
++            *(DWORD *)info = get_token_container_sid( token, (SID *)buffer, APP_CONTAINER_RID_COUNT );
+             break;
+         }
+ 
+diff --git a/dlls/wow64/security.c b/dlls/wow64/security.c
+index 0c00aa7..539d46b 100644
+--- a/dlls/wow64/security.c
++++ b/dlls/wow64/security.c
+@@ -474,7 +474,12 @@ NTSTATUS WINAPI wow64_NtQueryInformationToken( UINT *args )
+ 
+         status = NtQueryInformationToken( handle, class, &buffer, sizeof(buffer), &ret_size );
+         if (status) return status;
+-        sid = owner->Owner;
++        if (!(sid = owner->Owner))  /* no app container */
++        {
++            owner32->Owner = 0;
++            if (retlen) *retlen = sizeof(*owner32);
++            return status;
++        }
+         sid_len = offsetof( SID, SubAuthority[sid->SubAuthorityCount] );
+         if (len >= sizeof(*owner32) + sid_len)
+         {

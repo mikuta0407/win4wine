@@ -1,0 +1,189 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, winex11: windows that show only DirectComposition's pictures
+
+Purpose: the windows of the immersive shell, which have WS_EX_NOREDIRECTIONBITMAP.
+Windows behavior: what a program paints there does not show, but it is told to paint.
+Wine before: ordinary painting wiped what DirectComposition had drawn, and an empty
+window was white or black.
+Change: painting goes nowhere, such windows are transparent until dcomp gives them a
+picture, and layered attributes count together with it. The window manager doesn't
+manage the invisible full-screen ones that take no focus.
+Evidence: the Start screen and the charms over other windows.
+Scope: windows with this style; the last part only in an external shell's session.
+---
+ dlls/win32u/clipping.c      | 26 ++++++++++++++++++++++++++
+ dlls/win32u/dce.c           | 16 +++++++++++++++-
+ dlls/win32u/ntgdi_private.h |  1 +
+ dlls/win32u/window.c        | 26 +++++++++++++++++++++++---
+ dlls/winex11.drv/window.c   |  7 +++++--
+ 5 files changed, 70 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/win32u/clipping.c b/dlls/win32u/clipping.c
+index c18e304..68b92ed 100644
+--- a/dlls/win32u/clipping.c
++++ b/dlls/win32u/clipping.c
+@@ -228,6 +228,32 @@ void set_visible_region( HDC hdc, HRGN hrgn, const RECT *vis_rect, const RECT *d
+ }
+ 
+ 
++/***********************************************************************
++ *           get_visible_region_box
++ *
++ * The visible part of a window in logical coordinates, whether or not it has a surface
++ */
++INT get_visible_region_box( HDC hdc, RECT *rect )
++{
++    INT ret = ERROR;
++    DC *dc;
++
++    if (!(dc = get_dc_ptr( hdc ))) return ERROR;
++    if (dc->hVisRgn && (ret = NtGdiGetRgnBox( dc->hVisRgn, rect )) != ERROR)
++    {
++        if (dc->attr->layout & LAYOUT_RTL)
++        {
++            int tmp = rect->left;
++            rect->left = rect->right - 1;
++            rect->right = tmp - 1;
++        }
++        dp_to_lp( dc, (POINT *)rect, 2 );
++    }
++    release_dc_ptr( dc );
++    return ret;
++}
++
++
+ /***********************************************************************
+  *           NtGdiOffsetClipRgn    (win32u.@)
+  */
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index 6abad6a..15e61fc 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -563,7 +563,10 @@ W32KAPI struct window_surface *window_surface_create( UINT size, const struct wi
+ 
+     pthread_mutex_init( &surface->mutex, NULL );
+ 
+-    memset( window_surface_get_color( surface, info ), 0xff, info->bmiHeader.biSizeImage );
++    /* a window that shows only DirectComposition's pictures has none yet */
++    memset( window_surface_get_color( surface, info ),
++            hwnd && (get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_NOREDIRECTIONBITMAP) ? 0 : 0xff,
++            info->bmiHeader.biSizeImage );
+ 
+     TRACE( "created surface %p for hwnd %p rect %s\n", surface, hwnd, wine_dbgstr_rect( &surface->rect ) );
+     return surface;
+@@ -1031,6 +1034,13 @@ static void update_visible_region( struct dce *dce )
+         if (win && win != WND_DESKTOP && win != WND_OTHER_PROCESS)
+         {
+             surface = win->surface;
++            /* only DirectComposition's pictures show in these */
++            if (surface && (win->dwExStyle & WS_EX_NOREDIRECTIONBITMAP))
++            {
++                surface = &dummy_surface;
++                top_rect.right  = top_rect.left + 1;
++                top_rect.bottom = top_rect.top + 1;
++            }
+             if (surface) window_surface_add_ref( surface );
+             release_win_ptr( win );
+         }
+@@ -1827,6 +1837,10 @@ static BOOL send_erase( HWND hwnd, UINT flags, HRGN client_rgn,
+         {
+             INT type = NtGdiGetAppClipBox( hdc, clip_rect );
+ 
++            /* what programs draw there does not show, but they are told what is to be painted */
++            if (get_window_long( NtUserGetAncestor( hwnd, GA_ROOT ), GWL_EXSTYLE ) & WS_EX_NOREDIRECTIONBITMAP)
++                type = get_visible_region_box( hdc, clip_rect );
++
+             if (flags & UPDATE_ERASE)
+             {
+                 /* don't erase if the clip box is empty */
+diff --git a/dlls/win32u/ntgdi_private.h b/dlls/win32u/ntgdi_private.h
+index 0d980ec..f1f66e7 100644
+--- a/dlls/win32u/ntgdi_private.h
++++ b/dlls/win32u/ntgdi_private.h
+@@ -163,6 +163,7 @@ extern void free_brush_pattern( struct brush_pattern *pattern );
+ /* clipping.c */
+ extern BOOL clip_device_rect( DC *dc, RECT *dst, const RECT *src );
+ extern BOOL clip_visrect( DC *dc, RECT *dst, const RECT *src );
++extern INT get_visible_region_box( HDC hdc, RECT *rect );
+ extern void set_visible_region( HDC hdc, HRGN hrgn, const RECT *vis_rect,
+                                 const RECT *device_rect, struct window_surface *surface );
+ extern void update_dc_clipping( DC * dc );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 9f89270..180faa2 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2286,8 +2286,11 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
+     if (!get_surface_rect( &rects->visible, surface_rect )) needs_surface = FALSE;
+     if (!get_default_window_surface( hwnd, surface_rect, &new_surface )) return NULL;
+ 
++    /* what is drawn into such a window or its children does not show: only DirectComposition's pictures do */
++    if (!is_child && (ex_style & WS_EX_NOREDIRECTIONBITMAP)) create_layered = TRUE;
++
+     is_layered = new_surface && new_surface->alpha_mask;
+-    create_opaque = !(get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED);
++    create_opaque = !(ex_style & (WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP));
+ 
+     if ((create_opaque && is_layered) || (create_layered && !is_layered))
+     {
+@@ -2316,6 +2319,12 @@ static struct window_surface *get_window_surface( HWND hwnd, UINT swp_flags, BOO
+         if (!NtUserGetLayeredWindowAttributes( hwnd, &key, &alpha, &lwa_flags )) lwa_flags = 0;
+         if (lwa_flags & LWA_ALPHA) alpha_bits = alpha << 24;
+         if (!(lwa_flags & LWA_COLORKEY)) key = CLR_INVALID;
++        /* nothing to see there yet, but it takes the mouse */
++        if (!is_child && (ex_style & WS_EX_NOREDIRECTIONBITMAP))
++        {
++            key = CLR_INVALID;
++            alpha_bits = 0;
++        }
+         window_surface_set_layered( new_surface, key, alpha_bits, 0 );
+     }
+ 
+@@ -2500,6 +2509,8 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
+             {
+                 extra_rects[1] = is_layered ? dummy_surface.rect : new_surface->rect;
+                 OffsetRect( &extra_rects[1], new_rects->visible.left, new_rects->visible.top );
++                /* it is painted like any other, though not into the surface (see update_visible_region) */
++                if (!is_child && (win->dwExStyle & WS_EX_NOREDIRECTIONBITMAP)) extra_rects[1] = new_rects->visible;
+             }
+             if (valid_rects) extra_rects[2] = valid_rects[0];
+             else SetRectEmpty( &extra_rects[2] );
+@@ -3099,10 +3110,19 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
+     BOOL deferred = FALSE;
+     HWND tray = 0;
+     BOOL ret = FALSE;
++    DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE ), attr_flags = 0;
++    BYTE attr_alpha = 0xff;
++    BOOL has_attr = NtUserGetLayeredWindowAttributes( hwnd, NULL, &attr_alpha, &attr_flags );
+ 
++    /* DirectComposition shows its pictures in windows without a surface of their own this way,
++     * whatever attributes the program gave them */
++    if ((ex_style & WS_EX_NOREDIRECTIONBITMAP) && has_attr)
++    {
++        if (attr_flags & LWA_ALPHA) source_alpha = source_alpha * attr_alpha / 0xff;
++        has_attr = FALSE;
++    }
+     if (flags & ~(ULW_COLORKEY | ULW_ALPHA | ULW_OPAQUE | ULW_EX_NORESIZE) ||
+-        !(get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED) ||
+-        NtUserGetLayeredWindowAttributes( hwnd, NULL, NULL, NULL ))
++        !(ex_style & (WS_EX_LAYERED | WS_EX_NOREDIRECTIONBITMAP)) || has_attr)
+     {
+         RtlSetLastWin32Error( ERROR_INVALID_PARAMETER );
+         return FALSE;
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 8808d30..a61904f 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -476,8 +476,11 @@ static BOOL is_window_managed( HWND hwnd, UINT swp_flags, BOOL fullscreen )
+     {
+         /* popup with sysmenu == caption are managed */
+         if (style & WS_SYSMENU) return TRUE;
+-        /* full-screen popup windows are managed */
+-        if (fullscreen) return TRUE;
++        /* full-screen popup windows are managed, but not the layers that Windows 8's shell lays over
++         * everything to notice clicks: the window manager would give them the focus */
++        if (fullscreen && (!win4wine_external_shell() ||
++            ~NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ) & (WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP)))
++            return TRUE;
+     }
+     /* application windows are managed */
+     ex_style = NtUserGetWindowLongW( hwnd, GWL_EXSTYLE );

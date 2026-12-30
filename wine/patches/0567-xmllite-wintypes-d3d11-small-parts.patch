@@ -1,0 +1,114 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] xmllite, wintypes, d3d11, apisetschema: small parts that the immersive shell uses
+
+Purpose: the shell's start.
+Windows behavior: XML without a declaration may begin with white space;
+RoCreateNonAgilePropertySet gives a property set; a Direct3D 11 device keeps the
+exception mode it was given.
+Wine before: an unknown encoding, and stubs.
+Change: these three, and the API set ntuser-uicontext.
+Evidence: tile templates and the shell's devices load.
+Scope: all processes.
+---
+ dlls/apisetschema/apisetschema.spec |  1 +
+ dlls/d3d11/d3d11_private.h          |  2 ++
+ dlls/d3d11/device.c                 | 19 +++++++++++++++----
+ dlls/wintypes/main.c                |  7 ++++---
+ dlls/xmllite/reader.c               |  5 +++++
+ 5 files changed, 27 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/apisetschema/apisetschema.spec b/dlls/apisetschema/apisetschema.spec
+index e0e0b77..1a02f17 100644
+--- a/dlls/apisetschema/apisetschema.spec
++++ b/dlls/apisetschema/apisetschema.spec
+@@ -242,6 +242,7 @@ apiset api-ms-win-ntuser-ie-window-l1-1-0 = user32.dll
+ apiset api-ms-win-ntuser-ie-wmpointer-l1-1-0 = user32.dll
+ apiset api-ms-win-ntuser-rectangle-l1-1-0 = user32.dll
+ apiset api-ms-win-ntuser-sysparams-l1-1-0 = user32.dll
++apiset api-ms-win-ntuser-uicontext-l1-1-0 = user32.dll
+ apiset api-ms-win-obsolete-localization-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-obsolete-psapi-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-obsolete-shlwapi-l1-1-0 = kernelbase.dll
+diff --git a/dlls/d3d11/d3d11_private.h b/dlls/d3d11/d3d11_private.h
+index d9cb912..84c6449 100644
+--- a/dlls/d3d11/d3d11_private.h
++++ b/dlls/d3d11/d3d11_private.h
+@@ -593,6 +593,8 @@ struct d3d_device
+     struct d3d_device_context_state **context_states;
+     SIZE_T context_states_size;
+     SIZE_T context_state_count;
++
++    UINT exception_mode;
+ };
+ 
+ struct d3d11_command_list
+diff --git a/dlls/d3d11/device.c b/dlls/d3d11/device.c
+index 60ce120..272437d 100644
+--- a/dlls/d3d11/device.c
++++ b/dlls/d3d11/device.c
+@@ -5106,16 +5106,27 @@ static void STDMETHODCALLTYPE d3d11_device_GetImmediateContext(ID3D11Device5 *if
+ 
+ static HRESULT STDMETHODCALLTYPE d3d11_device_SetExceptionMode(ID3D11Device5 *iface, UINT flags)
+ {
+-    FIXME("iface %p, flags %#x stub!\n", iface, flags);
++    struct d3d_device *device = impl_from_ID3D11Device5(iface);
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p, flags %#x.\n", iface, flags);
++
++    if (flags & ~D3D11_RAISE_FLAG_DRIVER_INTERNAL_ERROR)
++        return E_INVALIDARG;
++    if (flags)
++        FIXME("Internal errors do not raise exceptions.\n");
++
++    device->exception_mode = flags;
++
++    return S_OK;
+ }
+ 
+ static UINT STDMETHODCALLTYPE d3d11_device_GetExceptionMode(ID3D11Device5 *iface)
+ {
+-    FIXME("iface %p stub!\n", iface);
++    struct d3d_device *device = impl_from_ID3D11Device5(iface);
+ 
+-    return 0;
++    TRACE("iface %p.\n", iface);
++
++    return device->exception_mode;
+ }
+ 
+ static void STDMETHODCALLTYPE d3d11_device_GetImmediateContext1(ID3D11Device5 *iface,
+diff --git a/dlls/wintypes/main.c b/dlls/wintypes/main.c
+index 93e9385..73aa86f 100644
+--- a/dlls/wintypes/main.c
++++ b/dlls/wintypes/main.c
+@@ -2036,9 +2036,10 @@ HRESULT WINAPI RoParseTypeName(HSTRING type_name, DWORD *parts_count, HSTRING **
+ 
+ HRESULT WINAPI RoCreateNonAgilePropertySet(IInspectable **set)
+ {
+-    FIXME("%p: stub\n", set);
+-    if (set) *set = NULL;
+-    return E_NOTIMPL;
++    TRACE("%p\n", set);
++    if (!set) return E_POINTER;
++    /* the ordinary one may be used from one apartment, too */
++    return IActivationFactory_ActivateInstance(property_set_factory, set);
+ }
+ 
+ HRESULT WINAPI RoCreatePropertySetSerializer(IInspectable **serializer)
+diff --git a/dlls/xmllite/reader.c b/dlls/xmllite/reader.c
+index e1c40a3..678bff3 100644
+--- a/dlls/xmllite/reader.c
++++ b/dlls/xmllite/reader.c
+@@ -929,6 +929,11 @@ static HRESULT readerinput_detectencoding(xmlreaderinput *readerinput, xml_encod
+         buffer->cur += sizeof(utf16lebom);
+         *enc = XmlEncoding_UTF16;
+     }
++    /* a document without a declaration may start with white space */
++    else if (is_wchar_space(*ptrW))
++        *enc = XmlEncoding_UTF16;
++    else if (is_wchar_space(buffer->data[0]))
++        *enc = XmlEncoding_UTF8;
+ 
+     return S_OK;
+ }

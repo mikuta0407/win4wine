@@ -1,0 +1,3320 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, server, sechost, svchost: ALPC ports
+
+Purpose: the apps of Windows 10, whose windows, input and threads talk through
+CoreMessaging, which connects to a service over ALPC.
+Wine before: NtAlpc*() were stubs or missing.
+Change: ports, connections, messages with their attributes and completion ports in the
+server. Based on the project wine-uwp by designgears
+(https://github.com/designgears/wine-uwp, LGPL-2.1 as Wine). svchost gives services
+their globals (SvchostPushServiceGlobals); sechost has WaitServiceState() and the access
+rules of ports.
+Evidence: coremessaging.dll of Windows 10 as a service and in apps.
+Scope: programs that use ALPC. The requests are new ones at the end of the protocol; it
+keeps its version, as nothing before them changed.
+---
+ dlls/ntdll/Makefile.in         |   1 +
+ dlls/ntdll/alpc.c              |  83 +-----
+ dlls/ntdll/ntdll.spec          |  29 +-
+ dlls/ntdll/ntsyscalls.h        | 628 +++++++++++++++++++++--------------------
+ dlls/ntdll/signal_arm.c        |   1 +
+ dlls/ntdll/signal_arm64.c      |   1 +
+ dlls/ntdll/signal_arm64ec.c    |   1 +
+ dlls/ntdll/signal_x86_64.c     |   1 +
+ dlls/ntdll/unix/alpc.c         | 541 +++++++++++++++++++++++++++++++++++
+ dlls/ntdll/unix/loader.c       |   1 +
+ dlls/ntdll/version.c           |  11 +
+ dlls/sechost/sechost.spec      |   4 +-
+ dlls/sechost/security.c        |  25 ++
+ dlls/sechost/service.c         |  62 +++-
+ dlls/w32time/main.c            |   8 +
+ dlls/w32time/w32time.spec      |   2 +-
+ dlls/wow64/syscall.c           |  91 ++++++
+ include/Makefile.in            |   1 +
+ include/wine/alpc.h            | 193 +++++++++++++
+ include/wine/server_protocol.h | 147 ++++++++++
+ programs/svchost/svchost.c     | 117 +++++++-
+ server/Makefile.in             |   1 +
+ server/alpc.c                  | 597 +++++++++++++++++++++++++++++++++++++++
+ server/directory.c             |   1 +
+ server/object.h                |   1 +
+ server/protocol.def            |  85 ++++++
+ server/request_handlers.h      |  65 +++++
+ server/request_trace.h         | 123 ++++++++
+ 28 files changed, 2418 insertions(+), 403 deletions(-)
+
+diff --git a/dlls/ntdll/Makefile.in b/dlls/ntdll/Makefile.in
+index 32bb2c4..725ebaa 100644
+--- a/dlls/ntdll/Makefile.in
++++ b/dlls/ntdll/Makefile.in
+@@ -48,6 +48,7 @@ SOURCES = \
+ 	thread.c \
+ 	threadpool.c \
+ 	time.c \
++	unix/alpc.c \
+ 	unix/cdrom.c \
+ 	unix/debug.c \
+ 	unix/env.c \
+diff --git a/dlls/ntdll/alpc.c b/dlls/ntdll/alpc.c
+index bab0aff..682b6b8 100644
+--- a/dlls/ntdll/alpc.c
++++ b/dlls/ntdll/alpc.c
+@@ -7,8 +7,7 @@
+  * version 2.1 of the License, or (at your option) any later version.
+  */
+ 
+-/* The ports of Windows' own services, which Wine does not have: connecting
+- * fails as when a service does not run. */
++/* The attributes of a port's messages; the ports are in unix/alpc.c. */
+ 
+ #include <stdarg.h>
+ #include "ntstatus.h"
+@@ -25,15 +24,16 @@ struct alpc_message_attributes
+     ULONG valid;
+ };
+ 
++/* security, view, context, handle; in this order after the header */
++static const BYTE attribute_sizes[] = { 3 * sizeof(void *), 4 * sizeof(void *), 4 * sizeof(void *), 6 * sizeof(ULONG) };
++
+ NTSTATUS WINAPI AlpcInitializeMessageAttribute( ULONG flags, struct alpc_message_attributes *buffer, SIZE_T size,
+                                                 SIZE_T *needed )
+ {
+-    /* security, view, context, handle */
+-    static const BYTE sizes[] = { 6 * sizeof(void *) / 2, 4 * sizeof(void *), 4 * sizeof(void *), 6 * sizeof(ULONG) };
+     SIZE_T total = sizeof(*buffer);
+     int i;
+ 
+-    for (i = 0; i < 4; i++) if (flags & (0x80000000 >> i)) total += sizes[i];
++    for (i = 0; i < 4; i++) if (flags & (0x80000000 >> i)) total += attribute_sizes[i];
+     if (needed) *needed = total;
+     if (!buffer || size < total) return STATUS_BUFFER_TOO_SMALL;
+     buffer->allocated = flags;
+@@ -43,75 +43,16 @@ NTSTATUS WINAPI AlpcInitializeMessageAttribute( ULONG flags, struct alpc_message
+ 
+ void * WINAPI AlpcGetMessageAttribute( struct alpc_message_attributes *buffer, ULONG flag )
+ {
+-    return NULL;
+-}
+-
+-NTSTATUS WINAPI NtAlpcConnectPort( HANDLE *port, UNICODE_STRING *name, OBJECT_ATTRIBUTES *attr, void *port_attr,
+-                                   ULONG flags, void *sid, void *message, ULONG *size, void *out_attr, void *in_attr,
+-                                   LARGE_INTEGER *timeout )
+-{
+-    static const WCHAR pdcW[] = L"\\PdcPort";
+-
+-    if (port && name && name->Length == sizeof(pdcW) - sizeof(WCHAR) && !wcsnicmp( name->Buffer, pdcW, ARRAY_SIZE(pdcW) - 1 ))
+-    {
+-        /* The kernel's coordinator of connected standby, which the immersive shell tells about its
+-         * activity. It never has anything to say here: this computer doesn't do connected standby. */
+-        TRACE( "power dependency coordinator\n" );
+-        return NtCreateEvent( port, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE );
+-    }
+-
+-    WARN( "%s: no such port\n", name ? debugstr_wn(name->Buffer, name->Length / sizeof(WCHAR)) : "(null)" );
+-    if (port) *port = 0;
+-    return STATUS_OBJECT_NAME_NOT_FOUND;
+-}
+-
+-NTSTATUS WINAPI NtAlpcDisconnectPort( HANDLE port, ULONG flags )
+-{
+-    return port ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
+-}
+-
+-NTSTATUS WINAPI NtAlpcCancelMessage( HANDLE port, ULONG flags, void *context )
+-{
+-    return STATUS_INVALID_HANDLE;
+-}
+-
+-struct alpc_basic_information
+-{
+-    ULONG flags;
+-    ULONG sequence;
+-    void *context;
+-};
+-
+-NTSTATUS WINAPI NtAlpcQueryInformation( HANDLE port, ULONG class, void *info, ULONG size, ULONG *needed )
+-{
+-    /* AlpcBasicInformation: who disconnects waits until it has seen as many messages as the port's
+-     * sequence number says, which counts from one */
+-    if (port && !class && info && size >= sizeof(struct alpc_basic_information))
+-    {
+-        struct alpc_basic_information *basic = info;
+-
+-        basic->flags = 0;
+-        basic->sequence = 1;
+-        basic->context = NULL;
+-        if (needed) *needed = sizeof(*basic);
+-        return STATUS_SUCCESS;
+-    }
+-    return STATUS_INVALID_HANDLE;
+-}
++    BYTE *attribute = (BYTE *)(buffer + 1);
++    int i;
+ 
+-NTSTATUS WINAPI NtAlpcSendWaitReceivePort( HANDLE port, ULONG flags, void *send, void *send_attr, void *receive,
+-                                           SIZE_T *size, void *receive_attr, LARGE_INTEGER *timeout )
+-{
+-    if (!port) return STATUS_INVALID_HANDLE;
+-    /* only the power dependency coordinator has a port: the answer is the message itself, a success */
+-    if (send && receive && send != receive && size) memcpy( receive, send, *size );
+-    if (send && receive)
++    if (!(buffer->allocated & flag)) return NULL;
++    for (i = 0; i < ARRAY_SIZE(attribute_sizes); i++)
+     {
+-        struct { ULONG type; ULONG pad; NTSTATUS status; } *request = (void *)((LPC_MESSAGE *)receive)->Data;
+-        /* starting and ending an activity: the first field of the answer is what came of it */
+-        if (request->type == 4) request->status = STATUS_SUCCESS;
++        if (flag == 0x80000000 >> i) return attribute;
++        if (buffer->allocated & (0x80000000 >> i)) attribute += attribute_sizes[i];
+     }
+-    return receive && !send ? STATUS_TIMEOUT : STATUS_SUCCESS;
++    return NULL;
+ }
+ 
+ NTSTATUS WINAPI TpAllocAlpcCompletion( void **completion, HANDLE port, void *callback, void *context,
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index 448f02b..fdc1d95 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -158,6 +158,15 @@
+ @ stdcall -syscall NtAlertThread(long)
+ @ stdcall -syscall NtAlertThreadByThreadId(ptr)
+ @ stdcall -syscall NtAllocateLocallyUniqueId(ptr)
++@ stdcall -syscall NtAlpcAcceptConnectPort(ptr ptr long ptr ptr ptr ptr ptr long)
++@ stdcall -syscall NtAlpcCancelMessage(ptr long ptr)
++@ stdcall -syscall NtAlpcConnectPort(ptr ptr ptr ptr long ptr ptr ptr ptr ptr ptr)
++@ stdcall -syscall NtAlpcConnectPortEx(ptr ptr ptr ptr long ptr ptr ptr ptr ptr ptr)
++@ stdcall -syscall NtAlpcCreatePort(ptr ptr ptr)
++@ stdcall -syscall NtAlpcDisconnectPort(ptr long)
++@ stdcall -syscall NtAlpcImpersonateClientOfPort(ptr ptr ptr)
++@ stdcall -syscall NtAlpcQueryInformation(ptr long ptr long ptr)
++@ stdcall -syscall NtAlpcSendWaitReceivePort(ptr long ptr ptr ptr ptr ptr ptr)
+ @ stdcall -syscall NtAllocateReserveObject(ptr ptr long)
+ # @ stub NtAllocateUserPhysicalPages
+ @ stdcall -syscall NtAllocateUuids(ptr ptr ptr ptr)
+@@ -880,6 +889,7 @@
+ @ stdcall -arch=x86_64 -norelay RtlIsEcCode(ptr)
+ @ stdcall RtlIsGenericTableEmpty(ptr)
+ # @ stub RtlIsGenericTableEmptyAvl
++@ stdcall RtlIsMultiSessionSku()
+ @ stdcall RtlIsNameLegalDOS8Dot3(ptr ptr ptr)
+ @ stdcall RtlIsNormalizedString(long wstr long ptr)
+ @ stdcall RtlIsPackageSid(ptr)
+@@ -1196,16 +1206,6 @@
+ @ stdcall TpAllocAlpcCompletion(ptr ptr ptr ptr ptr)
+ @ stdcall TpReleaseAlpcCompletion(ptr)
+ @ stdcall TpWaitForAlpcCompletion(ptr)
+-@ stdcall NtAlpcCancelMessage(ptr long ptr)
+-@ stdcall ZwAlpcCancelMessage(ptr long ptr) NtAlpcCancelMessage
+-@ stdcall NtAlpcConnectPort(ptr ptr ptr ptr long ptr ptr ptr ptr ptr ptr)
+-@ stdcall ZwAlpcConnectPort(ptr ptr ptr ptr long ptr ptr ptr ptr ptr ptr) NtAlpcConnectPort
+-@ stdcall NtAlpcDisconnectPort(ptr long)
+-@ stdcall ZwAlpcDisconnectPort(ptr long) NtAlpcDisconnectPort
+-@ stdcall NtAlpcQueryInformation(ptr long ptr long ptr)
+-@ stdcall ZwAlpcQueryInformation(ptr long ptr long ptr) NtAlpcQueryInformation
+-@ stdcall NtAlpcSendWaitReceivePort(ptr long ptr ptr ptr ptr ptr ptr)
+-@ stdcall ZwAlpcSendWaitReceivePort(ptr long ptr ptr ptr ptr ptr ptr) NtAlpcSendWaitReceivePort
+ @ stdcall TpAllocWait(ptr ptr ptr ptr)
+ @ stdcall TpAllocWork(ptr ptr ptr ptr)
+ @ stdcall TpCallbackLeaveCriticalSectionOnCompletion(ptr ptr)
+@@ -1271,6 +1271,15 @@
+ @ stdcall -private ZwAlertThread(long) NtAlertThread
+ @ stdcall -private ZwAlertThreadByThreadId(ptr) NtAlertThreadByThreadId
+ @ stdcall -private ZwAllocateLocallyUniqueId(ptr) NtAllocateLocallyUniqueId
++@ stdcall -private ZwAlpcAcceptConnectPort(ptr ptr long ptr ptr ptr ptr ptr long) NtAlpcAcceptConnectPort
++@ stdcall -private ZwAlpcCancelMessage(ptr long ptr) NtAlpcCancelMessage
++@ stdcall -private ZwAlpcConnectPort(ptr ptr ptr ptr long ptr ptr ptr ptr ptr ptr) NtAlpcConnectPort
++@ stdcall -private ZwAlpcConnectPortEx(ptr ptr ptr ptr long ptr ptr ptr ptr ptr ptr) NtAlpcConnectPortEx
++@ stdcall -private ZwAlpcCreatePort(ptr ptr ptr) NtAlpcCreatePort
++@ stdcall -private ZwAlpcDisconnectPort(ptr long) NtAlpcDisconnectPort
++@ stdcall -private ZwAlpcImpersonateClientOfPort(ptr ptr ptr) NtAlpcImpersonateClientOfPort
++@ stdcall -private ZwAlpcQueryInformation(ptr long ptr long ptr) NtAlpcQueryInformation
++@ stdcall -private ZwAlpcSendWaitReceivePort(ptr long ptr ptr ptr ptr ptr ptr) NtAlpcSendWaitReceivePort
+ @ stdcall -private ZwAllocateReserveObject(ptr ptr long) NtAllocateReserveObject
+ # @ stub ZwAllocateUserPhysicalPages
+ @ stdcall -private ZwAllocateUuids(ptr ptr ptr ptr) NtAllocateUuids
+diff --git a/dlls/ntdll/ntsyscalls.h b/dlls/ntdll/ntsyscalls.h
+index 280080a..537e4a1 100644
+--- a/dlls/ntdll/ntsyscalls.h
++++ b/dlls/ntdll/ntsyscalls.h
+@@ -109,163 +109,172 @@
+     SYSCALL_ENTRY( 0x0069, NtAllocateReserveObject, 12 ) \
+     SYSCALL_ENTRY( 0x006a, NtAllocateUuids, 16 ) \
+     SYSCALL_ENTRY( 0x006b, NtAllocateVirtualMemoryEx, 28 ) \
+-    SYSCALL_ENTRY( 0x006c, NtAreMappedFilesTheSame, 8 ) \
+-    SYSCALL_ENTRY( 0x006d, NtAssignProcessToJobObject, 8 ) \
+-    SYSCALL_ENTRY( 0x006e, NtCancelIoFileEx, 12 ) \
+-    SYSCALL_ENTRY( 0x006f, NtCancelSynchronousIoFile, 12 ) \
+-    SYSCALL_ENTRY( 0x0070, NtCommitTransaction, 8 ) \
+-    SYSCALL_ENTRY( 0x0071, NtCompareObjects, 8 ) \
+-    SYSCALL_ENTRY( 0x0072, NtCompareTokens, 12 ) \
+-    SYSCALL_ENTRY( 0x0073, NtCompleteConnectPort, 4 ) \
+-    SYSCALL_ENTRY( 0x0074, NtConnectPort, 32 ) \
+-    SYSCALL_ENTRY( 0x0075, NtContinueEx, 8 ) \
+-    SYSCALL_ENTRY( 0x0076, NtConvertBetweenAuxiliaryCounterAndPerformanceCounter, 16 ) \
+-    SYSCALL_ENTRY( 0x0077, NtCreateDirectoryObject, 12 ) \
+-    SYSCALL_ENTRY( 0x0078, NtCreateIoCompletion, 16 ) \
+-    SYSCALL_ENTRY( 0x0079, NtCreateJobObject, 12 ) \
+-    SYSCALL_ENTRY( 0x007a, NtCreateKeyTransacted, 32 ) \
+-    SYSCALL_ENTRY( 0x007b, NtCreateKeyedEvent, 16 ) \
+-    SYSCALL_ENTRY( 0x007c, NtCreateLowBoxToken, 36 ) \
+-    SYSCALL_ENTRY( 0x007d, NtCreateMailslotFile, 32 ) \
+-    SYSCALL_ENTRY( 0x007e, NtCreateMutant, 16 ) \
+-    SYSCALL_ENTRY( 0x007f, NtCreateNamedPipeFile, 56 ) \
+-    SYSCALL_ENTRY( 0x0080, NtCreatePagingFile, 16 ) \
+-    SYSCALL_ENTRY( 0x0081, NtCreatePort, 20 ) \
+-    SYSCALL_ENTRY( 0x0082, NtCreateSectionEx, 36 ) \
+-    SYSCALL_ENTRY( 0x0083, NtCreateSemaphore, 20 ) \
+-    SYSCALL_ENTRY( 0x0084, NtCreateSymbolicLinkObject, 16 ) \
+-    SYSCALL_ENTRY( 0x0085, NtCreateThreadEx, 44 ) \
+-    SYSCALL_ENTRY( 0x0086, NtCreateTimer, 16 ) \
+-    SYSCALL_ENTRY( 0x0087, NtCreateToken, 52 ) \
+-    SYSCALL_ENTRY( 0x0088, NtCreateTransaction, 40 ) \
+-    SYSCALL_ENTRY( 0x0089, NtCreateUserProcess, 44 ) \
+-    SYSCALL_ENTRY( 0x008a, NtDebugActiveProcess, 8 ) \
+-    SYSCALL_ENTRY( 0x008b, NtDebugContinue, 12 ) \
+-    SYSCALL_ENTRY( 0x008c, NtDeleteAtom, 4 ) \
+-    SYSCALL_ENTRY( 0x008d, NtDeleteFile, 4 ) \
+-    SYSCALL_ENTRY( 0x008e, NtDeleteKey, 4 ) \
+-    SYSCALL_ENTRY( 0x008f, NtDeleteValueKey, 8 ) \
+-    SYSCALL_ENTRY( 0x0090, NtDisplayString, 4 ) \
+-    SYSCALL_ENTRY( 0x0091, NtFilterToken, 24 ) \
+-    SYSCALL_ENTRY( 0x0092, NtFlushBuffersFileEx, 20 ) \
+-    SYSCALL_ENTRY( 0x0093, NtFlushInstructionCache, 12 ) \
+-    SYSCALL_ENTRY( 0x0094, NtFlushKey, 4 ) \
+-    SYSCALL_ENTRY( 0x0095, NtFlushProcessWriteBuffers, 0 ) \
+-    SYSCALL_ENTRY( 0x0096, NtFlushVirtualMemory, 16 ) \
+-    SYSCALL_ENTRY( 0x0097, NtGetContextThread, 8 ) \
+-    SYSCALL_ENTRY( 0x0098, NtGetCurrentProcessorNumber, 0 ) \
+-    SYSCALL_ENTRY( 0x0099, NtGetNextProcess, 20 ) \
+-    SYSCALL_ENTRY( 0x009a, NtGetNextThread, 24 ) \
+-    SYSCALL_ENTRY( 0x009b, NtGetNlsSectionPtr, 20 ) \
+-    SYSCALL_ENTRY( 0x009c, NtGetWriteWatch, 28 ) \
+-    SYSCALL_ENTRY( 0x009d, NtImpersonateAnonymousToken, 4 ) \
+-    SYSCALL_ENTRY( 0x009e, NtInitializeNlsFiles, 12 ) \
+-    SYSCALL_ENTRY( 0x009f, NtInitiatePowerAction, 16 ) \
+-    SYSCALL_ENTRY( 0x00a0, NtListenPort, 8 ) \
+-    SYSCALL_ENTRY( 0x00a1, NtLoadDriver, 4 ) \
+-    SYSCALL_ENTRY( 0x00a2, NtLoadKey, 8 ) \
+-    SYSCALL_ENTRY( 0x00a3, NtLoadKey2, 12 ) \
+-    SYSCALL_ENTRY( 0x00a4, NtLoadKeyEx, 32 ) \
+-    SYSCALL_ENTRY( 0x00a5, NtLockFile, 40 ) \
++    SYSCALL_ENTRY( 0x006c, NtAlpcAcceptConnectPort, 36 ) \
++    SYSCALL_ENTRY( 0x006d, NtAlpcCancelMessage, 12 ) \
++    SYSCALL_ENTRY( 0x006e, NtAlpcConnectPort, 44 ) \
++    SYSCALL_ENTRY( 0x006f, NtAlpcConnectPortEx, 44 ) \
++    SYSCALL_ENTRY( 0x0070, NtAlpcCreatePort, 12 ) \
++    SYSCALL_ENTRY( 0x0071, NtAlpcDisconnectPort, 8 ) \
++    SYSCALL_ENTRY( 0x0072, NtAlpcImpersonateClientOfPort, 12 ) \
++    SYSCALL_ENTRY( 0x0073, NtAlpcQueryInformation, 20 ) \
++    SYSCALL_ENTRY( 0x0074, NtAlpcSendWaitReceivePort, 32 ) \
++    SYSCALL_ENTRY( 0x0075, NtAreMappedFilesTheSame, 8 ) \
++    SYSCALL_ENTRY( 0x0076, NtAssignProcessToJobObject, 8 ) \
++    SYSCALL_ENTRY( 0x0077, NtCancelIoFileEx, 12 ) \
++    SYSCALL_ENTRY( 0x0078, NtCancelSynchronousIoFile, 12 ) \
++    SYSCALL_ENTRY( 0x0079, NtCommitTransaction, 8 ) \
++    SYSCALL_ENTRY( 0x007a, NtCompareObjects, 8 ) \
++    SYSCALL_ENTRY( 0x007b, NtCompareTokens, 12 ) \
++    SYSCALL_ENTRY( 0x007c, NtCompleteConnectPort, 4 ) \
++    SYSCALL_ENTRY( 0x007d, NtConnectPort, 32 ) \
++    SYSCALL_ENTRY( 0x007e, NtContinueEx, 8 ) \
++    SYSCALL_ENTRY( 0x007f, NtConvertBetweenAuxiliaryCounterAndPerformanceCounter, 16 ) \
++    SYSCALL_ENTRY( 0x0080, NtCreateDirectoryObject, 12 ) \
++    SYSCALL_ENTRY( 0x0081, NtCreateIoCompletion, 16 ) \
++    SYSCALL_ENTRY( 0x0082, NtCreateJobObject, 12 ) \
++    SYSCALL_ENTRY( 0x0083, NtCreateKeyTransacted, 32 ) \
++    SYSCALL_ENTRY( 0x0084, NtCreateKeyedEvent, 16 ) \
++    SYSCALL_ENTRY( 0x0085, NtCreateLowBoxToken, 36 ) \
++    SYSCALL_ENTRY( 0x0086, NtCreateMailslotFile, 32 ) \
++    SYSCALL_ENTRY( 0x0087, NtCreateMutant, 16 ) \
++    SYSCALL_ENTRY( 0x0088, NtCreateNamedPipeFile, 56 ) \
++    SYSCALL_ENTRY( 0x0089, NtCreatePagingFile, 16 ) \
++    SYSCALL_ENTRY( 0x008a, NtCreatePort, 20 ) \
++    SYSCALL_ENTRY( 0x008b, NtCreateSectionEx, 36 ) \
++    SYSCALL_ENTRY( 0x008c, NtCreateSemaphore, 20 ) \
++    SYSCALL_ENTRY( 0x008d, NtCreateSymbolicLinkObject, 16 ) \
++    SYSCALL_ENTRY( 0x008e, NtCreateThreadEx, 44 ) \
++    SYSCALL_ENTRY( 0x008f, NtCreateTimer, 16 ) \
++    SYSCALL_ENTRY( 0x0090, NtCreateToken, 52 ) \
++    SYSCALL_ENTRY( 0x0091, NtCreateTransaction, 40 ) \
++    SYSCALL_ENTRY( 0x0092, NtCreateUserProcess, 44 ) \
++    SYSCALL_ENTRY( 0x0093, NtDebugActiveProcess, 8 ) \
++    SYSCALL_ENTRY( 0x0094, NtDebugContinue, 12 ) \
++    SYSCALL_ENTRY( 0x0095, NtDeleteAtom, 4 ) \
++    SYSCALL_ENTRY( 0x0096, NtDeleteFile, 4 ) \
++    SYSCALL_ENTRY( 0x0097, NtDeleteKey, 4 ) \
++    SYSCALL_ENTRY( 0x0098, NtDeleteValueKey, 8 ) \
++    SYSCALL_ENTRY( 0x0099, NtDisplayString, 4 ) \
++    SYSCALL_ENTRY( 0x009a, NtFilterToken, 24 ) \
++    SYSCALL_ENTRY( 0x009b, NtFlushBuffersFileEx, 20 ) \
++    SYSCALL_ENTRY( 0x009c, NtFlushInstructionCache, 12 ) \
++    SYSCALL_ENTRY( 0x009d, NtFlushKey, 4 ) \
++    SYSCALL_ENTRY( 0x009e, NtFlushProcessWriteBuffers, 0 ) \
++    SYSCALL_ENTRY( 0x009f, NtFlushVirtualMemory, 16 ) \
++    SYSCALL_ENTRY( 0x00a0, NtGetContextThread, 8 ) \
++    SYSCALL_ENTRY( 0x00a1, NtGetCurrentProcessorNumber, 0 ) \
++    SYSCALL_ENTRY( 0x00a2, NtGetNextProcess, 20 ) \
++    SYSCALL_ENTRY( 0x00a3, NtGetNextThread, 24 ) \
++    SYSCALL_ENTRY( 0x00a4, NtGetNlsSectionPtr, 20 ) \
++    SYSCALL_ENTRY( 0x00a5, NtGetWriteWatch, 28 ) \
+     SYSCALL_ENTRY( 0x00a6, NtCreateDebugObject, 16 ) \
+-    SYSCALL_ENTRY( 0x00a7, NtLockVirtualMemory, 16 ) \
+-    SYSCALL_ENTRY( 0x00a8, NtMakePermanentObject, 4 ) \
+-    SYSCALL_ENTRY( 0x00a9, NtMakeTemporaryObject, 4 ) \
+-    SYSCALL_ENTRY( 0x00aa, NtMapViewOfSectionEx, 36 ) \
+-    SYSCALL_ENTRY( 0x00ab, NtNotifyChangeDirectoryFile, 36 ) \
+-    SYSCALL_ENTRY( 0x00ac, NtNotifyChangeKey, 40 ) \
+-    SYSCALL_ENTRY( 0x00ad, NtNotifyChangeMultipleKeys, 48 ) \
+-    SYSCALL_ENTRY( 0x00ae, NtOpenIoCompletion, 12 ) \
+-    SYSCALL_ENTRY( 0x00af, NtOpenJobObject, 12 ) \
+-    SYSCALL_ENTRY( 0x00b0, NtOpenKeyEx, 16 ) \
+-    SYSCALL_ENTRY( 0x00b1, NtOpenKeyTransacted, 16 ) \
+-    SYSCALL_ENTRY( 0x00b2, NtOpenKeyTransactedEx, 20 ) \
+-    SYSCALL_ENTRY( 0x00b3, NtOpenKeyedEvent, 12 ) \
+-    SYSCALL_ENTRY( 0x00b4, NtOpenMutant, 12 ) \
+-    SYSCALL_ENTRY( 0x00b5, NtOpenProcessToken, 12 ) \
+-    SYSCALL_ENTRY( 0x00b6, NtOpenSemaphore, 12 ) \
+-    SYSCALL_ENTRY( 0x00b7, NtOpenSymbolicLinkObject, 12 ) \
+-    SYSCALL_ENTRY( 0x00b8, NtOpenThread, 16 ) \
+-    SYSCALL_ENTRY( 0x00b9, NtOpenTimer, 12 ) \
+-    SYSCALL_ENTRY( 0x00ba, NtPrivilegeCheck, 12 ) \
+-    SYSCALL_ENTRY( 0x00bb, NtPulseEvent, 8 ) \
+-    SYSCALL_ENTRY( 0x00bc, NtQueryDirectoryObject, 28 ) \
+-    SYSCALL_ENTRY( 0x00bd, NtQueryEaFile, 36 ) \
+-    SYSCALL_ENTRY( 0x00be, NtQueryFullAttributesFile, 8 ) \
+-    SYSCALL_ENTRY( 0x00bf, NtQueryInformationAtom, 20 ) \
+-    SYSCALL_ENTRY( 0x00c0, NtQueryInformationJobObject, 20 ) \
+-    SYSCALL_ENTRY( 0x00c1, NtQueryInstallUILanguage, 4 ) \
+-    SYSCALL_ENTRY( 0x00c2, NtQueryIoCompletion, 20 ) \
+-    SYSCALL_ENTRY( 0x00c3, NtQueryLicenseValue, 20 ) \
+-    SYSCALL_ENTRY( 0x00c4, NtQueryMultipleValueKey, 24 ) \
+-    SYSCALL_ENTRY( 0x00c5, NtQueryMutant, 20 ) \
+-    SYSCALL_ENTRY( 0x00c6, NtQuerySecurityObject, 20 ) \
+-    SYSCALL_ENTRY( 0x00c7, NtQuerySemaphore, 20 ) \
+-    SYSCALL_ENTRY( 0x00c8, NtQuerySymbolicLinkObject, 12 ) \
+-    SYSCALL_ENTRY( 0x00c9, NtQuerySystemEnvironmentValue, 16 ) \
+-    SYSCALL_ENTRY( 0x00ca, NtQuerySystemEnvironmentValueEx, 20 ) \
+-    SYSCALL_ENTRY( 0x00cb, NtQuerySystemInformationEx, 24 ) \
+-    SYSCALL_ENTRY( 0x00cc, NtQueryTimerResolution, 12 ) \
+-    SYSCALL_ENTRY( 0x00cd, NtQueueApcThreadEx, 24 ) \
+-    SYSCALL_ENTRY( 0x00ce, NtQueueApcThreadEx2, 28 ) \
+-    SYSCALL_ENTRY( 0x00cf, NtRaiseException, 12 ) \
+-    SYSCALL_ENTRY( 0x00d0, NtRaiseHardError, 24 ) \
+-    SYSCALL_ENTRY( 0x00d1, NtRegisterThreadTerminatePort, 4 ) \
+-    SYSCALL_ENTRY( 0x00d2, NtReleaseKeyedEvent, 16 ) \
+-    SYSCALL_ENTRY( 0x00d3, NtRemoveIoCompletionEx, 24 ) \
+-    SYSCALL_ENTRY( 0x00d4, NtRemoveProcessDebug, 8 ) \
+-    SYSCALL_ENTRY( 0x00d5, NtRenameKey, 8 ) \
+-    SYSCALL_ENTRY( 0x00d6, NtReplaceKey, 12 ) \
+-    SYSCALL_ENTRY( 0x00d7, NtResetEvent, 8 ) \
+-    SYSCALL_ENTRY( 0x00d8, NtResetWriteWatch, 12 ) \
+-    SYSCALL_ENTRY( 0x00d9, NtRestoreKey, 12 ) \
+-    SYSCALL_ENTRY( 0x00da, NtResumeProcess, 4 ) \
+-    SYSCALL_ENTRY( 0x00db, NtRollbackTransaction, 8 ) \
+-    SYSCALL_ENTRY( 0x00dc, NtSaveKey, 8 ) \
+-    SYSCALL_ENTRY( 0x00dd, NtSecureConnectPort, 36 ) \
+-    SYSCALL_ENTRY( 0x00de, NtSetContextThread, 8 ) \
+-    SYSCALL_ENTRY( 0x00df, NtSetDebugFilterState, 12 ) \
+-    SYSCALL_ENTRY( 0x00e0, NtSetDefaultLocale, 8 ) \
+-    SYSCALL_ENTRY( 0x00e1, NtSetDefaultUILanguage, 4 ) \
+-    SYSCALL_ENTRY( 0x00e2, NtSetEaFile, 16 ) \
+-    SYSCALL_ENTRY( 0x00e3, NtSetInformationDebugObject, 20 ) \
+-    SYSCALL_ENTRY( 0x00e4, NtSetInformationJobObject, 16 ) \
+-    SYSCALL_ENTRY( 0x00e5, NtSetInformationKey, 16 ) \
+-    SYSCALL_ENTRY( 0x00e6, NtSetInformationToken, 16 ) \
+-    SYSCALL_ENTRY( 0x00e7, NtSetInformationVirtualMemory, 24 ) \
+-    SYSCALL_ENTRY( 0x00e8, NtSetIntervalProfile, 8 ) \
+-    SYSCALL_ENTRY( 0x00e9, NtSetIoCompletion, 20 ) \
+-    SYSCALL_ENTRY( 0x00ea, NtSetIoCompletionEx, 24 ) \
+-    SYSCALL_ENTRY( 0x00eb, NtSetLdtEntries, 24 ) \
+-    SYSCALL_ENTRY( 0x00ec, NtSetSecurityObject, 12 ) \
+-    SYSCALL_ENTRY( 0x00ed, NtSetSystemInformation, 12 ) \
+-    SYSCALL_ENTRY( 0x00ee, NtSetSystemTime, 8 ) \
+-    SYSCALL_ENTRY( 0x00ef, NtSetThreadExecutionState, 8 ) \
+-    SYSCALL_ENTRY( 0x00f0, NtSetTimerResolution, 12 ) \
+-    SYSCALL_ENTRY( 0x00f1, NtSetVolumeInformationFile, 20 ) \
+-    SYSCALL_ENTRY( 0x00f2, NtShutdownSystem, 4 ) \
+-    SYSCALL_ENTRY( 0x00f3, NtSignalAndWaitForSingleObject, 16 ) \
+-    SYSCALL_ENTRY( 0x00f4, NtSuspendProcess, 4 ) \
+-    SYSCALL_ENTRY( 0x00f5, NtSuspendThread, 8 ) \
+-    SYSCALL_ENTRY( 0x00f6, NtSystemDebugControl, 24 ) \
+-    SYSCALL_ENTRY( 0x00f7, NtTerminateJobObject, 8 ) \
+-    SYSCALL_ENTRY( 0x00f8, NtTestAlert, 0 ) \
+-    SYSCALL_ENTRY( 0x00f9, NtTraceControl, 24 ) \
+-    SYSCALL_ENTRY( 0x00fa, NtUnloadDriver, 4 ) \
+-    SYSCALL_ENTRY( 0x00fb, NtUnloadKey, 4 ) \
+-    SYSCALL_ENTRY( 0x00fc, NtUnlockFile, 20 ) \
+-    SYSCALL_ENTRY( 0x00fd, NtUnlockVirtualMemory, 16 ) \
+-    SYSCALL_ENTRY( 0x00fe, NtUnmapViewOfSectionEx, 12 ) \
+-    SYSCALL_ENTRY( 0x00ff, NtWaitForAlertByThreadId, 8 ) \
+-    SYSCALL_ENTRY( 0x0100, NtWaitForDebugEvent, 16 ) \
+-    SYSCALL_ENTRY( 0x0101, NtWaitForKeyedEvent, 16 ) \
++    SYSCALL_ENTRY( 0x00a7, NtImpersonateAnonymousToken, 4 ) \
++    SYSCALL_ENTRY( 0x00a8, NtInitializeNlsFiles, 12 ) \
++    SYSCALL_ENTRY( 0x00a9, NtInitiatePowerAction, 16 ) \
++    SYSCALL_ENTRY( 0x00aa, NtListenPort, 8 ) \
++    SYSCALL_ENTRY( 0x00ab, NtLoadDriver, 4 ) \
++    SYSCALL_ENTRY( 0x00ac, NtLoadKey, 8 ) \
++    SYSCALL_ENTRY( 0x00ad, NtLoadKey2, 12 ) \
++    SYSCALL_ENTRY( 0x00ae, NtLoadKeyEx, 32 ) \
++    SYSCALL_ENTRY( 0x00af, NtLockFile, 40 ) \
++    SYSCALL_ENTRY( 0x00b0, NtLockVirtualMemory, 16 ) \
++    SYSCALL_ENTRY( 0x00b1, NtMakePermanentObject, 4 ) \
++    SYSCALL_ENTRY( 0x00b2, NtMakeTemporaryObject, 4 ) \
++    SYSCALL_ENTRY( 0x00b3, NtMapViewOfSectionEx, 36 ) \
++    SYSCALL_ENTRY( 0x00b4, NtNotifyChangeDirectoryFile, 36 ) \
++    SYSCALL_ENTRY( 0x00b5, NtNotifyChangeKey, 40 ) \
++    SYSCALL_ENTRY( 0x00b6, NtNotifyChangeMultipleKeys, 48 ) \
++    SYSCALL_ENTRY( 0x00b7, NtOpenIoCompletion, 12 ) \
++    SYSCALL_ENTRY( 0x00b8, NtOpenJobObject, 12 ) \
++    SYSCALL_ENTRY( 0x00b9, NtOpenKeyEx, 16 ) \
++    SYSCALL_ENTRY( 0x00ba, NtOpenKeyTransacted, 16 ) \
++    SYSCALL_ENTRY( 0x00bb, NtOpenKeyTransactedEx, 20 ) \
++    SYSCALL_ENTRY( 0x00bc, NtOpenKeyedEvent, 12 ) \
++    SYSCALL_ENTRY( 0x00bd, NtOpenMutant, 12 ) \
++    SYSCALL_ENTRY( 0x00be, NtOpenProcessToken, 12 ) \
++    SYSCALL_ENTRY( 0x00bf, NtOpenSemaphore, 12 ) \
++    SYSCALL_ENTRY( 0x00c0, NtOpenSymbolicLinkObject, 12 ) \
++    SYSCALL_ENTRY( 0x00c1, NtOpenThread, 16 ) \
++    SYSCALL_ENTRY( 0x00c2, NtOpenTimer, 12 ) \
++    SYSCALL_ENTRY( 0x00c3, NtPrivilegeCheck, 12 ) \
++    SYSCALL_ENTRY( 0x00c4, NtPulseEvent, 8 ) \
++    SYSCALL_ENTRY( 0x00c5, NtQueryDirectoryObject, 28 ) \
++    SYSCALL_ENTRY( 0x00c6, NtQueryEaFile, 36 ) \
++    SYSCALL_ENTRY( 0x00c7, NtQueryFullAttributesFile, 8 ) \
++    SYSCALL_ENTRY( 0x00c8, NtQueryInformationAtom, 20 ) \
++    SYSCALL_ENTRY( 0x00c9, NtQueryInformationJobObject, 20 ) \
++    SYSCALL_ENTRY( 0x00ca, NtQueryInstallUILanguage, 4 ) \
++    SYSCALL_ENTRY( 0x00cb, NtQueryIoCompletion, 20 ) \
++    SYSCALL_ENTRY( 0x00cc, NtQueryLicenseValue, 20 ) \
++    SYSCALL_ENTRY( 0x00cd, NtQueryMultipleValueKey, 24 ) \
++    SYSCALL_ENTRY( 0x00ce, NtQueryMutant, 20 ) \
++    SYSCALL_ENTRY( 0x00cf, NtQuerySecurityObject, 20 ) \
++    SYSCALL_ENTRY( 0x00d0, NtQuerySemaphore, 20 ) \
++    SYSCALL_ENTRY( 0x00d1, NtQuerySymbolicLinkObject, 12 ) \
++    SYSCALL_ENTRY( 0x00d2, NtQuerySystemEnvironmentValue, 16 ) \
++    SYSCALL_ENTRY( 0x00d3, NtQuerySystemEnvironmentValueEx, 20 ) \
++    SYSCALL_ENTRY( 0x00d4, NtQuerySystemInformationEx, 24 ) \
++    SYSCALL_ENTRY( 0x00d5, NtQueryTimerResolution, 12 ) \
++    SYSCALL_ENTRY( 0x00d6, NtQueueApcThreadEx, 24 ) \
++    SYSCALL_ENTRY( 0x00d7, NtQueueApcThreadEx2, 28 ) \
++    SYSCALL_ENTRY( 0x00d8, NtRaiseException, 12 ) \
++    SYSCALL_ENTRY( 0x00d9, NtRaiseHardError, 24 ) \
++    SYSCALL_ENTRY( 0x00da, NtRegisterThreadTerminatePort, 4 ) \
++    SYSCALL_ENTRY( 0x00db, NtReleaseKeyedEvent, 16 ) \
++    SYSCALL_ENTRY( 0x00dc, NtRemoveIoCompletionEx, 24 ) \
++    SYSCALL_ENTRY( 0x00dd, NtRemoveProcessDebug, 8 ) \
++    SYSCALL_ENTRY( 0x00de, NtRenameKey, 8 ) \
++    SYSCALL_ENTRY( 0x00df, NtReplaceKey, 12 ) \
++    SYSCALL_ENTRY( 0x00e0, NtResetEvent, 8 ) \
++    SYSCALL_ENTRY( 0x00e1, NtResetWriteWatch, 12 ) \
++    SYSCALL_ENTRY( 0x00e2, NtRestoreKey, 12 ) \
++    SYSCALL_ENTRY( 0x00e3, NtResumeProcess, 4 ) \
++    SYSCALL_ENTRY( 0x00e4, NtRollbackTransaction, 8 ) \
++    SYSCALL_ENTRY( 0x00e5, NtSaveKey, 8 ) \
++    SYSCALL_ENTRY( 0x00e6, NtSecureConnectPort, 36 ) \
++    SYSCALL_ENTRY( 0x00e7, NtSetContextThread, 8 ) \
++    SYSCALL_ENTRY( 0x00e8, NtSetDebugFilterState, 12 ) \
++    SYSCALL_ENTRY( 0x00e9, NtSetDefaultLocale, 8 ) \
++    SYSCALL_ENTRY( 0x00ea, NtSetDefaultUILanguage, 4 ) \
++    SYSCALL_ENTRY( 0x00eb, NtSetEaFile, 16 ) \
++    SYSCALL_ENTRY( 0x00ec, NtSetInformationDebugObject, 20 ) \
++    SYSCALL_ENTRY( 0x00ed, NtSetInformationJobObject, 16 ) \
++    SYSCALL_ENTRY( 0x00ee, NtSetInformationKey, 16 ) \
++    SYSCALL_ENTRY( 0x00ef, NtSetInformationToken, 16 ) \
++    SYSCALL_ENTRY( 0x00f0, NtSetInformationVirtualMemory, 24 ) \
++    SYSCALL_ENTRY( 0x00f1, NtSetIntervalProfile, 8 ) \
++    SYSCALL_ENTRY( 0x00f2, NtSetIoCompletion, 20 ) \
++    SYSCALL_ENTRY( 0x00f3, NtSetIoCompletionEx, 24 ) \
++    SYSCALL_ENTRY( 0x00f4, NtSetLdtEntries, 24 ) \
++    SYSCALL_ENTRY( 0x00f5, NtSetSecurityObject, 12 ) \
++    SYSCALL_ENTRY( 0x00f6, NtSetSystemInformation, 12 ) \
++    SYSCALL_ENTRY( 0x00f7, NtSetSystemTime, 8 ) \
++    SYSCALL_ENTRY( 0x00f8, NtSetThreadExecutionState, 8 ) \
++    SYSCALL_ENTRY( 0x00f9, NtSetTimerResolution, 12 ) \
++    SYSCALL_ENTRY( 0x00fa, NtSetVolumeInformationFile, 20 ) \
++    SYSCALL_ENTRY( 0x00fb, NtShutdownSystem, 4 ) \
++    SYSCALL_ENTRY( 0x00fc, NtSignalAndWaitForSingleObject, 16 ) \
++    SYSCALL_ENTRY( 0x00fd, NtSuspendProcess, 4 ) \
++    SYSCALL_ENTRY( 0x00fe, NtSuspendThread, 8 ) \
++    SYSCALL_ENTRY( 0x00ff, NtSystemDebugControl, 24 ) \
++    SYSCALL_ENTRY( 0x0100, NtTerminateJobObject, 8 ) \
++    SYSCALL_ENTRY( 0x0101, NtTestAlert, 0 ) \
+     SYSCALL_ENTRY( 0x0102, NtQueryInformationByName, 20 ) \
+-    SYSCALL_ENTRY( 0x0103, NtWow64AllocateVirtualMemory64, 28 ) \
+-    SYSCALL_ENTRY( 0x0104, NtWow64GetNativeSystemInformation, 16 ) \
+-    SYSCALL_ENTRY( 0x0105, NtWow64IsProcessorFeaturePresent, 4 ) \
+-    SYSCALL_ENTRY( 0x0106, NtWow64QueryInformationProcess64, 20 ) \
+-    SYSCALL_ENTRY( 0x0107, NtWow64ReadVirtualMemory64, 28 ) \
+-    SYSCALL_ENTRY( 0x0108, NtWow64WriteVirtualMemory64, 28 )
++    SYSCALL_ENTRY( 0x0103, NtTraceControl, 24 ) \
++    SYSCALL_ENTRY( 0x0104, NtUnloadDriver, 4 ) \
++    SYSCALL_ENTRY( 0x0105, NtUnloadKey, 4 ) \
++    SYSCALL_ENTRY( 0x0106, NtUnlockFile, 20 ) \
++    SYSCALL_ENTRY( 0x0107, NtUnlockVirtualMemory, 16 ) \
++    SYSCALL_ENTRY( 0x0108, NtUnmapViewOfSectionEx, 12 ) \
++    SYSCALL_ENTRY( 0x0109, NtWaitForAlertByThreadId, 8 ) \
++    SYSCALL_ENTRY( 0x010a, NtWaitForDebugEvent, 16 ) \
++    SYSCALL_ENTRY( 0x010b, NtWaitForKeyedEvent, 16 ) \
++    SYSCALL_ENTRY( 0x010c, NtWow64AllocateVirtualMemory64, 28 ) \
++    SYSCALL_ENTRY( 0x010d, NtWow64GetNativeSystemInformation, 16 ) \
++    SYSCALL_ENTRY( 0x010e, NtWow64IsProcessorFeaturePresent, 4 ) \
++    SYSCALL_ENTRY( 0x010f, NtWow64QueryInformationProcess64, 20 ) \
++    SYSCALL_ENTRY( 0x0110, NtWow64ReadVirtualMemory64, 28 ) \
++    SYSCALL_ENTRY( 0x0111, NtWow64WriteVirtualMemory64, 28 )
+ #ifdef _WIN64
+ #define ALL_SYSCALLS \
+     SYSCALL_ENTRY( 0x0000, NtAccessCheck, 64 ) \
+@@ -376,157 +385,166 @@
+     SYSCALL_ENTRY( 0x0069, NtAllocateReserveObject, 24 ) \
+     SYSCALL_ENTRY( 0x006a, NtAllocateUuids, 32 ) \
+     SYSCALL_ENTRY( 0x006b, NtAllocateVirtualMemoryEx, 56 ) \
+-    SYSCALL_ENTRY( 0x006c, NtAreMappedFilesTheSame, 16 ) \
+-    SYSCALL_ENTRY( 0x006d, NtAssignProcessToJobObject, 16 ) \
+-    SYSCALL_ENTRY( 0x006e, NtCancelIoFileEx, 24 ) \
+-    SYSCALL_ENTRY( 0x006f, NtCancelSynchronousIoFile, 24 ) \
+-    SYSCALL_ENTRY( 0x0070, NtCommitTransaction, 16 ) \
+-    SYSCALL_ENTRY( 0x0071, NtCompareObjects, 16 ) \
+-    SYSCALL_ENTRY( 0x0072, NtCompareTokens, 24 ) \
+-    SYSCALL_ENTRY( 0x0073, NtCompleteConnectPort, 8 ) \
+-    SYSCALL_ENTRY( 0x0074, NtConnectPort, 64 ) \
+-    SYSCALL_ENTRY( 0x0075, NtContinueEx, 16 ) \
+-    SYSCALL_ENTRY( 0x0076, NtConvertBetweenAuxiliaryCounterAndPerformanceCounter, 32 ) \
+-    SYSCALL_ENTRY( 0x0077, NtCreateDirectoryObject, 24 ) \
+-    SYSCALL_ENTRY( 0x0078, NtCreateIoCompletion, 32 ) \
+-    SYSCALL_ENTRY( 0x0079, NtCreateJobObject, 24 ) \
+-    SYSCALL_ENTRY( 0x007a, NtCreateKeyTransacted, 64 ) \
+-    SYSCALL_ENTRY( 0x007b, NtCreateKeyedEvent, 32 ) \
+-    SYSCALL_ENTRY( 0x007c, NtCreateLowBoxToken, 72 ) \
+-    SYSCALL_ENTRY( 0x007d, NtCreateMailslotFile, 64 ) \
+-    SYSCALL_ENTRY( 0x007e, NtCreateMutant, 32 ) \
+-    SYSCALL_ENTRY( 0x007f, NtCreateNamedPipeFile, 112 ) \
+-    SYSCALL_ENTRY( 0x0080, NtCreatePagingFile, 32 ) \
+-    SYSCALL_ENTRY( 0x0081, NtCreatePort, 40 ) \
+-    SYSCALL_ENTRY( 0x0082, NtCreateSectionEx, 72 ) \
+-    SYSCALL_ENTRY( 0x0083, NtCreateSemaphore, 40 ) \
+-    SYSCALL_ENTRY( 0x0084, NtCreateSymbolicLinkObject, 32 ) \
+-    SYSCALL_ENTRY( 0x0085, NtCreateThreadEx, 88 ) \
+-    SYSCALL_ENTRY( 0x0086, NtCreateTimer, 32 ) \
+-    SYSCALL_ENTRY( 0x0087, NtCreateToken, 104 ) \
+-    SYSCALL_ENTRY( 0x0088, NtCreateTransaction, 80 ) \
+-    SYSCALL_ENTRY( 0x0089, NtCreateUserProcess, 88 ) \
+-    SYSCALL_ENTRY( 0x008a, NtDebugActiveProcess, 16 ) \
+-    SYSCALL_ENTRY( 0x008b, NtDebugContinue, 24 ) \
+-    SYSCALL_ENTRY( 0x008c, NtDeleteAtom, 8 ) \
+-    SYSCALL_ENTRY( 0x008d, NtDeleteFile, 8 ) \
+-    SYSCALL_ENTRY( 0x008e, NtDeleteKey, 8 ) \
+-    SYSCALL_ENTRY( 0x008f, NtDeleteValueKey, 16 ) \
+-    SYSCALL_ENTRY( 0x0090, NtDisplayString, 8 ) \
+-    SYSCALL_ENTRY( 0x0091, NtFilterToken, 48 ) \
+-    SYSCALL_ENTRY( 0x0092, NtFlushBuffersFileEx, 40 ) \
+-    SYSCALL_ENTRY( 0x0093, NtFlushInstructionCache, 24 ) \
+-    SYSCALL_ENTRY( 0x0094, NtFlushKey, 8 ) \
+-    SYSCALL_ENTRY( 0x0095, NtFlushProcessWriteBuffers, 0 ) \
+-    SYSCALL_ENTRY( 0x0096, NtFlushVirtualMemory, 32 ) \
+-    SYSCALL_ENTRY( 0x0097, NtGetContextThread, 16 ) \
+-    SYSCALL_ENTRY( 0x0098, NtGetCurrentProcessorNumber, 0 ) \
+-    SYSCALL_ENTRY( 0x0099, NtGetNextProcess, 40 ) \
+-    SYSCALL_ENTRY( 0x009a, NtGetNextThread, 48 ) \
+-    SYSCALL_ENTRY( 0x009b, NtGetNlsSectionPtr, 40 ) \
+-    SYSCALL_ENTRY( 0x009c, NtGetWriteWatch, 56 ) \
+-    SYSCALL_ENTRY( 0x009d, NtImpersonateAnonymousToken, 8 ) \
+-    SYSCALL_ENTRY( 0x009e, NtInitializeNlsFiles, 24 ) \
+-    SYSCALL_ENTRY( 0x009f, NtInitiatePowerAction, 32 ) \
+-    SYSCALL_ENTRY( 0x00a0, NtListenPort, 16 ) \
+-    SYSCALL_ENTRY( 0x00a1, NtLoadDriver, 8 ) \
+-    SYSCALL_ENTRY( 0x00a2, NtLoadKey, 16 ) \
+-    SYSCALL_ENTRY( 0x00a3, NtLoadKey2, 24 ) \
+-    SYSCALL_ENTRY( 0x00a4, NtLoadKeyEx, 64 ) \
+-    SYSCALL_ENTRY( 0x00a5, NtLockFile, 80 ) \
++    SYSCALL_ENTRY( 0x006c, NtAlpcAcceptConnectPort, 72 ) \
++    SYSCALL_ENTRY( 0x006d, NtAlpcCancelMessage, 24 ) \
++    SYSCALL_ENTRY( 0x006e, NtAlpcConnectPort, 88 ) \
++    SYSCALL_ENTRY( 0x006f, NtAlpcConnectPortEx, 88 ) \
++    SYSCALL_ENTRY( 0x0070, NtAlpcCreatePort, 24 ) \
++    SYSCALL_ENTRY( 0x0071, NtAlpcDisconnectPort, 16 ) \
++    SYSCALL_ENTRY( 0x0072, NtAlpcImpersonateClientOfPort, 24 ) \
++    SYSCALL_ENTRY( 0x0073, NtAlpcQueryInformation, 40 ) \
++    SYSCALL_ENTRY( 0x0074, NtAlpcSendWaitReceivePort, 64 ) \
++    SYSCALL_ENTRY( 0x0075, NtAreMappedFilesTheSame, 16 ) \
++    SYSCALL_ENTRY( 0x0076, NtAssignProcessToJobObject, 16 ) \
++    SYSCALL_ENTRY( 0x0077, NtCancelIoFileEx, 24 ) \
++    SYSCALL_ENTRY( 0x0078, NtCancelSynchronousIoFile, 24 ) \
++    SYSCALL_ENTRY( 0x0079, NtCommitTransaction, 16 ) \
++    SYSCALL_ENTRY( 0x007a, NtCompareObjects, 16 ) \
++    SYSCALL_ENTRY( 0x007b, NtCompareTokens, 24 ) \
++    SYSCALL_ENTRY( 0x007c, NtCompleteConnectPort, 8 ) \
++    SYSCALL_ENTRY( 0x007d, NtConnectPort, 64 ) \
++    SYSCALL_ENTRY( 0x007e, NtContinueEx, 16 ) \
++    SYSCALL_ENTRY( 0x007f, NtConvertBetweenAuxiliaryCounterAndPerformanceCounter, 32 ) \
++    SYSCALL_ENTRY( 0x0080, NtCreateDirectoryObject, 24 ) \
++    SYSCALL_ENTRY( 0x0081, NtCreateIoCompletion, 32 ) \
++    SYSCALL_ENTRY( 0x0082, NtCreateJobObject, 24 ) \
++    SYSCALL_ENTRY( 0x0083, NtCreateKeyTransacted, 64 ) \
++    SYSCALL_ENTRY( 0x0084, NtCreateKeyedEvent, 32 ) \
++    SYSCALL_ENTRY( 0x0085, NtCreateLowBoxToken, 72 ) \
++    SYSCALL_ENTRY( 0x0086, NtCreateMailslotFile, 64 ) \
++    SYSCALL_ENTRY( 0x0087, NtCreateMutant, 32 ) \
++    SYSCALL_ENTRY( 0x0088, NtCreateNamedPipeFile, 112 ) \
++    SYSCALL_ENTRY( 0x0089, NtCreatePagingFile, 32 ) \
++    SYSCALL_ENTRY( 0x008a, NtCreatePort, 40 ) \
++    SYSCALL_ENTRY( 0x008b, NtCreateSectionEx, 72 ) \
++    SYSCALL_ENTRY( 0x008c, NtCreateSemaphore, 40 ) \
++    SYSCALL_ENTRY( 0x008d, NtCreateSymbolicLinkObject, 32 ) \
++    SYSCALL_ENTRY( 0x008e, NtCreateThreadEx, 88 ) \
++    SYSCALL_ENTRY( 0x008f, NtCreateTimer, 32 ) \
++    SYSCALL_ENTRY( 0x0090, NtCreateToken, 104 ) \
++    SYSCALL_ENTRY( 0x0091, NtCreateTransaction, 80 ) \
++    SYSCALL_ENTRY( 0x0092, NtCreateUserProcess, 88 ) \
++    SYSCALL_ENTRY( 0x0093, NtDebugActiveProcess, 16 ) \
++    SYSCALL_ENTRY( 0x0094, NtDebugContinue, 24 ) \
++    SYSCALL_ENTRY( 0x0095, NtDeleteAtom, 8 ) \
++    SYSCALL_ENTRY( 0x0096, NtDeleteFile, 8 ) \
++    SYSCALL_ENTRY( 0x0097, NtDeleteKey, 8 ) \
++    SYSCALL_ENTRY( 0x0098, NtDeleteValueKey, 16 ) \
++    SYSCALL_ENTRY( 0x0099, NtDisplayString, 8 ) \
++    SYSCALL_ENTRY( 0x009a, NtFilterToken, 48 ) \
++    SYSCALL_ENTRY( 0x009b, NtFlushBuffersFileEx, 40 ) \
++    SYSCALL_ENTRY( 0x009c, NtFlushInstructionCache, 24 ) \
++    SYSCALL_ENTRY( 0x009d, NtFlushKey, 8 ) \
++    SYSCALL_ENTRY( 0x009e, NtFlushProcessWriteBuffers, 0 ) \
++    SYSCALL_ENTRY( 0x009f, NtFlushVirtualMemory, 32 ) \
++    SYSCALL_ENTRY( 0x00a0, NtGetContextThread, 16 ) \
++    SYSCALL_ENTRY( 0x00a1, NtGetCurrentProcessorNumber, 0 ) \
++    SYSCALL_ENTRY( 0x00a2, NtGetNextProcess, 40 ) \
++    SYSCALL_ENTRY( 0x00a3, NtGetNextThread, 48 ) \
++    SYSCALL_ENTRY( 0x00a4, NtGetNlsSectionPtr, 40 ) \
++    SYSCALL_ENTRY( 0x00a5, NtGetWriteWatch, 56 ) \
+     SYSCALL_ENTRY( 0x00a6, NtCreateDebugObject, 32 ) \
+-    SYSCALL_ENTRY( 0x00a7, NtLockVirtualMemory, 32 ) \
+-    SYSCALL_ENTRY( 0x00a8, NtMakePermanentObject, 8 ) \
+-    SYSCALL_ENTRY( 0x00a9, NtMakeTemporaryObject, 8 ) \
+-    SYSCALL_ENTRY( 0x00aa, NtMapViewOfSectionEx, 72 ) \
+-    SYSCALL_ENTRY( 0x00ab, NtNotifyChangeDirectoryFile, 72 ) \
+-    SYSCALL_ENTRY( 0x00ac, NtNotifyChangeKey, 80 ) \
+-    SYSCALL_ENTRY( 0x00ad, NtNotifyChangeMultipleKeys, 96 ) \
+-    SYSCALL_ENTRY( 0x00ae, NtOpenIoCompletion, 24 ) \
+-    SYSCALL_ENTRY( 0x00af, NtOpenJobObject, 24 ) \
+-    SYSCALL_ENTRY( 0x00b0, NtOpenKeyEx, 32 ) \
+-    SYSCALL_ENTRY( 0x00b1, NtOpenKeyTransacted, 32 ) \
+-    SYSCALL_ENTRY( 0x00b2, NtOpenKeyTransactedEx, 40 ) \
+-    SYSCALL_ENTRY( 0x00b3, NtOpenKeyedEvent, 24 ) \
+-    SYSCALL_ENTRY( 0x00b4, NtOpenMutant, 24 ) \
+-    SYSCALL_ENTRY( 0x00b5, NtOpenProcessToken, 24 ) \
+-    SYSCALL_ENTRY( 0x00b6, NtOpenSemaphore, 24 ) \
+-    SYSCALL_ENTRY( 0x00b7, NtOpenSymbolicLinkObject, 24 ) \
+-    SYSCALL_ENTRY( 0x00b8, NtOpenThread, 32 ) \
+-    SYSCALL_ENTRY( 0x00b9, NtOpenTimer, 24 ) \
+-    SYSCALL_ENTRY( 0x00ba, NtPrivilegeCheck, 24 ) \
+-    SYSCALL_ENTRY( 0x00bb, NtPulseEvent, 16 ) \
+-    SYSCALL_ENTRY( 0x00bc, NtQueryDirectoryObject, 56 ) \
+-    SYSCALL_ENTRY( 0x00bd, NtQueryEaFile, 72 ) \
+-    SYSCALL_ENTRY( 0x00be, NtQueryFullAttributesFile, 16 ) \
+-    SYSCALL_ENTRY( 0x00bf, NtQueryInformationAtom, 40 ) \
+-    SYSCALL_ENTRY( 0x00c0, NtQueryInformationJobObject, 40 ) \
+-    SYSCALL_ENTRY( 0x00c1, NtQueryInstallUILanguage, 8 ) \
+-    SYSCALL_ENTRY( 0x00c2, NtQueryIoCompletion, 40 ) \
+-    SYSCALL_ENTRY( 0x00c3, NtQueryLicenseValue, 40 ) \
+-    SYSCALL_ENTRY( 0x00c4, NtQueryMultipleValueKey, 48 ) \
+-    SYSCALL_ENTRY( 0x00c5, NtQueryMutant, 40 ) \
+-    SYSCALL_ENTRY( 0x00c6, NtQuerySecurityObject, 40 ) \
+-    SYSCALL_ENTRY( 0x00c7, NtQuerySemaphore, 40 ) \
+-    SYSCALL_ENTRY( 0x00c8, NtQuerySymbolicLinkObject, 24 ) \
+-    SYSCALL_ENTRY( 0x00c9, NtQuerySystemEnvironmentValue, 32 ) \
+-    SYSCALL_ENTRY( 0x00ca, NtQuerySystemEnvironmentValueEx, 40 ) \
+-    SYSCALL_ENTRY( 0x00cb, NtQuerySystemInformationEx, 48 ) \
+-    SYSCALL_ENTRY( 0x00cc, NtQueryTimerResolution, 24 ) \
+-    SYSCALL_ENTRY( 0x00cd, NtQueueApcThreadEx, 48 ) \
+-    SYSCALL_ENTRY( 0x00ce, NtQueueApcThreadEx2, 56 ) \
+-    SYSCALL_ENTRY( 0x00cf, NtRaiseException, 24 ) \
+-    SYSCALL_ENTRY( 0x00d0, NtRaiseHardError, 48 ) \
+-    SYSCALL_ENTRY( 0x00d1, NtRegisterThreadTerminatePort, 8 ) \
+-    SYSCALL_ENTRY( 0x00d2, NtReleaseKeyedEvent, 32 ) \
+-    SYSCALL_ENTRY( 0x00d3, NtRemoveIoCompletionEx, 48 ) \
+-    SYSCALL_ENTRY( 0x00d4, NtRemoveProcessDebug, 16 ) \
+-    SYSCALL_ENTRY( 0x00d5, NtRenameKey, 16 ) \
+-    SYSCALL_ENTRY( 0x00d6, NtReplaceKey, 24 ) \
+-    SYSCALL_ENTRY( 0x00d7, NtResetEvent, 16 ) \
+-    SYSCALL_ENTRY( 0x00d8, NtResetWriteWatch, 24 ) \
+-    SYSCALL_ENTRY( 0x00d9, NtRestoreKey, 24 ) \
+-    SYSCALL_ENTRY( 0x00da, NtResumeProcess, 8 ) \
+-    SYSCALL_ENTRY( 0x00db, NtRollbackTransaction, 16 ) \
+-    SYSCALL_ENTRY( 0x00dc, NtSaveKey, 16 ) \
+-    SYSCALL_ENTRY( 0x00dd, NtSecureConnectPort, 72 ) \
+-    SYSCALL_ENTRY( 0x00de, NtSetContextThread, 16 ) \
+-    SYSCALL_ENTRY( 0x00df, NtSetDebugFilterState, 24 ) \
+-    SYSCALL_ENTRY( 0x00e0, NtSetDefaultLocale, 16 ) \
+-    SYSCALL_ENTRY( 0x00e1, NtSetDefaultUILanguage, 8 ) \
+-    SYSCALL_ENTRY( 0x00e2, NtSetEaFile, 32 ) \
+-    SYSCALL_ENTRY( 0x00e3, NtSetInformationDebugObject, 40 ) \
+-    SYSCALL_ENTRY( 0x00e4, NtSetInformationJobObject, 32 ) \
+-    SYSCALL_ENTRY( 0x00e5, NtSetInformationKey, 32 ) \
+-    SYSCALL_ENTRY( 0x00e6, NtSetInformationToken, 32 ) \
+-    SYSCALL_ENTRY( 0x00e7, NtSetInformationVirtualMemory, 48 ) \
+-    SYSCALL_ENTRY( 0x00e8, NtSetIntervalProfile, 16 ) \
+-    SYSCALL_ENTRY( 0x00e9, NtSetIoCompletion, 40 ) \
+-    SYSCALL_ENTRY( 0x00ea, NtSetIoCompletionEx, 48 ) \
+-    SYSCALL_ENTRY( 0x00eb, NtSetLdtEntries, 32 ) \
+-    SYSCALL_ENTRY( 0x00ec, NtSetSecurityObject, 24 ) \
+-    SYSCALL_ENTRY( 0x00ed, NtSetSystemInformation, 24 ) \
+-    SYSCALL_ENTRY( 0x00ee, NtSetSystemTime, 16 ) \
+-    SYSCALL_ENTRY( 0x00ef, NtSetThreadExecutionState, 16 ) \
+-    SYSCALL_ENTRY( 0x00f0, NtSetTimerResolution, 24 ) \
+-    SYSCALL_ENTRY( 0x00f1, NtSetVolumeInformationFile, 40 ) \
+-    SYSCALL_ENTRY( 0x00f2, NtShutdownSystem, 8 ) \
+-    SYSCALL_ENTRY( 0x00f3, NtSignalAndWaitForSingleObject, 32 ) \
+-    SYSCALL_ENTRY( 0x00f4, NtSuspendProcess, 8 ) \
+-    SYSCALL_ENTRY( 0x00f5, NtSuspendThread, 16 ) \
+-    SYSCALL_ENTRY( 0x00f6, NtSystemDebugControl, 48 ) \
+-    SYSCALL_ENTRY( 0x00f7, NtTerminateJobObject, 16 ) \
+-    SYSCALL_ENTRY( 0x00f8, NtTestAlert, 0 ) \
+-    SYSCALL_ENTRY( 0x00f9, NtTraceControl, 48 ) \
+-    SYSCALL_ENTRY( 0x00fa, NtUnloadDriver, 8 ) \
+-    SYSCALL_ENTRY( 0x00fb, NtUnloadKey, 8 ) \
+-    SYSCALL_ENTRY( 0x00fc, NtUnlockFile, 40 ) \
+-    SYSCALL_ENTRY( 0x00fd, NtUnlockVirtualMemory, 32 ) \
+-    SYSCALL_ENTRY( 0x00fe, NtUnmapViewOfSectionEx, 24 ) \
+-    SYSCALL_ENTRY( 0x00ff, NtWaitForAlertByThreadId, 16 ) \
+-    SYSCALL_ENTRY( 0x0100, NtWaitForDebugEvent, 32 ) \
+-    SYSCALL_ENTRY( 0x0101, NtWaitForKeyedEvent, 32 ) \
+-    SYSCALL_ENTRY( 0x0102, NtQueryInformationByName, 40 )
++    SYSCALL_ENTRY( 0x00a7, NtImpersonateAnonymousToken, 8 ) \
++    SYSCALL_ENTRY( 0x00a8, NtInitializeNlsFiles, 24 ) \
++    SYSCALL_ENTRY( 0x00a9, NtInitiatePowerAction, 32 ) \
++    SYSCALL_ENTRY( 0x00aa, NtListenPort, 16 ) \
++    SYSCALL_ENTRY( 0x00ab, NtLoadDriver, 8 ) \
++    SYSCALL_ENTRY( 0x00ac, NtLoadKey, 16 ) \
++    SYSCALL_ENTRY( 0x00ad, NtLoadKey2, 24 ) \
++    SYSCALL_ENTRY( 0x00ae, NtLoadKeyEx, 64 ) \
++    SYSCALL_ENTRY( 0x00af, NtLockFile, 80 ) \
++    SYSCALL_ENTRY( 0x00b0, NtLockVirtualMemory, 32 ) \
++    SYSCALL_ENTRY( 0x00b1, NtMakePermanentObject, 8 ) \
++    SYSCALL_ENTRY( 0x00b2, NtMakeTemporaryObject, 8 ) \
++    SYSCALL_ENTRY( 0x00b3, NtMapViewOfSectionEx, 72 ) \
++    SYSCALL_ENTRY( 0x00b4, NtNotifyChangeDirectoryFile, 72 ) \
++    SYSCALL_ENTRY( 0x00b5, NtNotifyChangeKey, 80 ) \
++    SYSCALL_ENTRY( 0x00b6, NtNotifyChangeMultipleKeys, 96 ) \
++    SYSCALL_ENTRY( 0x00b7, NtOpenIoCompletion, 24 ) \
++    SYSCALL_ENTRY( 0x00b8, NtOpenJobObject, 24 ) \
++    SYSCALL_ENTRY( 0x00b9, NtOpenKeyEx, 32 ) \
++    SYSCALL_ENTRY( 0x00ba, NtOpenKeyTransacted, 32 ) \
++    SYSCALL_ENTRY( 0x00bb, NtOpenKeyTransactedEx, 40 ) \
++    SYSCALL_ENTRY( 0x00bc, NtOpenKeyedEvent, 24 ) \
++    SYSCALL_ENTRY( 0x00bd, NtOpenMutant, 24 ) \
++    SYSCALL_ENTRY( 0x00be, NtOpenProcessToken, 24 ) \
++    SYSCALL_ENTRY( 0x00bf, NtOpenSemaphore, 24 ) \
++    SYSCALL_ENTRY( 0x00c0, NtOpenSymbolicLinkObject, 24 ) \
++    SYSCALL_ENTRY( 0x00c1, NtOpenThread, 32 ) \
++    SYSCALL_ENTRY( 0x00c2, NtOpenTimer, 24 ) \
++    SYSCALL_ENTRY( 0x00c3, NtPrivilegeCheck, 24 ) \
++    SYSCALL_ENTRY( 0x00c4, NtPulseEvent, 16 ) \
++    SYSCALL_ENTRY( 0x00c5, NtQueryDirectoryObject, 56 ) \
++    SYSCALL_ENTRY( 0x00c6, NtQueryEaFile, 72 ) \
++    SYSCALL_ENTRY( 0x00c7, NtQueryFullAttributesFile, 16 ) \
++    SYSCALL_ENTRY( 0x00c8, NtQueryInformationAtom, 40 ) \
++    SYSCALL_ENTRY( 0x00c9, NtQueryInformationJobObject, 40 ) \
++    SYSCALL_ENTRY( 0x00ca, NtQueryInstallUILanguage, 8 ) \
++    SYSCALL_ENTRY( 0x00cb, NtQueryIoCompletion, 40 ) \
++    SYSCALL_ENTRY( 0x00cc, NtQueryLicenseValue, 40 ) \
++    SYSCALL_ENTRY( 0x00cd, NtQueryMultipleValueKey, 48 ) \
++    SYSCALL_ENTRY( 0x00ce, NtQueryMutant, 40 ) \
++    SYSCALL_ENTRY( 0x00cf, NtQuerySecurityObject, 40 ) \
++    SYSCALL_ENTRY( 0x00d0, NtQuerySemaphore, 40 ) \
++    SYSCALL_ENTRY( 0x00d1, NtQuerySymbolicLinkObject, 24 ) \
++    SYSCALL_ENTRY( 0x00d2, NtQuerySystemEnvironmentValue, 32 ) \
++    SYSCALL_ENTRY( 0x00d3, NtQuerySystemEnvironmentValueEx, 40 ) \
++    SYSCALL_ENTRY( 0x00d4, NtQuerySystemInformationEx, 48 ) \
++    SYSCALL_ENTRY( 0x00d5, NtQueryTimerResolution, 24 ) \
++    SYSCALL_ENTRY( 0x00d6, NtQueueApcThreadEx, 48 ) \
++    SYSCALL_ENTRY( 0x00d7, NtQueueApcThreadEx2, 56 ) \
++    SYSCALL_ENTRY( 0x00d8, NtRaiseException, 24 ) \
++    SYSCALL_ENTRY( 0x00d9, NtRaiseHardError, 48 ) \
++    SYSCALL_ENTRY( 0x00da, NtRegisterThreadTerminatePort, 8 ) \
++    SYSCALL_ENTRY( 0x00db, NtReleaseKeyedEvent, 32 ) \
++    SYSCALL_ENTRY( 0x00dc, NtRemoveIoCompletionEx, 48 ) \
++    SYSCALL_ENTRY( 0x00dd, NtRemoveProcessDebug, 16 ) \
++    SYSCALL_ENTRY( 0x00de, NtRenameKey, 16 ) \
++    SYSCALL_ENTRY( 0x00df, NtReplaceKey, 24 ) \
++    SYSCALL_ENTRY( 0x00e0, NtResetEvent, 16 ) \
++    SYSCALL_ENTRY( 0x00e1, NtResetWriteWatch, 24 ) \
++    SYSCALL_ENTRY( 0x00e2, NtRestoreKey, 24 ) \
++    SYSCALL_ENTRY( 0x00e3, NtResumeProcess, 8 ) \
++    SYSCALL_ENTRY( 0x00e4, NtRollbackTransaction, 16 ) \
++    SYSCALL_ENTRY( 0x00e5, NtSaveKey, 16 ) \
++    SYSCALL_ENTRY( 0x00e6, NtSecureConnectPort, 72 ) \
++    SYSCALL_ENTRY( 0x00e7, NtSetContextThread, 16 ) \
++    SYSCALL_ENTRY( 0x00e8, NtSetDebugFilterState, 24 ) \
++    SYSCALL_ENTRY( 0x00e9, NtSetDefaultLocale, 16 ) \
++    SYSCALL_ENTRY( 0x00ea, NtSetDefaultUILanguage, 8 ) \
++    SYSCALL_ENTRY( 0x00eb, NtSetEaFile, 32 ) \
++    SYSCALL_ENTRY( 0x00ec, NtSetInformationDebugObject, 40 ) \
++    SYSCALL_ENTRY( 0x00ed, NtSetInformationJobObject, 32 ) \
++    SYSCALL_ENTRY( 0x00ee, NtSetInformationKey, 32 ) \
++    SYSCALL_ENTRY( 0x00ef, NtSetInformationToken, 32 ) \
++    SYSCALL_ENTRY( 0x00f0, NtSetInformationVirtualMemory, 48 ) \
++    SYSCALL_ENTRY( 0x00f1, NtSetIntervalProfile, 16 ) \
++    SYSCALL_ENTRY( 0x00f2, NtSetIoCompletion, 40 ) \
++    SYSCALL_ENTRY( 0x00f3, NtSetIoCompletionEx, 48 ) \
++    SYSCALL_ENTRY( 0x00f4, NtSetLdtEntries, 32 ) \
++    SYSCALL_ENTRY( 0x00f5, NtSetSecurityObject, 24 ) \
++    SYSCALL_ENTRY( 0x00f6, NtSetSystemInformation, 24 ) \
++    SYSCALL_ENTRY( 0x00f7, NtSetSystemTime, 16 ) \
++    SYSCALL_ENTRY( 0x00f8, NtSetThreadExecutionState, 16 ) \
++    SYSCALL_ENTRY( 0x00f9, NtSetTimerResolution, 24 ) \
++    SYSCALL_ENTRY( 0x00fa, NtSetVolumeInformationFile, 40 ) \
++    SYSCALL_ENTRY( 0x00fb, NtShutdownSystem, 8 ) \
++    SYSCALL_ENTRY( 0x00fc, NtSignalAndWaitForSingleObject, 32 ) \
++    SYSCALL_ENTRY( 0x00fd, NtSuspendProcess, 8 ) \
++    SYSCALL_ENTRY( 0x00fe, NtSuspendThread, 16 ) \
++    SYSCALL_ENTRY( 0x00ff, NtSystemDebugControl, 48 ) \
++    SYSCALL_ENTRY( 0x0100, NtTerminateJobObject, 16 ) \
++    SYSCALL_ENTRY( 0x0101, NtTestAlert, 0 ) \
++    SYSCALL_ENTRY( 0x0102, NtQueryInformationByName, 40 ) \
++    SYSCALL_ENTRY( 0x0103, NtTraceControl, 48 ) \
++    SYSCALL_ENTRY( 0x0104, NtUnloadDriver, 8 ) \
++    SYSCALL_ENTRY( 0x0105, NtUnloadKey, 8 ) \
++    SYSCALL_ENTRY( 0x0106, NtUnlockFile, 40 ) \
++    SYSCALL_ENTRY( 0x0107, NtUnlockVirtualMemory, 32 ) \
++    SYSCALL_ENTRY( 0x0108, NtUnmapViewOfSectionEx, 24 ) \
++    SYSCALL_ENTRY( 0x0109, NtWaitForAlertByThreadId, 16 ) \
++    SYSCALL_ENTRY( 0x010a, NtWaitForDebugEvent, 32 ) \
++    SYSCALL_ENTRY( 0x010b, NtWaitForKeyedEvent, 32 )
+ #else
+ #define ALL_SYSCALLS ALL_SYSCALLS32
+ #endif
+diff --git a/dlls/ntdll/signal_arm.c b/dlls/ntdll/signal_arm.c
+index 9f4cc94..d36d34f 100644
+--- a/dlls/ntdll/signal_arm.c
++++ b/dlls/ntdll/signal_arm.c
+@@ -29,6 +29,7 @@
+ #define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winternl.h"
++#include "wine/alpc.h"
+ #include "wine/exception.h"
+ #include "ntdll_misc.h"
+ #include "wine/debug.h"
+diff --git a/dlls/ntdll/signal_arm64.c b/dlls/ntdll/signal_arm64.c
+index c4d1b15..4191ca8 100644
+--- a/dlls/ntdll/signal_arm64.c
++++ b/dlls/ntdll/signal_arm64.c
+@@ -31,6 +31,7 @@
+ #define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winternl.h"
++#include "wine/alpc.h"
+ #include "ddk/wdm.h"
+ #include "wine/exception.h"
+ #include "ntdll_misc.h"
+diff --git a/dlls/ntdll/signal_arm64ec.c b/dlls/ntdll/signal_arm64ec.c
+index 3a06107..463ea3b 100644
+--- a/dlls/ntdll/signal_arm64ec.c
++++ b/dlls/ntdll/signal_arm64ec.c
+@@ -28,6 +28,7 @@
+ #define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winternl.h"
++#include "wine/alpc.h"
+ #include "ddk/wdm.h"
+ #include "wine/exception.h"
+ #include "wine/list.h"
+diff --git a/dlls/ntdll/signal_x86_64.c b/dlls/ntdll/signal_x86_64.c
+index 3d4bd23..a27312b 100644
+--- a/dlls/ntdll/signal_x86_64.c
++++ b/dlls/ntdll/signal_x86_64.c
+@@ -32,6 +32,7 @@
+ #define WIN32_NO_STATUS
+ #include "windef.h"
+ #include "winternl.h"
++#include "wine/alpc.h"
+ #include "ddk/wdm.h"
+ #include "wine/exception.h"
+ #include "wine/list.h"
+diff --git a/dlls/ntdll/unix/alpc.c b/dlls/ntdll/unix/alpc.c
+new file mode 100644
+index 0000000..67ac58c
+--- /dev/null
++++ b/dlls/ntdll/unix/alpc.c
+@@ -0,0 +1,541 @@
++/*
++ * Advanced Local Procedure Call
++ *
++ * Copyright 2026 Zhiyi Zhang for CodeWeavers
++ * Copyright 2026 wine-uwp contributors (https://github.com/designgears/wine-uwp)
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "config.h"
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winternl.h"
++#include "wine/alpc.h"
++#include "wine/debug.h"
++#include "wine/server.h"
++#include "unix_private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(alpc);
++
++/* The kernel's coordinator of connected standby (\\PdcPort), which the immersive shell tells about its
++ * activity. It never has anything to say here: this computer doesn't do connected standby. Its port is
++ * an event, which the server takes for no port. */
++static BOOL is_power_coordinator( const UNICODE_STRING *name )
++{
++    static const WCHAR pdcW[] = {'\\','P','d','c','P','o','r','t'};
++    unsigned int i;
++
++    if (name->Length != sizeof(pdcW)) return FALSE;
++    for (i = 0; i < ARRAY_SIZE(pdcW); i++) if (ntdll_towlower( name->Buffer[i] ) != ntdll_towlower( pdcW[i] )) return FALSE;
++    return TRUE;
++}
++
++static NTSTATUS answer_for_power_coordinator( ALPC_PORT_MESSAGE *send, ALPC_PORT_MESSAGE *receive, SIZE_T *size )
++{
++    /* the answer is the message itself, a success */
++    if (send && receive && send != receive && size) memcpy( receive, send, *size );
++    if (send && receive)
++    {
++        struct { ULONG type; ULONG pad; NTSTATUS status; } *request = (void *)(receive + 1);
++        /* starting and ending an activity: the first field of the answer is what came of it */
++        if (request->type == 4) request->status = STATUS_SUCCESS;
++    }
++    return receive && !send ? STATUS_TIMEOUT : STATUS_SUCCESS;
++}
++
++/* same layout rules as ntdll's AlpcGetMessageAttribute, which lives on the PE side */
++static SIZE_T attr_header_size( ULONG flags )
++{
++    static const struct { ULONG attribute; SIZE_T size; } sizes[] =
++    {
++        { ALPC_MESSAGE_SECURITY_ATTRIBUTE, sizeof(ALPC_SECURITY_ATTR) },
++        { ALPC_MESSAGE_VIEW_ATTRIBUTE, sizeof(ALPC_VIEW_ATTR) },
++        { ALPC_MESSAGE_CONTEXT_ATTRIBUTE, sizeof(ALPC_CONTEXT_ATTR) },
++        { ALPC_MESSAGE_HANDLE_ATTRIBUTE, sizeof(ALPC_HANDLE_ATTR) },
++        { ALPC_MESSAGE_TOKEN_ATTRIBUTE, sizeof(ALPC_TOKEN_ATTR) },
++        { ALPC_MESSAGE_DIRECT_ATTRIBUTE, sizeof(ALPC_DIRECT_ATTR) },
++        { ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE, sizeof(ALPC_WORK_ON_BEHALF_ATTR) },
++    };
++    SIZE_T size = sizeof(ALPC_MESSAGE_ATTRIBUTES);
++    unsigned int i;
++    for (i = 0; i < ARRAY_SIZE(sizes); i++) if (flags & sizes[i].attribute) size += sizes[i].size;
++    return size;
++}
++
++static void *get_attribute( ALPC_MESSAGE_ATTRIBUTES *attrs, ULONG flag )
++{
++    if (!attrs || (flag & attrs->AllocatedAttributes & ALPC_MESSAGE_ATTRIBUTE_ALL) != flag) return NULL;
++    return (unsigned char *)attrs + attr_header_size( attrs->AllocatedAttributes & ~(flag | (flag - 1)) );
++}
++
++/* copy a received message into the caller's buffers */
++static NTSTATUS fill_received_message( ALPC_PORT_MESSAGE *msg, SIZE_T *msg_size, ALPC_MESSAGE_ATTRIBUTES *attrs,
++                                       const struct alpc_receive_reply *reply, const void *data )
++{
++    SIZE_T total = sizeof(*msg) + reply->size;
++
++    if (msg_size && *msg_size && *msg_size < total)
++    {
++        if (msg_size) *msg_size = total;
++        return STATUS_BUFFER_TOO_SMALL;
++    }
++    memset( msg, 0, sizeof(*msg) );
++    msg->DataLength  = reply->size;
++    msg->TotalLength = total;
++    msg->Type        = reply->type;
++    msg->ClientId.UniqueProcess = ULongToHandle( reply->pid );
++    msg->ClientId.UniqueThread  = ULongToHandle( reply->tid );
++    msg->MessageId   = reply->msg_id;
++    memcpy( msg + 1, data, reply->size );
++    TRACE( "received type %u len %u id %u from %04x.%04x\n", msg->Type, msg->DataLength, (unsigned int)msg->MessageId,
++           (unsigned int)reply->pid, (unsigned int)reply->tid );
++    if (msg_size) *msg_size = total;
++
++    if (attrs)
++    {
++        attrs->ValidAttributes = 0;
++        if (attrs->AllocatedAttributes & ALPC_MESSAGE_CONTEXT_ATTRIBUTE)
++        {
++            ALPC_CONTEXT_ATTR *ctx = get_attribute( attrs, ALPC_MESSAGE_CONTEXT_ATTRIBUTE );
++            ctx->PortContext    = (void *)(ULONG_PTR)reply->port_context;
++            ctx->MessageContext = (void *)(ULONG_PTR)reply->context;
++            ctx->Sequence       = reply->sequence;
++            ctx->MessageId      = reply->msg_id;
++            ctx->CallbackId     = 0;
++            attrs->ValidAttributes |= ALPC_MESSAGE_CONTEXT_ATTRIBUTE;
++        }
++        if ((attrs->AllocatedAttributes & ALPC_MESSAGE_HANDLE_ATTRIBUTE) && reply->msg_handle)
++        {
++            ALPC_HANDLE_ATTR *h = get_attribute( attrs, ALPC_MESSAGE_HANDLE_ATTRIBUTE );
++            h->Flags         = 0;
++            h->Handle        = wine_server_ptr_handle( reply->msg_handle );
++            h->ObjectType    = 0;
++            h->DesiredAccess = 0;
++            attrs->ValidAttributes |= ALPC_MESSAGE_HANDLE_ATTRIBUTE;
++        }
++    }
++    return STATUS_SUCCESS;
++}
++
++/* receive a message, waiting on the port until one arrives; REFUSED: the port's connection was refused */
++static NTSTATUS receive_message( HANDLE port, unsigned int reply_id, ALPC_PORT_MESSAGE *msg, SIZE_T *msg_size,
++                                 ALPC_MESSAGE_ATTRIBUTES *attrs, LARGE_INTEGER *timeout, BOOL *refused )
++{
++    SIZE_T buffer_size = (msg_size && *msg_size > sizeof(*msg)) ? *msg_size - sizeof(*msg) : 65535;
++    void *buffer;
++    unsigned int status;
++
++    if (!(buffer = malloc( buffer_size ))) return STATUS_NO_MEMORY;
++    for (;;)
++    {
++        struct alpc_receive_reply info;
++
++        SERVER_START_REQ( alpc_receive )
++        {
++            req->handle   = wine_server_obj_handle( port );
++            req->reply_id = reply_id;
++            wine_server_set_reply( req, buffer, buffer_size );
++            status = wine_server_call( req );
++            info = *reply;
++        }
++        SERVER_END_REQ;
++
++        if (status == STATUS_PENDING)
++        {
++            status = NtWaitForSingleObject( port, FALSE, timeout );
++            if (status == STATUS_TIMEOUT || status == STATUS_USER_APC || status == STATUS_ALERTED) break;
++            if (status) break;
++            continue;
++        }
++        if (!status)
++        {
++            if (refused) *refused = info.refused;
++            status = fill_received_message( msg, msg_size, attrs, &info, buffer );
++        }
++        else if (status == STATUS_BUFFER_TOO_SMALL && msg_size) *msg_size = sizeof(*msg) + info.size;
++        break;
++    }
++    free( buffer );
++    return status;
++}
++
++/* extract the transferred handle and message context from the caller's send attributes */
++static void get_send_attributes( ALPC_MESSAGE_ATTRIBUTES *attrs, obj_handle_t *handle, unsigned int *access, client_ptr_t *context )
++{
++    *handle = 0; *access = 0; *context = 0;
++    if (!attrs) return;
++    if (attrs->ValidAttributes & ALPC_MESSAGE_HANDLE_ATTRIBUTE)
++    {
++        ALPC_HANDLE_ATTR *h = get_attribute( attrs, ALPC_MESSAGE_HANDLE_ATTRIBUTE );
++        if (h && h->Handle && !(h->Flags & 0x00010000 /* ALPC_HANDLEFLG_INDIRECT */))
++        {
++            *handle = wine_server_obj_handle( h->Handle );
++            *access = h->DesiredAccess;
++        }
++        else if (h && (h->Flags & 0x00010000)) FIXME( "indirect handle attribute not supported\n" );
++    }
++    if (attrs->ValidAttributes & ALPC_MESSAGE_CONTEXT_ATTRIBUTE)
++    {
++        ALPC_CONTEXT_ATTR *ctx = get_attribute( attrs, ALPC_MESSAGE_CONTEXT_ATTRIBUTE );
++        if (ctx) *context = (client_ptr_t)(ULONG_PTR)ctx->MessageContext;
++    }
++    if (attrs->ValidAttributes & ~(ALPC_MESSAGE_HANDLE_ATTRIBUTE | ALPC_MESSAGE_CONTEXT_ATTRIBUTE |
++                                   ALPC_MESSAGE_SECURITY_ATTRIBUTE | ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE))
++        FIXME( "unsupported send attributes %#x\n", (unsigned int)attrs->ValidAttributes );
++}
++
++/******************************************************************************
++ *              NtAlpcAcceptConnectPort  (NTDLL.@)
++ */
++NTSTATUS WINAPI NtAlpcAcceptConnectPort( HANDLE *communication_port, HANDLE connection_port,
++                                         ULONG flags, OBJECT_ATTRIBUTES *attr, ALPC_PORT_ATTRIBUTES *port_attr,
++                                         void *port_context, ALPC_PORT_MESSAGE *connection_msg,
++                                         ALPC_MESSAGE_ATTRIBUTES *msg_attr, BOOLEAN accept )
++{
++    unsigned int status;
++
++    TRACE( "%p, %p, %#x, %p, %p, %p, %p, %p, %d\n", communication_port, connection_port, (int)flags, attr,
++           port_attr, port_context, connection_msg, msg_attr, accept );
++
++    if (!connection_msg) return STATUS_INVALID_PARAMETER;
++    if (communication_port) *communication_port = NULL;
++
++    SERVER_START_REQ( alpc_accept_connect )
++    {
++        req->handle  = wine_server_obj_handle( connection_port );
++        req->msg_id  = connection_msg->MessageId;
++        req->accept  = accept;
++        req->flags   = port_attr ? port_attr->Flags : 0;
++        req->context = (client_ptr_t)(ULONG_PTR)port_context;
++        if (connection_msg->DataLength) wine_server_add_data( req, connection_msg + 1, connection_msg->DataLength );
++        if (!(status = wine_server_call( req )) && communication_port)
++            *communication_port = wine_server_ptr_handle( reply->handle );
++    }
++    SERVER_END_REQ;
++    return status;
++}
++
++/******************************************************************************
++ *              NtAlpcConnectPort  (NTDLL.@)
++ */
++NTSTATUS WINAPI NtAlpcConnectPort( HANDLE *port_handle, UNICODE_STRING *port_name,
++                                   OBJECT_ATTRIBUTES *obj_attr, ALPC_PORT_ATTRIBUTES *port_attr,
++                                   DWORD flags, PSID required_server_sid,
++                                   ALPC_PORT_MESSAGE *connect_msg, SIZE_T *connect_msg_size,
++                                   ALPC_MESSAGE_ATTRIBUTES *send_msg_attr,
++                                   ALPC_MESSAGE_ATTRIBUTES *recv_msg_attr, LARGE_INTEGER *timeout )
++{
++    OBJECT_ATTRIBUTES name_attr;
++    struct object_attributes *objattr;
++    data_size_t len;
++    unsigned int status;
++    obj_handle_t handle = 0, xfer_handle;
++    unsigned int xfer_access, msg_id = 0;
++    client_ptr_t context;
++    HANDLE port;
++
++    TRACE( "%p, %s, %p, %p, %#x, %p, %p, %p, %p, %p, %p\n", port_handle, debugstr_us( port_name ), obj_attr,
++           port_attr, (int)flags, required_server_sid, connect_msg, connect_msg_size, send_msg_attr,
++           recv_msg_attr, timeout );
++
++    if (!port_handle || !port_name) return STATUS_INVALID_PARAMETER;
++    *port_handle = NULL;
++    if (is_power_coordinator( port_name )) return NtCreateEvent( port_handle, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE );
++
++    InitializeObjectAttributes( &name_attr, port_name, 0, NULL, NULL );
++    if ((status = alloc_object_attributes( &name_attr, &objattr, &len ))) return status;
++    get_send_attributes( send_msg_attr, &xfer_handle, &xfer_access, &context );
++
++    SERVER_START_REQ( alpc_connect_port )
++    {
++        req->flags         = port_attr ? port_attr->Flags : 0;
++        req->handle        = xfer_handle;
++        req->handle_access = xfer_access;
++        wine_server_add_data( req, objattr, len );
++        if (connect_msg && connect_msg->DataLength) wine_server_add_data( req, connect_msg + 1, connect_msg->DataLength );
++        if (!(status = wine_server_call( req )))
++        {
++            handle = reply->handle;
++            msg_id = reply->msg_id;
++        }
++    }
++    SERVER_END_REQ;
++    free( objattr );
++    if (status)
++    {
++        WARN( "connect to %s failed, status %#x\n", debugstr_us( port_name ), status );
++        return status;
++    }
++    port = wine_server_ptr_handle( handle );
++
++    /* wait for the server's accept / refuse */
++    {
++        char buffer[sizeof(ALPC_PORT_MESSAGE) + 65535];
++        ALPC_PORT_MESSAGE *reply_msg = (ALPC_PORT_MESSAGE *)buffer;
++        SIZE_T size = sizeof(buffer);
++        BOOL refused = FALSE;
++
++        status = receive_message( port, msg_id, reply_msg, &size, recv_msg_attr, timeout, &refused );
++        if (!status && connect_msg && connect_msg_size)
++        {
++            SIZE_T copy = min( *connect_msg_size, size );
++            memcpy( connect_msg, reply_msg, copy );
++            *connect_msg_size = copy;
++        }
++        if (!status && (reply_msg->Type == ALPC_MESSAGE_TYPE_PORT_CLOSED || refused))
++            status = STATUS_PORT_CONNECTION_REFUSED;
++    }
++    if (status)
++    {
++        NtClose( port );
++        return status == STATUS_TIMEOUT ? STATUS_TIMEOUT : status;
++    }
++    *port_handle = port;
++    TRACE( "connected %p to %s\n", port, debugstr_us( port_name ) );
++    return STATUS_SUCCESS;
++}
++
++NTSTATUS WINAPI NtAlpcCreatePort( HANDLE *port_handle, OBJECT_ATTRIBUTES *attr, ALPC_PORT_ATTRIBUTES *port_attr )
++{
++    struct object_attributes *objattr = NULL;
++    unsigned int status;
++    data_size_t len = 0;
++
++    TRACE( "%p, %p, %p.\n", port_handle, attr, port_attr );
++
++    if (!port_handle) return STATUS_ACCESS_VIOLATION;
++
++    *port_handle = NULL;
++
++    if (port_attr)
++        TRACE( "port attributes: flags %#x qos (length %#x impersonation_level %d tracking_mode %d "
++               "effective only %d) max_msg_length %#lx memory_bandwidth %#lx max_pool_usage %#lx "
++               "max_section_size %#lx max_view_size %#lx max_total_section_size %#lx.\n",
++               port_attr->Flags, port_attr->SecurityQos.Length, port_attr->SecurityQos.ImpersonationLevel,
++               port_attr->SecurityQos.ContextTrackingMode, port_attr->SecurityQos.EffectiveOnly,
++               port_attr->MaxMessageLength, port_attr->MemoryBandwidth, port_attr->MaxPoolUsage,
++               port_attr->MaxSectionSize, port_attr->MaxViewSize, port_attr->MaxTotalSectionSize );
++
++    if (port_attr && port_attr->Flags & 0x100000) return STATUS_INVALID_PARAMETER;
++
++    if (attr)
++    {
++        if (attr->ObjectName) TRACE( "name %s.\n", debugstr_us( attr->ObjectName ) );
++        if ((status = alloc_object_attributes( attr, &objattr, &len ))) return status;
++    }
++
++    SERVER_START_REQ( alpc_create_port )
++    {
++        if (port_attr)
++        {
++            req->flags = port_attr->Flags;
++            req->max_msg_len = port_attr->MaxMessageLength;
++        }
++        else
++        {
++            req->flags = 0;
++            req->max_msg_len = 65535;
++        }
++        wine_server_add_data( req, objattr, len );
++        if (!(status = wine_server_call( req )))
++        {
++            *port_handle = wine_server_ptr_handle( reply->handle );
++            TRACE( "created %p.\n", *port_handle );
++        }
++        else
++        {
++            WARN( "status %#x.\n", status );
++        }
++    }
++    SERVER_END_REQ;
++    free( objattr );
++    return status;
++}
++
++
++/******************************************************************************
++ *              NtAlpcDisconnectPort  (NTDLL.@)
++ */
++NTSTATUS WINAPI NtAlpcDisconnectPort( HANDLE port_handle, ULONG flags )
++{
++    unsigned int status;
++
++    TRACE( "%p, %#x\n", port_handle, (unsigned int)flags );
++
++    SERVER_START_REQ( alpc_disconnect )
++    {
++        req->handle = wine_server_obj_handle( port_handle );
++        status = wine_server_call( req );
++    }
++    SERVER_END_REQ;
++    return status == STATUS_OBJECT_TYPE_MISMATCH ? STATUS_SUCCESS : status;
++}
++
++/******************************************************************************
++ *              NtAlpcCancelMessage  (NTDLL.@)
++ */
++NTSTATUS WINAPI NtAlpcCancelMessage( HANDLE port_handle, ULONG flags, void *context )
++{
++    FIXME( "%p, %#x, %p: stub\n", port_handle, (unsigned int)flags, context );
++    return STATUS_INVALID_HANDLE;
++}
++
++/******************************************************************************
++ *              NtAlpcSendWaitReceivePort  (NTDLL.@)
++ */
++NTSTATUS WINAPI NtAlpcSendWaitReceivePort( HANDLE port_handle, ULONG flags, ALPC_PORT_MESSAGE *send_msg,
++                                           ALPC_MESSAGE_ATTRIBUTES *send_msg_attr, ALPC_PORT_MESSAGE *recv_msg,
++                                           SIZE_T *recv_msg_size, ALPC_MESSAGE_ATTRIBUTES *recv_msg_attr,
++                                           LARGE_INTEGER *timeout )
++{
++    unsigned int status = STATUS_SUCCESS, reply_id = 0;
++
++    TRACE( "%p, %#x, %p, %p, %p, %p, %p, %p\n", port_handle, (unsigned int)flags, send_msg, send_msg_attr,
++           recv_msg, recv_msg_size, recv_msg_attr, timeout );
++
++    if (send_msg)
++    {
++        obj_handle_t xfer_handle;
++        unsigned int xfer_access;
++        client_ptr_t context;
++
++        get_send_attributes( send_msg_attr, &xfer_handle, &xfer_access, &context );
++        TRACE( "sending type %u len %u id %u total %u flags %#x header %s\n", send_msg->Type, send_msg->DataLength,
++               (unsigned int)send_msg->MessageId, send_msg->TotalLength, (unsigned int)flags,
++               wine_dbgstr_an( (const char *)send_msg, sizeof(*send_msg) + min( send_msg->DataLength, 32 ) ) );
++        SERVER_START_REQ( alpc_send )
++        {
++            req->handle        = wine_server_obj_handle( port_handle );
++            req->flags         = flags;
++            req->msg_id        = send_msg->MessageId;
++            req->context       = context;
++            req->msg_handle    = xfer_handle;
++            req->handle_access = xfer_access;
++            if (send_msg->DataLength) wine_server_add_data( req, send_msg + 1, send_msg->DataLength );
++            if (!(status = wine_server_call( req ))) reply_id = reply->msg_id;
++        }
++        SERVER_END_REQ;
++        if (status == STATUS_OBJECT_TYPE_MISMATCH) return answer_for_power_coordinator( send_msg, recv_msg, recv_msg_size );
++        if (status)
++        {
++            WARN( "send on %p failed, status %#x\n", port_handle, status );
++            return status;
++        }
++        if (!(flags & ALPC_MSGFLG_SYNC_REQUEST)) reply_id = 0;
++    }
++
++    if (recv_msg)
++        status = receive_message( port_handle, reply_id, recv_msg, recv_msg_size, recv_msg_attr, timeout, NULL );
++
++    return status == STATUS_OBJECT_TYPE_MISMATCH ? answer_for_power_coordinator( NULL, recv_msg, recv_msg_size ) : status;
++}
++
++/******************************************************************************
++ *              NtAlpcImpersonateClientOfPort  (NTDLL.@)
++ */
++NTSTATUS WINAPI NtAlpcImpersonateClientOfPort( HANDLE port_handle, ALPC_PORT_MESSAGE *msg, void *reserved )
++{
++    HANDLE process_token, token;
++    OBJECT_ATTRIBUTES attr;
++    SECURITY_QUALITY_OF_SERVICE qos = { sizeof(qos), SecurityImpersonation, SECURITY_STATIC_TRACKING, FALSE };
++    NTSTATUS status;
++
++    TRACE( "%p, %p, %p\n", port_handle, msg, reserved );
++
++    /* every client is the same user on this host; impersonate our own token so that callers which
++     * expect an impersonation token to be present (and query it) keep working */
++    if ((status = NtOpenProcessToken( GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &process_token ))) return status;
++    InitializeObjectAttributes( &attr, NULL, 0, NULL, NULL );
++    attr.SecurityQualityOfService = &qos;
++    status = NtDuplicateToken( process_token, TOKEN_IMPERSONATE | TOKEN_QUERY, &attr, FALSE, TokenImpersonation, &token );
++    NtClose( process_token );
++    if (status) return status;
++    status = NtSetInformationThread( GetCurrentThread(), ThreadImpersonationToken, &token, sizeof(token) );
++    NtClose( token );
++    return status;
++}
++
++/******************************************************************************
++ *              NtAlpcConnectPortEx  (NTDLL.@)
++ *
++ * Windows 8+ variant taking OBJECT_ATTRIBUTES for the connection port instead of a name.
++ * Used by CoreMessaging.dll to reach \BaseNamedObjects\CoreMessagingRegistrar.
++ */
++NTSTATUS WINAPI NtAlpcConnectPortEx( HANDLE *port_handle, OBJECT_ATTRIBUTES *connection_attr,
++                                     OBJECT_ATTRIBUTES *client_attr, ALPC_PORT_ATTRIBUTES *port_attr,
++                                     ULONG flags, SECURITY_DESCRIPTOR *server_sd, ALPC_PORT_MESSAGE *msg,
++                                     SIZE_T *msg_len, ALPC_MESSAGE_ATTRIBUTES *out_attr,
++                                     ALPC_MESSAGE_ATTRIBUTES *in_attr, LARGE_INTEGER *timeout )
++{
++    TRACE( "%p %p %p %p %#x %p %p %p %p %p %p\n", port_handle, connection_attr, client_attr, port_attr,
++           (int)flags, server_sd, msg, msg_len, out_attr, in_attr, timeout );
++    if (!connection_attr || !connection_attr->ObjectName) return STATUS_INVALID_PARAMETER;
++    if (connection_attr->RootDirectory) FIXME( "root directory %p ignored\n", connection_attr->RootDirectory );
++    return NtAlpcConnectPort( port_handle, connection_attr->ObjectName, client_attr, port_attr, flags,
++                              server_sd, msg, msg_len, out_attr, in_attr, timeout );
++}
++
++/******************************************************************************
++ *              NtAlpcQueryInformation  (NTDLL.@)
++ */
++NTSTATUS WINAPI NtAlpcQueryInformation( HANDLE port_handle, ULONG info_class, void *info, ULONG len, ULONG *ret_len )
++{
++    unsigned int status;
++
++    TRACE( "%p %u %p %u %p\n", port_handle, (int)info_class, info, (int)len, ret_len );
++
++    if (info_class != 0 /* AlpcBasicInformation */)
++    {
++        FIXME( "class %u not supported\n", (int)info_class );
++        return STATUS_INVALID_INFO_CLASS;
++    }
++    if (len < sizeof(ALPC_BASIC_INFORMATION)) return STATUS_INFO_LENGTH_MISMATCH;
++    SERVER_START_REQ( alpc_query_info )
++    {
++        req->handle = wine_server_obj_handle( port_handle );
++        if (!(status = wine_server_call( req )))
++        {
++            ALPC_BASIC_INFORMATION *basic = info;
++            basic->Flags       = reply->flags;
++            basic->SequenceNo  = reply->sequence;
++            basic->PortContext = (void *)(ULONG_PTR)reply->context;
++            if (ret_len) *ret_len = sizeof(*basic);
++        }
++    }
++    SERVER_END_REQ;
++    if (status == STATUS_OBJECT_TYPE_MISMATCH)
++    {
++        /* The coordinator's: who disconnects waits until it has seen as many messages as the port's
++         * sequence number says, which counts from one */
++        ALPC_BASIC_INFORMATION *basic = info;
++        basic->Flags       = 0;
++        basic->SequenceNo  = 1;
++        basic->PortContext = NULL;
++        if (ret_len) *ret_len = sizeof(*basic);
++        status = STATUS_SUCCESS;
++    }
++    return status;
++}
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index 07bfabb..ed37950 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -89,6 +89,7 @@
+ #include "winnls.h"
+ #include "winioctl.h"
+ #include "winternl.h"
++#include "wine/alpc.h"
+ #include "unix_private.h"
+ #include "wine/list.h"
+ #include "ntsyscalls.h"
+diff --git a/dlls/ntdll/version.c b/dlls/ntdll/version.c
+index 218f6ed..df1fbfb 100644
+--- a/dlls/ntdll/version.c
++++ b/dlls/ntdll/version.c
+@@ -596,6 +596,17 @@ static DWORD get_edition_product( DWORD fallback )
+     return fallback;
+ }
+ 
++/***********************************************************************
++ *           RtlIsMultiSessionSku    (NTDLL.@)
++ *
++ * Whether several users can be logged on, as on every Windows for a PC.
++ */
++BOOLEAN WINAPI RtlIsMultiSessionSku(void)
++{
++    TRACE("\n");
++    return TRUE;
++}
++
+ /***********************************************************************
+  *           RtlGetProductInfo    (NTDLL.@)
+  *
+diff --git a/dlls/sechost/sechost.spec b/dlls/sechost/sechost.spec
+index dd09fa4..82b6b3a 100644
+--- a/dlls/sechost/sechost.spec
++++ b/dlls/sechost/sechost.spec
+@@ -94,7 +94,7 @@
+ @ stub EventAccessControl
+ @ stub EventAccessQuery
+ @ stub EventAccessRemove
+-@ stub FreeTransientObjectSecurityDescriptor
++@ stdcall FreeTransientObjectSecurityDescriptor(ptr)
+ @ stdcall GetDefaultIdentityProvider(ptr)
+ @ stdcall GetIdentityProviderInfoByGUID(ptr ptr ptr)
+ @ stdcall GetIdentityProviderInfoByName(wstr ptr ptr)
+@@ -178,7 +178,7 @@
+ @ stdcall QueryServiceStatus(long ptr)
+ @ stdcall QueryServiceStatusEx(long long ptr long ptr)
+ @ stub QueryTraceProcessingHandle
+-@ stub QueryTransientObjectSecurityDescriptor
++@ stdcall QueryTransientObjectSecurityDescriptor(long wstr ptr)
+ @ stub QueryUserServiceName
+ @ stub QueryUserServiceNameForContext
+ @ stdcall RegisterServiceCtrlHandlerA(str ptr)
+diff --git a/dlls/sechost/security.c b/dlls/sechost/security.c
+index 4003a79..7d2b002 100644
+--- a/dlls/sechost/security.c
++++ b/dlls/sechost/security.c
+@@ -1339,3 +1339,28 @@ BOOL WINAPI CapabilityCheck( HANDLE token, const WCHAR *capability, BOOL *has )
+     *has = TRUE;
+     return TRUE;
+ }
++
++/******************************************************************************
++ * QueryTransientObjectSecurityDescriptor   (sechost.@)
++ *
++ * The access rules of a service's object without a place of its own: 8 a message port, 9 an RPC interface.
++ */
++LONG WINAPI QueryTransientObjectSecurityDescriptor( DWORD type, const WCHAR *name, PSECURITY_DESCRIPTOR *sd )
++{
++    TRACE( "%lu, %s, %p\n", type, debugstr_w(name), sd );
++
++    if (!sd) return 0xc000000d; /* STATUS_INVALID_PARAMETER */
++    /* Windows has a list of them by name; its default lets every program and app connect */
++    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW( L"D:(A;;GA;;;WD)(A;;GA;;;S-1-15-2-1)", SDDL_REVISION_1, sd, NULL ))
++        return 0xc0000017; /* STATUS_NO_MEMORY */
++    return 0;
++}
++
++/******************************************************************************
++ * FreeTransientObjectSecurityDescriptor   (sechost.@)
++ */
++void WINAPI FreeTransientObjectSecurityDescriptor( PSECURITY_DESCRIPTOR sd )
++{
++    TRACE( "%p\n", sd );
++    LocalFree( sd );
++}
+diff --git a/dlls/sechost/service.c b/dlls/sechost/service.c
+index f4991c8..b7e9afa 100644
+--- a/dlls/sechost/service.c
++++ b/dlls/sechost/service.c
+@@ -2260,15 +2260,6 @@ BOOL WINAPI I_ScUnregisterDeviceNotification( HDEVNOTIFY handle )
+     return TRUE;
+ }
+ 
+-/******************************************************************************
+- * WaitServiceState   (sechost.@)
+- */
+-DWORD WINAPI WaitServiceState( SC_HANDLE service, DWORD notify, DWORD timeout, HANDLE cancel )
+-{
+-    FIXME( "%p %#lx %lu %p: stub\n", service, notify, timeout, cancel );
+-    return ERROR_CALL_NOT_IMPLEMENTED;
+-}
+-
+ /* win4wine: a subscription's thread waits for the changes one by one. Windows
+  * tells the present state first. */
+ #define SERVICE_CHANGE_STATUS 2
+@@ -2440,6 +2431,59 @@ void WINAPI UnsubscribeServiceChangeNotifications( void *subscription )
+     free_subscription( sub );
+ }
+ 
++struct service_state_wait
++{
++    DWORD mask;
++    DWORD state;
++    HANDLE reached;
++};
++
++static void CALLBACK service_state_callback( DWORD notify, void *context )
++{
++    struct service_state_wait *wait = context;
++    DWORD state;
++
++    if (wait->state || !(notify & wait->mask)) return;
++    for (state = SERVICE_STOPPED; !(notify & wait->mask & (1 << (state - 1))); state++) /* nothing */;
++    wait->state = state;
++    SetEvent( wait->reached );
++}
++
++/******************************************************************************
++ * WaitServiceState   (sechost.@)
++ *
++ * Waits until the service is in one of the states in MASK (SERVICE_NOTIFY_*) and returns which.
++ */
++DWORD WINAPI WaitServiceState( SC_HANDLE service, DWORD mask, DWORD timeout, HANDLE cancel )
++{
++    struct service_state_wait wait = { mask };
++    HANDLE handles[2];
++    void *subscription;
++    DWORD err;
++
++    TRACE( "%p %#lx %lu %p\n", service, mask, timeout, cancel );
++
++    if (!(wait.reached = CreateEventW( NULL, TRUE, FALSE, NULL ))) return 0;
++    if (!(err = SubscribeServiceChangeNotifications( service, SERVICE_CHANGE_STATUS, service_state_callback,
++                                                     &wait, &subscription )))
++    {
++        handles[0] = wait.reached;
++        handles[1] = cancel;
++        switch (WaitForMultipleObjects( cancel ? 2 : 1, handles, FALSE, timeout ))
++        {
++        case WAIT_OBJECT_0: break;
++        case WAIT_OBJECT_0 + 1: err = ERROR_CANCELLED; break;
++        case WAIT_TIMEOUT: err = ERROR_TIMEOUT; break;
++        default: err = GetLastError(); break;
++        }
++        UnsubscribeServiceChangeNotifications( subscription );
++    }
++    CloseHandle( wait.reached );
++    if (!err) return wait.state;
++    SetLastError( err );
++    return 0;
++}
++
+ /******************************************************************************
+  *     I_QueryTagInformation   (sechost.@)
+  *
+diff --git a/dlls/w32time/main.c b/dlls/w32time/main.c
+index a6bbdca..717cdc0 100644
+--- a/dlls/w32time/main.c
++++ b/dlls/w32time/main.c
+@@ -683,3 +683,11 @@ HRESULT WINAPI W32TimeSetConfig( DWORD property, DWORD type, const BYTE *data, D
+     return HRESULT_FROM_WIN32( RegSetKeyValueW( HKEY_LOCAL_MACHINE, config[property].key, config[property].value,
+                                                 type, data, size ) );
+ }
++
++/***********************************************************************
++ *		SvchostPushServiceGlobals (w32time.@)
++ */
++void WINAPI SvchostPushServiceGlobals( void *globals )
++{
++    TRACE( "%p\n", globals );
++}
+diff --git a/dlls/w32time/w32time.spec b/dlls/w32time/w32time.spec
+index b6588fb..5cbd760 100644
+--- a/dlls/w32time/w32time.spec
++++ b/dlls/w32time/w32time.spec
+@@ -6,7 +6,7 @@
+ 5 stub DllRegisterServer
+ 6 stub DllUnregisterServer
+ 7 stdcall SvchostEntry_W32Time(long ptr)
+-8 stub SvchostPushServiceGlobals
++8 stdcall SvchostPushServiceGlobals(ptr)
+ 9 stub TimeProvClose
+ 10 stub TimeProvCommand
+ 11 stub TimeProvOpen
+diff --git a/dlls/wow64/syscall.c b/dlls/wow64/syscall.c
+index 64d445a..758ffe2 100644
+--- a/dlls/wow64/syscall.c
++++ b/dlls/wow64/syscall.c
+@@ -27,6 +27,7 @@
+ #include "winbase.h"
+ #include "winnt.h"
+ #include "winternl.h"
++#include "wine/alpc.h"
+ #include "rtlsupportapi.h"
+ #include "wine/unixlib.h"
+ #include "wine/asm.h"
+@@ -433,6 +434,96 @@ NTSTATUS WINAPI wow64_NtAllocateLocallyUniqueId( UINT *args )
+     return NtAllocateLocallyUniqueId( luid );
+ }
+ 
++/**********************************************************************
++ *           wow64_NtAlpcAcceptConnectPort
++ */
++NTSTATUS WINAPI wow64_NtAlpcAcceptConnectPort( UINT *args )
++{
++    FIXME( "not implemented for 32-bit programs\n" );
++    return STATUS_INVALID_HANDLE;
++}
++
++
++/**********************************************************************
++ *           wow64_NtAlpcCancelMessage
++ */
++NTSTATUS WINAPI wow64_NtAlpcCancelMessage( UINT *args )
++{
++    FIXME( "not implemented for 32-bit programs\n" );
++    return STATUS_INVALID_HANDLE;
++}
++
++
++/**********************************************************************
++ *           wow64_NtAlpcConnectPort
++ */
++NTSTATUS WINAPI wow64_NtAlpcConnectPort( UINT *args )
++{
++    FIXME( "not implemented for 32-bit programs\n" );
++    return STATUS_OBJECT_NAME_NOT_FOUND;
++}
++
++
++/**********************************************************************
++ *           wow64_NtAlpcConnectPortEx
++ */
++NTSTATUS WINAPI wow64_NtAlpcConnectPortEx( UINT *args )
++{
++    FIXME( "not implemented for 32-bit programs\n" );
++    return STATUS_OBJECT_NAME_NOT_FOUND;
++}
++
++
++/**********************************************************************
++ *           wow64_NtAlpcCreatePort
++ */
++NTSTATUS WINAPI wow64_NtAlpcCreatePort( UINT *args )
++{
++    FIXME( "not implemented for 32-bit programs\n" );
++    return STATUS_NOT_IMPLEMENTED;
++}
++
++
++/**********************************************************************
++ *           wow64_NtAlpcDisconnectPort
++ */
++NTSTATUS WINAPI wow64_NtAlpcDisconnectPort( UINT *args )
++{
++    FIXME( "not implemented for 32-bit programs\n" );
++    return STATUS_INVALID_HANDLE;
++}
++
++
++/**********************************************************************
++ *           wow64_NtAlpcImpersonateClientOfPort
++ */
++NTSTATUS WINAPI wow64_NtAlpcImpersonateClientOfPort( UINT *args )
++{
++    FIXME( "not implemented for 32-bit programs\n" );
++    return STATUS_INVALID_HANDLE;
++}
++
++
++/**********************************************************************
++ *           wow64_NtAlpcQueryInformation
++ */
++NTSTATUS WINAPI wow64_NtAlpcQueryInformation( UINT *args )
++{
++    FIXME( "not implemented for 32-bit programs\n" );
++    return STATUS_INVALID_HANDLE;
++}
++
++
++/**********************************************************************
++ *           wow64_NtAlpcSendWaitReceivePort
++ */
++NTSTATUS WINAPI wow64_NtAlpcSendWaitReceivePort( UINT *args )
++{
++    FIXME( "not implemented for 32-bit programs\n" );
++    return STATUS_INVALID_HANDLE;
++}
++
++
+ /**********************************************************************
+  *           wow64_NtAllocateReserveObject
+  */
+diff --git a/include/Makefile.in b/include/Makefile.in
+index db2bf7a..5d0c7e2 100644
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -960,6 +960,7 @@ SOURCES = \
+ 	windowscontracts.idl \
+ 	windowsx.h \
+ 	wine/afd.h \
++	wine/alpc.h \
+ 	wine/asm.h \
+ 	wine/atsvc.idl \
+ 	wine/condrv.h \
+diff --git a/include/wine/alpc.h b/include/wine/alpc.h
+new file mode 100644
+index 0000000..2a8aa43
+--- /dev/null
++++ b/include/wine/alpc.h
+@@ -0,0 +1,193 @@
++/*
++ * Advanced local procedure calls
++ *
++ * Copyright 2026 Zhiyi Zhang for CodeWeavers
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __WINE_WINE_ALPC_H
++#define __WINE_WINE_ALPC_H
++
++/* Connection flags */
++#define ALPC_SYNC_CONNECTION                    0x00020000 /* Synchronous connection request message, note that this doesn't affect normal messages */
++
++/* Port attribute flags */
++#define ALPC_PORTFLG_ALLOWIMPERSONATION         0x00010000 /* Allow server to impersonate the client */
++#define ALPC_PORTFLG_NON_BLOCKING_RECEIVE       0x00040000 /* Return immediately when there is no data to receive */
++#define ALPC_PORTFLG_ALLOW_DUP_OBJECT           0x00080000 /* Allow duplicating objects */
++
++/* Message flags */
++#define ALPC_MSGFLG_NONE                        0x00000000
++#define ALPC_MSGFLG_REPLY_MESSAGE               0x00000001 /* Message is a reply */
++#define ALPC_MSGFLG_LPC_MODE                    0x00000002
++#define ALPC_MSGFLG_RELEASE_MESSAGE             0x00010000 /* Release the captured message */
++#define ALPC_MSGFLG_SYNC_REQUEST                0x00020000 /* Synchronously send and receive message */
++
++/* Message attribute flags */
++#define ALPC_MESSAGE_SECURITY_ATTRIBUTE         0x80000000
++#define ALPC_MESSAGE_VIEW_ATTRIBUTE             0x40000000
++#define ALPC_MESSAGE_CONTEXT_ATTRIBUTE          0x20000000
++#define ALPC_MESSAGE_HANDLE_ATTRIBUTE           0x10000000
++#define ALPC_MESSAGE_TOKEN_ATTRIBUTE            0x08000000
++#define ALPC_MESSAGE_DIRECT_ATTRIBUTE           0x04000000
++#define ALPC_MESSAGE_WORK_ON_BEHALF_ATTRIBUTE   0x02000000
++#define ALPC_MESSAGE_ATTRIBUTE_ALL              0xfe000000
++
++/* Message types */
++typedef enum _ALPC_MESSAGE_TYPE
++{
++    ALPC_MESSAGE_TYPE_REQUEST = 1,
++    ALPC_MESSAGE_TYPE_REPLY,
++    ALPC_MESSAGE_TYPE_DATAGRAM,
++    ALPC_MESSAGE_TYPE_LOST_REPLY,
++    ALPC_MESSAGE_TYPE_PORT_CLOSED,
++    ALPC_MESSAGE_TYPE_CLIENT_DIED,
++    ALPC_MESSAGE_TYPE_EXCEPTION,
++    ALPC_MESSAGE_TYPE_DEBUG_EVENT,
++    ALPC_MESSAGE_TYPE_ERROR_EVENT,
++    ALPC_MESSAGE_TYPE_CONNECTION_REQUEST,
++    ALPC_MESSAGE_TYPE_CONNECTION_REPLY,
++    ALPC_MESSAGE_TYPE_CANCELED,
++    ALPC_MESSAGE_TYPE_UNREGISTER_PROCESS
++} ALPC_MESSAGE_TYPE;
++
++typedef struct _ALPC_PORT_MESSAGE
++{
++    union
++    {
++        struct
++        {
++            USHORT DataLength;
++            USHORT TotalLength;
++        } DUMMYSTRUCTNAME1;
++        ULONG Length;
++    } DUMMYUNIONNAME1;
++    union
++    {
++        struct
++        {
++            USHORT Type;
++            USHORT DataInfoOffset;
++        } DUMMYSTRUCTNAME2;
++        ULONG ZeroInit;
++    } DUMMYUNIONNAME2;
++    union
++    {
++        CLIENT_ID ClientId;
++        double DoNotUseThisField;
++    } DUMMYUNIONNAME3;
++    ULONG MessageId;
++    union
++    {
++        SIZE_T ClientViewSize;
++        ULONG CallbackId;
++    } DUMMYUNIONNAME4;
++} ALPC_PORT_MESSAGE, *PALPC_PORT_MESSAGE, ALPC_PORT_MESSAGE_HEADER, *PALPC_PORT_MESSAGE_HEADER;
++
++typedef struct _ALPC_MESSAGE_ATTRIBUTES
++{
++    ULONG AllocatedAttributes;
++    ULONG ValidAttributes;
++} ALPC_MESSAGE_ATTRIBUTES, *PALPC_MESSAGE_ATTRIBUTES;
++
++typedef struct _ALPC_SECURITY_ATTR
++{
++    ULONG Flags;
++    SECURITY_QUALITY_OF_SERVICE *QoS;
++    HANDLE ContextHandle;
++} ALPC_SECURITY_ATTR, *PALPC_SECURITY_ATTR;
++
++typedef struct _ALPC_VIEW_ATTR
++{
++    ULONG Flags;
++    HANDLE SectionHandle;
++    void *ViewBase;
++    SIZE_T ViewSize;
++} ALPC_VIEW_ATTR, *PALPC_VIEW_ATTR;
++
++typedef struct _ALPC_CONTEXT_ATTR
++{
++    void *PortContext;
++    void *MessageContext;
++    ULONG Sequence;
++    ULONG MessageId;
++    ULONG CallbackId;
++} ALPC_CONTEXT_ATTR, * PALPC_CONTEXT_ATTR;
++
++typedef struct _ALPC_HANDLE_ATTR
++{
++    ULONG Flags;
++    HANDLE Handle;
++    ULONG ObjectType;
++    ACCESS_MASK DesiredAccess;
++} ALPC_HANDLE_ATTR, *PALPC_HANDLE_ATTR;
++
++typedef struct _ALPC_TOKEN_ATTR
++{
++    ULONGLONG TokenId;
++    ULONGLONG AuthenticationId;
++    ULONGLONG ModifiedId;
++} ALPC_TOKEN_ATTR, *PALPC_TOKEN_ATTR;
++
++typedef struct _ALPC_DIRECT_ATTR
++{
++    HANDLE Event;
++} ALPC_DIRECT_ATTR, *PALPC_DIRECT_ATTR;
++
++typedef struct _ALPC_WORK_ON_BEHALF_ATTR
++{
++    ULONGLONG Ticket;
++} ALPC_WORK_ON_BEHALF_ATTR, *PALPC_WORK_ON_BEHALF_ATTR;
++
++typedef struct _ALPC_BASIC_INFORMATION
++{
++    ULONG Flags;
++    ULONG SequenceNo;
++    PVOID PortContext;
++} ALPC_BASIC_INFORMATION, *PALPC_BASIC_INFORMATION;
++
++typedef struct _ALPC_PORT_ATTRIBUTES
++{
++    ULONG Flags;
++    SECURITY_QUALITY_OF_SERVICE SecurityQos;
++    SIZE_T MaxMessageLength;
++    SIZE_T MemoryBandwidth;
++    SIZE_T MaxPoolUsage;
++    SIZE_T MaxSectionSize;
++    SIZE_T MaxViewSize;
++    SIZE_T MaxTotalSectionSize;
++    ULONG DupObjectTypes;
++#ifdef _WIN64
++    ULONG Reserved;
++#endif
++} ALPC_PORT_ATTRIBUTES, *PALPC_PORT_ATTRIBUTES;
++
++#define ALPC_PORT_QUERY_STATE                   0x0001
++#define ALPC_PORT_ALL_ACCESS                    (STANDARD_RIGHTS_ALL | ALPC_PORT_QUERY_STATE)
++
++NTSYSAPI void *    WINAPI AlpcGetMessageAttribute(ALPC_MESSAGE_ATTRIBUTES *,ULONG);
++NTSYSAPI NTSTATUS  WINAPI AlpcInitializeMessageAttribute(ULONG,ALPC_MESSAGE_ATTRIBUTES *,SIZE_T,SIZE_T *);
++NTSYSAPI NTSTATUS  WINAPI NtAlpcAcceptConnectPort(HANDLE*,HANDLE,DWORD,OBJECT_ATTRIBUTES*,ALPC_PORT_ATTRIBUTES*,void*,ALPC_PORT_MESSAGE*,ALPC_MESSAGE_ATTRIBUTES*,BOOLEAN);
++NTSYSAPI NTSTATUS  WINAPI NtAlpcConnectPort(HANDLE*,UNICODE_STRING*,OBJECT_ATTRIBUTES*,ALPC_PORT_ATTRIBUTES*,DWORD,PSID,ALPC_PORT_MESSAGE*,SIZE_T*, ALPC_MESSAGE_ATTRIBUTES*,ALPC_MESSAGE_ATTRIBUTES*,LARGE_INTEGER*);
++NTSYSAPI NTSTATUS  WINAPI NtAlpcConnectPortEx(HANDLE*,OBJECT_ATTRIBUTES*,OBJECT_ATTRIBUTES*,ALPC_PORT_ATTRIBUTES*,ULONG,SECURITY_DESCRIPTOR*,ALPC_PORT_MESSAGE*,SIZE_T*,ALPC_MESSAGE_ATTRIBUTES*,ALPC_MESSAGE_ATTRIBUTES*,LARGE_INTEGER*);
++NTSYSAPI NTSTATUS  WINAPI NtAlpcQueryInformation(HANDLE,ULONG,void*,ULONG,ULONG*);
++NTSYSAPI NTSTATUS  WINAPI NtAlpcCreatePort(HANDLE*,OBJECT_ATTRIBUTES*,ALPC_PORT_ATTRIBUTES*);
++NTSYSAPI NTSTATUS  WINAPI NtAlpcDisconnectPort(HANDLE,ULONG);
++NTSYSAPI NTSTATUS  WINAPI NtAlpcImpersonateClientOfPort(HANDLE,ALPC_PORT_MESSAGE*,void*);
++NTSYSAPI NTSTATUS  WINAPI NtAlpcSendWaitReceivePort(HANDLE,DWORD,ALPC_PORT_MESSAGE*,ALPC_MESSAGE_ATTRIBUTES*,ALPC_PORT_MESSAGE*, SIZE_T*,ALPC_MESSAGE_ATTRIBUTES*,LARGE_INTEGER*);
++NTSYSAPI NTSTATUS  WINAPI NtAlpcCancelMessage(HANDLE,ULONG,void*);
++
++#endif /* __WINE_WINE_ALPC_H */
+diff --git a/include/wine/server_protocol.h b/include/wine/server_protocol.h
+index 50bc685..3b8aea5 100644
+--- a/include/wine/server_protocol.h
++++ b/include/wine/server_protocol.h
+@@ -6203,6 +6203,132 @@ struct get_shared_icon_reply
+ };
+ 
+ 
++
++struct alpc_create_port_request
++{
++    struct request_header __header;
++    unsigned int        flags;
++    mem_size_t          max_msg_len;
++    /* VARARG(obj_attr,object_attributes); */
++};
++struct alpc_create_port_reply
++{
++    struct reply_header __header;
++    obj_handle_t        handle;
++    char __pad_12[4];
++};
++
++
++
++struct alpc_connect_port_request
++{
++    struct request_header __header;
++    unsigned int        flags;
++    obj_handle_t        handle;
++    unsigned int        handle_access;
++    /* VARARG(obj_attr,object_attributes); */
++    /* VARARG(data,bytes); */
++};
++struct alpc_connect_port_reply
++{
++    struct reply_header __header;
++    obj_handle_t        handle;
++    unsigned int        msg_id;
++};
++
++
++
++struct alpc_accept_connect_request
++{
++    struct request_header __header;
++    obj_handle_t        handle;
++    unsigned int        msg_id;
++    int                 accept;
++    unsigned int        flags;
++    char __pad_28[4];
++    client_ptr_t        context;
++    /* VARARG(data,bytes); */
++};
++struct alpc_accept_connect_reply
++{
++    struct reply_header __header;
++    obj_handle_t        handle;
++    char __pad_12[4];
++};
++
++
++
++struct alpc_send_request
++{
++    struct request_header __header;
++    obj_handle_t        handle;
++    unsigned int        flags;
++    unsigned int        msg_id;
++    client_ptr_t        context;
++    obj_handle_t        msg_handle;
++    unsigned int        handle_access;
++    /* VARARG(data,bytes); */
++};
++struct alpc_send_reply
++{
++    struct reply_header __header;
++    unsigned int        msg_id;
++    char __pad_12[4];
++};
++
++
++
++struct alpc_receive_request
++{
++    struct request_header __header;
++    obj_handle_t        handle;
++    unsigned int        reply_id;
++    char __pad_20[4];
++};
++struct alpc_receive_reply
++{
++    struct reply_header __header;
++    unsigned int        msg_id;
++    unsigned int        type;
++    process_id_t        pid;
++    thread_id_t         tid;
++    client_ptr_t        context;
++    client_ptr_t        port_context;
++    unsigned int        sequence;
++    obj_handle_t        msg_handle;
++    int                 refused;
++    data_size_t         size;
++    /* VARARG(data,bytes); */
++};
++
++
++
++struct alpc_disconnect_request
++{
++    struct request_header __header;
++    obj_handle_t        handle;
++};
++struct alpc_disconnect_reply
++{
++    struct reply_header __header;
++};
++
++
++
++struct alpc_query_info_request
++{
++    struct request_header __header;
++    obj_handle_t        handle;
++};
++struct alpc_query_info_reply
++{
++    struct reply_header __header;
++    unsigned int        flags;
++    unsigned int        sequence;
++    client_ptr_t        context;
++};
++
++
+ enum request
+ {
+     REQ_new_process,
+@@ -6513,6 +6639,13 @@ enum request
+     REQ_d3dkmt_mutex_release,
+     REQ_set_shared_icon,
+     REQ_get_shared_icon,
++    REQ_alpc_create_port,
++    REQ_alpc_connect_port,
++    REQ_alpc_accept_connect,
++    REQ_alpc_send,
++    REQ_alpc_receive,
++    REQ_alpc_disconnect,
++    REQ_alpc_query_info,
+     REQ_NB_REQUESTS
+ };
+ 
+@@ -6828,6 +6961,13 @@ union generic_request
+     struct d3dkmt_mutex_release_request d3dkmt_mutex_release_request;
+     struct set_shared_icon_request set_shared_icon_request;
+     struct get_shared_icon_request get_shared_icon_request;
++    struct alpc_create_port_request alpc_create_port_request;
++    struct alpc_connect_port_request alpc_connect_port_request;
++    struct alpc_accept_connect_request alpc_accept_connect_request;
++    struct alpc_send_request alpc_send_request;
++    struct alpc_receive_request alpc_receive_request;
++    struct alpc_disconnect_request alpc_disconnect_request;
++    struct alpc_query_info_request alpc_query_info_request;
+ };
+ union generic_reply
+ {
+@@ -7141,6 +7281,13 @@ union generic_reply
+     struct d3dkmt_mutex_release_reply d3dkmt_mutex_release_reply;
+     struct set_shared_icon_reply set_shared_icon_reply;
+     struct get_shared_icon_reply get_shared_icon_reply;
++    struct alpc_create_port_reply alpc_create_port_reply;
++    struct alpc_connect_port_reply alpc_connect_port_reply;
++    struct alpc_accept_connect_reply alpc_accept_connect_reply;
++    struct alpc_send_reply alpc_send_reply;
++    struct alpc_receive_reply alpc_receive_reply;
++    struct alpc_disconnect_reply alpc_disconnect_reply;
++    struct alpc_query_info_reply alpc_query_info_reply;
+ };
+ 
+ #define SERVER_PROTOCOL_VERSION 933
+diff --git a/programs/svchost/svchost.c b/programs/svchost/svchost.c
+index 618147a..0e7fc3e 100644
+--- a/programs/svchost/svchost.c
++++ b/programs/svchost/svchost.c
+@@ -102,6 +102,115 @@ static LPWSTR ExpandEnv(LPWSTR string)
+     return expanded_string;
+ }
+ 
++/* What svchost gives the services that ask for it (SvchostPushServiceGlobals). */
++struct svchost_globals
++{
++    PSID null_sid;
++    PSID world_sid;
++    PSID local_sid;
++    PSID network_sid;
++    PSID local_system_sid;
++    PSID local_service_sid;
++    PSID network_service_sid;
++    PSID builtin_domain_sid;
++    PSID authenticated_user_sid;
++    PSID anonymous_logon_sid;
++    PSID admins_sid;
++    PSID users_sid;
++    PSID guests_sid;
++    PSID power_users_sid;
++    PSID account_operators_sid;
++    PSID system_operators_sid;
++    PSID print_operators_sid;
++    PSID backup_operators_sid;
++    DWORD (WINAPI *start_rpc_server)(const WCHAR *name, void *iface);
++    DWORD (WINAPI *stop_rpc_server)(void *iface);
++    DWORD (WINAPI *stop_rpc_server_ex)(void *iface);
++    void (WINAPI *netbios_open)(void);
++    void (WINAPI *netbios_close)(void);
++    DWORD (WINAPI *netbios_reset)(UCHAR lana);
++    DWORD (WINAPI *register_stop_callback)(HANDLE *wait, const WCHAR *name, HANDLE object,
++                                           WAITORTIMERCALLBACK callback, void *context, DWORD flags);
++};
++
++static DWORD WINAPI start_rpc_server(const WCHAR *name, void *iface)
++{
++    WINE_FIXME("%s, %p: stub\n", wine_dbgstr_w(name), iface);
++    return ERROR_CALL_NOT_IMPLEMENTED;
++}
++
++static DWORD WINAPI stop_rpc_server(void *iface)
++{
++    WINE_FIXME("%p: stub\n", iface);
++    return ERROR_CALL_NOT_IMPLEMENTED;
++}
++
++static void WINAPI netbios_open_close(void)
++{
++}
++
++static DWORD WINAPI netbios_reset(UCHAR lana)
++{
++    return ERROR_SUCCESS;
++}
++
++/* Calls CALLBACK once OBJECT, by which the service is told to stop, is signaled. */
++static DWORD WINAPI register_stop_callback(HANDLE *wait, const WCHAR *name, HANDLE object,
++                                           WAITORTIMERCALLBACK callback, void *context, DWORD flags)
++{
++    WINE_TRACE("%s, %p, %p, %p, %#lx\n", wine_dbgstr_w(name), object, callback, context, flags);
++    if (!wait || !callback) return ERROR_INVALID_PARAMETER;
++    if (!RegisterWaitForSingleObject(wait, object, callback, context, INFINITE, flags | WT_EXECUTEONLYONCE))
++        return GetLastError();
++    return ERROR_SUCCESS;
++}
++
++static const struct svchost_globals *get_globals(void)
++{
++    static struct svchost_globals globals;
++    static const struct { SIZE_T offset; WELL_KNOWN_SID_TYPE type; } sids[] =
++    {
++#define SID_FIELD(field, type) { FIELD_OFFSET(struct svchost_globals, field), type }
++        SID_FIELD(null_sid, WinNullSid),
++        SID_FIELD(world_sid, WinWorldSid),
++        SID_FIELD(local_sid, WinLocalSid),
++        SID_FIELD(network_sid, WinNetworkSid),
++        SID_FIELD(local_system_sid, WinLocalSystemSid),
++        SID_FIELD(local_service_sid, WinLocalServiceSid),
++        SID_FIELD(network_service_sid, WinNetworkServiceSid),
++        SID_FIELD(builtin_domain_sid, WinBuiltinDomainSid),
++        SID_FIELD(authenticated_user_sid, WinAuthenticatedUserSid),
++        SID_FIELD(anonymous_logon_sid, WinAnonymousSid),
++        SID_FIELD(admins_sid, WinBuiltinAdministratorsSid),
++        SID_FIELD(users_sid, WinBuiltinUsersSid),
++        SID_FIELD(guests_sid, WinBuiltinGuestsSid),
++        SID_FIELD(power_users_sid, WinBuiltinPowerUsersSid),
++        SID_FIELD(account_operators_sid, WinBuiltinAccountOperatorsSid),
++        SID_FIELD(system_operators_sid, WinBuiltinSystemOperatorsSid),
++        SID_FIELD(print_operators_sid, WinBuiltinPrintOperatorsSid),
++        SID_FIELD(backup_operators_sid, WinBuiltinBackupOperatorsSid),
++#undef SID_FIELD
++    };
++    DWORD size;
++    int i;
++
++    if (globals.register_stop_callback) return &globals;
++    for (i = 0; i < ARRAY_SIZE(sids); i++)
++    {
++        PSID sid = malloc(size = SECURITY_MAX_SID_SIZE);
++        if (sid && CreateWellKnownSid(sids[i].type, NULL, sid, &size)) *(PSID *)((char *)&globals + sids[i].offset) = sid;
++        else free(sid);
++    }
++    globals.start_rpc_server = start_rpc_server;
++    globals.stop_rpc_server = stop_rpc_server;
++    globals.stop_rpc_server_ex = stop_rpc_server;
++    globals.netbios_open = netbios_open_close;
++    globals.netbios_close = netbios_open_close;
++    globals.netbios_reset = netbios_reset;
++    globals.register_stop_callback = register_stop_callback;
++    return &globals;
++}
++
+ /* Fill in service table entry for a specified service */
+ static BOOL AddServiceElem(LPWSTR service_name,
+         SERVICE_TABLE_ENTRYW *service_table_entry)
+@@ -113,6 +222,7 @@ static BOOL AddServiceElem(LPWSTR service_name,
+     LPWSTR dll_name_long = NULL;
+     LPSTR dll_service_main = NULL;
+     HMODULE library = NULL;
++    void (WINAPI *push_globals)(const struct svchost_globals *);
+     LPSERVICE_MAIN_FUNCTIONW service_main_func = NULL;
+     BOOL success = FALSE;
+     DWORD reg_size;
+@@ -204,11 +314,8 @@ static BOOL AddServiceElem(LPWSTR service_name,
+         goto cleanup;
+     }
+ 
+-    if (GetProcAddress(library, "SvchostPushServiceGlobals"))
+-    {
+-        WINE_FIXME("library %s expects undocumented SvchostPushServiceGlobals function to be called\n",
+-                   wine_dbgstr_w(dll_name_long));
+-    }
++    if ((push_globals = (void *)GetProcAddress(library, "SvchostPushServiceGlobals")))
++        push_globals(get_globals());
+ 
+     /* Fill in the service table entry */
+     service_table_entry->lpServiceName = service_name;
+diff --git a/server/Makefile.in b/server/Makefile.in
+index 84a6bd7..0dd5395 100644
+--- a/server/Makefile.in
++++ b/server/Makefile.in
+@@ -1,6 +1,7 @@
+ PROGRAMS = wineserver
+ 
+ SOURCES = \
++	alpc.c \
+ 	async.c \
+ 	atom.c \
+ 	change.c \
+diff --git a/server/alpc.c b/server/alpc.c
+new file mode 100644
+index 0000000..346f2e1
+--- /dev/null
++++ b/server/alpc.c
+@@ -0,0 +1,597 @@
++/*
++ * Server-side ALPC (Advanced Local Procedure Call) ports
++ *
++ * Copyright 2026 wine-uwp contributors (https://github.com/designgears/wine-uwp)
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * Model: a named connection port receives connection requests; accepting one creates a pair of
++ * communication ports (server side and client side) whose queues feed each other. Messages carry an
++ * id, type, sender ids, an optional transferred handle and a message context. Ports are waitable and
++ * signaled while their queue is non-empty (or a pending connection has been decided).
++ */
++
++#include "config.h"
++
++#include <assert.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <stdarg.h>
++#include <string.h>
++#include <sys/types.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winternl.h"
++#include "wine/alpc.h"
++
++#include "handle.h"
++#include "thread.h"
++#include "process.h"
++#include "security.h"
++#include "request.h"
++
++static const WCHAR alpc_port_name[] = {'A','L','P','C',' ','P','o','r','t'};
++
++struct type_descr alpc_port_type =
++{
++    { alpc_port_name, sizeof(alpc_port_name) }, /* name */
++    ALPC_PORT_ALL_ACCESS,                       /* valid_access */
++    {                                           /* mapping */
++         STANDARD_RIGHTS_READ | ALPC_PORT_QUERY_STATE,
++         DELETE | ALPC_PORT_QUERY_STATE,
++         0,
++         ALPC_PORT_ALL_ACCESS
++    },
++};
++
++enum alpc_port_enum_type
++{
++    CONNECTION_PORT,
++    COMMUNICATION_PORT
++};
++
++enum alpc_port_status
++{
++    UNINITIALIZED,   /* client port waiting for accept/refuse */
++    CONNECTED,
++    REFUSED,
++    DISCONNECTED
++};
++
++struct alpc_msg
++{
++    struct list         entry;          /* entry in port queue or pending list */
++    unsigned int        id;             /* message id */
++    unsigned short      type;           /* ALPC_MESSAGE_TYPE_* */
++    process_id_t        pid;            /* sender process id */
++    thread_id_t         tid;            /* sender thread id */
++    client_ptr_t        context;        /* message context of the sender */
++    struct alpc_port   *reply_port;     /* sender port (for connection requests: the connecting client port) */
++    struct alpc_port   *dest_port;      /* server-side communication port the message was addressed to, if any */
++    struct object      *handle_obj;     /* transferred object, if any */
++    unsigned int        handle_access;  /* access for the transferred handle */
++    data_size_t         size;           /* data size */
++    char                data[1];        /* message data */
++};
++
++struct alpc_port
++{
++    struct object            obj;                   /* object header */
++    enum alpc_port_enum_type type;                  /* communication port or connection port */
++    enum alpc_port_status    status;                /* port status */
++    unsigned int             flags;                 /* flags in port attributes */
++    mem_size_t               max_msg_len;           /* max message length in port attributes */
++    struct alpc_port        *peer;                  /* other end of a communication port */
++    struct alpc_port        *connection;            /* connection port whose queue a server-side communication port shares */
++    client_ptr_t             context;               /* port context (server side) */
++    unsigned int             sequence;              /* messages received */
++    struct list              queue;                 /* incoming messages */
++    struct list              pending;               /* received connection requests awaiting accept */
++    struct object           *sync;                  /* signaled while a message (or a connection verdict) is waiting */
++};
++
++static unsigned int next_msg_id = 1;
++
++static void alpc_port_dump( struct object *obj, int verbose );
++static struct object *alpc_port_get_sync( struct object *obj );
++static int alpc_port_close_handle( struct object *obj, struct process *process, obj_handle_t handle );
++static void alpc_port_destroy( struct object *obj );
++
++static const struct object_ops alpc_port_ops =
++{
++    sizeof(struct alpc_port),    /* size */
++    &alpc_port_type,             /* type */
++    alpc_port_dump,              /* dump */
++    NULL,                        /* add_queue */
++    NULL,                        /* remove_queue */
++    NULL,                        /* signaled */
++    NULL,                        /* satisfied */
++    no_signal,                   /* signal */
++    no_get_fd,                   /* get_fd */
++    alpc_port_get_sync,          /* get_sync */
++    default_map_access,          /* map_access */
++    default_get_sd,              /* get_sd */
++    default_set_sd,              /* set_sd */
++    default_get_full_name,       /* get_full_name */
++    no_lookup_name,              /* lookup_name */
++    directory_link_name,         /* link_name */
++    default_unlink_name,         /* unlink_name */
++    no_open_file,                /* open_file */
++    no_kernel_obj_list,          /* get_kernel_obj_list */
++    alpc_port_close_handle,      /* close_handle */
++    alpc_port_destroy            /* destroy */
++};
++
++static void alpc_port_dump( struct object *obj, int verbose )
++{
++    struct alpc_port *port = (struct alpc_port *)obj;
++    assert( obj->ops == &alpc_port_ops );
++    fprintf( stderr, "ALPC Port type=%d status=%d peer=%p queued=%d\n", port->type, port->status, port->peer,
++             list_empty( &port->queue ) ? 0 : 1 );
++}
++
++static bool init_port( struct alpc_port *port, enum alpc_port_enum_type type, unsigned int flags, mem_size_t max_msg_len )
++{
++    port->type        = type;
++    port->flags       = flags;
++    port->max_msg_len = max_msg_len;
++    port->status      = type == CONNECTION_PORT ? CONNECTED : UNINITIALIZED;
++    port->peer        = NULL;
++    port->connection  = NULL;
++    port->context     = 0;
++    port->sequence    = 0;
++    list_init( &port->queue );
++    list_init( &port->pending );
++    port->sync = create_internal_sync( 1, 0 );
++    return !!port->sync;
++}
++
++static struct object *alpc_port_get_sync( struct object *obj )
++{
++    struct alpc_port *port = (struct alpc_port *)obj;
++    assert( obj->ops == &alpc_port_ops );
++    /* server-side communication ports share their connection port's queue, so wait on its sync */
++    if (port->connection && port->status != DISCONNECTED) return grab_object( port->connection->sync );
++    return grab_object( port->sync );
++}
++
++/* a port is signaled while something is waiting to be picked up */
++static void update_signal( struct alpc_port *port )
++{
++    if (!list_empty( &port->queue ) || port->status == REFUSED || port->status == DISCONNECTED)
++        signal_sync( port->sync );
++    else
++        reset_sync( port->sync );
++}
++
++static void free_msg( struct alpc_msg *msg )
++{
++    if (msg->reply_port) release_object( msg->reply_port );
++    if (msg->dest_port) release_object( msg->dest_port );
++    if (msg->handle_obj) release_object( msg->handle_obj );
++    free( msg );
++}
++
++static struct alpc_msg *alloc_msg( unsigned short type, const void *data, data_size_t size )
++{
++    struct alpc_msg *msg = mem_alloc( offsetof( struct alpc_msg, data[size] ) );
++    if (!msg) return NULL;
++    msg->id            = next_msg_id++;
++    msg->type          = type;
++    msg->pid           = current ? current->process->id : 0;  /* a process that was killed is gone */
++    msg->tid           = current ? current->id : 0;
++    msg->context       = 0;
++    msg->reply_port    = NULL;
++    msg->dest_port     = NULL;
++    msg->handle_obj    = NULL;
++    msg->handle_access = 0;
++    msg->size          = size;
++    if (size) memcpy( msg->data, data, size );
++    if (!next_msg_id) next_msg_id = 1;
++    return msg;
++}
++
++/* the port whose queue holds messages for this port: server-side ports share their connection port's queue */
++static struct alpc_port *queue_owner( struct alpc_port *port )
++{
++    return port->connection ? port->connection : port;
++}
++
++static void queue_msg( struct alpc_port *port, struct alpc_msg *msg )
++{
++    struct alpc_port *owner = queue_owner( port );
++    if (owner != port)
++    {
++        if (msg->dest_port) release_object( msg->dest_port );
++        msg->dest_port = (struct alpc_port *)grab_object( port );
++    }
++    list_add_tail( &owner->queue, &msg->entry );
++    update_signal( owner );
++}
++
++static struct alpc_port *create_port( enum alpc_port_enum_type type, unsigned int flags, mem_size_t max_msg_len )
++{
++    struct alpc_port *port = alloc_object( &alpc_port_ops );
++
++    if (port && !init_port( port, type, flags, max_msg_len ))
++    {
++        release_object( port );
++        port = NULL;
++    }
++    return port;
++}
++
++static void refuse_request( struct alpc_msg *msg )
++{
++    if (msg->type != ALPC_MESSAGE_TYPE_CONNECTION_REQUEST || !msg->reply_port) return;
++    if (msg->reply_port->status != UNINITIALIZED) return;
++    msg->reply_port->status = REFUSED;
++    update_signal( msg->reply_port );
++}
++
++/* tell the peer that we are gone */
++static void disconnect_port( struct alpc_port *port )
++{
++    struct alpc_port *peer = port->peer;
++    struct alpc_msg *msg, *next;
++
++    if (port->status != DISCONNECTED)
++    {
++        port->status = DISCONNECTED;
++        update_signal( port );
++    }
++    if (peer)
++    {
++        port->peer = NULL;
++        peer->peer = NULL;
++        if (peer->status != DISCONNECTED)
++        {
++            peer->status = DISCONNECTED;
++            if ((msg = alloc_msg( ALPC_MESSAGE_TYPE_PORT_CLOSED, NULL, 0 ))) queue_msg( peer, msg );
++            else update_signal( peer );
++        }
++        release_object( peer );
++    }
++    /* refuse whatever connection requests are still pending on a connection port */
++    LIST_FOR_EACH_ENTRY_SAFE( msg, next, &port->pending, struct alpc_msg, entry )
++    {
++        list_remove( &msg->entry );
++        refuse_request( msg );
++        free_msg( msg );
++    }
++}
++
++/* the two ends of a connection refer to each other, and the messages to their ports: with its last handle an end goes */
++static int alpc_port_close_handle( struct object *obj, struct process *process, obj_handle_t handle )
++{
++    struct alpc_port *port = (struct alpc_port *)obj;
++    struct alpc_msg *msg, *next;
++
++    assert( obj->ops == &alpc_port_ops );
++    if (obj->handle_count != 1) return 1;
++    grab_object( port );
++    disconnect_port( port );
++    LIST_FOR_EACH_ENTRY_SAFE( msg, next, &port->queue, struct alpc_msg, entry )
++    {
++        list_remove( &msg->entry );
++        refuse_request( msg );
++        free_msg( msg );
++    }
++    release_object( port );
++    return 1;
++}
++
++static void alpc_port_destroy( struct object *obj )
++{
++    struct alpc_port *port = (struct alpc_port *)obj;
++    struct alpc_msg *msg, *next;
++
++    assert( obj->ops == &alpc_port_ops );
++    disconnect_port( port );
++    LIST_FOR_EACH_ENTRY_SAFE( msg, next, &port->queue, struct alpc_msg, entry )
++    {
++        list_remove( &msg->entry );
++        refuse_request( msg );
++        free_msg( msg );
++    }
++    if (port->connection) release_object( port->connection );
++    if (port->sync) release_object( port->sync );
++}
++
++static struct alpc_port *get_port_obj( struct process *process, obj_handle_t handle, unsigned int access )
++{
++    return (struct alpc_port *)get_handle_obj( process, handle, access, &alpc_port_ops );
++}
++
++/* create a connection port */
++DECL_HANDLER(alpc_create_port)
++{
++    struct unicode_str name;
++    struct object *root;
++    const struct security_descriptor *sd;
++    const struct object_attributes *objattr = get_req_object_attributes( &sd, &name, &root );
++    struct alpc_port *port;
++
++    if (!objattr) return;
++
++    if ((port = create_named_object( root, &alpc_port_ops, &name, objattr->attributes & ~OBJ_OPENIF, sd )))
++    {
++        if (init_port( port, CONNECTION_PORT, req->flags, req->max_msg_len ))
++            reply->handle = alloc_handle( current->process, port, ALPC_PORT_ALL_ACCESS, objattr->attributes );
++        release_object( port );
++    }
++    if (root) release_object( root );
++}
++
++/* connect to a connection port: creates the client communication port and queues the request */
++DECL_HANDLER(alpc_connect_port)
++{
++    struct unicode_str name;
++    struct object *root;
++    const struct security_descriptor *sd;
++    const struct object_attributes *objattr = get_req_object_attributes( &sd, &name, &root );
++    struct alpc_port *conn, *client;
++    struct alpc_msg *msg;
++    const void *data;
++    data_size_t size;
++
++    if (!objattr) return;
++    data = get_req_data_after_objattr( objattr, &size );
++
++    conn = open_named_object( root, &alpc_port_ops, &name, objattr->attributes );
++    if (root) release_object( root );
++    if (!conn) return;
++
++    if (conn->type != CONNECTION_PORT || conn->status != CONNECTED)
++    {
++        set_error( STATUS_INVALID_PORT_HANDLE );
++        release_object( conn );
++        return;
++    }
++    if (!(client = create_port( COMMUNICATION_PORT, req->flags, conn->max_msg_len )))
++    {
++        release_object( conn );
++        return;
++    }
++    if (!(msg = alloc_msg( ALPC_MESSAGE_TYPE_CONNECTION_REQUEST, data, size )))
++    {
++        release_object( client );
++        release_object( conn );
++        return;
++    }
++    msg->reply_port = (struct alpc_port *)grab_object( client );
++    if (req->handle)
++    {
++        if ((msg->handle_obj = get_handle_obj( current->process, req->handle, 0, NULL )))
++            msg->handle_access = req->handle_access;
++    }
++    reply->msg_id = msg->id;
++    queue_msg( conn, msg );
++    reply->handle = alloc_handle( current->process, client, ALPC_PORT_ALL_ACCESS, 0 );
++    release_object( client );
++    release_object( conn );
++}
++
++/* accept or refuse a received connection request */
++DECL_HANDLER(alpc_accept_connect)
++{
++    struct alpc_port *conn, *client, *server;
++    struct alpc_msg *msg, *pending = NULL, *reply_msg;
++
++    if (!(conn = get_port_obj( current->process, req->handle, 0 ))) return;
++    LIST_FOR_EACH_ENTRY( msg, &conn->pending, struct alpc_msg, entry )
++        if (msg->id == req->msg_id) { pending = msg; break; }
++    if (!pending)
++    {
++        set_error( STATUS_REPLY_MESSAGE_MISMATCH );
++        release_object( conn );
++        return;
++    }
++    list_remove( &pending->entry );
++    client = pending->reply_port;
++
++    if (!req->accept || !client || client->status != UNINITIALIZED)
++    {
++        struct alpc_msg *reply_msg;
++        if (client && client->status == UNINITIALIZED)
++        {
++            client->status = REFUSED;
++            /* the refusal may carry data; deliver it as the connection reply */
++            if ((reply_msg = alloc_msg( ALPC_MESSAGE_TYPE_CONNECTION_REPLY, get_req_data(), get_req_data_size() )))
++            {
++                reply_msg->id = pending->id;
++                queue_msg( client, reply_msg );
++            }
++            update_signal( client );
++        }
++        free_msg( pending );
++        release_object( conn );
++        return;
++    }
++    if (!(server = create_port( COMMUNICATION_PORT, req->flags, conn->max_msg_len )))
++    {
++        client->status = REFUSED;
++        update_signal( client );
++        free_msg( pending );
++        release_object( conn );
++        return;
++    }
++    server->context = req->context;
++    server->status  = CONNECTED;
++    server->peer    = (struct alpc_port *)grab_object( client );
++    client->peer    = (struct alpc_port *)grab_object( server );
++    client->status  = CONNECTED;
++    server->connection = (struct alpc_port *)grab_object( conn );
++
++    if ((reply_msg = alloc_msg( ALPC_MESSAGE_TYPE_CONNECTION_REPLY, get_req_data(), get_req_data_size() )))
++    {
++        reply_msg->id = pending->id;
++        queue_msg( client, reply_msg );
++    }
++    else update_signal( client );
++
++    reply->handle = alloc_handle( current->process, server, ALPC_PORT_ALL_ACCESS, 0 );
++    free_msg( pending );
++    release_object( server );
++    release_object( conn );
++}
++
++/* send a message to the peer of a communication port, or reply to a pending request */
++DECL_HANDLER(alpc_send)
++{
++    struct alpc_port *port, *dest = NULL, *owner;
++    struct alpc_msg *msg, *cur, *pending = NULL;
++    unsigned short type;
++
++    if (!(port = get_port_obj( current->process, req->handle, 0 ))) return;
++    owner = queue_owner( port );
++
++    /* a message whose id matches a request still waiting on this queue is the reply to it */
++    if (req->msg_id)
++    {
++        LIST_FOR_EACH_ENTRY( cur, &owner->pending, struct alpc_msg, entry )
++            if (cur->id == req->msg_id) { pending = cur; break; }
++    }
++    if (pending)
++    {
++        dest = pending->reply_port;
++        type = ALPC_MESSAGE_TYPE_REPLY;
++    }
++    else if ((req->flags & ALPC_MSGFLG_RELEASE_MESSAGE) && port->type == CONNECTION_PORT)
++    {
++        /* releasing a message that is not (or no longer) held: nothing to do */
++        reply->msg_id = 0;
++        release_object( port );
++        return;
++    }
++    else
++    {
++        if (port->type == COMMUNICATION_PORT) dest = port->peer;
++        type = (req->flags & ALPC_MSGFLG_SYNC_REQUEST) ? ALPC_MESSAGE_TYPE_REQUEST : ALPC_MESSAGE_TYPE_DATAGRAM;
++    }
++    if (!dest)
++    {
++        set_error( port->status == DISCONNECTED ? STATUS_PORT_DISCONNECTED : STATUS_INVALID_PORT_HANDLE );
++        release_object( port );
++        return;
++    }
++    if (!(msg = alloc_msg( type, get_req_data(), get_req_data_size() )))
++    {
++        release_object( port );
++        return;
++    }
++    if (type == ALPC_MESSAGE_TYPE_REPLY) msg->id = pending->id;
++    msg->context = req->context;
++    msg->reply_port = (struct alpc_port *)grab_object( port );
++    if (req->msg_handle)
++    {
++        if ((msg->handle_obj = get_handle_obj( current->process, req->msg_handle, 0, NULL )))
++            msg->handle_access = req->handle_access;
++        else clear_error();
++    }
++    reply->msg_id = msg->id;
++    grab_object( dest );
++    if (pending && pending->type != ALPC_MESSAGE_TYPE_CONNECTION_REQUEST)
++    {
++        list_remove( &pending->entry );
++        free_msg( pending );
++    }
++    queue_msg( dest, msg );
++    release_object( dest );
++    release_object( port );
++}
++
++/* receive the next message queued on a port */
++DECL_HANDLER(alpc_receive)
++{
++    struct alpc_port *port, *owner, *addressed;
++    struct alpc_msg *msg = NULL, *cur;
++    data_size_t size;
++
++    if (!(port = get_port_obj( current->process, req->handle, 0 ))) return;
++    owner = queue_owner( port );
++
++    if (req->reply_id)
++    {
++        LIST_FOR_EACH_ENTRY( cur, &owner->queue, struct alpc_msg, entry )
++        {
++            if (cur->type == ALPC_MESSAGE_TYPE_PORT_CLOSED ||
++                ((cur->type == ALPC_MESSAGE_TYPE_REPLY || cur->type == ALPC_MESSAGE_TYPE_CONNECTION_REPLY) && cur->id == req->reply_id))
++            {
++                msg = cur;
++                break;
++            }
++        }
++    }
++    else if (!list_empty( &owner->queue )) msg = LIST_ENTRY( list_head( &owner->queue ), struct alpc_msg, entry );
++
++    if (!msg)
++    {
++        if (port->status == REFUSED) set_error( STATUS_PORT_CONNECTION_REFUSED );
++        else if (port->status == DISCONNECTED) set_error( STATUS_PORT_DISCONNECTED );
++        else set_error( STATUS_PENDING );
++        release_object( port );
++        return;
++    }
++    size = min( msg->size, get_reply_max_size() );
++    if (size < msg->size)
++    {
++        set_error( STATUS_BUFFER_TOO_SMALL );
++        reply->size = msg->size;
++        release_object( port );
++        return;
++    }
++    list_remove( &msg->entry );
++    update_signal( owner );
++    owner->sequence++;
++    addressed = msg->dest_port ? msg->dest_port : port;
++    reply->refused  = (port->status == REFUSED);
++    reply->msg_id   = msg->id;
++    reply->type     = msg->type;
++    reply->pid      = msg->pid;
++    reply->tid      = msg->tid;
++    reply->context  = msg->context;
++    reply->port_context = addressed->context;
++    reply->sequence = owner->sequence;
++    reply->size     = msg->size;
++    reply->msg_handle = 0;
++    if (msg->handle_obj)
++    {
++        reply->msg_handle = alloc_handle( current->process, msg->handle_obj, msg->handle_access, 0 );
++        clear_error();
++    }
++    set_reply_data( msg->data, size );
++
++    if (msg->type == ALPC_MESSAGE_TYPE_CONNECTION_REQUEST || msg->type == ALPC_MESSAGE_TYPE_REQUEST)
++        list_add_tail( &owner->pending, &msg->entry );   /* kept until accepted, refused or replied to */
++    else
++        free_msg( msg );
++    release_object( port );
++}
++
++/* disconnect a communication port */
++DECL_HANDLER(alpc_disconnect)
++{
++    struct alpc_port *port;
++
++    if (!(port = get_port_obj( current->process, req->handle, 0 ))) return;
++    disconnect_port( port );
++    release_object( port );
++}
++
++/* query basic port information */
++DECL_HANDLER(alpc_query_info)
++{
++    struct alpc_port *port;
++
++    if (!(port = get_port_obj( current->process, req->handle, 0 ))) return;
++    reply->flags    = port->flags;
++    reply->sequence = port->sequence;
++    reply->context  = port->context;
++    release_object( port );
++}
+diff --git a/server/directory.c b/server/directory.c
+index c56c216..4d8fdf3 100644
+--- a/server/directory.c
++++ b/server/directory.c
+@@ -165,6 +165,7 @@ static struct type_descr *types[] =
+     &key_type,
+     &apc_reserve_type,
+     &completion_reserve_type,
++    &alpc_port_type,
+ };
+ 
+ static void object_type_dump( struct object *obj, int verbose )
+diff --git a/server/object.h b/server/object.h
+index cab8ad2..264a943 100644
+--- a/server/object.h
++++ b/server/object.h
+@@ -371,6 +371,7 @@ extern struct type_descr mapping_type;
+ extern struct type_descr key_type;
+ extern struct type_descr apc_reserve_type;
+ extern struct type_descr completion_reserve_type;
++extern struct type_descr alpc_port_type;
+ 
+ #define KEYEDEVENT_WAIT       0x0001
+ #define KEYEDEVENT_WAKE       0x0002
+diff --git a/server/protocol.def b/server/protocol.def
+index 484f39f..999f624 100644
+--- a/server/protocol.def
++++ b/server/protocol.def
+@@ -4305,3 +4305,88 @@ enum inproc_sync_type
+     data_size_t    size;
+     VARARG(data,bytes);
+ @END
++
++
++/* Create a new ALPC object */
++@REQ(alpc_create_port)
++    unsigned int        flags;          /* flags in port attributes */
++    mem_size_t          max_msg_len;    /* max message length in port attributes */
++    VARARG(obj_attr,object_attributes); /* object attributes */
++@REPLY
++    obj_handle_t        handle;         /* handle to the ALPC port */
++@END
++
++
++/* Connect to an ALPC connection port */
++@REQ(alpc_connect_port)
++    unsigned int        flags;          /* flags in port attributes */
++    obj_handle_t        handle;         /* handle transferred with the connection message */
++    unsigned int        handle_access;  /* access for the transferred handle */
++    VARARG(obj_attr,object_attributes); /* object attributes of the connection port */
++    VARARG(data,bytes);                 /* connection message data */
++@REPLY
++    obj_handle_t        handle;         /* client communication port */
++    unsigned int        msg_id;         /* id of the connection request */
++@END
++
++
++/* Accept or refuse a connection request */
++@REQ(alpc_accept_connect)
++    obj_handle_t        handle;         /* connection port */
++    unsigned int        msg_id;         /* id of the connection request */
++    int                 accept;         /* accept the connection? */
++    unsigned int        flags;          /* flags in port attributes */
++    client_ptr_t        context;        /* port context for the server communication port */
++    VARARG(data,bytes);                 /* connection reply data */
++@REPLY
++    obj_handle_t        handle;         /* server communication port */
++@END
++
++
++/* Send a message on a communication port */
++@REQ(alpc_send)
++    obj_handle_t        handle;         /* communication port */
++    unsigned int        flags;          /* ALPC_MSGFLG_* */
++    unsigned int        msg_id;         /* id of the request being replied to */
++    client_ptr_t        context;        /* message context */
++    obj_handle_t        msg_handle;     /* handle transferred with the message */
++    unsigned int        handle_access;  /* access for the transferred handle */
++    VARARG(data,bytes);                 /* message data */
++@REPLY
++    unsigned int        msg_id;         /* id of the sent message */
++@END
++
++
++/* Receive the next message on a port */
++@REQ(alpc_receive)
++    obj_handle_t        handle;         /* port */
++    unsigned int        reply_id;       /* only take the reply to this request (0 = any message) */
++@REPLY
++    unsigned int        msg_id;         /* message id */
++    unsigned int        type;           /* ALPC_MESSAGE_TYPE_* */
++    process_id_t        pid;            /* sender process */
++    thread_id_t         tid;            /* sender thread */
++    client_ptr_t        context;        /* message context */
++    client_ptr_t        port_context;   /* receiving port context */
++    unsigned int        sequence;       /* receive sequence number */
++    obj_handle_t        msg_handle;     /* transferred handle, in the receiving process */
++    int                 refused;        /* the connection this port requested was refused */
++    data_size_t         size;           /* message data size */
++    VARARG(data,bytes);                 /* message data */
++@END
++
++
++/* Disconnect a communication port */
++@REQ(alpc_disconnect)
++    obj_handle_t        handle;         /* port */
++@END
++
++
++/* Query basic port information */
++@REQ(alpc_query_info)
++    obj_handle_t        handle;         /* port */
++@REPLY
++    unsigned int        flags;          /* port flags */
++    unsigned int        sequence;       /* receive sequence number */
++    client_ptr_t        context;        /* port context */
++@END
+diff --git a/server/request_handlers.h b/server/request_handlers.h
+index 89621d8..aae769c 100644
+--- a/server/request_handlers.h
++++ b/server/request_handlers.h
+@@ -315,6 +315,13 @@ DECL_HANDLER(d3dkmt_mutex_acquire);
+ DECL_HANDLER(d3dkmt_mutex_release);
+ DECL_HANDLER(set_shared_icon);
+ DECL_HANDLER(get_shared_icon);
++DECL_HANDLER(alpc_create_port);
++DECL_HANDLER(alpc_connect_port);
++DECL_HANDLER(alpc_accept_connect);
++DECL_HANDLER(alpc_send);
++DECL_HANDLER(alpc_receive);
++DECL_HANDLER(alpc_disconnect);
++DECL_HANDLER(alpc_query_info);
+ 
+ typedef void (*req_handler)( const void *req, void *reply );
+ static const req_handler req_handlers[REQ_NB_REQUESTS] =
+@@ -627,6 +634,13 @@ static const req_handler req_handlers[REQ_NB_REQUESTS] =
+     (req_handler)req_d3dkmt_mutex_release,
+     (req_handler)req_set_shared_icon,
+     (req_handler)req_get_shared_icon,
++    (req_handler)req_alpc_create_port,
++    (req_handler)req_alpc_connect_port,
++    (req_handler)req_alpc_accept_connect,
++    (req_handler)req_alpc_send,
++    (req_handler)req_alpc_receive,
++    (req_handler)req_alpc_disconnect,
++    (req_handler)req_alpc_query_info,
+ };
+ 
+ C_ASSERT( sizeof(abstime_t) == 8 );
+@@ -2385,3 +2399,54 @@ C_ASSERT( sizeof(struct get_shared_icon_request) == 16 );
+ C_ASSERT( offsetof(struct get_shared_icon_reply, handle) == 8 );
+ C_ASSERT( offsetof(struct get_shared_icon_reply, size) == 12 );
+ C_ASSERT( sizeof(struct get_shared_icon_reply) == 16 );
++C_ASSERT( offsetof(struct alpc_create_port_request, flags) == 12 );
++C_ASSERT( offsetof(struct alpc_create_port_request, max_msg_len) == 16 );
++C_ASSERT( sizeof(struct alpc_create_port_request) == 24 );
++C_ASSERT( offsetof(struct alpc_create_port_reply, handle) == 8 );
++C_ASSERT( sizeof(struct alpc_create_port_reply) == 16 );
++C_ASSERT( offsetof(struct alpc_connect_port_request, flags) == 12 );
++C_ASSERT( offsetof(struct alpc_connect_port_request, handle) == 16 );
++C_ASSERT( offsetof(struct alpc_connect_port_request, handle_access) == 20 );
++C_ASSERT( sizeof(struct alpc_connect_port_request) == 24 );
++C_ASSERT( offsetof(struct alpc_connect_port_reply, handle) == 8 );
++C_ASSERT( offsetof(struct alpc_connect_port_reply, msg_id) == 12 );
++C_ASSERT( sizeof(struct alpc_connect_port_reply) == 16 );
++C_ASSERT( offsetof(struct alpc_accept_connect_request, handle) == 12 );
++C_ASSERT( offsetof(struct alpc_accept_connect_request, msg_id) == 16 );
++C_ASSERT( offsetof(struct alpc_accept_connect_request, accept) == 20 );
++C_ASSERT( offsetof(struct alpc_accept_connect_request, flags) == 24 );
++C_ASSERT( offsetof(struct alpc_accept_connect_request, context) == 32 );
++C_ASSERT( sizeof(struct alpc_accept_connect_request) == 40 );
++C_ASSERT( offsetof(struct alpc_accept_connect_reply, handle) == 8 );
++C_ASSERT( sizeof(struct alpc_accept_connect_reply) == 16 );
++C_ASSERT( offsetof(struct alpc_send_request, handle) == 12 );
++C_ASSERT( offsetof(struct alpc_send_request, flags) == 16 );
++C_ASSERT( offsetof(struct alpc_send_request, msg_id) == 20 );
++C_ASSERT( offsetof(struct alpc_send_request, context) == 24 );
++C_ASSERT( offsetof(struct alpc_send_request, msg_handle) == 32 );
++C_ASSERT( offsetof(struct alpc_send_request, handle_access) == 36 );
++C_ASSERT( sizeof(struct alpc_send_request) == 40 );
++C_ASSERT( offsetof(struct alpc_send_reply, msg_id) == 8 );
++C_ASSERT( sizeof(struct alpc_send_reply) == 16 );
++C_ASSERT( offsetof(struct alpc_receive_request, handle) == 12 );
++C_ASSERT( offsetof(struct alpc_receive_request, reply_id) == 16 );
++C_ASSERT( sizeof(struct alpc_receive_request) == 24 );
++C_ASSERT( offsetof(struct alpc_receive_reply, msg_id) == 8 );
++C_ASSERT( offsetof(struct alpc_receive_reply, type) == 12 );
++C_ASSERT( offsetof(struct alpc_receive_reply, pid) == 16 );
++C_ASSERT( offsetof(struct alpc_receive_reply, tid) == 20 );
++C_ASSERT( offsetof(struct alpc_receive_reply, context) == 24 );
++C_ASSERT( offsetof(struct alpc_receive_reply, port_context) == 32 );
++C_ASSERT( offsetof(struct alpc_receive_reply, sequence) == 40 );
++C_ASSERT( offsetof(struct alpc_receive_reply, msg_handle) == 44 );
++C_ASSERT( offsetof(struct alpc_receive_reply, refused) == 48 );
++C_ASSERT( offsetof(struct alpc_receive_reply, size) == 52 );
++C_ASSERT( sizeof(struct alpc_receive_reply) == 56 );
++C_ASSERT( offsetof(struct alpc_disconnect_request, handle) == 12 );
++C_ASSERT( sizeof(struct alpc_disconnect_request) == 16 );
++C_ASSERT( offsetof(struct alpc_query_info_request, handle) == 12 );
++C_ASSERT( sizeof(struct alpc_query_info_request) == 16 );
++C_ASSERT( offsetof(struct alpc_query_info_reply, flags) == 8 );
++C_ASSERT( offsetof(struct alpc_query_info_reply, sequence) == 12 );
++C_ASSERT( offsetof(struct alpc_query_info_reply, context) == 16 );
++C_ASSERT( sizeof(struct alpc_query_info_reply) == 24 );
+diff --git a/server/request_trace.h b/server/request_trace.h
+index c44b23d..07053e1 100644
+--- a/server/request_trace.h
++++ b/server/request_trace.h
+@@ -3527,6 +3527,102 @@ static void dump_get_shared_icon_reply( const struct get_shared_icon_reply *req
+     dump_varargs_bytes( ", data=", cur_size );
+ }
+ 
++static void dump_alpc_create_port_request( const struct alpc_create_port_request *req )
++{
++    fprintf( stderr, " flags=%08x", req->flags );
++    dump_uint64( ", max_msg_len=", &req->max_msg_len );
++    dump_varargs_object_attributes( ", obj_attr=", cur_size );
++}
++
++static void dump_alpc_create_port_reply( const struct alpc_create_port_reply *req )
++{
++    fprintf( stderr, " handle=%04x", req->handle );
++}
++
++static void dump_alpc_connect_port_request( const struct alpc_connect_port_request *req )
++{
++    fprintf( stderr, " flags=%08x", req->flags );
++    fprintf( stderr, ", handle=%04x", req->handle );
++    fprintf( stderr, ", handle_access=%08x", req->handle_access );
++    dump_varargs_object_attributes( ", obj_attr=", cur_size );
++    dump_varargs_bytes( ", data=", cur_size );
++}
++
++static void dump_alpc_connect_port_reply( const struct alpc_connect_port_reply *req )
++{
++    fprintf( stderr, " handle=%04x", req->handle );
++    fprintf( stderr, ", msg_id=%08x", req->msg_id );
++}
++
++static void dump_alpc_accept_connect_request( const struct alpc_accept_connect_request *req )
++{
++    fprintf( stderr, " handle=%04x", req->handle );
++    fprintf( stderr, ", msg_id=%08x", req->msg_id );
++    fprintf( stderr, ", accept=%d", req->accept );
++    fprintf( stderr, ", flags=%08x", req->flags );
++    dump_uint64( ", context=", &req->context );
++    dump_varargs_bytes( ", data=", cur_size );
++}
++
++static void dump_alpc_accept_connect_reply( const struct alpc_accept_connect_reply *req )
++{
++    fprintf( stderr, " handle=%04x", req->handle );
++}
++
++static void dump_alpc_send_request( const struct alpc_send_request *req )
++{
++    fprintf( stderr, " handle=%04x", req->handle );
++    fprintf( stderr, ", flags=%08x", req->flags );
++    fprintf( stderr, ", msg_id=%08x", req->msg_id );
++    dump_uint64( ", context=", &req->context );
++    fprintf( stderr, ", msg_handle=%04x", req->msg_handle );
++    fprintf( stderr, ", handle_access=%08x", req->handle_access );
++    dump_varargs_bytes( ", data=", cur_size );
++}
++
++static void dump_alpc_send_reply( const struct alpc_send_reply *req )
++{
++    fprintf( stderr, " msg_id=%08x", req->msg_id );
++}
++
++static void dump_alpc_receive_request( const struct alpc_receive_request *req )
++{
++    fprintf( stderr, " handle=%04x", req->handle );
++    fprintf( stderr, ", reply_id=%08x", req->reply_id );
++}
++
++static void dump_alpc_receive_reply( const struct alpc_receive_reply *req )
++{
++    fprintf( stderr, " msg_id=%08x", req->msg_id );
++    fprintf( stderr, ", type=%08x", req->type );
++    fprintf( stderr, ", pid=%04x", req->pid );
++    fprintf( stderr, ", tid=%04x", req->tid );
++    dump_uint64( ", context=", &req->context );
++    dump_uint64( ", port_context=", &req->port_context );
++    fprintf( stderr, ", sequence=%08x", req->sequence );
++    fprintf( stderr, ", msg_handle=%04x", req->msg_handle );
++    fprintf( stderr, ", refused=%d", req->refused );
++    fprintf( stderr, ", size=%u", req->size );
++    dump_varargs_bytes( ", data=", cur_size );
++}
++
++static void dump_alpc_disconnect_request( const struct alpc_disconnect_request *req )
++{
++    fprintf( stderr, " handle=%04x", req->handle );
++}
++
++static void dump_alpc_query_info_request( const struct alpc_query_info_request *req )
++{
++    fprintf( stderr, " handle=%04x", req->handle );
++}
++
++static void dump_alpc_query_info_reply( const struct alpc_query_info_reply *req )
++{
++    fprintf( stderr, " flags=%08x", req->flags );
++    fprintf( stderr, ", sequence=%08x", req->sequence );
++    dump_uint64( ", context=", &req->context );
++}
++
+ typedef void (*dump_func)( const void *req );
+ 
+ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
+@@ -3839,6 +3935,13 @@ static const dump_func req_dumpers[REQ_NB_REQUESTS] =
+     (dump_func)dump_d3dkmt_mutex_release_request,
+     (dump_func)dump_set_shared_icon_request,
+     (dump_func)dump_get_shared_icon_request,
++    (dump_func)dump_alpc_create_port_request,
++    (dump_func)dump_alpc_connect_port_request,
++    (dump_func)dump_alpc_accept_connect_request,
++    (dump_func)dump_alpc_send_request,
++    (dump_func)dump_alpc_receive_request,
++    (dump_func)dump_alpc_disconnect_request,
++    (dump_func)dump_alpc_query_info_request,
+ };
+ 
+ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
+@@ -4151,6 +4254,13 @@ static const dump_func reply_dumpers[REQ_NB_REQUESTS] =
+     NULL,
+     NULL,
+     (dump_func)dump_get_shared_icon_reply,
++    (dump_func)dump_alpc_create_port_reply,
++    (dump_func)dump_alpc_connect_port_reply,
++    (dump_func)dump_alpc_accept_connect_reply,
++    (dump_func)dump_alpc_send_reply,
++    (dump_func)dump_alpc_receive_reply,
++    NULL,
++    (dump_func)dump_alpc_query_info_reply,
+ };
+ 
+ static const char * const req_names[REQ_NB_REQUESTS] =
+@@ -4463,6 +4573,13 @@ static const char * const req_names[REQ_NB_REQUESTS] =
+     "d3dkmt_mutex_release",
+     "set_shared_icon",
+     "get_shared_icon",
++    "alpc_create_port",
++    "alpc_connect_port",
++    "alpc_accept_connect",
++    "alpc_send",
++    "alpc_receive",
++    "alpc_disconnect",
++    "alpc_query_info",
+ };
+ 
+ static const struct
+@@ -4540,6 +4657,7 @@ static const struct
+     { "INVALID_PARAMETER",           STATUS_INVALID_PARAMETER },
+     { "INVALID_PARAMETER_2",         STATUS_INVALID_PARAMETER_2 },
+     { "INVALID_PIPE_STATE",          STATUS_INVALID_PIPE_STATE },
++    { "INVALID_PORT_HANDLE",         STATUS_INVALID_PORT_HANDLE },
+     { "INVALID_READ_MODE",           STATUS_INVALID_READ_MODE },
+     { "INVALID_SECURITY_DESCR",      STATUS_INVALID_SECURITY_DESCR },
+     { "INVALID_USER_BUFFER",         STATUS_INVALID_USER_BUFFER },
+@@ -4579,6 +4697,8 @@ static const struct
+     { "OBJECT_PATH_NOT_FOUND",       STATUS_OBJECT_PATH_NOT_FOUND },
+     { "OBJECT_PATH_SYNTAX_BAD",      STATUS_OBJECT_PATH_SYNTAX_BAD },
+     { "OBJECT_TYPE_MISMATCH",        STATUS_OBJECT_TYPE_MISMATCH },
++    { "OPLOCK_BREAK_IN_PROGRESS",    STATUS_OPLOCK_BREAK_IN_PROGRESS },
++    { "OPLOCK_NOT_GRANTED",          STATUS_OPLOCK_NOT_GRANTED },
+     { "PARTIAL_COPY",                STATUS_PARTIAL_COPY },
+     { "PENDING",                     STATUS_PENDING },
+     { "PIPE_BROKEN",                 STATUS_PIPE_BROKEN },
+@@ -4589,6 +4709,8 @@ static const struct
+     { "PIPE_EMPTY",                  STATUS_PIPE_EMPTY },
+     { "PIPE_LISTENING",              STATUS_PIPE_LISTENING },
+     { "PIPE_NOT_AVAILABLE",          STATUS_PIPE_NOT_AVAILABLE },
++    { "PORT_CONNECTION_REFUSED",     STATUS_PORT_CONNECTION_REFUSED },
++    { "PORT_DISCONNECTED",           STATUS_PORT_DISCONNECTED },
+     { "PORT_NOT_SET",                STATUS_PORT_NOT_SET },
+     { "PREDEFINED_HANDLE",           STATUS_PREDEFINED_HANDLE },
+     { "PRIVILEGE_NOT_HELD",          STATUS_PRIVILEGE_NOT_HELD },
+@@ -4596,6 +4718,7 @@ static const struct
+     { "PROCESS_IS_TERMINATING",      STATUS_PROCESS_IS_TERMINATING },
+     { "PROCESS_NOT_IN_JOB",          STATUS_PROCESS_NOT_IN_JOB },
+     { "REPARSE_POINT_NOT_RESOLVED",  STATUS_REPARSE_POINT_NOT_RESOLVED },
++    { "REPLY_MESSAGE_MISMATCH",      STATUS_REPLY_MESSAGE_MISMATCH },
+     { "SECTION_TOO_BIG",             STATUS_SECTION_TOO_BIG },
+     { "SEMAPHORE_LIMIT_EXCEEDED",    STATUS_SEMAPHORE_LIMIT_EXCEEDED },
+     { "SHARING_VIOLATION",           STATUS_SHARING_VIOLATION },

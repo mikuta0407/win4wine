@@ -1,0 +1,1942 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wintypes, threadpoolwinrt, windows.ui, geolocation: classes that the apps of Windows 8.1 use
+
+Purpose: Calculator, Alarms and Sound Recorder of Windows 8.1.
+Wine before: UISettings gave fixed answers or none, values were not converted between
+numeric types, ThreadPoolTimer and AsyncCausalityTracer were missing.
+Change: the classes are there; UISettings tells the user's colours, sizes and
+animations; work items may have a window's thread to return to.
+Evidence: the three apps.
+Scope: programs that use the classes. Geolocator tells that there is no position.
+---
+ dlls/geolocation/main.c                    |  70 ++++--
+ dlls/threadpoolwinrt/Makefile.in           |   3 +-
+ dlls/threadpoolwinrt/classes.idl           |   1 +
+ dlls/threadpoolwinrt/main.c                | 242 ++++++++++++++++----
+ dlls/threadpoolwinrt/private.h             |  45 ++++
+ dlls/threadpoolwinrt/timer.c               | 353 +++++++++++++++++++++++++++++
+ dlls/windows.ui/uisettings.c               | 136 +++++++----
+ dlls/wintypes/Makefile.in                  |   1 +
+ dlls/wintypes/causality.c                  | 194 ++++++++++++++++
+ dlls/wintypes/classes.idl                  |   4 +
+ dlls/wintypes/main.c                       | 128 ++++++++++-
+ dlls/wintypes/private.h                    |   3 +
+ include/Makefile.in                        |   1 +
+ include/windows.foundation.diagnostics.idl | 132 +++++++++++
+ include/windows.system.threading.idl       |  70 ++++++
+ 15 files changed, 1276 insertions(+), 107 deletions(-)
+
+diff --git a/dlls/geolocation/main.c b/dlls/geolocation/main.c
+index b5f8ed0..95c8556 100644
+--- a/dlls/geolocation/main.c
++++ b/dlls/geolocation/main.c
+@@ -35,6 +35,9 @@ struct geolocator
+ {
+     IGeolocator IGeolocator_iface;
+     struct weak_reference_source weak_reference_source;
++    PositionAccuracy accuracy;
++    DOUBLE threshold;
++    UINT32 interval;
+ };
+ 
+ static inline struct geolocator *impl_from_IGeolocator(IGeolocator *iface)
+@@ -107,44 +110,60 @@ static HRESULT WINAPI geolocator_GetTrustLevel(IGeolocator *iface, TrustLevel *t
+ 
+ HRESULT WINAPI geolocator_get_DesiredAccuracy(IGeolocator *iface, PositionAccuracy *value)
+ {
+-    FIXME("iface %p, value %p stub.\n", iface, value);
+-    return E_NOTIMPL;
++    struct geolocator *impl = impl_from_IGeolocator(iface);
++    TRACE("iface %p, value %p.\n", iface, value);
++    *value = impl->accuracy;
++    return S_OK;
+ }
+ 
+ HRESULT WINAPI geolocator_set_DesiredAccuracy(IGeolocator *iface, PositionAccuracy value)
+ {
+-    FIXME("iface %p, value %d stub.\n", iface, value);
+-    return E_NOTIMPL;
++    struct geolocator *impl = impl_from_IGeolocator(iface);
++    TRACE("iface %p, value %d.\n", iface, value);
++    if (value != PositionAccuracy_Default && value != PositionAccuracy_High) return E_INVALIDARG;
++    impl->accuracy = value;
++    return S_OK;
+ }
+ 
+ HRESULT WINAPI geolocator_get_MovementThreshold(IGeolocator *iface, DOUBLE *value)
+ {
+-    FIXME("iface %p, value %p stub.\n", iface, value);
+-    return E_NOTIMPL;
++    struct geolocator *impl = impl_from_IGeolocator(iface);
++    TRACE("iface %p, value %p.\n", iface, value);
++    *value = impl->threshold;
++    return S_OK;
+ }
+ 
+ HRESULT WINAPI geolocator_set_MovementThreshold(IGeolocator *iface, DOUBLE value)
+ {
+-    FIXME("iface %p, value %f stub.\n", iface, value);
+-    return E_NOTIMPL;
++    struct geolocator *impl = impl_from_IGeolocator(iface);
++    TRACE("iface %p, value %f.\n", iface, value);
++    if (value < 0) return E_INVALIDARG;
++    impl->threshold = value;
++    return S_OK;
+ }
+ 
+ HRESULT WINAPI geolocator_get_ReportInterval(IGeolocator *iface, UINT32 *value)
+ {
+-    FIXME("iface %p, value %p stub.\n", iface, value);
+-    return E_NOTIMPL;
++    struct geolocator *impl = impl_from_IGeolocator(iface);
++    TRACE("iface %p, value %p.\n", iface, value);
++    *value = impl->interval;
++    return S_OK;
+ }
+ 
+ HRESULT WINAPI geolocator_set_ReportInterval(IGeolocator *iface, UINT32 value)
+ {
+-    FIXME("iface %p, value %u stub.\n", iface, value);
+-    return E_NOTIMPL;
++    struct geolocator *impl = impl_from_IGeolocator(iface);
++    TRACE("iface %p, value %u.\n", iface, value);
++    impl->interval = value;
++    return S_OK;
+ }
+ 
+ HRESULT WINAPI geolocator_LocationStatus(IGeolocator *iface, PositionStatus *value)
+ {
+-    FIXME("iface %p, value %p stub.\n", iface, value);
+-    return E_NOTIMPL;
++    /* no location provider: as if the user had turned location off */
++    TRACE("iface %p, value %p.\n", iface, value);
++    *value = PositionStatus_Disabled;
++    return S_OK;
+ }
+ 
+ HRESULT WINAPI geolocator_GetGeopositionAsync(IGeolocator *iface, IAsyncOperation_Geoposition **value)
+@@ -161,26 +180,34 @@ HRESULT WINAPI geolocator_GetGeopositionAsyncWithAgeAndTimeout(IGeolocator *ifac
+ 
+ HRESULT WINAPI geolocator_add_PositionChanged(IGeolocator *iface, ITypedEventHandler_Geolocator_PositionChangedEventArgs *handler, EventRegistrationToken *token)
+ {
+-    FIXME("iface %p, handler %p, token %p stub.\n", iface, handler, token);
++    /* the position is never known, so nothing ever changes */
++    static LONG64 next;
++    TRACE("iface %p, handler %p, token %p.\n", iface, handler, token);
++    if (!handler) return E_INVALIDARG;
++    token->value = InterlockedIncrement64(&next);
+     return S_OK;
+ }
+ 
+ HRESULT WINAPI geolocator_remove_PositionChanged(IGeolocator *iface, EventRegistrationToken token)
+ {
+-   FIXME("iface %p, token %#I64x stub.\n", iface, token.value);
+-   return E_NOTIMPL;
++    TRACE("iface %p, token %#I64x.\n", iface, token.value);
++    return S_OK;
+ }
+ 
+ HRESULT WINAPI geolocator_add_StatusChanged(IGeolocator *iface, ITypedEventHandler_Geolocator_StatusChangedEventArgs *handler, EventRegistrationToken *token)
+ {
+-    FIXME("iface %p, handler %p, token %p stub.\n", iface, handler, token);
+-    return E_NOTIMPL;
++    /* the position is never known, so nothing ever changes */
++    static LONG64 next;
++    TRACE("iface %p, handler %p, token %p.\n", iface, handler, token);
++    if (!handler) return E_INVALIDARG;
++    token->value = InterlockedIncrement64(&next);
++    return S_OK;
+ }
+ 
+ HRESULT WINAPI geolocator_remove_StatusChanged(IGeolocator *iface, EventRegistrationToken token)
+ {
+-    FIXME("iface %p, token %#I64x stub.\n", iface, token.value);
+-    return E_NOTIMPL;
++    TRACE("iface %p, token %#I64x.\n", iface, token.value);
++    return S_OK;
+ }
+ 
+ static const struct IGeolocatorVtbl geolocator_vtbl =
+@@ -284,6 +311,7 @@ static HRESULT WINAPI factory_ActivateInstance(IActivationFactory *iface, IInspe
+     }
+ 
+     impl->IGeolocator_iface.lpVtbl = &geolocator_vtbl;
++    impl->interval = 1000;
+     if (FAILED(hr = weak_reference_source_init( &impl->weak_reference_source,
+                                                 (IUnknown *)&impl->IGeolocator_iface )))
+     {
+diff --git a/dlls/threadpoolwinrt/Makefile.in b/dlls/threadpoolwinrt/Makefile.in
+index 6181210..25ab79c 100644
+--- a/dlls/threadpoolwinrt/Makefile.in
++++ b/dlls/threadpoolwinrt/Makefile.in
+@@ -3,4 +3,5 @@ IMPORTS = combase uuid
+ 
+ SOURCES = \
+ 	classes.idl \
+-	main.c
++	main.c \
++	timer.c
+diff --git a/dlls/threadpoolwinrt/classes.idl b/dlls/threadpoolwinrt/classes.idl
+index 114580a..ba7117a 100644
+--- a/dlls/threadpoolwinrt/classes.idl
++++ b/dlls/threadpoolwinrt/classes.idl
+@@ -23,4 +23,5 @@ import "windows.system.threading.idl";
+ 
+ namespace Windows.System.Threading {
+     runtimeclass ThreadPool;
++    runtimeclass ThreadPoolTimer;
+ }
+diff --git a/dlls/threadpoolwinrt/main.c b/dlls/threadpoolwinrt/main.c
+index d047d3c..5406420 100644
+--- a/dlls/threadpoolwinrt/main.c
++++ b/dlls/threadpoolwinrt/main.c
+@@ -16,27 +16,15 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
+-#include <stdarg.h>
+ #include <assert.h>
+ 
+-#define COBJMACROS
+-#include "windef.h"
+-#include "winbase.h"
+-#include "winstring.h"
+-#include "wine/debug.h"
+-#include "objbase.h"
+-
+ #include "initguid.h"
+-#include "activation.h"
+-
+-#define WIDL_using_Windows_Foundation
+-#define WIDL_using_Windows_Foundation_Collections
+-#include "windows.foundation.h"
+-#define WIDL_using_Windows_System_Threading
+-#include "windows.system.threading.h"
++#include "private.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(threadpool);
+ 
++#define Closed 4 /* an AsyncStatus of the implementation's own */
++
+ struct threadpool_factory
+ {
+     IActivationFactory IActivationFactory_iface;
+@@ -48,7 +36,14 @@ struct async_action
+ {
+     IAsyncAction IAsyncAction_iface;
+     IAsyncInfo IAsyncInfo_iface;
++    IUnknown *marshaler;
+     LONG refcount;
++    CRITICAL_SECTION cs;
++    IAsyncActionCompletedHandler *handler;
++    BOOL handler_set;
++    AsyncStatus status;
++    HRESULT hr;
++    UINT32 id;
+ };
+ 
+ static inline struct threadpool_factory *impl_from_IActivationFactory(IActivationFactory *iface)
+@@ -71,6 +66,14 @@ static inline struct async_action *impl_from_IAsyncInfo(IAsyncInfo *iface)
+     return CONTAINING_RECORD(iface, struct async_action, IAsyncInfo_iface);
+ }
+ 
++HRESULT get_iids(const IID *iid, ULONG *count, IID **iids)
++{
++    if (!(*iids = CoTaskMemAlloc(sizeof(**iids)))) return E_OUTOFMEMORY;
++    **iids = *iid;
++    *count = 1;
++    return S_OK;
++}
++
+ static HRESULT STDMETHODCALLTYPE async_action_QueryInterface(IAsyncAction *iface, REFIID iid, void **out)
+ {
+     struct async_action *action = impl_from_IAsyncAction(iface);
+@@ -87,6 +90,14 @@ static HRESULT STDMETHODCALLTYPE async_action_QueryInterface(IAsyncAction *iface
+     {
+         *out = &action->IAsyncInfo_iface;
+     }
++    else if (IsEqualIID(iid, &IID_IMarshal))
++    {
++        return IUnknown_QueryInterface(action->marshaler, iid, out);
++    }
++    else if (IsEqualIID(iid, &IID_IAgileObject))
++    {
++        *out = iface;
++    }
+     else
+     {
+         *out = NULL;
+@@ -116,7 +127,12 @@ static ULONG STDMETHODCALLTYPE async_action_Release(IAsyncAction *iface)
+     TRACE("iface %p, refcount %lu.\n", iface, refcount);
+ 
+     if (!refcount)
++    {
++        if (action->handler) IAsyncActionCompletedHandler_Release(action->handler);
++        IUnknown_Release(action->marshaler);
++        DeleteCriticalSection(&action->cs);
+         free(action);
++    }
+ 
+     return refcount;
+ }
+@@ -124,46 +140,79 @@ static ULONG STDMETHODCALLTYPE async_action_Release(IAsyncAction *iface)
+ static HRESULT STDMETHODCALLTYPE async_action_GetIids(
+         IAsyncAction *iface, ULONG *iid_count, IID **iids)
+ {
+-    FIXME("iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids);
+-
+-    return E_NOTIMPL;
++    return get_iids(&IID_IAsyncAction, iid_count, iids);
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE async_action_GetRuntimeClassName(
+         IAsyncAction *iface, HSTRING *class_name)
+ {
+-    FIXME("iface %p, class_name %p stub!\n", iface, class_name);
++    static const WCHAR name[] = L"Windows.Foundation.IAsyncAction";
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p, class_name %p.\n", iface, class_name);
++
++    return WindowsCreateString(name, ARRAY_SIZE(name) - 1, class_name);
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE async_action_GetTrustLevel(
+         IAsyncAction *iface, TrustLevel *trust_level)
+ {
+-    FIXME("iface %p, trust_level %p stub!\n", iface, trust_level);
++    TRACE("iface %p, trust_level %p.\n", iface, trust_level);
+ 
+-    return E_NOTIMPL;
++    *trust_level = BaseTrust;
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE async_action_put_Completed(IAsyncAction *iface, IAsyncActionCompletedHandler *handler)
+ {
+-    FIXME("iface %p, handler %p stub!\n", iface, handler);
++    struct async_action *action = impl_from_IAsyncAction(iface);
++    AsyncStatus status;
++    HRESULT hr = S_OK;
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p, handler %p.\n", iface, handler);
++
++    EnterCriticalSection(&action->cs);
++    status = action->status;
++    if (status == Closed) hr = E_ILLEGAL_METHOD_CALL;
++    else if (action->handler_set) hr = E_ILLEGAL_DELEGATE_ASSIGNMENT;
++    else
++    {
++        action->handler_set = TRUE;
++        if (status == Started && (action->handler = handler)) IAsyncActionCompletedHandler_AddRef(handler);
++    }
++    LeaveCriticalSection(&action->cs);
++
++    if (hr == S_OK && status != Started && handler)
++        IAsyncActionCompletedHandler_Invoke(handler, iface, status);
++    return hr;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE async_action_get_Completed(IAsyncAction *iface, IAsyncActionCompletedHandler **handler)
+ {
+-    FIXME("iface %p, handler %p stub!\n", iface, handler);
++    struct async_action *action = impl_from_IAsyncAction(iface);
++    HRESULT hr = S_OK;
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p, handler %p.\n", iface, handler);
++
++    EnterCriticalSection(&action->cs);
++    if (action->status == Closed) hr = E_ILLEGAL_METHOD_CALL;
++    if ((*handler = action->handler)) IAsyncActionCompletedHandler_AddRef(*handler);
++    LeaveCriticalSection(&action->cs);
++    return hr;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE async_action_GetResults(IAsyncAction *iface)
+ {
+-    FIXME("iface %p stub!\n", iface);
++    struct async_action *action = impl_from_IAsyncAction(iface);
++    HRESULT hr;
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p.\n", iface);
++
++    EnterCriticalSection(&action->cs);
++    if (action->status == Completed) hr = S_OK;
++    else if (action->status == Error) hr = action->hr;
++    else hr = E_ILLEGAL_METHOD_CALL;
++    LeaveCriticalSection(&action->cs);
++    return hr;
+ }
+ 
+ static const IAsyncActionVtbl async_action_vtbl =
+@@ -217,37 +266,61 @@ static HRESULT STDMETHODCALLTYPE async_info_GetTrustLevel(IAsyncInfo *iface, Tru
+ 
+ static HRESULT STDMETHODCALLTYPE async_info_get_Id(IAsyncInfo *iface, UINT32 *id)
+ {
+-    FIXME("iface %p, id %p stub!\n", iface, id);
++    struct async_action *action = impl_from_IAsyncInfo(iface);
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p, id %p.\n", iface, id);
++
++    *id = action->id;
++    return action->status == Closed ? E_ILLEGAL_METHOD_CALL : S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE async_info_get_Status(IAsyncInfo *iface, AsyncStatus *status)
+ {
+-    FIXME("iface %p, status %p stub!\n", iface, status);
++    struct async_action *action = impl_from_IAsyncInfo(iface);
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p, status %p.\n", iface, status);
++
++    *status = action->status;
++    return *status == Closed ? E_ILLEGAL_METHOD_CALL : S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE async_info_get_ErrorCode(IAsyncInfo *iface, HRESULT *error_code)
+ {
+-    FIXME("iface %p, error_code %p stub!\n", iface, error_code);
++    struct async_action *action = impl_from_IAsyncInfo(iface);
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p, error_code %p.\n", iface, error_code);
++
++    *error_code = action->hr;
++    return action->status == Closed ? E_ILLEGAL_METHOD_CALL : S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE async_info_Cancel(IAsyncInfo *iface)
+ {
+-    FIXME("iface %p stub!\n", iface);
++    struct async_action *action = impl_from_IAsyncInfo(iface);
++    HRESULT hr = S_OK;
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p.\n", iface);
++
++    /* the handler sees that itself, or runs to its end */
++    EnterCriticalSection(&action->cs);
++    if (action->status == Closed) hr = E_ILLEGAL_METHOD_CALL;
++    else if (action->status == Started) action->status = Canceled;
++    LeaveCriticalSection(&action->cs);
++    return hr;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE async_info_Close(IAsyncInfo *iface)
+ {
+-    FIXME("iface %p stub!\n", iface);
++    struct async_action *action = impl_from_IAsyncInfo(iface);
++    HRESULT hr = S_OK;
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p.\n", iface);
++
++    EnterCriticalSection(&action->cs);
++    if (action->status == Started) hr = E_ILLEGAL_STATE_CHANGE;
++    else action->status = Closed;
++    LeaveCriticalSection(&action->cs);
++    return hr;
+ }
+ 
+ static const IAsyncInfoVtbl async_info_vtbl =
+@@ -265,9 +338,35 @@ static const IAsyncInfoVtbl async_info_vtbl =
+     async_info_Close,
+ };
+ 
++static void async_action_complete(IAsyncAction *iface, HRESULT hr)
++{
++    struct async_action *action = impl_from_IAsyncAction(iface);
++    IAsyncActionCompletedHandler *handler;
++    AsyncStatus status;
++
++    EnterCriticalSection(&action->cs);
++    if (action->status == Started)
++    {
++        action->status = SUCCEEDED(hr) ? Completed : Error;
++        action->hr = FAILED(hr) ? hr : S_OK;
++    }
++    status = action->status;
++    handler = action->handler;
++    action->handler = NULL;
++    LeaveCriticalSection(&action->cs);
++
++    if (handler)
++    {
++        IAsyncActionCompletedHandler_Invoke(handler, iface, status);
++        IAsyncActionCompletedHandler_Release(handler);
++    }
++}
++
+ static HRESULT async_action_create(IAsyncAction **ret)
+ {
++    static LONG last_id;
+     struct async_action *object;
++    HRESULT hr;
+ 
+     *ret = NULL;
+ 
+@@ -277,21 +376,67 @@ static HRESULT async_action_create(IAsyncAction **ret)
+     object->IAsyncAction_iface.lpVtbl = &async_action_vtbl;
+     object->IAsyncInfo_iface.lpVtbl = &async_info_vtbl;
+     object->refcount = 1;
++    object->status = Started;
++    object->id = InterlockedIncrement(&last_id);
++    if (FAILED(hr = CoCreateFreeThreadedMarshaler((IUnknown *)&object->IAsyncAction_iface, &object->marshaler)))
++    {
++        free(object);
++        return hr;
++    }
++    InitializeCriticalSection(&object->cs);
+ 
+     *ret = &object->IAsyncAction_iface;
+ 
+     return S_OK;
+ }
+ 
++static BOOL CALLBACK enter_mta_once(INIT_ONCE *init_once, void *param, void **context)
++{
++    CO_MTA_USAGE_COOKIE cookie;
++
++    /* the pool's threads are in the multi-threaded apartment */
++    return SUCCEEDED(CoIncrementMTAUsage(&cookie));
++}
++
++void delegate_set(struct delegate *delegate, REFIID iid, void *obj)
++{
++    static INIT_ONCE init_once = INIT_ONCE_STATIC_INIT;
++    HRESULT hr;
++
++    InitOnceExecuteOnce(&init_once, enter_mta_once, NULL, NULL);
++    delegate->direct = NULL;
++    delegate->reference = NULL;
++    if (FAILED(hr = RoGetAgileReference(AGILEREFERENCE_DEFAULT, iid, obj, &delegate->reference)))
++    {
++        WARN("No agile reference to %p, hr %#lx.\n", obj, hr);
++        delegate->direct = obj;
++        IUnknown_AddRef(delegate->direct);
++    }
++}
++
++void delegate_release(struct delegate *delegate)
++{
++    if (delegate->reference) IAgileReference_Release(delegate->reference);
++    if (delegate->direct) IUnknown_Release(delegate->direct);
++}
++
++HRESULT delegate_get(struct delegate *delegate, REFIID iid, void **obj)
++{
++    if (delegate->reference) return IAgileReference_Resolve(delegate->reference, iid, obj);
++    IUnknown_AddRef(delegate->direct);
++    *obj = delegate->direct;
++    return S_OK;
++}
++
+ struct work_item
+ {
+-    IWorkItemHandler *handler;
++    struct delegate handler;
+     IAsyncAction *action;
+ };
+ 
+ static void release_work_item(struct work_item *item)
+ {
+-    IWorkItemHandler_Release(item->handler);
++    delegate_release(&item->handler);
+     IAsyncAction_Release(item->action);
+     free(item);
+ }
+@@ -312,7 +457,7 @@ static HRESULT alloc_work_item(IWorkItemHandler *handler, struct work_item **ret
+         return hr;
+     }
+ 
+-    IWorkItemHandler_AddRef((object->handler = handler));
++    delegate_set(&object->handler, &IID_IWorkItemHandler, handler);
+ 
+     *ret = object;
+ 
+@@ -321,7 +466,15 @@ static HRESULT alloc_work_item(IWorkItemHandler *handler, struct work_item **ret
+ 
+ static void work_item_invoke_release(struct work_item *item)
+ {
+-    IWorkItemHandler_Invoke(item->handler, item->action);
++    IWorkItemHandler *handler;
++    HRESULT hr;
++
++    if (SUCCEEDED(hr = delegate_get(&item->handler, &IID_IWorkItemHandler, (void **)&handler)))
++    {
++        hr = IWorkItemHandler_Invoke(handler, item->action);
++        IWorkItemHandler_Release(handler);
++    }
++    async_action_complete(item->action, hr);
+     release_work_item(item);
+ }
+ 
+@@ -629,6 +782,11 @@ HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **fac
+         *factory = &threadpool_factory.IActivationFactory_iface;
+         IUnknown_AddRef(*factory);
+     }
++    else if (!wcscmp(name, RuntimeClass_Windows_System_Threading_ThreadPoolTimer))
++    {
++        *factory = timer_factory;
++        IUnknown_AddRef(*factory);
++    }
+ 
+     if (*factory) return S_OK;
+     return CLASS_E_CLASSNOTAVAILABLE;
+diff --git a/dlls/threadpoolwinrt/private.h b/dlls/threadpoolwinrt/private.h
+new file mode 100644
+index 0000000..28c39e9
+--- /dev/null
++++ b/dlls/threadpoolwinrt/private.h
+@@ -0,0 +1,45 @@
++/*
++ * Copyright 2022 Nikolay Sivov for CodeWeavers
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "winstring.h"
++#include "wine/debug.h"
++#include "objbase.h"
++#include "activation.h"
++
++#define WIDL_using_Windows_Foundation
++#define WIDL_using_Windows_Foundation_Collections
++#include "windows.foundation.h"
++#define WIDL_using_Windows_System_Threading
++#include "windows.system.threading.h"
++
++extern IActivationFactory *timer_factory;
++/* What a caller wants to be called back: a delegate that belongs to the caller's apartment runs there */
++struct delegate
++{
++    IUnknown *direct;
++    IAgileReference *reference;
++};
++extern void delegate_set(struct delegate *delegate, REFIID iid, void *obj);
++extern void delegate_release(struct delegate *delegate);
++extern HRESULT delegate_get(struct delegate *delegate, REFIID iid, void **obj);
++extern HRESULT get_iids(const IID *iid, ULONG *count, IID **iids);
+diff --git a/dlls/threadpoolwinrt/timer.c b/dlls/threadpoolwinrt/timer.c
+new file mode 100644
+index 0000000..dd97cbb
+--- /dev/null
++++ b/dlls/threadpoolwinrt/timer.c
+@@ -0,0 +1,353 @@
++/*
++ * Windows.System.Threading.ThreadPoolTimer
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "private.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(threadpool);
++
++struct timer
++{
++    IThreadPoolTimer IThreadPoolTimer_iface;
++    IUnknown *marshaler;
++    LONG refcount;
++    TimeSpan period, delay;
++    struct delegate elapsed, destroyed;
++    BOOL has_destroyed;
++    TP_TIMER *timer;
++    LONG done;               /* the timer's own reference is gone */
++};
++
++static inline struct timer *impl_from_IThreadPoolTimer(IThreadPoolTimer *iface)
++{
++    return CONTAINING_RECORD(iface, struct timer, IThreadPoolTimer_iface);
++}
++
++static HRESULT WINAPI timer_QueryInterface(IThreadPoolTimer *iface, REFIID iid, void **out)
++{
++    struct timer *timer = impl_from_IThreadPoolTimer(iface);
++
++    TRACE("iface %p, iid %s, out %p.\n", iface, debugstr_guid(iid), out);
++
++    if (IsEqualIID(iid, &IID_IMarshal))
++        return IUnknown_QueryInterface(timer->marshaler, iid, out);
++
++    if (IsEqualIID(iid, &IID_IThreadPoolTimer)
++            || IsEqualIID(iid, &IID_IInspectable)
++            || IsEqualIID(iid, &IID_IAgileObject)
++            || IsEqualIID(iid, &IID_IUnknown))
++    {
++        *out = iface;
++        IThreadPoolTimer_AddRef(iface);
++        return S_OK;
++    }
++
++    WARN("Unsupported interface %s.\n", debugstr_guid(iid));
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI timer_AddRef(IThreadPoolTimer *iface)
++{
++    return InterlockedIncrement(&impl_from_IThreadPoolTimer(iface)->refcount);
++}
++
++static ULONG WINAPI timer_Release(IThreadPoolTimer *iface)
++{
++    struct timer *timer = impl_from_IThreadPoolTimer(iface);
++    ULONG refcount = InterlockedDecrement(&timer->refcount);
++
++    if (!refcount)
++    {
++        if (timer->timer) CloseThreadpoolTimer(timer->timer);
++        delegate_release(&timer->elapsed);
++        if (timer->has_destroyed) delegate_release(&timer->destroyed);
++        IUnknown_Release(timer->marshaler);
++        free(timer);
++    }
++    return refcount;
++}
++
++static HRESULT WINAPI timer_GetIids(IThreadPoolTimer *iface, ULONG *count, IID **iids)
++{
++    return get_iids(&IID_IThreadPoolTimer, count, iids);
++}
++
++static HRESULT WINAPI timer_GetRuntimeClassName(IThreadPoolTimer *iface, HSTRING *name)
++{
++    return WindowsCreateString(RuntimeClass_Windows_System_Threading_ThreadPoolTimer,
++            ARRAY_SIZE(RuntimeClass_Windows_System_Threading_ThreadPoolTimer) - 1, name);
++}
++
++static HRESULT WINAPI timer_GetTrustLevel(IThreadPoolTimer *iface, TrustLevel *level)
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI timer_get_Period(IThreadPoolTimer *iface, TimeSpan *value)
++{
++    *value = impl_from_IThreadPoolTimer(iface)->period;
++    return S_OK;
++}
++
++static HRESULT WINAPI timer_get_Delay(IThreadPoolTimer *iface, TimeSpan *value)
++{
++    *value = impl_from_IThreadPoolTimer(iface)->delay;
++    return S_OK;
++}
++
++/* Nothing elapses any more */
++static void timer_end(struct timer *timer)
++{
++    ITimerDestroyedHandler *destroyed;
++
++    if (InterlockedExchange(&timer->done, TRUE)) return;
++    SetThreadpoolTimer(timer->timer, NULL, 0, 0);
++    if (timer->has_destroyed && SUCCEEDED(delegate_get(&timer->destroyed, &IID_ITimerDestroyedHandler, (void **)&destroyed)))
++    {
++        ITimerDestroyedHandler_Invoke(destroyed, &timer->IThreadPoolTimer_iface);
++        ITimerDestroyedHandler_Release(destroyed);
++    }
++    IThreadPoolTimer_Release(&timer->IThreadPoolTimer_iface);
++}
++
++static HRESULT WINAPI timer_Cancel(IThreadPoolTimer *iface)
++{
++    TRACE("iface %p.\n", iface);
++
++    timer_end(impl_from_IThreadPoolTimer(iface));
++    return S_OK;
++}
++
++static const IThreadPoolTimerVtbl timer_vtbl =
++{
++    timer_QueryInterface,
++    timer_AddRef,
++    timer_Release,
++    timer_GetIids,
++    timer_GetRuntimeClassName,
++    timer_GetTrustLevel,
++    timer_get_Period,
++    timer_get_Delay,
++    timer_Cancel,
++};
++
++static void CALLBACK timer_callback(TP_CALLBACK_INSTANCE *instance, void *context, TP_TIMER *tp_timer)
++{
++    struct timer *timer = context;
++    ITimerElapsedHandler *elapsed;
++
++    IThreadPoolTimer_AddRef(&timer->IThreadPoolTimer_iface);
++    if (!timer->done)
++    {
++        if (SUCCEEDED(delegate_get(&timer->elapsed, &IID_ITimerElapsedHandler, (void **)&elapsed)))
++        {
++            ITimerElapsedHandler_Invoke(elapsed, &timer->IThreadPoolTimer_iface);
++            ITimerElapsedHandler_Release(elapsed);
++        }
++        if (!timer->period.Duration) timer_end(timer);
++    }
++    IThreadPoolTimer_Release(&timer->IThreadPoolTimer_iface);
++}
++
++static HRESULT timer_create(ITimerElapsedHandler *elapsed, TimeSpan period, TimeSpan delay,
++        ITimerDestroyedHandler *destroyed, IThreadPoolTimer **out)
++{
++    struct timer *timer;
++    LARGE_INTEGER due;
++    FILETIME time;
++    HRESULT hr;
++
++    if (!out) return E_POINTER;
++    *out = NULL;
++    if (!elapsed || period.Duration < 0 || delay.Duration < 0) return E_INVALIDARG;
++
++    if (!(timer = calloc(1, sizeof(*timer)))) return E_OUTOFMEMORY;
++    timer->IThreadPoolTimer_iface.lpVtbl = &timer_vtbl;
++    timer->refcount = 2; /* the caller's and the timer's own */
++    timer->period = period;
++    timer->delay = delay;
++    if (FAILED(hr = CoCreateFreeThreadedMarshaler((IUnknown *)&timer->IThreadPoolTimer_iface, &timer->marshaler)))
++    {
++        free(timer);
++        return hr;
++    }
++    if (!(timer->timer = CreateThreadpoolTimer(timer_callback, timer, NULL)))
++    {
++        IUnknown_Release(timer->marshaler);
++        free(timer);
++        return HRESULT_FROM_WIN32(GetLastError());
++    }
++    delegate_set(&timer->elapsed, &IID_ITimerElapsedHandler, elapsed);
++    if ((timer->has_destroyed = !!destroyed)) delegate_set(&timer->destroyed, &IID_ITimerDestroyedHandler, destroyed);
++    *out = &timer->IThreadPoolTimer_iface;
++
++    due.QuadPart = -(period.Duration ? period.Duration : delay.Duration);
++    time.dwLowDateTime = due.LowPart;
++    time.dwHighDateTime = due.HighPart;
++    SetThreadpoolTimer(timer->timer, &time, period.Duration ? max(period.Duration / 10000, 1) : 0, 0);
++    return S_OK;
++}
++
++static HRESULT WINAPI factory_QueryInterface(IActivationFactory *iface, REFIID iid, void **out);
++
++static ULONG WINAPI factory_AddRef(IActivationFactory *iface)
++{
++    return 2;
++}
++
++static ULONG WINAPI factory_Release(IActivationFactory *iface)
++{
++    return 1;
++}
++
++static HRESULT WINAPI factory_GetIids(IActivationFactory *iface, ULONG *count, IID **iids)
++{
++    return get_iids(&IID_IThreadPoolTimerStatics, count, iids);
++}
++
++static HRESULT WINAPI factory_GetRuntimeClassName(IActivationFactory *iface, HSTRING *name)
++{
++    return timer_GetRuntimeClassName(NULL, name);
++}
++
++static HRESULT WINAPI factory_GetTrustLevel(IActivationFactory *iface, TrustLevel *level)
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT WINAPI factory_ActivateInstance(IActivationFactory *iface, IInspectable **out)
++{
++    *out = NULL;
++    return E_NOTIMPL;
++}
++
++static const IActivationFactoryVtbl factory_vtbl =
++{
++    factory_QueryInterface,
++    factory_AddRef,
++    factory_Release,
++    factory_GetIids,
++    factory_GetRuntimeClassName,
++    factory_GetTrustLevel,
++    factory_ActivateInstance,
++};
++
++static IActivationFactory factory = {&factory_vtbl};
++IActivationFactory *timer_factory = &factory;
++
++static HRESULT WINAPI statics_QueryInterface(IThreadPoolTimerStatics *iface, REFIID iid, void **out)
++{
++    return IActivationFactory_QueryInterface(&factory, iid, out);
++}
++
++static ULONG WINAPI statics_AddRef(IThreadPoolTimerStatics *iface)
++{
++    return 2;
++}
++
++static ULONG WINAPI statics_Release(IThreadPoolTimerStatics *iface)
++{
++    return 1;
++}
++
++static HRESULT WINAPI statics_GetIids(IThreadPoolTimerStatics *iface, ULONG *count, IID **iids)
++{
++    return factory_GetIids(&factory, count, iids);
++}
++
++static HRESULT WINAPI statics_GetRuntimeClassName(IThreadPoolTimerStatics *iface, HSTRING *name)
++{
++    return factory_GetRuntimeClassName(&factory, name);
++}
++
++static HRESULT WINAPI statics_GetTrustLevel(IThreadPoolTimerStatics *iface, TrustLevel *level)
++{
++    return factory_GetTrustLevel(&factory, level);
++}
++
++static HRESULT WINAPI statics_CreatePeriodicTimer(IThreadPoolTimerStatics *iface, ITimerElapsedHandler *handler,
++        TimeSpan period, IThreadPoolTimer **timer)
++{
++    static const TimeSpan zero;
++
++    TRACE("handler %p, period %I64d, timer %p.\n", handler, period.Duration, timer);
++    return timer_create(handler, period, zero, NULL, timer);
++}
++
++static HRESULT WINAPI statics_CreateTimer(IThreadPoolTimerStatics *iface, ITimerElapsedHandler *handler,
++        TimeSpan delay, IThreadPoolTimer **timer)
++{
++    static const TimeSpan zero;
++
++    TRACE("handler %p, delay %I64d, timer %p.\n", handler, delay.Duration, timer);
++    return timer_create(handler, zero, delay, NULL, timer);
++}
++
++static HRESULT WINAPI statics_CreatePeriodicTimerWithCompletion(IThreadPoolTimerStatics *iface,
++        ITimerElapsedHandler *handler, TimeSpan period, ITimerDestroyedHandler *destroyed, IThreadPoolTimer **timer)
++{
++    static const TimeSpan zero;
++
++    TRACE("handler %p, period %I64d, destroyed %p, timer %p.\n", handler, period.Duration, destroyed, timer);
++    return timer_create(handler, period, zero, destroyed, timer);
++}
++
++static HRESULT WINAPI statics_CreateTimerWithCompletion(IThreadPoolTimerStatics *iface,
++        ITimerElapsedHandler *handler, TimeSpan delay, ITimerDestroyedHandler *destroyed, IThreadPoolTimer **timer)
++{
++    static const TimeSpan zero;
++
++    TRACE("handler %p, delay %I64d, destroyed %p, timer %p.\n", handler, delay.Duration, destroyed, timer);
++    return timer_create(handler, zero, delay, destroyed, timer);
++}
++
++static const IThreadPoolTimerStaticsVtbl statics_vtbl =
++{
++    statics_QueryInterface,
++    statics_AddRef,
++    statics_Release,
++    statics_GetIids,
++    statics_GetRuntimeClassName,
++    statics_GetTrustLevel,
++    statics_CreatePeriodicTimer,
++    statics_CreateTimer,
++    statics_CreatePeriodicTimerWithCompletion,
++    statics_CreateTimerWithCompletion,
++};
++
++static IThreadPoolTimerStatics statics = {&statics_vtbl};
++
++static HRESULT WINAPI factory_QueryInterface(IActivationFactory *iface, REFIID iid, void **out)
++{
++    TRACE("iid %s, out %p.\n", debugstr_guid(iid), out);
++
++    if (IsEqualIID(iid, &IID_IUnknown) || IsEqualIID(iid, &IID_IInspectable) ||
++            IsEqualIID(iid, &IID_IAgileObject) || IsEqualIID(iid, &IID_IActivationFactory))
++        *out = &factory;
++    else if (IsEqualIID(iid, &IID_IThreadPoolTimerStatics))
++        *out = &statics;
++    else
++    {
++        WARN("Unsupported interface %s.\n", debugstr_guid(iid));
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    return S_OK;
++}
+diff --git a/dlls/windows.ui/uisettings.c b/dlls/windows.ui/uisettings.c
+index a58becf..fa1aeca 100644
+--- a/dlls/windows.ui/uisettings.c
++++ b/dlls/windows.ui/uisettings.c
+@@ -25,6 +25,13 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(ui);
+ 
++#ifndef SPI_GETCARETBROWSING
++#define SPI_GETCARETBROWSING   0x104c
++#endif
++#ifndef SPI_GETMESSAGEDURATION
++#define SPI_GETMESSAGEDURATION 0x2016
++#endif
++
+ static EventRegistrationToken dummy_cookie = {.value = 0xdeadbeef};
+ 
+ struct uisettings
+@@ -37,6 +44,14 @@ struct uisettings
+     struct weak_reference_source weak_reference_source;
+ };
+ 
++static void dword_to_color( DWORD color, Color *out )
++{
++    out->R = color & 0xFF;
++    out->G = (color >> 8) & 0xFF;
++    out->B = (color >> 16) & 0xFF;
++    out->A = 0xFF;
++}
++
+ static inline struct uisettings *impl_from_IUISettings( IUISettings *iface )
+ {
+     return CONTAINING_RECORD( iface, struct uisettings, IUISettings_iface );
+@@ -127,80 +142,126 @@ static HRESULT WINAPI uisettings_GetTrustLevel( IUISettings *iface, TrustLevel *
+ 
+ static HRESULT WINAPI uisettings_get_HandPreference( IUISettings *iface, enum HandPreference *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    TRACE( "iface %p, value %p.\n", iface, value );
++    /* menus open to the left of their item for the right-handed */
++    *value = GetSystemMetrics( SM_MENUDROPALIGNMENT ) ? HandPreference_RightHanded : HandPreference_LeftHanded;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_get_CursorSize( IUISettings *iface, struct Size *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    TRACE( "iface %p, value %p.\n", iface, value );
++    value->Width = GetSystemMetrics( SM_CXCURSOR );
++    value->Height = GetSystemMetrics( SM_CYCURSOR );
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_get_ScrollBarSize( IUISettings *iface, struct Size *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    TRACE( "iface %p, value %p.\n", iface, value );
++    value->Width = GetSystemMetrics( SM_CXVSCROLL );
++    value->Height = GetSystemMetrics( SM_CYHSCROLL );
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_get_ScrollBarArrowSize( IUISettings *iface, struct Size *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    TRACE( "iface %p, value %p.\n", iface, value );
++    value->Width = GetSystemMetrics( SM_CXHSCROLL );
++    value->Height = GetSystemMetrics( SM_CYVSCROLL );
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_get_ScrollBarThumbBoxSize( IUISettings *iface, struct Size *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    TRACE( "iface %p, value %p.\n", iface, value );
++    value->Width = GetSystemMetrics( SM_CXHTHUMB );
++    value->Height = GetSystemMetrics( SM_CYVTHUMB );
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_get_MessageDuration( IUISettings *iface, UINT32 *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    ULONG duration;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!SystemParametersInfoW( SPI_GETMESSAGEDURATION, 0, &duration, 0 ) || !duration) duration = 5;
++    *value = duration;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_get_AnimationsEnabled( IUISettings *iface, boolean *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    BOOL enabled;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!SystemParametersInfoW( SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0 )) enabled = TRUE;
++    *value = !!enabled;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_get_CaretBrowsingEnabled( IUISettings *iface, boolean *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    BOOL enabled;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!SystemParametersInfoW( SPI_GETCARETBROWSING, 0, &enabled, 0 )) enabled = FALSE;
++    *value = !!enabled;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_get_CaretBlinkRate( IUISettings *iface, UINT32 *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    TRACE( "iface %p, value %p.\n", iface, value );
++    *value = GetCaretBlinkTime();
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_get_CaretWidth( IUISettings *iface, UINT32 *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    DWORD width;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!SystemParametersInfoW( SPI_GETCARETWIDTH, 0, &width, 0 ) || !width) width = 1;
++    *value = width;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_get_DoubleClickTime( IUISettings *iface, UINT32 *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    TRACE( "iface %p, value %p.\n", iface, value );
++    *value = GetDoubleClickTime();
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_get_MouseHoverTime( IUISettings *iface, UINT32 *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    UINT time;
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++    if (!SystemParametersInfoW( SPI_GETMOUSEHOVERTIME, 0, &time, 0 )) time = 400;
++    *value = time;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings_UIElementColor( IUISettings *iface, enum UIElementType element, struct Color *value )
+ {
+-    FIXME( "iface %p, element %d value %p stub!\n", iface, element, value );
+-    return E_NOTIMPL;
++    static const int indices[] =
++    {
++        COLOR_ACTIVECAPTION, COLOR_BACKGROUND, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_CAPTIONTEXT, COLOR_GRAYTEXT,
++        COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_INACTIVECAPTION, COLOR_INACTIVECAPTIONTEXT,
++        COLOR_WINDOW, COLOR_WINDOWTEXT
++    };
++
++    TRACE( "iface %p, element %d, value %p.\n", iface, element, value );
++
++    if ((unsigned int)element >= ARRAY_SIZE(indices))
++    {
++        FIXME( "element %d not implemented.\n", element );
++        return E_INVALIDARG;
++    }
++    dword_to_color( GetSysColor( indices[element] ), value );
++    return S_OK;
+ }
+ 
+ static const struct IUISettingsVtbl uisettings_vtbl =
+@@ -234,21 +295,28 @@ DEFINE_IINSPECTABLE( uisettings2, IUISettings2, struct uisettings, IUISettings_i
+ 
+ static HRESULT WINAPI uisettings2_get_TextScaleFactor( IUISettings2 *iface, DOUBLE *value )
+ {
+-    FIXME( "iface %p, value %p stub!\n", iface, value );
+-    return E_NOTIMPL;
++    DWORD percent, len = sizeof(percent);
++
++    TRACE( "iface %p, value %p.\n", iface, value );
++
++    if (RegGetValueW( HKEY_CURRENT_USER, L"Software\\Microsoft\\Accessibility", L"TextScaleFactor", RRF_RT_REG_DWORD,
++                      NULL, &percent, &len ) || percent < 100 || percent > 225) percent = 100;
++    *value = percent / 100.0;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings2_add_TextScaleFactorChanged( IUISettings2 *iface, ITypedEventHandler_UISettings_IInspectable *handler,
+         EventRegistrationToken *cookie )
+ {
+     FIXME( "iface %p, handler %p, cookie %p stub!\n", iface, handler, cookie );
+-    return E_NOTIMPL;
++    *cookie = dummy_cookie;
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI uisettings2_remove_TextScaleFactorChanged( IUISettings2 *iface, EventRegistrationToken cookie )
+ {
+     FIXME( "iface %p, cookie %#I64x stub!\n", iface, cookie.value );
+-    return E_NOTIMPL;
++    return S_OK;
+ }
+ 
+ static const struct IUISettings2Vtbl uisettings2_vtbl =
+@@ -293,14 +361,6 @@ static DWORD initialize_accent_palette( HKEY hkey, DWORD offset )
+     return palette[offset];
+ }
+ 
+-static void dword_to_color( DWORD color, Color *out )
+-{
+-    out->R = color & 0xFF;
+-    out->G = (color >> 8) & 0xFF;
+-    out->B = (color >> 16) & 0xFF;
+-    out->A = 0xFF;
+-}
+-
+ static void get_accent_palette_color( DWORD offset, Color *out )
+ {
+     DWORD palette[7];
+diff --git a/dlls/wintypes/Makefile.in b/dlls/wintypes/Makefile.in
+index 883d02f..9ad691d 100644
+--- a/dlls/wintypes/Makefile.in
++++ b/dlls/wintypes/Makefile.in
+@@ -4,6 +4,7 @@ IMPORTS   = combase
+ 
+ SOURCES = \
+ 	buffer.c \
++	causality.c \
+ 	classes.idl \
+ 	main.c \
+ 	map.c \
+diff --git a/dlls/wintypes/causality.c b/dlls/wintypes/causality.c
+new file mode 100644
+index 0000000..c575b2a
+--- /dev/null
++++ b/dlls/wintypes/causality.c
+@@ -0,0 +1,194 @@
++/*
++ * The tracer of what asynchronous operations wait for
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* It writes events for a debugger. No one collects them here, so its status
++ * never changes; the C++ runtime's tasks fail to start without the class. */
++
++#include "private.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(wintypes);
++
++struct causality_statics
++{
++    IActivationFactory IActivationFactory_iface;
++    IAsyncCausalityTracerStatics IAsyncCausalityTracerStatics_iface;
++    LONG ref;
++};
++
++static inline struct causality_statics *impl_from_IActivationFactory( IActivationFactory *iface )
++{
++    return CONTAINING_RECORD( iface, struct causality_statics, IActivationFactory_iface );
++}
++
++static HRESULT WINAPI factory_QueryInterface( IActivationFactory *iface, REFIID iid, void **out )
++{
++    struct causality_statics *impl = impl_from_IActivationFactory( iface );
++
++    TRACE( "iface %p, iid %s, out %p.\n", iface, debugstr_guid( iid ), out );
++
++    *out = NULL;
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IAgileObject ) || IsEqualGUID( iid, &IID_IActivationFactory ))
++        *out = &impl->IActivationFactory_iface;
++    else if (IsEqualGUID( iid, &IID_IAsyncCausalityTracerStatics ))
++        *out = &impl->IAsyncCausalityTracerStatics_iface;
++    else
++    {
++        FIXME( "%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid( iid ) );
++        return E_NOINTERFACE;
++    }
++    IUnknown_AddRef( (IUnknown *)*out );
++    return S_OK;
++}
++
++static ULONG WINAPI factory_AddRef( IActivationFactory *iface )
++{
++    return InterlockedIncrement( &impl_from_IActivationFactory( iface )->ref );
++}
++
++static ULONG WINAPI factory_Release( IActivationFactory *iface )
++{
++    return InterlockedDecrement( &impl_from_IActivationFactory( iface )->ref );
++}
++
++static HRESULT WINAPI factory_GetIids( IActivationFactory *iface, ULONG *iid_count, IID **iids )
++{
++    FIXME( "iface %p, iid_count %p, iids %p stub!\n", iface, iid_count, iids );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI factory_GetRuntimeClassName( IActivationFactory *iface, HSTRING *class_name )
++{
++    FIXME( "iface %p, class_name %p stub!\n", iface, class_name );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI factory_GetTrustLevel( IActivationFactory *iface, TrustLevel *trust_level )
++{
++    FIXME( "iface %p, trust_level %p stub!\n", iface, trust_level );
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI factory_ActivateInstance( IActivationFactory *iface, IInspectable **instance )
++{
++    return E_NOTIMPL;
++}
++
++static const struct IActivationFactoryVtbl factory_vtbl =
++{
++    factory_QueryInterface,
++    factory_AddRef,
++    factory_Release,
++    /* IInspectable methods */
++    factory_GetIids,
++    factory_GetRuntimeClassName,
++    factory_GetTrustLevel,
++    /* IActivationFactory methods */
++    factory_ActivateInstance,
++};
++
++DEFINE_IINSPECTABLE( statics, IAsyncCausalityTracerStatics, struct causality_statics, IActivationFactory_iface )
++
++static HRESULT WINAPI statics_TraceOperationCreation( IAsyncCausalityTracerStatics *iface, CausalityTraceLevel level,
++                                                      CausalitySource source, GUID platform, UINT64 operation,
++                                                      HSTRING name, UINT64 context )
++{
++    TRACE( "level %d, source %d, platform %s, operation %I64x, name %s, context %I64x.\n", level, source,
++           debugstr_guid( &platform ), operation, debugstr_hstring( name ), context );
++    return S_OK;
++}
++
++static HRESULT WINAPI statics_TraceOperationCompletion( IAsyncCausalityTracerStatics *iface, CausalityTraceLevel level,
++                                                        CausalitySource source, GUID platform, UINT64 operation,
++                                                        AsyncStatus status )
++{
++    TRACE( "level %d, source %d, operation %I64x, status %d.\n", level, source, operation, status );
++    return S_OK;
++}
++
++static HRESULT WINAPI statics_TraceOperationRelation( IAsyncCausalityTracerStatics *iface, CausalityTraceLevel level,
++                                                      CausalitySource source, GUID platform, UINT64 operation,
++                                                      CausalityRelation relation )
++{
++    TRACE( "level %d, source %d, operation %I64x, relation %d.\n", level, source, operation, relation );
++    return S_OK;
++}
++
++static HRESULT WINAPI statics_TraceSynchronousWorkStart( IAsyncCausalityTracerStatics *iface, CausalityTraceLevel level,
++                                                         CausalitySource source, GUID platform, UINT64 operation,
++                                                         CausalitySynchronousWork work )
++{
++    TRACE( "level %d, source %d, operation %I64x, work %d.\n", level, source, operation, work );
++    return S_OK;
++}
++
++static HRESULT WINAPI statics_TraceSynchronousWorkCompletion( IAsyncCausalityTracerStatics *iface, CausalityTraceLevel level,
++                                                              CausalitySource source, CausalitySynchronousWork work )
++{
++    TRACE( "level %d, source %d, work %d.\n", level, source, work );
++    return S_OK;
++}
++
++static HRESULT WINAPI statics_add_TracingStatusChanged( IAsyncCausalityTracerStatics *iface,
++                                                        IEventHandler_TracingStatusChangedEventArgs *handler,
++                                                        EventRegistrationToken *token )
++{
++    static LONG64 next;
++
++    TRACE( "handler %p, token %p.\n", handler, token );
++    if (!handler || !token) return E_POINTER;
++    token->value = InterlockedIncrement64( &next );
++    return S_OK;
++}
++
++static HRESULT WINAPI statics_remove_TracingStatusChanged( IAsyncCausalityTracerStatics *iface, EventRegistrationToken token )
++{
++    TRACE( "token %#I64x.\n", token.value );
++    return S_OK;
++}
++
++static const struct IAsyncCausalityTracerStaticsVtbl statics_vtbl =
++{
++    statics_QueryInterface,
++    statics_AddRef,
++    statics_Release,
++    /* IInspectable methods */
++    statics_GetIids,
++    statics_GetRuntimeClassName,
++    statics_GetTrustLevel,
++    /* IAsyncCausalityTracerStatics methods */
++    statics_TraceOperationCreation,
++    statics_TraceOperationCompletion,
++    statics_TraceOperationRelation,
++    statics_TraceSynchronousWorkStart,
++    statics_TraceSynchronousWorkCompletion,
++    statics_add_TracingStatusChanged,
++    statics_remove_TracingStatusChanged,
++};
++
++static struct causality_statics causality_statics =
++{
++    {&factory_vtbl},
++    {&statics_vtbl},
++    1,
++};
++
++IActivationFactory *causality_factory = &causality_statics.IActivationFactory_iface;
+diff --git a/dlls/wintypes/classes.idl b/dlls/wintypes/classes.idl
+index 139b25b..44a0b62 100644
+--- a/dlls/wintypes/classes.idl
++++ b/dlls/wintypes/classes.idl
+@@ -22,6 +22,7 @@
+ #pragma winrt ns_prefix
+ 
+ import "windows.foundation.idl";
++import "windows.foundation.diagnostics.idl";
+ import "windows.foundation.metadata.idl";
+ import "windows.storage.streams.idl";
+ 
+@@ -31,6 +32,9 @@ namespace Windows.Foundation {
+ namespace Windows.Foundation.Collections {
+     runtimeclass PropertySet;
+ }
++namespace Windows.Foundation.Diagnostics {
++    runtimeclass AsyncCausalityTracer;
++}
+ namespace Windows.Foundation.Metadata {
+     runtimeclass ApiInformation;
+ }
+diff --git a/dlls/wintypes/main.c b/dlls/wintypes/main.c
+index 85ff81e..b95b792 100644
+--- a/dlls/wintypes/main.c
++++ b/dlls/wintypes/main.c
+@@ -16,6 +16,10 @@
+  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
+  */
+ 
++#include <float.h>
++#include <limits.h>
++#include <math.h>
++#include <stdint.h>
+ #include "initguid.h"
+ #include "private.h"
+ 
+@@ -400,6 +404,7 @@ struct property_value
+     {
+         IReference_BYTE byte_iface;
+         IReference_INT16 int16_iface;
++        IReference_INT16 char16_iface;
+         IReference_INT32 int32_iface;
+         IReference_UINT32 uint32_iface;
+         IReference_INT64 int64_iface;
+@@ -431,6 +436,80 @@ static inline struct property_value *impl_from_IInspectable(IInspectable *iface)
+     return CONTAINING_RECORD(iface, struct property_value, IPropertyValue_iface);
+ }
+ 
++/* Numbers can be read as any other type of number that holds the value. */
++static HRESULT property_value_convert_numeric(const struct property_value *impl, PropertyType type, void *value)
++{
++    BOOL is_float = FALSE, negative = FALSE;
++    UINT64 u = 0;
++    double d = 0;
++
++    if (type < PropertyType_UInt8 || type > PropertyType_Double) return TYPE_E_TYPEMISMATCH;
++
++    switch (impl->type)
++    {
++    case PropertyType_UInt8:  u = *(BYTE *)impl->value; break;
++    case PropertyType_Int16:  u = (INT64)*(INT16 *)impl->value; negative = *(INT16 *)impl->value < 0; break;
++    case PropertyType_UInt16: u = *(UINT16 *)impl->value; break;
++    case PropertyType_Int32:  u = (INT64)*(INT32 *)impl->value; negative = *(INT32 *)impl->value < 0; break;
++    case PropertyType_UInt32: u = *(UINT32 *)impl->value; break;
++    case PropertyType_Int64:  u = *(INT64 *)impl->value; negative = *(INT64 *)impl->value < 0; break;
++    case PropertyType_UInt64: u = *(UINT64 *)impl->value; break;
++    case PropertyType_Single: d = *(FLOAT *)impl->value; is_float = TRUE; break;
++    case PropertyType_Double: d = *(DOUBLE *)impl->value; is_float = TRUE; break;
++    default: return TYPE_E_TYPEMISMATCH;
++    }
++
++    if (type == PropertyType_Single || type == PropertyType_Double)
++    {
++        if (!is_float) d = negative ? (double)(INT64)u : (double)u;
++        if (type == PropertyType_Double) *(DOUBLE *)value = d;
++        else if (isfinite(d) && fabs(d) > FLT_MAX) return DISP_E_OVERFLOW;
++        else *(FLOAT *)value = d;
++        return S_OK;
++    }
++
++    if (is_float)
++    {
++        d = nearbyint(d);
++        if (!(d >= -9223372036854775808.0 && d < 18446744073709551616.0)) return DISP_E_OVERFLOW;
++        if ((negative = d < 0)) u = (INT64)d;
++        else u = (UINT64)d;
++    }
++
++    switch (type)
++    {
++    case PropertyType_UInt8:
++        if (negative || u > 0xff) return DISP_E_OVERFLOW;
++        *(BYTE *)value = u;
++        break;
++    case PropertyType_Int16:
++        if (negative ? (INT64)u < -0x8000 : u > 0x7fff) return DISP_E_OVERFLOW;
++        *(INT16 *)value = u;
++        break;
++    case PropertyType_UInt16:
++        if (negative || u > 0xffff) return DISP_E_OVERFLOW;
++        *(UINT16 *)value = u;
++        break;
++    case PropertyType_Int32:
++        if (negative ? (INT64)u < INT_MIN : u > INT_MAX) return DISP_E_OVERFLOW;
++        *(INT32 *)value = u;
++        break;
++    case PropertyType_UInt32:
++        if (negative || u > UINT_MAX) return DISP_E_OVERFLOW;
++        *(UINT32 *)value = u;
++        break;
++    case PropertyType_Int64:
++        if (!negative && u > INT64_MAX) return DISP_E_OVERFLOW;
++        *(INT64 *)value = u;
++        break;
++    default:
++        if (negative) return DISP_E_OVERFLOW;
++        *(UINT64 *)value = u;
++        break;
++    }
++    return S_OK;
++}
++
+ #define property_value_get_primitive(type) _property_value_get_primitive(iface, type, value, sizeof(*value))
+ static HRESULT _property_value_get_primitive(IPropertyValue *iface, PropertyType type, void *value, size_t size)
+ {
+@@ -440,7 +519,7 @@ static HRESULT _property_value_get_primitive(IPropertyValue *iface, PropertyType
+         return E_POINTER;
+ 
+     if (impl->type != type)
+-        return TYPE_E_TYPEMISMATCH;
++        return property_value_convert_numeric(impl, type, value);
+ 
+     memcpy(value, impl->value, size);
+     return S_OK;
+@@ -462,6 +541,9 @@ static HRESULT _property_value_get_primitive_array(IPropertyValue *iface, Proper
+     return S_OK;
+ }
+ 
++/* IReference<char16>, which widl does not know; it has the layout of IReference<INT16> */
++static const GUID IID_IReference_char16 = {0xfb393ef3, 0xbbac, 0x5bd5, {0x91, 0x44, 0x84, 0xf2, 0x35, 0x76, 0xf4, 0x15}};
++
+ static HRESULT STDMETHODCALLTYPE property_value_QueryInterface(IPropertyValue *iface, REFIID riid, void **out)
+ {
+     struct property_value *impl = impl_from_IPropertyValue(iface);
+@@ -488,6 +570,12 @@ static HRESULT STDMETHODCALLTYPE property_value_QueryInterface(IPropertyValue *i
+         *out = &impl->irefs.int16_iface;
+         return S_OK;
+     }
++    else if (IsEqualIID(riid, &IID_IReference_char16) && impl->type == PropertyType_Char16)
++    {
++        IReference_INT16_AddRef(&impl->irefs.char16_iface);
++        *out = &impl->irefs.char16_iface;
++        return S_OK;
++    }
+     else if (IsEqualIID(riid, &IID_IReference_INT32) && impl->type == PropertyType_Int32)
+     {
+         IReference_INT32_AddRef(&impl->irefs.int32_iface);
+@@ -573,7 +661,7 @@ static HRESULT STDMETHODCALLTYPE property_value_QueryInterface(IPropertyValue *i
+         return S_OK;
+     }
+ 
+-    FIXME("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(riid));
++    WARN("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(riid));
+     *out = NULL;
+     return E_NOINTERFACE;
+ }
+@@ -1066,6 +1154,31 @@ static const struct IReference_INT16Vtbl iref_int16_vtbl =
+     iref_int16_get_Value,
+ };
+ 
++DEFINE_IINSPECTABLE_(iref_char16, IReference_INT16, struct property_value,
++                     impl_from_IReference_char16, irefs.char16_iface, &impl->IPropertyValue_iface);
++
++static HRESULT STDMETHODCALLTYPE iref_char16_get_Value(IReference_INT16 *iface, INT16 *value)
++{
++    struct property_value *impl = impl_from_IReference_char16(iface);
++
++    TRACE("iface %p, value %p.\n", iface, value);
++
++    return property_value_GetChar16(&impl->IPropertyValue_iface, (WCHAR *)value);
++}
++
++static const struct IReference_INT16Vtbl iref_char16_vtbl =
++{
++    iref_char16_QueryInterface,
++    iref_char16_AddRef,
++    iref_char16_Release,
++    /* IInspectable methods */
++    iref_char16_GetIids,
++    iref_char16_GetRuntimeClassName,
++    iref_char16_GetTrustLevel,
++    /* IReference<char16> methods */
++    iref_char16_get_Value,
++};
++
+ DEFINE_IINSPECTABLE_(iref_int32, IReference_INT32, struct property_value,
+                      impl_from_IReference_INT32, irefs.int32_iface, &impl->IPropertyValue_iface);
+ 
+@@ -1497,7 +1610,7 @@ static HRESULT STDMETHODCALLTYPE property_value_statics_CreateChar16(IPropertyVa
+         WCHAR value, IInspectable **property_value)
+ {
+     TRACE("iface %p, value %s, property_value %p.\n", iface, wine_dbgstr_wn(&value, 1), property_value);
+-    return create_primitive_property_value(PropertyType_Char16);
++    create_primitive_property_value_iref(PropertyType_Char16, irefs.char16_iface.lpVtbl, iref_char16_vtbl);
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE property_value_statics_CreateBoolean(IPropertyValueStatics *iface,
+@@ -1530,8 +1643,11 @@ static HRESULT STDMETHODCALLTYPE property_value_statics_CreateString(IPropertyVa
+ static HRESULT STDMETHODCALLTYPE property_value_statics_CreateInspectable(IPropertyValueStatics *iface,
+         IInspectable *value, IInspectable **property_value)
+ {
+-    FIXME("iface %p, value %p, property_value %p stub!\n", iface, value, property_value);
+-    return E_NOTIMPL;
++    TRACE("iface %p, value %p, property_value %p.\n", iface, value, property_value);
++
++    /* objects need no box */
++    if ((*property_value = value)) IInspectable_AddRef(value);
++    return S_OK;
+ }
+ 
+ static HRESULT STDMETHODCALLTYPE property_value_statics_CreateGuid(IPropertyValueStatics *iface,
+@@ -1814,6 +1930,8 @@ HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **fac
+ 
+     if (!wcscmp(buffer, L"Windows.Foundation.Metadata.ApiInformation"))
+         IActivationFactory_AddRef((*factory = &api_information_statics.IActivationFactory_iface));
++    if (!wcscmp(buffer, L"Windows.Foundation.Diagnostics.AsyncCausalityTracer"))
++        IActivationFactory_AddRef((*factory = causality_factory));
+     if (!wcscmp(buffer, L"Windows.Foundation.PropertyValue"))
+         IActivationFactory_AddRef((*factory = &property_value_statics.IActivationFactory_iface));
+     if (!wcscmp(buffer, L"Windows.Foundation.Collections.PropertySet"))
+diff --git a/dlls/wintypes/private.h b/dlls/wintypes/private.h
+index 901b651..5c9ad3f 100644
+--- a/dlls/wintypes/private.h
++++ b/dlls/wintypes/private.h
+@@ -32,7 +32,9 @@
+ #define WIDL_using_Windows_Foundation
+ #define WIDL_using_Windows_Foundation_Collections
+ #define WIDL_using_Windows_Foundation_Metadata
++#define WIDL_using_Windows_Foundation_Diagnostics
+ #include "windows.foundation.metadata.h"
++#include "windows.foundation.diagnostics.h"
+ #define WIDL_using_Windows_Storage
+ #define WIDL_using_Windows_Storage_Streams
+ #include "windows.media.h"
+@@ -53,6 +55,7 @@ extern HRESULT multi_threaded_map_create( const struct map_iids *iids, IInspecta
+ extern IActivationFactory *data_writer_activation_factory;
+ extern IActivationFactory *buffer_activation_factory;
+ extern IActivationFactory *property_set_factory;
++extern IActivationFactory *causality_factory;
+ 
+ #define DEFINE_IINSPECTABLE_( pfx, iface_type, impl_type, impl_from, iface_mem, expr )             \
+     static inline impl_type *impl_from( iface_type *iface )                                        \
+diff --git a/include/Makefile.in b/include/Makefile.in
+index 1b520f1..db2bf7a 100644
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -888,6 +888,7 @@ SOURCES = \
+ 	windows.devices.radios.idl \
+ 	windows.devices.usb.idl \
+ 	windows.foundation.collections.idl \
++	windows.foundation.diagnostics.idl \
+ 	windows.foundation.idl \
+ 	windows.foundation.metadata.idl \
+ 	windows.foundation.numerics.idl \
+diff --git a/include/windows.foundation.diagnostics.idl b/include/windows.foundation.diagnostics.idl
+new file mode 100644
+index 0000000..66d255f
+--- /dev/null
++++ b/include/windows.foundation.diagnostics.idl
+@@ -0,0 +1,132 @@
++/*
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifdef __WIDL__
++#pragma winrt ns_prefix
++#endif
++
++import "inspectable.idl";
++import "asyncinfo.idl";
++import "eventtoken.idl";
++import "windowscontracts.idl";
++import "windows.foundation.idl";
++
++namespace Windows.Foundation.Diagnostics
++{
++    typedef enum CausalityRelation CausalityRelation;
++    typedef enum CausalitySource CausalitySource;
++    typedef enum CausalitySynchronousWork CausalitySynchronousWork;
++    typedef enum CausalityTraceLevel CausalityTraceLevel;
++
++    interface IAsyncCausalityTracerStatics;
++    interface ITracingStatusChangedEventArgs;
++
++    runtimeclass AsyncCausalityTracer;
++    runtimeclass TracingStatusChangedEventArgs;
++
++    declare
++    {
++        interface Windows.Foundation.EventHandler<Windows.Foundation.Diagnostics.TracingStatusChangedEventArgs *>;
++    }
++
++    [contract(Windows.Foundation.FoundationContract, 1.0)]
++    enum CausalityRelation
++    {
++        AssignDelegate = 0,
++        Join           = 1,
++        Choice         = 2,
++        Cancel         = 3,
++        Error          = 4
++    };
++
++    [contract(Windows.Foundation.FoundationContract, 1.0)]
++    enum CausalitySource
++    {
++        Application = 0,
++        Library     = 1,
++        System      = 2
++    };
++
++    [contract(Windows.Foundation.FoundationContract, 1.0)]
++    enum CausalitySynchronousWork
++    {
++        CompletionNotification = 0,
++        ProgressNotification   = 1,
++        Execution              = 2
++    };
++
++    [contract(Windows.Foundation.FoundationContract, 1.0)]
++    enum CausalityTraceLevel
++    {
++        Required  = 0,
++        Important = 1,
++        Verbose   = 2
++    };
++
++    [
++        contract(Windows.Foundation.FoundationContract, 1.0),
++        exclusiveto(Windows.Foundation.Diagnostics.AsyncCausalityTracer),
++        uuid(50850b26-267e-451b-a890-ab6a370245ee)
++    ]
++    interface IAsyncCausalityTracerStatics : IInspectable
++    {
++        HRESULT TraceOperationCreation([in] Windows.Foundation.Diagnostics.CausalityTraceLevel level, [in] Windows.Foundation.Diagnostics.CausalitySource source,
++                                       [in] GUID platform, [in] UINT64 operation, [in] HSTRING name, [in] UINT64 context);
++        HRESULT TraceOperationCompletion([in] Windows.Foundation.Diagnostics.CausalityTraceLevel level, [in] Windows.Foundation.Diagnostics.CausalitySource source,
++                                         [in] GUID platform, [in] UINT64 operation, [in] AsyncStatus status);
++        HRESULT TraceOperationRelation([in] Windows.Foundation.Diagnostics.CausalityTraceLevel level, [in] Windows.Foundation.Diagnostics.CausalitySource source,
++                                       [in] GUID platform, [in] UINT64 operation, [in] Windows.Foundation.Diagnostics.CausalityRelation relation);
++        HRESULT TraceSynchronousWorkStart([in] Windows.Foundation.Diagnostics.CausalityTraceLevel level, [in] Windows.Foundation.Diagnostics.CausalitySource source,
++                                          [in] GUID platform, [in] UINT64 operation, [in] Windows.Foundation.Diagnostics.CausalitySynchronousWork work);
++        HRESULT TraceSynchronousWorkCompletion([in] Windows.Foundation.Diagnostics.CausalityTraceLevel level, [in] Windows.Foundation.Diagnostics.CausalitySource source,
++                                               [in] Windows.Foundation.Diagnostics.CausalitySynchronousWork work);
++        [eventadd] HRESULT TracingStatusChanged([in] Windows.Foundation.EventHandler<Windows.Foundation.Diagnostics.TracingStatusChangedEventArgs *> *handler,
++                                                [out, retval] EventRegistrationToken *token);
++        [eventremove] HRESULT TracingStatusChanged([in] EventRegistrationToken token);
++    }
++
++    [
++        contract(Windows.Foundation.FoundationContract, 1.0),
++        exclusiveto(Windows.Foundation.Diagnostics.TracingStatusChangedEventArgs),
++        uuid(410b7711-ff3b-477f-9c9a-d2efda302dc3)
++    ]
++    interface ITracingStatusChangedEventArgs : IInspectable
++    {
++        [propget] HRESULT Enabled([out, retval] boolean *value);
++        [propget] HRESULT TraceLevel([out, retval] Windows.Foundation.Diagnostics.CausalityTraceLevel *value);
++    }
++
++    [
++        contract(Windows.Foundation.FoundationContract, 1.0),
++        marshaling_behavior(agile),
++        static(Windows.Foundation.Diagnostics.IAsyncCausalityTracerStatics, Windows.Foundation.FoundationContract, 1.0),
++        threading(both)
++    ]
++    runtimeclass AsyncCausalityTracer
++    {
++    }
++
++    [
++        contract(Windows.Foundation.FoundationContract, 1.0),
++        marshaling_behavior(agile)
++    ]
++    runtimeclass TracingStatusChangedEventArgs
++    {
++        [default] interface Windows.Foundation.Diagnostics.ITracingStatusChangedEventArgs;
++    }
++}
+diff --git a/include/windows.system.threading.idl b/include/windows.system.threading.idl
+index f1c3ade..b7cda68 100644
+--- a/include/windows.system.threading.idl
++++ b/include/windows.system.threading.idl
+@@ -31,6 +31,7 @@ namespace Windows.System.Threading
+     typedef enum WorkItemOptions WorkItemOptions;
+ 
+     runtimeclass ThreadPool;
++    runtimeclass ThreadPoolTimer;
+ 
+     [
+         contract(Windows.Foundation.UniversalApiContract, 1.0)
+@@ -58,6 +59,64 @@ namespace Windows.System.Threading
+     ]
+     delegate HRESULT WorkItemHandler([in] Windows.Foundation.IAsyncAction *operation);
+ 
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        uuid(34ed19fa-8384-4eb9-8209-fb5094eeec35)
++    ]
++    delegate HRESULT TimerDestroyedHandler([in] Windows.System.Threading.ThreadPoolTimer *timer);
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        uuid(faaea667-fbeb-49cb-adb2-71184c556e43)
++    ]
++    delegate HRESULT TimerElapsedHandler([in] Windows.System.Threading.ThreadPoolTimer *timer);
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        exclusiveto(Windows.System.Threading.ThreadPoolTimer),
++        uuid(594ebe78-55ea-4a88-a50d-3402ae1f9cf2)
++    ]
++    interface IThreadPoolTimer : IInspectable
++    {
++        [propget] HRESULT Period([out, retval] Windows.Foundation.TimeSpan *value);
++        [propget] HRESULT Delay([out, retval] Windows.Foundation.TimeSpan *value);
++        HRESULT Cancel();
++    }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        exclusiveto(Windows.System.Threading.ThreadPoolTimer),
++        uuid(1a8a9d02-e482-461b-b8c7-8efad1cce590)
++    ]
++    interface IThreadPoolTimerStatics : IInspectable
++    {
++        [overload("CreatePeriodicTimer")] HRESULT CreatePeriodicTimer(
++                [in] Windows.System.Threading.TimerElapsedHandler *handler,
++                [in] Windows.Foundation.TimeSpan period,
++                [out, retval] Windows.System.Threading.ThreadPoolTimer **timer
++        );
++
++        [overload("CreateTimer")] HRESULT CreateTimer(
++                [in] Windows.System.Threading.TimerElapsedHandler *handler,
++                [in] Windows.Foundation.TimeSpan delay,
++                [out, retval] Windows.System.Threading.ThreadPoolTimer **timer
++        );
++
++        [overload("CreatePeriodicTimer")] HRESULT CreatePeriodicTimerWithCompletion(
++                [in] Windows.System.Threading.TimerElapsedHandler *handler,
++                [in] Windows.Foundation.TimeSpan period,
++                [in] Windows.System.Threading.TimerDestroyedHandler *destroyed,
++                [out, retval] Windows.System.Threading.ThreadPoolTimer **timer
++        );
++
++        [overload("CreateTimer")] HRESULT CreateTimerWithCompletion(
++                [in] Windows.System.Threading.TimerElapsedHandler *handler,
++                [in] Windows.Foundation.TimeSpan delay,
++                [in] Windows.System.Threading.TimerDestroyedHandler *destroyed,
++                [out, retval] Windows.System.Threading.ThreadPoolTimer **timer
++        );
++    }
++
+     [
+         contract(Windows.Foundation.UniversalApiContract, 1.0),
+         exclusiveto(Windows.System.Threading.ThreadPool),
+@@ -93,4 +152,15 @@ namespace Windows.System.Threading
+     runtimeclass ThreadPool
+     {
+     }
++
++    [
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        marshaling_behavior(agile),
++        static(Windows.System.Threading.IThreadPoolTimerStatics, Windows.Foundation.UniversalApiContract, 1.0),
++        threading(both)
++    ]
++    runtimeclass ThreadPoolTimer
++    {
++        [default] interface Windows.System.Threading.IThreadPoolTimer;
++    }
+ }

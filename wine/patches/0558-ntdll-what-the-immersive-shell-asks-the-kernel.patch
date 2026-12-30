@@ -1,0 +1,162 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: what Windows 8's immersive shell asks the kernel
+
+Purpose: Windows 8's own Start screen and charms, which Explorer runs (twinui.dll).
+Windows behavior: the shell tells the kernel's power dependency coordinator (\PdcPort)
+when it is active, and reads how much memory is free before it keeps an app.
+Wine before: no ALPC port at all, and unknown information classes. The shell waited half
+a minute for the port's answer when the user shut down.
+Change: a port that takes every message and never has one, with its basic information;
+the classes 80, 123 and 144 of NtQuerySystemInformation.
+Evidence: Shut down of the Power menu ends the session within about a second.
+Scope: \PdcPort only; other ALPC ports are still not implemented.
+---
+ dlls/ntdll/alpc.c        | 42 ++++++++++++++++++++++++++++++++++++++----
+ dlls/ntdll/unix/system.c | 47 +++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 85 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/ntdll/alpc.c b/dlls/ntdll/alpc.c
+index 60a22ac..edf6990 100644
+--- a/dlls/ntdll/alpc.c
++++ b/dlls/ntdll/alpc.c
+@@ -50,6 +50,16 @@ NTSTATUS WINAPI NtAlpcConnectPort( HANDLE *port, UNICODE_STRING *name, OBJECT_AT
+                                    ULONG flags, void *sid, void *message, ULONG *size, void *out_attr, void *in_attr,
+                                    LARGE_INTEGER *timeout )
+ {
++    static const WCHAR pdcW[] = L"\\PdcPort";
++
++    if (port && name && name->Length == sizeof(pdcW) - sizeof(WCHAR) && !wcsnicmp( name->Buffer, pdcW, ARRAY_SIZE(pdcW) - 1 ))
++    {
++        /* The kernel's coordinator of connected standby, which the immersive shell tells about its
++         * activity. It never has anything to say here: this computer doesn't do connected standby. */
++        TRACE( "power dependency coordinator\n" );
++        return NtCreateEvent( port, EVENT_ALL_ACCESS, NULL, NotificationEvent, FALSE );
++    }
++
+     WARN( "%s: no such port\n", name ? debugstr_wn(name->Buffer, name->Length / sizeof(WCHAR)) : "(null)" );
+     if (port) *port = 0;
+     return STATUS_OBJECT_NAME_NOT_FOUND;
+@@ -57,7 +67,7 @@ NTSTATUS WINAPI NtAlpcConnectPort( HANDLE *port, UNICODE_STRING *name, OBJECT_AT
+ 
+ NTSTATUS WINAPI NtAlpcDisconnectPort( HANDLE port, ULONG flags )
+ {
+-    return STATUS_INVALID_HANDLE;
++    return port ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
+ }
+ 
+ NTSTATUS WINAPI NtAlpcCancelMessage( HANDLE port, ULONG flags, void *context )
+@@ -65,22 +75,46 @@ NTSTATUS WINAPI NtAlpcCancelMessage( HANDLE port, ULONG flags, void *context )
+     return STATUS_INVALID_HANDLE;
+ }
+ 
++struct alpc_basic_information
++{
++    ULONG flags;
++    ULONG sequence;
++    void *context;
++};
++
+ NTSTATUS WINAPI NtAlpcQueryInformation( HANDLE port, ULONG class, void *info, ULONG size, ULONG *needed )
+ {
++    /* AlpcBasicInformation: who disconnects waits until it has seen as many messages as the port's
++     * sequence number says, which counts from one */
++    if (port && !class && info && size >= sizeof(struct alpc_basic_information))
++    {
++        struct alpc_basic_information *basic = info;
++
++        basic->flags = 0;
++        basic->sequence = 1;
++        basic->context = NULL;
++        if (needed) *needed = sizeof(*basic);
++        return STATUS_SUCCESS;
++    }
+     return STATUS_INVALID_HANDLE;
+ }
+ 
+ NTSTATUS WINAPI NtAlpcSendWaitReceivePort( HANDLE port, ULONG flags, void *send, void *send_attr, void *receive,
+                                            SIZE_T *size, void *receive_attr, LARGE_INTEGER *timeout )
+ {
+-    return STATUS_INVALID_HANDLE;
++    if (!port) return STATUS_INVALID_HANDLE;
++    /* only the power dependency coordinator has a port: the answer is the message itself, a success */
++    if (send && receive && send != receive && size) memcpy( receive, send, *size );
++    return receive && !send ? STATUS_TIMEOUT : STATUS_SUCCESS;
+ }
+ 
+ NTSTATUS WINAPI TpAllocAlpcCompletion( void **completion, HANDLE port, void *callback, void *context,
+                                        TP_CALLBACK_ENVIRON *environment )
+ {
+-    *completion = NULL;
+-    return STATUS_INVALID_HANDLE;
++    static int never;
++
++    *completion = port ? &never : NULL;
++    return port ? STATUS_SUCCESS : STATUS_INVALID_HANDLE;
+ }
+ 
+ void WINAPI TpReleaseAlpcCompletion( void *completion )
+diff --git a/dlls/ntdll/unix/system.c b/dlls/ntdll/unix/system.c
+index 1511b84..79ff4e7 100644
+--- a/dlls/ntdll/unix/system.c
++++ b/dlls/ntdll/unix/system.c
+@@ -3875,6 +3875,29 @@ NTSTATUS WINAPI NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class,
+         break;
+     }
+ 
++    case SystemMemoryListInformation:  /* 80 */
++    {
++        SYSTEM_PERFORMANCE_INFORMATION perf;
++        struct
++        {
++            ULONG_PTR zeroed, free, modified, modified_no_write, bad;
++            ULONG_PTR standby[8];    /* by priority */
++            ULONG_PTR repurposed[8]; /* by priority */
++            ULONG_PTR modified_page_file;
++        } lists = { 0 };
++
++        len = sizeof(lists);
++        if (size < len) ret = STATUS_INFO_LENGTH_MISMATCH;
++        else if (!info) ret = STATUS_ACCESS_VIOLATION;
++        else
++        {
++            get_performance_info( &perf );
++            lists.free = perf.AvailablePages;
++            memcpy( info, &lists, len );
++        }
++        break;
++    }
++
+     case SystemProcessorIdleCycleTimeInformation: /* 83 */
+     {
+         ULONG group_id = 0; /* FIXME: should probably be current CPU group id. */
+@@ -3951,6 +3974,30 @@ NTSTATUS WINAPI NtQuerySystemInformation( SYSTEM_INFORMATION_CLASS class,
+         break;
+     }
+ 
++    case SystemBasicPerformanceInformation:  /* 123 */
++    {
++        SYSTEM_PERFORMANCE_INFORMATION perf;
++        SIZE_T *pages = info;
++
++        len = 4 * sizeof(*pages);
++        if (size < len) ret = STATUS_INFO_LENGTH_MISMATCH;
++        else if (!info) ret = STATUS_ACCESS_VIOLATION;
++        else
++        {
++            get_performance_info( &perf );
++            pages[0] = perf.AvailablePages;
++            pages[1] = perf.TotalCommittedPages;
++            pages[2] = perf.TotalCommitLimit;
++            pages[3] = perf.PeakCommitment;
++        }
++        break;
++    }
++
++    case SystemPageFileInformationEx:  /* 144 */
++        /* no page file */
++        len = 0;
++        break;
++
+     case SystemPolicyInformation:  /* 134 */
+     {
+         /* The kernel's licence policy, which Wine does not have. Windows 8.1's

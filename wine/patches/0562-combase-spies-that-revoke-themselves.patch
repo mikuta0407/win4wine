@@ -1,0 +1,75 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase: initialization spies that revoke themselves
+
+Purpose: a rare crash of the immersive shell's threads.
+Windows behavior: a spy (IInitializeSpy) may revoke itself from inside of its callback.
+Wine before: that released it at once, while its own code still ran.
+Change: a reference is held during the call.
+Evidence: crash in the shell's thread at its end, gone with this.
+Scope: programs with CoRegisterInitializeSpy.
+---
+ dlls/combase/combase.c | 16 +++++++++++-----
+ 1 file changed, 11 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/combase/combase.c b/dlls/combase/combase.c
+index 5296b7e..5c31198 100644
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -2873,6 +2873,12 @@ void WINAPI DECLSPEC_HOTPATCH CoFreeUnusedLibrariesEx(DWORD unload_delay, DWORD
+  * When locked, don't modify list (unless we add a new head), so that it's
+  * safe to iterate it. Freeing of list entries is delayed and done on unlock.
+  */
++/* A spy may revoke itself from inside of its callback, which releases it: it has to live until it returns,
++ * the shell's spies look at themselves afterwards. */
++#define call_init_spy(obj, call) \
++    do { IInitializeSpy *spy_ = (obj); \
++         if (spy_) { IInitializeSpy_AddRef(spy_); call; IInitializeSpy_Release(spy_); } } while (0)
++
+ static inline void lock_init_spies(struct tlsdata *tlsdata)
+ {
+     tlsdata->spies_lock++;
+@@ -2925,7 +2931,7 @@ HRESULT WINAPI DECLSPEC_HOTPATCH CoInitializeEx(void *reserved, DWORD model)
+     lock_init_spies(tlsdata);
+     LIST_FOR_EACH_ENTRY(cursor, &tlsdata->spies, struct init_spy, entry)
+     {
+-        if (cursor->spy) IInitializeSpy_PreInitialize(cursor->spy, model, tlsdata->inits);
++        call_init_spy(cursor->spy, IInitializeSpy_PreInitialize(cursor->spy, model, tlsdata->inits));
+     }
+     unlock_init_spies(tlsdata);
+ 
+@@ -2934,7 +2940,7 @@ HRESULT WINAPI DECLSPEC_HOTPATCH CoInitializeEx(void *reserved, DWORD model)
+     lock_init_spies(tlsdata);
+     LIST_FOR_EACH_ENTRY(cursor, &tlsdata->spies, struct init_spy, entry)
+     {
+-        if (cursor->spy) hr = IInitializeSpy_PostInitialize(cursor->spy, hr, model, tlsdata->inits);
++        call_init_spy(cursor->spy, hr = IInitializeSpy_PostInitialize(cursor->spy, hr, model, tlsdata->inits));
+     }
+     unlock_init_spies(tlsdata);
+ 
+@@ -2958,7 +2964,7 @@ void WINAPI DECLSPEC_HOTPATCH CoUninitialize(void)
+     lock_init_spies(tlsdata);
+     LIST_FOR_EACH_ENTRY_SAFE(cursor, next, &tlsdata->spies, struct init_spy, entry)
+     {
+-        if (cursor->spy) IInitializeSpy_PreUninitialize(cursor->spy, tlsdata->inits);
++        call_init_spy(cursor->spy, IInitializeSpy_PreUninitialize(cursor->spy, tlsdata->inits));
+     }
+     unlock_init_spies(tlsdata);
+ 
+@@ -2970,7 +2976,7 @@ void WINAPI DECLSPEC_HOTPATCH CoUninitialize(void)
+         lock_init_spies(tlsdata);
+         LIST_FOR_EACH_ENTRY_SAFE(cursor, next, &tlsdata->spies, struct init_spy, entry)
+         {
+-            if (cursor->spy) IInitializeSpy_PostUninitialize(cursor->spy, tlsdata->inits);
++            call_init_spy(cursor->spy, IInitializeSpy_PostUninitialize(cursor->spy, tlsdata->inits));
+         }
+         unlock_init_spies(tlsdata);
+ 
+@@ -3001,7 +3007,7 @@ void WINAPI DECLSPEC_HOTPATCH CoUninitialize(void)
+     lock_init_spies(tlsdata);
+     LIST_FOR_EACH_ENTRY(cursor, &tlsdata->spies, struct init_spy, entry)
+     {
+-        if (cursor->spy) IInitializeSpy_PostUninitialize(cursor->spy, tlsdata->inits);
++        call_init_spy(cursor->spy, IInitializeSpy_PostUninitialize(cursor->spy, tlsdata->inits));
+     }
+     unlock_init_spies(tlsdata);
+ }

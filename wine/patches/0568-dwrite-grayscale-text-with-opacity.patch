@@ -1,0 +1,54 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwrite: grayscale text on surfaces with transparency
+
+Purpose: the texts of the Start screen's tiles.
+Windows behavior: a bitmap target asked for grayscale text also writes the fourth byte
+of its pixels, the opacity.
+Wine before: it was set to nothing, so that text on a transparent surface did not show.
+Change: the glyph's coverage goes there too.
+Evidence: tile names, the clock and the charms' names.
+Scope: targets with DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE.
+---
+ dlls/dwrite/gdiinterop.c | 13 +++++++++----
+ 1 file changed, 9 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/dwrite/gdiinterop.c b/dlls/dwrite/gdiinterop.c
+index 7f4b7f7..1f3fc26 100644
+--- a/dlls/dwrite/gdiinterop.c
++++ b/dlls/dwrite/gdiinterop.c
+@@ -297,18 +297,22 @@ static inline DWORD blend_pixel(BYTE r, BYTE g, BYTE b, DWORD text, BYTE alpha)
+            blend_color(b, text,       alpha);
+ }
+ 
+-static void blit_8(struct dib_data *dib, const BYTE *src, const RECT *rect, DWORD text_pixel)
++/* Asked for grayscale text, a target counts what it draws as opaque in the fourth byte too:
++ * that is how text gets onto layered windows and other surfaces with transparency. */
++static void blit_8(struct dib_data *dib, const BYTE *src, const RECT *rect, DWORD text_pixel, BOOL alpha)
+ {
+     DWORD *dst_ptr = get_pixel_ptr_32(dib, rect->left, rect->top);
+     int x, y, src_width = rect->right - rect->left;
++    DWORD opacity;
+ 
+     for (y = rect->top; y < rect->bottom; y++) {
+         for (x = 0; x < src_width; x++) {
+             if (!src[x]) continue;
++            opacity = alpha ? (DWORD)blend_color(dst_ptr[x] >> 24, 0xff, src[x]) << 24 : 0;
+             if (src[x] == DWRITE_ALPHA_MAX)
+-                dst_ptr[x] = text_pixel;
++                dst_ptr[x] = opacity | text_pixel;
+             else
+-                dst_ptr[x] = blend_pixel(dst_ptr[x] >> 16, dst_ptr[x] >> 8, dst_ptr[x], text_pixel, src[x]);
++                dst_ptr[x] = opacity | blend_pixel(dst_ptr[x] >> 16, dst_ptr[x] >> 8, dst_ptr[x], text_pixel, src[x]);
+         }
+ 
+         src += src_width;
+@@ -471,7 +475,8 @@ static HRESULT WINAPI rendertarget_DrawGlyphRun(IDWriteBitmapRenderTarget1 *ifac
+         if (hr == S_OK) {
+             /* blit to target dib */
+             if (texturetype == DWRITE_TEXTURE_ALIASED_1x1)
+-                blit_8(&target->dib, bitmap, &target_rect, color);
++                blit_8(&target->dib, bitmap, &target_rect, color,
++                        target->antialiasmode == DWRITE_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+             else
+                 blit_subpixel_888(&target->dib, target->size.cx, bitmap, &target_rect, color);
+ 

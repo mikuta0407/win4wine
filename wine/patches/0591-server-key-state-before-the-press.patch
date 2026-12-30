@@ -1,0 +1,81 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] server: a key press sees what happened before it
+
+Purpose: the first letter typed on Start went missing.
+Wine before: a window that came to the foreground at the release of a key took the key
+state with the key still down, as the next press locked it.
+Change: the thread's key state is brought up to date before it is locked.
+Evidence: names typed on Start right after the Windows key.
+Scope: every program. No change of the protocol.
+---
+ server/queue.c | 25 +++++++++++++++++++------
+ 1 file changed, 19 insertions(+), 6 deletions(-)
+
+diff --git a/server/queue.c b/server/queue.c
+index ac36c8e..e3b8859 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -372,27 +372,34 @@ void free_msg_queue( struct thread *thread )
+ }
+ 
+ /* synchronize thread input keystate with the desktop */
+-static void sync_input_keystate( struct thread_input *input )
++static void sync_input_keystate_with( struct thread_input *input, const unsigned char *keystate, UINT64 serial )
+ {
+     input_shm_t *input_shm = input->shared;
+-    desktop_shm_t *desktop_shm;
+     int i;
+ 
+     if (!input->desktop || input_shm->keystate_lock) return;
+-    desktop_shm = input->desktop->shared;
+ 
+     SHARED_WRITE_BEGIN( input_shm, input_shm_t )
+     {
+         for (i = 0; i < sizeof(shared->keystate); ++i)
+         {
+-            if (input->desktop_keystate[i] == desktop_shm->keystate[i]) continue;
+-            shared->keystate[i] = input->desktop_keystate[i] = desktop_shm->keystate[i];
++            if (input->desktop_keystate[i] == keystate[i]) continue;
++            shared->keystate[i] = input->desktop_keystate[i] = keystate[i];
+         }
+-        shared->keystate_serial = desktop_shm->keystate_serial;
++        shared->keystate_serial = serial;
+     }
+     SHARED_WRITE_END;
+ }
+ 
++static void sync_input_keystate( struct thread_input *input )
++{
++    desktop_shm_t *desktop_shm;
++
++    if (!input->desktop) return;
++    desktop_shm = input->desktop->shared;
++    sync_input_keystate_with( input, (const unsigned char *)desktop_shm->keystate, desktop_shm->keystate_serial );
++}
++
+ /* locks thread input keystate to prevent synchronization */
+ static void lock_input_keystate( struct thread_input *input )
+ {
+@@ -1971,9 +1978,12 @@ static void queue_hardware_message( struct desktop *desktop, struct message *msg
+     struct thread *thread;
+     struct thread_input *input;
+     struct hardware_msg_data *msg_data = msg->data;
++    unsigned char keystate[sizeof(desktop_shm->keystate)];
++    UINT64 keystate_serial = desktop_shm->keystate_serial;
+     unsigned int msg_code;
+     int flags, msg_bit;
+ 
++    memcpy( keystate, (const void *)desktop_shm->keystate, sizeof(keystate) );
+     update_desktop_key_state( desktop, msg->msg, msg->wparam );
+     last_input_time = get_tick_count();
+     if (msg->msg != WM_MOUSEMOVE) always_queue = 1;
+@@ -2033,6 +2043,9 @@ static void queue_hardware_message( struct desktop *desktop, struct message *msg
+     {
+         msg->unique_id = 0;  /* will be set once we return it to the app */
+         list_add_tail( &input->msg_list, &msg->entry );
++        /* a key press locks the thread's key state: what happened before it, such as the release
++         * of a key that brought the window to the foreground, has to be in it */
++        if (msg_bit & (QS_KEY | QS_MOUSEBUTTON)) sync_input_keystate_with( input, keystate, keystate_serial );
+         set_queue_bits( thread->queue, msg_bit );
+     }
+     release_object( thread );

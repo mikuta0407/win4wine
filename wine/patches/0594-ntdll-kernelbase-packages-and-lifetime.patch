@@ -1,0 +1,2760 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, kernelbase: packages, the life of apps, background events
+
+Purpose: Windows 8.1's shell, which suspends an app that is out of sight for five
+seconds, wakes it and ends it.
+Wine before: the package of a process was only told to those with full rights to it,
+RtlQueryPackageIdentity() and most of the process state manager (Psm*) were stubs,
+ReplaceFile() lost attributes and the creation time, and callbacks of fibers' local
+storage ran under a lock that other threads needed.
+Change: the state manager tracks apps, their suspension and their end; background events
+have a broker; SHLoadIndirectString() finds names in an app's resources; Windows' own
+failure message is left out for apps, as there. A few messages for stubs are printed
+once only.
+Evidence: apps of Windows 8.1 sleep, wake with what was typed in them, and end.
+Scope: every program for the functions, processes of a package for the rest. An app is
+told that it is in a container, but nothing is kept from it.
+---
+ dlls/apisetschema/apisetschema.spec |  19 +-
+ dlls/kernel32/kernel32.spec         |   1 +
+ dlls/kernel32/process.c             |   8 +
+ dlls/kernelbase/Makefile.in         |   2 +
+ dlls/kernelbase/appcontainer.c      | 133 +++++-
+ dlls/kernelbase/background.c        | 284 ++++++++++++
+ dlls/kernelbase/debug.c             |  18 +
+ dlls/kernelbase/delayload.c         |  75 +++-
+ dlls/kernelbase/file.c              |  18 +
+ dlls/kernelbase/kernelbase.h        |   2 +-
+ dlls/kernelbase/kernelbase.spec     |  84 +++-
+ dlls/kernelbase/loader.c            |   4 +-
+ dlls/kernelbase/locale.c            |  15 +
+ dlls/kernelbase/main.c              |  26 +-
+ dlls/kernelbase/package.c           | 162 ++++++-
+ dlls/kernelbase/psm.c               | 855 ++++++++++++++++++++++++++++++++++++
+ dlls/kernelbase/string.c            |  26 ++
+ dlls/kernelbase/thread.c            |   3 +-
+ dlls/ntdll/alpc.c                   |   6 +
+ dlls/ntdll/misc.c                   |  12 +-
+ dlls/ntdll/ntdll.spec               |  14 +
+ dlls/ntdll/rtl.c                    |  98 ++++-
+ dlls/ntdll/sec.c                    |  25 ++
+ dlls/ntdll/thread.c                 |  21 +-
+ dlls/ntdll/threadpool.c             |  24 +
+ dlls/ntdll/unix/hostproc.c          |  12 +-
+ dlls/ntdll/wnf.c                    |  20 +-
+ 27 files changed, 1908 insertions(+), 59 deletions(-)
+
+diff --git a/dlls/apisetschema/apisetschema.spec b/dlls/apisetschema/apisetschema.spec
+index 1a02f17..7ad898e 100644
+--- a/dlls/apisetschema/apisetschema.spec
++++ b/dlls/apisetschema/apisetschema.spec
+@@ -15,9 +15,9 @@ apiset api-ms-win-core-appinit-l1-1-0 = kernel32.dll
+ apiset api-ms-win-core-bem-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-core-atoms-l1-1-0 = kernel32.dll
+ apiset api-ms-win-core-backgroundtask-l1-1-0 = kernelbase.dll
+-apiset api-ms-win-core-biplmapi-l1-1-5 = twinapi.appcore.dll
+-apiset api-ms-win-core-biplmapi-l1-2-0 = twinapi.appcore.dll
+-apiset api-ms-win-core-biptcltapi-l1-1-7 = twinapi.appcore.dll
++apiset api-ms-win-core-biplmapi-l1-1-5 = kernelbase.dll
++apiset api-ms-win-core-biplmapi-l1-2-0 = kernelbase.dll
++apiset api-ms-win-core-biptcltapi-l1-1-7 = kernelbase.dll
+ apiset api-ms-win-core-calendar-l1-1-0 = kernel32.dll
+ apiset api-ms-win-core-com-l1-1-1 = combase.dll
+ apiset api-ms-win-core-com-l2-1-1 = coml2.dll
+@@ -113,12 +113,12 @@ apiset api-ms-win-core-psapi-ansi-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-core-psapi-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-core-psapi-obsolete-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-core-psapiansi-l1-1-0 = kernelbase.dll
+-apiset api-ms-win-core-psm-app-l1-1-0 = twinapi.appcore.dll
+-apiset api-ms-win-core-psm-appnotify-l1-1-0 = twinapi.appcore.dll
++apiset api-ms-win-core-psm-app-l1-1-0 = kernelbase.dll
++apiset api-ms-win-core-psm-appnotify-l1-1-0 = kernelbase.dll
+ apiset api-ms-win-core-psm-key-l1-1-1 = kernelbase.dll
+-apiset api-ms-win-core-psm-plm-l1-1-3 = twinapi.appcore.dll
+-apiset api-ms-win-core-psm-plm-l1-2-0 = twinapi.appcore.dll
+-apiset api-ms-win-core-psm-plm-l1-3-0 = twinapi.appcore.dll
++apiset api-ms-win-core-psm-plm-l1-1-3 = kernelbase.dll
++apiset api-ms-win-core-psm-plm-l1-2-0 = kernelbase.dll
++apiset api-ms-win-core-psm-plm-l1-3-0 = kernelbase.dll
+ apiset api-ms-win-core-psm-rtimer-l1-1-1 = twinapi.appcore.dll
+ apiset api-ms-win-core-psm-tc-l1-1-1 = twinapi.appcore.dll
+ apiset api-ms-win-core-quirks-l1-1-0 = kernelbase.dll
+@@ -363,7 +363,7 @@ apiset ext-ms-win-advapi32-lsa-l1-1-0 = advapi32.dll
+ apiset ext-ms-win-advapi32-msi-l1-1-0 = advapi32.dll
+ apiset ext-ms-win-advapi32-npusername-l1-1-0 = advapi32.dll
+ apiset ext-ms-win-advapi32-ntmarta-l1-1-0 = advapi32.dll
+-apiset ext-ms-win-advapi32-psm-app-l1-1-0 = twinapi.appcore.dll
++apiset ext-ms-win-advapi32-psm-app-l1-1-0 = kernelbase.dll
+ apiset ext-ms-win-advapi32-registry-l1-1-0 = advapi32.dll
+ apiset ext-ms-win-advapi32-safer-l1-1-0 = advapi32.dll
+ apiset ext-ms-win-advapi32-shutdown-l1-1-0 = advapi32.dll
+@@ -457,6 +457,7 @@ apiset ext-ms-win-gdi-private-l1-1-0 = gdi32.dll
+ apiset ext-ms-win-gdi-render-l1-1-0 = gdi32.dll
+ apiset ext-ms-win-gdi-rgn-l1-1-0 = gdi32.dll
+ apiset ext-ms-win-gdi-wcs-l1-1-0 = gdi32.dll
++apiset ext-ms-win-globalization-collation-l1-1-0 = globcollationhost.dll
+ apiset ext-ms-win-hcihealth-utils-l1-1-0 =
+ apiset ext-ms-win-hyperv-compute-l1-1-1 =
+ apiset ext-ms-win-hyperv-compute-l1-2-4 =
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 0454524..778f701 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -214,6 +214,7 @@
+ @ stdcall CancelThreadpoolIo(ptr) NTDLL.TpCancelAsyncIoOperation
+ @ stdcall CancelTimerQueueTimer(ptr ptr)
+ @ stdcall -import CancelWaitableTimer(long)
++@ stdcall -import CeipIsOptedIn()
+ @ stdcall -import ChangeTimerQueueTimer(ptr ptr long long)
+ @ stdcall CheckElevation(wstr ptr ptr ptr ptr)
+ @ stdcall CheckElevationEnabled(ptr)
+diff --git a/dlls/kernel32/process.c b/dlls/kernel32/process.c
+index 01e74b0..188a2cd 100644
+--- a/dlls/kernel32/process.c
++++ b/dlls/kernel32/process.c
+@@ -30,6 +30,7 @@
+ #define WIN32_NO_STATUS
+ #include "winternl.h"
+ #include "winbase.h"
++#include "winreg.h"
+ #include "winnls.h"
+ #include "wincon.h"
+ #include "kernel_private.h"
+@@ -1045,8 +1046,15 @@ BOOL WINAPI UmsThreadYield(void *param)
+  */
+ DWORD WINAPI CheckElevationEnabled( BOOL *enabled )
+ {
++    RTL_OSVERSIONINFOEXW info = { sizeof(info) };
++    DWORD size = sizeof(*enabled);
++
+     if (!enabled) return ERROR_INVALID_PARAMETER;
+     *enabled = FALSE;
++    /* Windows 8.1's shell starts no app without User Account Control */
++    if (!RtlGetVersion( &info ) && (info.dwMajorVersion > 6 || (info.dwMajorVersion == 6 && info.dwMinorVersion >= 3)))
++        RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System",
++                      L"EnableLUA", RRF_RT_REG_DWORD, NULL, enabled, &size );
+     return ERROR_SUCCESS;
+ }
+ 
+diff --git a/dlls/kernelbase/Makefile.in b/dlls/kernelbase/Makefile.in
+index d69750a..25e90d3 100644
+--- a/dlls/kernelbase/Makefile.in
++++ b/dlls/kernelbase/Makefile.in
+@@ -8,6 +8,7 @@ i386_EXTRADLLFLAGS = -Wl,--image-base,0x7b000000
+ x86_64_EXTRADLLFLAGS = -Wl,--image-base,0x174000000
+ 
+ SOURCES = \
++	background.c \
+ 	appcontainer.c \
+ 	appstate.c \
+ 	console.c \
+@@ -22,6 +23,7 @@ SOURCES = \
+ 	package.c \
+ 	path.c \
+ 	process.c \
++	psm.c \
+ 	registry.c \
+ 	security.c \
+ 	string.c \
+diff --git a/dlls/kernelbase/appcontainer.c b/dlls/kernelbase/appcontainer.c
+index 66b12af..27a1d57 100644
+--- a/dlls/kernelbase/appcontainer.c
++++ b/dlls/kernelbase/appcontainer.c
+@@ -8,6 +8,8 @@
+  */
+ 
+ #include <stdarg.h>
++#include <stdlib.h>
++#include <wchar.h>
+ 
+ #include "ntstatus.h"
+ #define WIN32_NO_STATUS
+@@ -21,6 +23,8 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(kernelbase);
+ 
++NTSTATUS WINAPI RtlGetAppContainerNamedObjectPath( HANDLE token, PSID sid, BOOLEAN relative, UNICODE_STRING *path );
++
+ BOOL WINAPI CheckTokenCapability( HANDLE token, PSID capability, BOOL *has )
+ {
+     /* a program outside a container may do what a capability stands for */
+@@ -31,8 +35,17 @@ BOOL WINAPI CheckTokenCapability( HANDLE token, PSID capability, BOOL *has )
+ 
+ BOOL WINAPI GetAppContainerNamedObjectPath( HANDLE token, PSID sid, ULONG size, WCHAR *path, ULONG *ret )
+ {
++    UNICODE_STRING str;
++    ULONG len;
++
+     if (ret) *ret = 0;
+-    SetLastError( ERROR_INVALID_PARAMETER );
++    if (!set_ntstatus( RtlGetAppContainerNamedObjectPath( token, sid, TRUE, &str ))) return FALSE;
++    len = str.Length / sizeof(WCHAR) + 1;
++    if (ret) *ret = len;
++    if (path && size >= len) memcpy( path, str.Buffer, len * sizeof(WCHAR) );
++    RtlFreeUnicodeString( &str );
++    if (path && size >= len) return TRUE;
++    SetLastError( ERROR_INSUFFICIENT_BUFFER );
+     return FALSE;
+ }
+ 
+@@ -74,6 +87,10 @@ HRESULT WINAPI AppXGetPackageSid( const WCHAR *package, PSID *sid )
+ 
+ HRESULT WINAPI AppXGetPackageState( const WCHAR *package, void *user, ULONG *state )
+ {
++    const PEB *peb = NtCurrentTeb()->Peb;
++
++    /* the user is gone in Windows 8.1 */
++    if (peb->OSMajorVersion > 6 || (peb->OSMajorVersion == 6 && peb->OSMinorVersion > 2)) state = user;
+     if (state) *state = 0;
+     return HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
+ }
+@@ -246,10 +263,120 @@ HRESULT WINAPI SHCoCreateInstance( const WCHAR *str, const CLSID *clsid, void *o
+     return create( clsid, outer, 1 /* CLSCTX_INPROC_SERVER */, iid, out );
+ }
+ 
+-/* The key by which the process state manager knows an app's process: this one
+- * is not a packaged app's. */
++/* The keys by which the process state manager of Windows 8.1 and later knows applications:
++ * full name of the package, '+', name of the application in it and, for a process that was
++ * started under a key of its own, '#' and a GUID. Sizes are in bytes. */
++
++static NTSTATUS return_key_part( const WCHAR *str, DWORD len, WCHAR *buffer, DWORD *size )
++{
++    DWORD needed = (len + 1) * sizeof(WCHAR);
++    NTSTATUS status = STATUS_BUFFER_TOO_SMALL;
++
++    if (*size >= needed)
++    {
++        memcpy( buffer, str, len * sizeof(WCHAR) );
++        buffer[len] = 0;
++        status = STATUS_SUCCESS;
++    }
++    *size = needed;
++    return status;
++}
++
++NTSTATUS WINAPI PsmCreateKey( const WCHAR *package, const WCHAR *app, WCHAR *key, DWORD *size )
++{
++    DWORD needed = (wcslen( package ) + wcslen( app ) + 2) * sizeof(WCHAR);
++    NTSTATUS status = STATUS_BUFFER_TOO_SMALL;
++
++    TRACE( "%s %s %p %p\n", debugstr_w(package), debugstr_w(app), key, size );
++
++    if (*size >= needed)
++    {
++        swprintf( key, *size / sizeof(WCHAR), L"%s+%s", package, app );
++        status = STATUS_SUCCESS;
++    }
++    *size = needed;
++    return status;
++}
++
++NTSTATUS WINAPI PsmGetPackageFullNameFromKey( const WCHAR *key, WCHAR *name, DWORD *size )
++{
++    const WCHAR *end = wcschr( key, '+' );
++
++    TRACE( "%s %p %p\n", debugstr_w(key), name, size );
++
++    if (!end || end == key || end - key > PACKAGE_FULL_NAME_MAX_LENGTH) return STATUS_INVALID_PARAMETER;
++    return return_key_part( key, end - key, name, size );
++}
++
++NTSTATUS WINAPI PsmGetApplicationNameFromKey( const WCHAR *key, WCHAR *name, DWORD *size )
++{
++    const WCHAR *app = wcschr( key, '+' );
++    DWORD len;
++
++    TRACE( "%s %p %p\n", debugstr_w(key), name, size );
++
++    if (!app || !(len = wcscspn( ++app, L"#" )) || len > 64) return STATUS_INVALID_PARAMETER;
++    return return_key_part( app, len, name, size );
++}
++
++BOOLEAN WINAPI PsmIsDynamicKey( const WCHAR *key )
++{
++    return wcschr( key, '#' ) != NULL;
++}
++
++BOOLEAN WINAPI PsmEqualApplication( const WCHAR *key1, const WCHAR *key2 )
++{
++    DWORD len = wcscspn( key1, L"#" );
++
++    return len == wcscspn( key2, L"#" ) && !wcsnicmp( key1, key2, len );
++}
++
++BOOLEAN WINAPI PsmEqualPackage( const WCHAR *key1, const WCHAR *key2 )
++{
++    DWORD len = wcscspn( key1, L"+" );
++
++    return len == wcscspn( key2, L"+" ) && !wcsnicmp( key1, key2, len );
++}
++
++BOOLEAN WINAPI PsmIsChildKey( const WCHAR *key, const WCHAR *child )
++{
++    return PsmEqualApplication( key, child ) && !PsmIsDynamicKey( key ) && PsmIsDynamicKey( child );
++}
++
++BOOLEAN WINAPI PsmIsValidKey( const WCHAR *key )
++{
++    const WCHAR *app = wcschr( key, '+' ), *id = wcschr( key, '#' );
++    DWORD len = wcslen( key );
++
++    if (len >= 232 || !app || wcschr( key, '!' ) || wcschr( app + 1, '+' )) return FALSE;
++    if (id && (id < app || len - (id - key) != 39 || wcschr( id + 1, '#' ))) return FALSE;
++    if (app - key < 1 || app - key > PACKAGE_FULL_NAME_MAX_LENGTH) return FALSE;
++    len = wcscspn( app + 1, L"#" );
++    return len >= 1 && len <= 64;
++}
++
++/* Tokens do not tell whose they are: this one is not a packaged app's. */
+ NTSTATUS WINAPI PsmGetKeyFromToken( HANDLE token, WCHAR *key, DWORD *len, DWORD *id )
+ {
+     TRACE( "%p %p %p %p\n", token, key, len, id );
+     return STATUS_NOT_FOUND;
+ }
++
++/***********************************************************************
++ *           GetAppModelVersion   (kernelbase.@)
++ */
++HRESULT WINAPI GetAppModelVersion( UINT64 *version )
++{
++    WCHAR str[6];
++    DWORD size = sizeof(str);
++    LSTATUS ret;
++
++    TRACE( "%p\n", version );
++
++    if (!version) return E_INVALIDARG;
++    if ((ret = RegGetValueW( HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\AppModel",
++                             L"Version", RRF_RT_REG_SZ, NULL, str, &size )))
++        return HRESULT_FROM_WIN32( ret );
++    *version = (6ull << 48) | (3ull << 32) | ((UINT64)(wcstoul( str, NULL, 10 ) & 0xffff) << 16);
++    return S_OK;
++}
+diff --git a/dlls/kernelbase/background.c b/dlls/kernelbase/background.c
+new file mode 100644
+index 0000000..9a4f731
+--- /dev/null
++++ b/dlls/kernelbase/background.c
+@@ -0,0 +1,284 @@
++/*
++ * Events of the background broker
++ *
++ * Copyright 2026 the win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* The shell keeps what applications want to have done later (notifications at a time, say) as events of
++ * the broker infrastructure: a brokered event has data of its own, and a work item ties an event of some
++ * broker (see timebrokerclient) to a state, which is published when the event is signaled. On Windows
++ * a driver and services keep them; here they are in the registry, so that they outlive the shell. */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winreg.h"
++#include "winternl.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(psm);
++
++extern NTSTATUS WINAPI RtlPublishWnfStateData( ULONG64 name, const void *type, const void *data, ULONG size,
++                                               const void *scope );
++
++struct brokered_event_info
++{
++    GUID  event;
++    GUID  broker;
++    DWORD unknown[2];
++    DWORD sid_offset;
++    DWORD data_offset;
++    DWORD data_size;
++};
++
++#define EVENTS     L"Software\\Microsoft\\Windows NT\\CurrentVersion\\BackgroundModel\\Events"
++#define WORK_ITEMS L"Software\\Microsoft\\Windows NT\\CurrentVersion\\BackgroundModel\\WorkItems"
++
++/* random numbers the way cryptbase gets them; the information has a fixed size per processor */
++static void random_bytes( void *ptr, ULONG size )
++{
++    ULONG len = sizeof(SYSTEM_INTERRUPT_INFORMATION) * NtCurrentTeb()->Peb->NumberOfProcessors;
++    void *buffer = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, len );
++
++    if (!buffer) return;
++    if (!NtQuerySystemInformation( SystemInterruptInformation, buffer, len, NULL ))
++        memcpy( ptr, buffer, min( size, len ) );
++    RtlFreeHeap( GetProcessHeap(), 0, buffer );
++}
++
++static HKEY open_item( const WCHAR *root, const GUID *id, BOOL create )
++{
++    WCHAR path[200];
++    HKEY key;
++
++    swprintf( path, ARRAY_SIZE(path), L"%s\\{%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x}", root, id->Data1,
++              id->Data2, id->Data3, id->Data4[0], id->Data4[1], id->Data4[2], id->Data4[3], id->Data4[4],
++              id->Data4[5], id->Data4[6], id->Data4[7] );
++    if (create ? RegCreateKeyExW( HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL )
++               : RegOpenKeyExW( HKEY_CURRENT_USER, path, 0, KEY_ALL_ACCESS, &key )) return 0;
++    return key;
++}
++
++static NTSTATUS delete_item( const WCHAR *root, const GUID *id )
++{
++    HKEY key = open_item( root, id, FALSE );
++    NTSTATUS status;
++
++    if (!key) return STATUS_NOT_FOUND;
++    status = NtDeleteKey( key );
++    RegCloseKey( key );
++    return status;
++}
++
++/* the item number index with its name; FALSE after the last one */
++static BOOL enum_item( HKEY root, DWORD index, GUID *id, HKEY *key )
++{
++    UNICODE_STRING str;
++    WCHAR name[40];
++    DWORD len = ARRAY_SIZE(name);
++
++    *key = 0;
++    if (RegEnumKeyExW( root, index, name, &len, NULL, NULL, NULL, NULL )) return FALSE;
++    RtlInitUnicodeString( &str, name );
++    if (!RtlGUIDFromString( &str, id )) RegOpenKeyExW( root, name, 0, KEY_READ, key );
++    return TRUE;
++}
++
++static BOOL get_value( HKEY key, const WCHAR *name, void *data, DWORD size )
++{
++    DWORD len = size;
++    return !RegQueryValueExW( key, name, NULL, NULL, data, &len ) && len == size;
++}
++
++/***********************************************************************
++ *           BiPtCreateEventForPackageName   (kernelbase.@)
++ */
++LONG WINAPI BiPtCreateEventForPackageName( GUID *event, const GUID *broker, const UNICODE_STRING *package,
++                                           ULONG access, const void *data, ULONG size )
++{
++    HKEY key;
++
++    TRACE( "broker %s, package %p, access %#lx, %lu bytes\n", debugstr_guid(broker), package, access, size );
++
++    random_bytes( event, sizeof(*event) );
++    event->Data3 = (event->Data3 & 0x0fff) | 0x4000;
++    event->Data4[0] = (event->Data4[0] & 0x3f) | 0x80;
++    if (!(key = open_item( EVENTS, event, TRUE ))) return STATUS_UNSUCCESSFUL;
++    RegSetValueExW( key, L"Broker", 0, REG_BINARY, (const BYTE *)broker, sizeof(*broker) );
++    RegSetValueExW( key, L"Data", 0, REG_BINARY, data, size );
++    if (package) RegSetValueExW( key, L"Package", 0, REG_SZ, (const BYTE *)package->Buffer, package->Length );
++    RegCloseKey( key );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtEnumerateBrokeredEvents   (kernelbase.@)
++ */
++LONG WINAPI BiPtEnumerateBrokeredEvents( const GUID *broker, ULONG *count, GUID **events )
++{
++    static BOOL started;
++    HRESULT (WINAPI *enum_events)( const void *, ULONG *, GUID ** );
++    DWORD i, size = 0;
++    GUID id, owner;
++    HKEY root, key;
++
++    TRACE( "%s\n", debugstr_guid(broker) );
++
++    *count = 0;
++    *events = NULL;
++    if (RegOpenKeyExW( HKEY_CURRENT_USER, EVENTS, 0, KEY_READ, &root )) return STATUS_SUCCESS;
++    RegQueryInfoKeyW( root, NULL, NULL, NULL, &size, NULL, NULL, NULL, NULL, NULL, NULL, NULL );
++    if (size && !(*events = RtlAllocateHeap( GetProcessHeap(), 0, size * sizeof(GUID) )))
++    {
++        RegCloseKey( root );
++        return STATUS_NO_MEMORY;
++    }
++    for (i = 0; *count < size && enum_item( root, i, &id, &key ); i++)
++    {
++        if (!key) continue;
++        if (get_value( key, L"Broker", &owner, sizeof(owner) ) && IsEqualGUID( &owner, broker ))
++            (*events)[(*count)++] = id;
++        RegCloseKey( key );
++    }
++    RegCloseKey( root );
++
++    /* times that were set in an earlier session */
++    if (*count && !started)
++    {
++        HMODULE module = LoadLibraryW( L"timebrokerclient.dll" );
++        GUID *times = NULL;
++        ULONG num;
++
++        started = TRUE;
++        if (module && (enum_events = (void *)GetProcAddress( module, "TbEnumerateEvents" )))
++        {
++            enum_events( NULL, &num, &times );
++            LocalFree( times );
++        }
++    }
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtQueryBrokeredEvent   (kernelbase.@)
++ */
++LONG WINAPI BiPtQueryBrokeredEvent( const GUID *event, ULONG *ret_size, void **ret )
++{
++    char user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
++    struct brokered_event_info *info;
++    PSID sid;
++    DWORD size = 0, sid_size;
++    NTSTATUS status;
++    HKEY key;
++
++    TRACE( "%s\n", debugstr_guid(event) );
++
++    if ((status = NtQueryInformationToken( GetCurrentProcessToken(), TokenUser, user, sizeof(user), &size )))
++        return status;
++    sid = ((TOKEN_USER *)user)->User.Sid;
++    sid_size = (RtlLengthSid( sid ) + 7) & ~7;
++    if (!(key = open_item( EVENTS, event, FALSE ))) return STATUS_NOT_FOUND;
++    size = 0;
++    RegQueryValueExW( key, L"Data", NULL, NULL, NULL, &size );
++    if ((info = RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, sizeof(*info) + sid_size + size + 8 )))
++    {
++        info->event = *event;
++        get_value( key, L"Broker", &info->broker, sizeof(info->broker) );
++        info->sid_offset = (sizeof(*info) + 7) & ~7;
++        RtlCopySid( sid_size, (char *)info + info->sid_offset, sid );
++        info->data_offset = info->sid_offset + sid_size;
++        info->data_size = size;
++        RegQueryValueExW( key, L"Data", NULL, NULL, (BYTE *)info + info->data_offset, &size );
++        if (ret_size) *ret_size = info->data_offset + info->data_size;
++    }
++    RegCloseKey( key );
++    *ret = info;
++    return info ? STATUS_SUCCESS : STATUS_NO_MEMORY;
++}
++
++/***********************************************************************
++ *           BiPtDeleteEvent   (kernelbase.@)
++ */
++LONG WINAPI BiPtDeleteEvent( const GUID *event )
++{
++    TRACE( "%s\n", debugstr_guid(event) );
++    return delete_item( EVENTS, event );
++}
++
++/***********************************************************************
++ *           BiPtAssociateActivationProxy   (kernelbase.@)
++ *
++ * The conditions (that the screen is on, say) always hold here.
++ */
++LONG WINAPI BiPtAssociateActivationProxy( GUID *item, ULONG64 *state, const GUID *event, const void *conditions,
++                                          ULONG count, ULONG flags, const void *unknown )
++{
++    HKEY key;
++
++    TRACE( "event %s, conditions %p, count %lu, flags %#lx\n", debugstr_guid(event), conditions, count, flags );
++
++    random_bytes( item, sizeof(*item) );
++    item->Data3 = (item->Data3 & 0x0fff) | 0x4000;
++    item->Data4[0] = (item->Data4[0] & 0x3f) | 0x80;
++    /* the name of a state that lasts as long as the system runs, for a user */
++    random_bytes( state, sizeof(*state) );
++    *state = (*state & ~0xfffull) | 0x551;
++    if (!(key = open_item( WORK_ITEMS, item, TRUE ))) return STATUS_UNSUCCESSFUL;
++    RegSetValueExW( key, L"Event", 0, REG_BINARY, (const BYTE *)event, sizeof(*event) );
++    RegSetValueExW( key, L"State", 0, REG_QWORD, (const BYTE *)state, sizeof(*state) );
++    RegCloseKey( key );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtDisassociateWorkItem   (kernelbase.@)
++ */
++LONG WINAPI BiPtDisassociateWorkItem( const GUID *item, BOOLEAN cancel )
++{
++    TRACE( "%s\n", debugstr_guid(item) );
++    return delete_item( WORK_ITEMS, item );
++}
++
++/***********************************************************************
++ *           BiPtSignalEvent   (kernelbase.@)
++ */
++LONG WINAPI BiPtSignalEvent( const GUID *event, ULONG flags, const GUID *broker, const void *data, ULONG size )
++{
++    NTSTATUS status = STATUS_NOT_FOUND;
++    ULONG64 state;
++    GUID id, owner;
++    HKEY root, key;
++    DWORD i;
++
++    TRACE( "%s, flags %#lx, broker %s, %lu bytes\n", debugstr_guid(event), flags, debugstr_guid(broker), size );
++
++    if (RegOpenKeyExW( HKEY_CURRENT_USER, WORK_ITEMS, 0, KEY_READ, &root )) return status;
++    for (i = 0; enum_item( root, i, &id, &key ); i++)
++    {
++        if (!key) continue;
++        if (get_value( key, L"Event", &owner, sizeof(owner) ) && IsEqualGUID( &owner, event )
++            && get_value( key, L"State", &state, sizeof(state) ))
++            status = RtlPublishWnfStateData( state, NULL, data, size, NULL );
++        RegCloseKey( key );
++    }
++    RegCloseKey( root );
++    return status;
++}
+diff --git a/dlls/kernelbase/debug.c b/dlls/kernelbase/debug.c
+index 1f59d1a..12d7d3a 100644
+--- a/dlls/kernelbase/debug.c
++++ b/dlls/kernelbase/debug.c
+@@ -747,6 +747,15 @@ static BOOL check_resource_write( void *addr )
+ }
+ 
+ 
++/* An application of a package just disappears when it fails, without a message for the user. */
++static BOOL is_app_container(void)
++{
++    DWORD value, size;
++
++    return GetTokenInformation( GetCurrentProcessToken(), TokenIsAppContainer, &value, sizeof(value), &size ) && value;
++}
++
++
+ /*******************************************************************
+  *         UnhandledExceptionFilter   (kernelbase.@)
+  */
+@@ -781,6 +790,15 @@ LONG WINAPI UnhandledExceptionFilter( EXCEPTION_POINTERS *epointers )
+             if (ret != EXCEPTION_CONTINUE_SEARCH) return ret;
+         }
+ 
++        if (!nested && is_app_container())
++        {
++            char buffer[256];
++
++            format_exception_msg( epointers, buffer, sizeof(buffer) );
++            ERR( "%s in an application, ending it\n", buffer );
++            TerminateProcess( GetCurrentProcess(), rec->ExceptionCode );
++        }
++
+         if ((GetErrorMode() & SEM_NOGPFAULTERRORBOX) ||
+             !start_debugger_atomic( epointers ) || !NtCurrentTeb()->Peb->BeingDebugged)
+             return nested ? EXCEPTION_CONTINUE_SEARCH : EXCEPTION_EXECUTE_HANDLER;
+diff --git a/dlls/kernelbase/delayload.c b/dlls/kernelbase/delayload.c
+index ba64b27..cb84bd3 100644
+--- a/dlls/kernelbase/delayload.c
++++ b/dlls/kernelbase/delayload.c
+@@ -46,6 +46,10 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+ {
+     { "AddPointerInteractionContext", fail_hresult },
+     { "AttachVirtualDisk", fail_error },
++    { "AuthBrokerClearThreadClientContext", fail_hresult },
++    { "AuthBrokerCreateClientContext", fail_hresult },
++    { "AuthBrokerFreeClientContext", fail_hresult },
++    { "AuthBrokerSetThreadClientContext", fail_hresult },
+     { "BiChangeApplicationStateForPackageName", fail_unsuccessful },
+     { "BiPtAssociateActivationProxy", fail_unsuccessful },
+     { "BiPtAssociateApplicationEntryPoint", fail_unsuccessful },
+@@ -60,7 +64,10 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "CoreUICreate", fail_hresult },
+     { "CoreUICreateDuplicateWindowFactory", fail_hresult },
+     { "CoreUIFactoryCreate", fail_hresult },
++    { "CreateApplicationBarProxy", fail_hresult },
+     { "CreateGameConfigStoreClient", fail_hresult },
++    { "CreateStorageItemFromShellItem_FullTrustCaller_ForPackage", fail_hresult },
++    { "CreateWinTextBoxProxy", fail_hresult },
+     { "CredIsProtectedW", fail_zero },
+     { "CredProtectW", fail_zero },
+     { "CredUIPromptForWindowsCredentialsWorker", fail_error },
+@@ -93,6 +100,10 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "DuplicateEncryptionInfoFile", fail_error },
+     { "DwmRenderGesture", fail_hresult },
+     { "DwmTetherContact", fail_hresult },
++    { "EapHostPeerConfigXml2Blob", fail_error },
++    { "EapHostPeerFreeErrorMemory", fail_zero },
++    { "EapHostPeerFreeMemory", fail_zero },
++    { "EapHostPeerGetMethods", fail_error },
+     { "EdpPlatform_ShowUI", fail_notimpl },
+     { "EfsClientDecryptFile", fail_not_supported },
+     { "EfsDetail", fail_zero },
+@@ -102,6 +113,12 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "EncryptedFileKeyInfo", fail_error },
+     { "EnrollEngineInitialize", fail_fail },
+     { "EnterpriseDataGetStatus", fail_hresult },
++    { "FhServiceBlockBackup", fail_hresult },
++    { "FhServiceClearProtectionState", fail_hresult },
++    { "FhServiceClosePipe", fail_hresult },
++    { "FhServiceOpenPipe", fail_hresult },
++    { "FhServiceStartBackup", fail_hresult },
++    { "FhServiceStopBackup", fail_hresult },
+     { "FreeEncryptedFileKeyInfo", fail_zero },
+     { "FreeGameConfigStoreClient", fail_hresult },
+     { "FveCloseVolume", fail_hresult },
+@@ -113,10 +130,16 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "GetApplicationURL", fail_fail },
+     { "GetEULAInCurrentUILanguage", fail_notimpl },
+     { "GetEffectivePackageStatusForUser", fail_not_implemented },
++    { "GetFontOverrides", fail_hresult },
+     { "GetInputMethodOverrideForUser", fail_hresult },
+     { "GetPackageContext", fail_not_implemented },
+     { "GetPackagePropertyString", fail_not_implemented },
++    { "GetRoamingLastObservedChangeTime", fail_zero },
++    { "GetSerializedAtomBytes", fail_zero },
++    { "GetStateInteractionContext", fail_hresult },
++    { "GetStringScripts", fail_zero },
+     { "GetStringValueForManifestField", fail_notimpl },
++    { "GetThemeServices", fail_hresult },
+     { "GetUserLanguageInputMethods", fail_hresult },
+     { "GetUserLanguageInputMethodsForUser", fail_hresult },
+     { "GetUserLanguagesForUser", fail_hresult },
+@@ -126,6 +149,7 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "InternetGetCookieEx2", fail_error },
+     { "InternetSetCookieEx2", fail_error },
+     { "IsChildAccount", fail_notimpl },
++    { "IsManagementRegistrationAllowed", fail_hresult },
+     { "KRShowKeyMgr", fail_zero },
+     { "LoadProfileExtender", fail_notimpl },
+     { "LogonUserExExW", fail_zero },
+@@ -148,6 +172,14 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "MprInfoBlockFind", fail_error },
+     { "MsgRelease", fail_zero },
+     { "MsgStringCreateShared", fail_hresult },
++    { "NcaEngineClose", fail_hresult },
++    { "NcaEngineOpen", fail_hresult },
++    { "NcaExecuteAndCaptureLogs", fail_hresult },
++    { "NcaGetConfig", fail_hresult },
++    { "NcaNetworkClose", fail_hresult },
++    { "NcaNetworkOpen", fail_hresult },
++    { "NcaStatusEventSubscribe", fail_hresult },
++    { "NcaStatusEventUnsubscribe", fail_hresult },
+     { "NdfCreateWebIncident", fail_hresult },
+     { "NetUserSetInfo", fail_error },
+     { "NetpDomainJoinLicensingCheck", fail_not_supported },
+@@ -166,8 +198,11 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "OfflineFilesQueryStatus", fail_error },
+     { "OfflineFilesQueryStatusEx", fail_error },
+     { "OfflineFilesStart", fail_error },
++    { "OverrideRoamingDataModificationTimesInRange", fail_zero },
+     { "PcaMonitorProcess", fail_zero },
+     { "PowerApplySettingChanges", fail_error },
++    { "PowerReadACDefaultIndex", fail_error },
++    { "PowerReadDCDefaultIndex", fail_error },
+     { "ProcessPointerFramesInteractionContext", fail_hresult },
+     { "ProtectFileToIdentity", fail_hresult },
+     { "PsmQueryBackgroundActivationType", fail_unsuccessful },
+@@ -176,12 +211,18 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "QueryPhoneInformation", fail_notimpl },
+     { "QueryUserToken", fail_zero },
+     { "RasDialDlgW", fail_zero },
++    { "RasFreeEntryAdvancedProperties", fail_error },
+     { "RasGetAutoTriggerConnectStatus", fail_error },
++    { "RasGetCredentialsW", fail_error },
++    { "RasGetEntryAdvancedProperties", fail_error },
++    { "RasGetEntryHrasconnW", fail_error },
+     { "RasGetProjectionInfoEx", fail_error },
+     { "RasGetSubEntryHandleW", fail_error },
+     { "RasGetSubEntryPropertiesW", fail_error },
+     { "RasIsSharedConnection", fail_error },
++    { "RasSetEntryAdvancedProperties", fail_error },
+     { "RasSrvAddPropPages", fail_error },
++    { "RegisterNavigationWindowHandle", fail_hresult },
+     { "RemoveInputsForAllLanguagesInternal", fail_hresult },
+     { "RemovePointerInteractionContext", fail_hresult },
+     { "RepGetFileReputation", fail_hresult },
+@@ -238,10 +279,12 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "UMgrGetConstrainedUserToken", fail_fail },
+     { "UMgrQueryUserContext", fail_fail },
+     { "UnloadProfileExtender", fail_notimpl },
++    { "UnregisterWebPlatformPermanentSecurityManager", fail_hresult },
+     { "UserContextExtCleanup", fail_zero },
+     { "UserContextExtInitialize", fail_notimpl },
+     { "UserContextExtSetToken", fail_zero },
+     { "VaultRemoveItem", fail_error },
++    { "VpnPluginEnumerate", fail_hresult },
+     { "WGIEnsureLanguageProfileExists", fail_zero },
+     { "WGIGetCompatibleInputMethodsForLanguage", fail_zero },
+     { "WGIGetCurrentInputLanguage", fail_zero },
+@@ -266,18 +309,44 @@ static const struct { const char *name; ULONG_PTR (WINAPI *func)(void); } failur
+     { "WinStationGetConnectionProperty", fail_zero },
+     { "WinStationGetTermSrvCountersValue", fail_zero },
+     { "WlanConnect", fail_error },
++    { "WlanDeleteProfile", fail_error },
+     { "WlanDisconnect", fail_error },
++    { "WlanGetProfile", fail_error },
++    { "WlanGetProfileList", fail_error },
+     { "WlanQueryVirtualInterfaceType", fail_error },
+     { "WlanSignalValueToBar", fail_error },
++    { "WlanStringToSsid", fail_error },
+     { "WlanUtf8SsidToDisplayName", fail_error },
++    { "WwanAllocateMemory", fail_zero },
++    { "WwanCloseHandle", fail_error },
++    { "WwanFreeMemory", fail_zero },
++    { "WwanOpenHandle", fail_error },
++    { "WwanQueryInterface", fail_error },
++    { "XamlBehaviorEnabled", fail_zero },
++    { "XamlPalInitialize", fail_zero },
++    { "XamlPalUninitialize", fail_zero },
+     { "pSetupGetIndirectStringsFromDriverInfo", fail_zero },
+ };
+ 
+-FARPROC find_delayload_failure( const char *function )
++/* The same for functions that have only a number */
++static const struct { const char *dll; WORD first, last; ULONG_PTR (WINAPI *func)(void); } ordinals[] =
++{
++    { "deviceregistration.dll", 1, 5, fail_hresult },
++    { "setnetworklocation.dll", 1, 5, fail_hresult },
++};
++
++FARPROC find_delayload_failure( const char *dll, const char *function )
+ {
+     unsigned int i;
+ 
+-    if (!((ULONG_PTR)function >> 16)) return NULL;
++    if (!((ULONG_PTR)function >> 16))
++    {
++        for (i = 0; i < ARRAY_SIZE( ordinals ); i++)
++            if (LOWORD(function) >= ordinals[i].first && LOWORD(function) <= ordinals[i].last &&
++                !_stricmp( ordinals[i].dll, dll ))
++                return (FARPROC)ordinals[i].func;
++        return NULL;
++    }
+     for (i = 0; i < ARRAY_SIZE( failures ); i++)
+         if (!strcmp( failures[i].name, function )) return (FARPROC)failures[i].func;
+     return NULL;
+@@ -285,7 +354,7 @@ FARPROC find_delayload_failure( const char *function )
+ 
+ #else
+ 
+-FARPROC find_delayload_failure( const char *function )
++FARPROC find_delayload_failure( const char *dll, const char *function )
+ {
+     return NULL;
+ }
+diff --git a/dlls/kernelbase/file.c b/dlls/kernelbase/file.c
+index 57573a9..d18cf39 100644
+--- a/dlls/kernelbase/file.c
++++ b/dlls/kernelbase/file.c
+@@ -2971,6 +2971,24 @@ BOOL WINAPI DECLSPEC_HOTPATCH ReplaceFileW( const WCHAR *replaced, const WCHAR *
+             SetLastError( ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 );
+         return FALSE;
+     }
++
++    /* the new file has the attributes and the creation time of the one that it replaces;
++     * programs write a hidden temporary file and rely on that */
++    if (RtlDosPathNameToNtPathName_U( replaced, &nt_replaced_name, NULL, NULL ))
++    {
++        attr.ObjectName = &nt_replaced_name;
++        status = NtOpenFile( &hReplacement, FILE_WRITE_ATTRIBUTES | SYNCHRONIZE, &attr, &io,
++                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                             FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE | FILE_OPEN_REPARSE_POINT );
++        RtlFreeUnicodeString( &nt_replaced_name );
++        if (!status)
++        {
++            info.LastAccessTime.QuadPart = info.LastWriteTime.QuadPart = info.ChangeTime.QuadPart = 0;
++            if (!info.FileAttributes) info.FileAttributes = FILE_ATTRIBUTE_NORMAL;
++            NtSetInformationFile( hReplacement, &io, &info, sizeof(info), FileBasicInformation );
++            NtClose( hReplacement );
++        }
++    }
+     return TRUE;
+ }
+ 
+diff --git a/dlls/kernelbase/kernelbase.h b/dlls/kernelbase/kernelbase.h
+index 18d860c..0394174 100644
+--- a/dlls/kernelbase/kernelbase.h
++++ b/dlls/kernelbase/kernelbase.h
+@@ -57,6 +57,6 @@ static inline BOOL set_ntstatus( NTSTATUS status )
+ #define HeapReAlloc(heap, flags, ptr, size) RtlReAllocateHeap(heap, flags, ptr, size)
+ #define HeapFree(heap, flags, ptr) RtlFreeHeap(heap, flags, ptr)
+ 
+-extern FARPROC find_delayload_failure( const char *function );
++extern FARPROC find_delayload_failure( const char *dll, const char *function );
+ 
+ #endif /* __WINE_KERNELBASE_H */
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index c45d2b7..328d9bf 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -111,7 +111,7 @@
+ @ stdcall CancelSynchronousIo(long)
+ @ stdcall CancelThreadpoolIo(ptr) ntdll.TpCancelAsyncIoOperation
+ @ stdcall CancelWaitableTimer(long)
+-# @ stub CeipIsOptedIn
++@ stdcall CeipIsOptedIn()
+ @ stdcall ChangeTimerQueueTimer(ptr ptr long long)
+ @ stdcall CharLowerA(str)
+ @ stdcall CharLowerBuffA(str long)
+@@ -427,7 +427,7 @@
+ # @ stub GetAppContainerAce
+ @ stdcall GetAppContainerNamedObjectPath(long ptr long ptr ptr)
+ # @ stub GetAppDataFolder
+-# @ stub GetAppModelVersion
++@ stdcall GetAppModelVersion(ptr)
+ # @ stub GetApplicationRecoveryCallback
+ @ stdcall GetApplicationRestartSettings(long ptr ptr ptr)
+ @ stdcall GetApplicationUserModelId(ptr ptr ptr)
+@@ -499,15 +499,15 @@
+ @ stdcall GetCurrentConsoleFontEx(long long ptr)
+ @ stdcall GetCurrentDirectoryA(long ptr)
+ @ stdcall GetCurrentDirectoryW(long ptr)
+-# @ stub GetCurrentPackageApplicationContext
+-# @ stub GetCurrentPackageApplicationResourcesContext
+-# @ stub GetCurrentPackageContext
++@ stdcall GetCurrentPackageApplicationContext(long long ptr)
++@ stdcall GetCurrentPackageApplicationResourcesContext(long long ptr)
++@ stdcall GetCurrentPackageContext(long long ptr)
+ @ stdcall GetCurrentPackageFamilyName(ptr ptr)
+ @ stdcall GetCurrentPackageFullName(ptr ptr)
+ @ stdcall GetCurrentPackageId(ptr ptr)
+ @ stdcall GetCurrentPackageInfo(long ptr ptr ptr)
+ @ stdcall GetCurrentPackagePath(ptr ptr)
+-# @ stub GetCurrentPackageResourcesContext
++@ stdcall GetCurrentPackageResourcesContext(long long ptr)
+ # @ stub GetCurrentPackageSecurityContext
+ @ stdcall -norelay GetCurrentProcess() kernelbase_GetCurrentProcess
+ @ stdcall -norelay GetCurrentProcessId() kernelbase_GetCurrentProcessId
+@@ -637,9 +637,9 @@
+ # @ stub GetPackageApplicationContext
+ @ stdcall GetPackageApplicationIds(ptr ptr ptr ptr)
+ # @ stub GetPackageApplicationProperty
+-# @ stub GetPackageApplicationPropertyString
++@ stdcall GetPackageApplicationPropertyString(ptr long ptr ptr)
+ # @ stub GetPackageApplicationResourcesContext
+-# @ stub GetPackageContext
++@ stdcall GetPackageContext(ptr long long ptr)
+ @ stdcall GetPackageFamilyName(long ptr ptr)
+ # @ stub GetPackageFamilyNameFromToken
+ @ stdcall GetPackageFullName(long ptr ptr)
+@@ -647,13 +647,13 @@
+ @ stdcall GetPackageId(long ptr ptr)
+ @ stdcall GetPackageInfo(ptr long ptr ptr ptr)
+ # @ stub GetPackageInstallTime
+-# @ stub GetPackageOSMaxVersionTested
++@ stdcall GetPackageOSMaxVersionTested(ptr ptr)
+ @ stdcall GetPackagePathByFullName(wstr ptr wstr)
+ # @ stub GetPackagePathOnVolume
+-# @ stub GetPackageProperty
+-# @ stub GetPackagePropertyString
++@ stdcall GetPackageProperty(ptr long ptr ptr)
++@ stdcall GetPackagePropertyString(ptr long ptr ptr)
+ # @ stub GetPackageResourcesContext
+-# @ stub GetPackageResourcesProperty
++@ stdcall GetPackageResourcesProperty(ptr long ptr ptr)
+ # @ stub GetPackageSecurityContext
+ # @ stub GetPackageSecurityProperty
+ # @ stub GetPackageStatus
+@@ -1218,17 +1218,17 @@
+ @ stdcall PrivilegedServiceAuditAlarmW(wstr wstr long ptr long)
+ @ stdcall ProcessIdToSessionId(long ptr)
+ # @ stub ProductIdFromPackageFamilyName
+-# @ stub PsmCreateKey
++@ stdcall PsmCreateKey(wstr wstr ptr ptr)
+ # @ stub PsmCreateKeyWithDynamicId
+-# @ stub PsmEqualApplication
+-# @ stub PsmEqualPackage
+-# @ stub PsmGetApplicationNameFromKey
++@ stdcall PsmEqualApplication(wstr wstr)
++@ stdcall PsmEqualPackage(wstr wstr)
++@ stdcall PsmGetApplicationNameFromKey(wstr ptr ptr)
+ # @ stub PsmGetKeyFromProcess
+ @ stdcall PsmGetKeyFromToken(ptr ptr ptr ptr)
+-# @ stub PsmGetPackageFullNameFromKey
+-# @ stub PsmIsChildKey
+-# @ stub PsmIsDynamicKey
+-# @ stub PsmIsValidKey
++@ stdcall PsmGetPackageFullNameFromKey(wstr ptr ptr)
++@ stdcall PsmIsChildKey(wstr wstr)
++@ stdcall PsmIsDynamicKey(wstr)
++@ stdcall PsmIsValidKey(wstr)
+ # @ stub PssCaptureSnapshot
+ # @ stub PssDuplicateSnapshot
+ # @ stub PssFreeSnapshot
+@@ -1280,7 +1280,7 @@
+ @ stdcall QuirkIsEnabled(ptr)
+ # @ stub QuirkIsEnabled2
+ @ stdcall QuirkIsEnabled3(ptr ptr)
+-# @ stub QuirkIsEnabledForPackage
++@ stdcall QuirkIsEnabledForPackage(wstr int64 long ptr)
+ # @ stub QuirkIsEnabledForPackage2
+ # @ stub QuirkIsEnabledForPackage3
+ # @ stub QuirkIsEnabledForPackage4
+@@ -1670,6 +1670,8 @@
+ @ stdcall TzSpecificLocalTimeToSystemTime(ptr ptr ptr)
+ @ stub TzSpecificLocalTimeToSystemTimeEx
+ @ stdcall UnhandledExceptionFilter(ptr)
++@ stdcall RegisterAppStateChangeNotification(ptr ptr ptr)
++@ stdcall UnregisterAppStateChangeNotification(ptr)
+ @ stdcall UnlockFile(long long long long long)
+ @ stdcall UnlockFileEx(long long long long ptr)
+ @ stdcall UnmapViewOfFile(ptr)
+@@ -1802,7 +1804,7 @@
+ @ stdcall ZombifyActCtx(ptr)
+ # @ stub _AddMUIStringToCache
+ # @ stub _GetMUIStringFromCache
+-# @ stub _OpenMuiStringCache
++@ stdcall _OpenMuiStringCache(ptr wstr ptr ptr ptr long)
+ @ stdcall -arch=!i386 -private __C_specific_handler(ptr long ptr ptr) ntdll.__C_specific_handler
+ @ cdecl -arch=!i386 -norelay __chkstk() ntdll.__chkstk
+ # @ stub __dllonexit3
+@@ -1838,11 +1840,49 @@
+ # @ stub time
+ # @ stub wprintf
+ @ stdcall AppXGetPackageState(wstr ptr ptr)
++@ stdcall BiChangeApplicationStateForPackageName(ptr long ptr)
++@ stdcall BiChangeApplicationStateForPsmKey(ptr long ptr)
++@ stdcall BiChangeSessionState(long long)
++@ stdcall BiIsApplicationTerminateSensitive(ptr ptr)
++@ stdcall BiNotifyNewSession()
++@ stdcall BiPtActivateWorkItem(ptr)
++@ stdcall BiPtAssociateActivationProxy(ptr ptr ptr ptr long long ptr)
++@ stdcall BiPtCreateEventForPackageName(ptr ptr ptr long ptr long)
++@ stdcall BiPtDeleteEvent(ptr)
++@ stdcall BiPtDisassociateWorkItem(ptr long)
++@ stdcall BiPtEnumerateBrokeredEvents(ptr ptr ptr)
++@ stdcall BiPtEnumerateWorkItemsForPackageName(ptr long ptr ptr)
++@ stdcall BiPtFreeMemory(ptr)
++@ stdcall BiPtQueryBrokeredEvent(ptr ptr ptr)
++@ stdcall BiPtQuerySystemStateBroadcastChannels(ptr)
++@ stdcall BiPtQueryWorkItem(ptr ptr ptr)
++@ stdcall BiPtSignalEvent(ptr long ptr ptr long)
++@ stdcall BiResetActiveSessionForPackage(wstr)
++@ stdcall BiSetActiveSessionForPackage(wstr long)
++@ stdcall BiUpdateLockScreenApplications(ptr long)
+ @ stdcall GetPackagePath(ptr long ptr ptr)
+ @ stdcall GetPublisherCacheFolder(ptr wstr ptr ptr)
+ @ stdcall GetSharedLocalFolder(ptr ptr ptr)
+ @ stdcall GetStagedPackageOrigin(wstr ptr)
+ @ stdcall GetStagedPackagePathByFullName(wstr ptr ptr)
+ @ stdcall IsDeveloperModeEnabled()
++@ stdcall PsmDisconnect()
++@ stdcall PsmIsProcessInApplication(wstr ptr)
++@ stdcall PsmQueryApplicationInformation(wstr ptr ptr)
++@ stdcall PsmQueryApplicationInterferenceCount(wstr ptr)
++@ stdcall PsmQueryApplicationList(ptr ptr)
++@ stdcall PsmQueryApplicationResourceUsage(wstr ptr)
++@ stdcall PsmQueryCurrentAppState()
++@ stdcall PsmQueryProcessList(wstr ptr ptr)
++@ stdcall PsmRegisterAppStateChangeNotification(ptr long long ptr ptr ptr)
++@ stdcall PsmRegisterApplicationNotification(wstr ptr ptr)
++@ stdcall PsmRegisterKeyNotification(ptr ptr)
++@ stdcall PsmSetApplicationPriority(wstr long)
++@ stdcall PsmSetApplicationState(wstr long)
++@ stdcall PsmShutdownApplication()
++@ stdcall PsmUnregisterAppStateChangeNotification(ptr)
+ @ stdcall SharedLocalIsEnabled()
+ @ stdcall SHCoCreateInstance(wstr ptr ptr ptr ptr)
++
++# Wine internal, for user32
++@ stdcall wine_psm_set_active_process(long)
+diff --git a/dlls/kernelbase/loader.c b/dlls/kernelbase/loader.c
+index bb9ea6e..72536b7 100644
+--- a/dlls/kernelbase/loader.c
++++ b/dlls/kernelbase/loader.c
+@@ -205,9 +205,9 @@ FARPROC WINAPI DECLSPEC_HOTPATCH DelayLoadFailureHook( LPCSTR name, LPCSTR funct
+     ULONG_PTR args[2];
+     FARPROC ret;
+ 
+-    if ((ret = find_delayload_failure( function )))
++    if ((ret = find_delayload_failure( name, function )))
+     {
+-        WARN( "failed to delay load %s.%s, which fails now\n", name, function );
++        WARN( "failed to delay load %s.%s, which fails now\n", name, debugstr_a(function) );
+         return ret;
+     }
+     if ((ULONG_PTR)function >> 16)
+diff --git a/dlls/kernelbase/locale.c b/dlls/kernelbase/locale.c
+index eecb3bb..dc3ffeb 100644
+--- a/dlls/kernelbase/locale.c
++++ b/dlls/kernelbase/locale.c
+@@ -9534,3 +9534,18 @@ BOOL WINAPI GetUILanguageInfo( DWORD flags, const WCHAR *languages, WCHAR *fallb
+     if (attrs) *attrs = MUI_FULL_LANGUAGE | MUI_LANGUAGE_INSTALLED | MUI_LANGUAGE_LICENSED;
+     return TRUE;
+ }
++
++
++/******************************************************************************
++ *	_OpenMuiStringCache   (kernelbase.@)
++ *
++ * Windows keeps strings it once read from resource files in the registry.
++ * Without this cache the caller reads the file itself.
++ */
++LONG WINAPI _OpenMuiStringCache( HANDLE *cache, const WCHAR *file, void *unknown1, void *unknown2,
++                                 void *unknown3, DWORD size )
++{
++    TRACE( "%s\n", debugstr_w(file) );
++    if (cache) *cache = NULL;
++    return ERROR_NOT_SUPPORTED;
++}
+diff --git a/dlls/kernelbase/main.c b/dlls/kernelbase/main.c
+index 5e05887..a1d7b38 100644
+--- a/dlls/kernelbase/main.c
++++ b/dlls/kernelbase/main.c
+@@ -753,10 +753,22 @@ ULONG WINAPI PerfStopProvider(HANDLE handle)
+  */
+ BOOL WINAPI QuirkIsEnabled(void *arg)
+ {
+-    FIXME("(%p): stub\n", arg);
++    static int once;
++
++    if (!once++) FIXME("(%p): stub\n", arg);
+     return FALSE;
+ }
+ 
++/***********************************************************************
++ *           QuirkIsEnabledForPackage   (KERNELBASE.@)
++ */
++HRESULT WINAPI QuirkIsEnabledForPackage( const WCHAR *package, UINT64 version, DWORD quirk, BOOL *enabled )
++{
++    TRACE( "%s %s %#lx %p\n", debugstr_w(package), wine_dbgstr_longlong(version), quirk, enabled );
++    *enabled = FALSE;
++    return S_OK;
++}
++
+ /***********************************************************************
+  *          QuirkIsEnabled3 (KERNELBASE.@)
+  */
+@@ -922,3 +934,15 @@ HRESULT WINAPI GetAcceptLanguagesW(WCHAR *langbuf, DWORD *buflen)
+     *buflen = 0;
+     return E_NOT_SUFFICIENT_BUFFER;
+ }
++
++
++/***********************************************************************
++ *           CeipIsOptedIn   (kernelbase.@)
++ *
++ * Customer Experience Improvement Program
++ */
++BOOL WINAPI CeipIsOptedIn(void)
++{
++    TRACE( "\n" );
++    return FALSE;
++}
+diff --git a/dlls/kernelbase/package.c b/dlls/kernelbase/package.c
+index 7b31f35..5a94e45 100644
+--- a/dlls/kernelbase/package.c
++++ b/dlls/kernelbase/package.c
+@@ -41,6 +41,8 @@ WINE_DEFAULT_DEBUG_CHANNEL(kernelbase);
+ #define PACKAGES_KEY L"Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\"
+ #define FAMILIES_KEY L"Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Families\\"
+ 
++HRESULT WINAPI AppXGetOSMaxVersionTested( const WCHAR *name, UINT64 *version );
++
+ static const WCHAR package_var[] = L"WINE_PACKAGE_FULL_NAME";
+ static const WCHAR app_var[] = L"WINE_APP_USER_MODEL_ID";
+ 
+@@ -52,7 +54,7 @@ struct open_info
+ };
+ 
+ /* A variable of PROCESS's environment; the length without the end, or 0 */
+-static DWORD get_process_variable( HANDLE process, const WCHAR *name, WCHAR *value, DWORD size )
++static DWORD read_process_variable( HANDLE process, const WCHAR *name, WCHAR *value, DWORD size )
+ {
+     PROCESS_BASIC_INFORMATION basic;
+     RTL_USER_PROCESS_PARAMETERS params, *address;
+@@ -60,11 +62,6 @@ static DWORD get_process_variable( HANDLE process, const WCHAR *name, WCHAR *val
+     WCHAR *env, *ptr, *end;
+     SIZE_T env_size;
+ 
+-    if (process == GetCurrentProcess() || GetProcessId( process ) == GetCurrentProcessId())
+-    {
+-        ret = GetEnvironmentVariableW( name, value, size );
+-        return ret < size ? ret : 0;
+-    }
+     if (NtQueryInformationProcess( process, ProcessBasicInformation, &basic, sizeof(basic), NULL )) return 0;
+     if (!basic.PebBaseAddress) return 0;
+     if (!ReadProcessMemory( process, &basic.PebBaseAddress->ProcessParameters, &address, sizeof(address), NULL )) return 0;
+@@ -90,6 +87,24 @@ static DWORD get_process_variable( HANDLE process, const WCHAR *name, WCHAR *val
+     return ret;
+ }
+ 
++static DWORD get_process_variable( HANDLE process, const WCHAR *name, WCHAR *value, DWORD size )
++{
++    HANDLE readable;
++    DWORD ret;
++
++    if (process == GetCurrentProcess() || GetProcessId( process ) == GetCurrentProcessId())
++    {
++        ret = GetEnvironmentVariableW( name, value, size );
++        return ret < size ? ret : 0;
++    }
++    /* callers only need PROCESS_QUERY_LIMITED_INFORMATION, which does not read memory */
++    if (!(readable = OpenProcess( PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, GetProcessId( process ) )))
++        return read_process_variable( process, name, value, size );
++    ret = read_process_variable( readable, name, value, size );
++    CloseHandle( readable );
++    return ret;
++}
++
+ static BOOL get_process_package( HANDLE process, WCHAR name[MAX_PATH] )
+ {
+     return get_process_variable( process, package_var, name, MAX_PATH ) != 0;
+@@ -135,6 +150,15 @@ static BOOL get_package_path( const WCHAR *name, WCHAR *path )
+     return get_package_value( name, L"PackageRootFolder", RRF_RT_REG_SZ, path, MAX_PATH );
+ }
+ 
++/* Who signed the package: the name's last part is a hash of it */
++static void get_package_publisher( const WCHAR *name, WCHAR *publisher, DWORD size )
++{
++    const WCHAR *id = wcsrchr( name, '_' );
++
++    if (!get_package_value( name, L"Publisher", RRF_RT_REG_SZ, publisher, size ))
++        swprintf( publisher, size, L"CN=%s", id ? id + 1 : name );
++}
++
+ /* The package and those that it needs, each ending with 0, and another 0 */
+ static BOOL get_package_graph( const WCHAR *name, UINT32 flags, WCHAR *list, DWORD size )
+ {
+@@ -164,7 +188,7 @@ static BYTE *add_string( BYTE **ptr, const WCHAR *str )
+ static LONG fill_package_info( const WCHAR *list, UINT32 *size, BYTE *buffer, UINT32 *count )
+ {
+     UINT32 needed = 0, number = 0, len;
+-    WCHAR path[MAX_PATH], family[MAX_PATH];
++    WCHAR path[MAX_PATH], family[MAX_PATH], publisher[1024];
+     PACKAGE_INFO *info;
+     const WCHAR *name;
+     BYTE id[1024], *ptr;
+@@ -180,6 +204,8 @@ static LONG fill_package_info( const WCHAR *list, UINT32 *size, BYTE *buffer, UI
+         len = ARRAY_SIZE(family);
+         if ((ret = PackageFamilyNameFromFullName( name, &len, family ))) return ret;
+         needed += len * sizeof(WCHAR);
++        get_package_publisher( name, publisher, ARRAY_SIZE(publisher) );
++        needed += (lstrlenW( publisher ) + 1) * sizeof(WCHAR);
+         number++;
+     }
+     if (count) *count = number;
+@@ -207,6 +233,8 @@ static LONG fill_package_info( const WCHAR *list, UINT32 *size, BYTE *buffer, UI
+         info->packageId.version = package->version;
+         info->packageId.name = (WCHAR *)add_string( &ptr, package->name );
+         if (package->resourceId && *package->resourceId) info->packageId.resourceId = (WCHAR *)add_string( &ptr, package->resourceId );
++        get_package_publisher( name, publisher, ARRAY_SIZE(publisher) );
++        info->packageId.publisher = (WCHAR *)add_string( &ptr, publisher );
+         info->packageId.publisherId = (WCHAR *)add_string( &ptr, package->publisherId );
+     }
+     return ERROR_SUCCESS;
+@@ -448,6 +476,126 @@ LONG WINAPI ClosePackageInfo( void *ptr )
+     return ERROR_SUCCESS;
+ }
+ 
++/***********************************************************************
++ *         GetPackageContext   (kernelbase.@)
++ *
++ * What an app's manifest was compiled to, which isn't made here.
++ */
++LONG WINAPI GetPackageContext( void *ptr, UINT32 index, UINT32 reserved, void **context )
++{
++    TRACE( "%p %u %#x %p\n", ptr, index, reserved, context );
++    if (!ptr || !context) return ERROR_INVALID_PARAMETER;
++    *context = NULL;
++    return ERROR_NOT_FOUND;
++}
++
++/* The same of this process's own package: it has one context, for all kinds */
++static LONG get_current_context( UINT32 index, void **context )
++{
++    static struct open_info current;
++    WCHAR name[MAX_PATH];
++
++    if (!context) return ERROR_INVALID_PARAMETER;
++    *context = NULL;
++    if (!get_process_package( GetCurrentProcess(), name )) return APPMODEL_ERROR_NO_PACKAGE;
++    if (index) return ERROR_NOT_FOUND;
++    if (!current.magic)
++    {
++        lstrcpyW( current.name, name );
++        InterlockedExchange( (LONG *)&current.magic, PACKAGE_INFO_MAGIC );
++    }
++    *context = &current;
++    return ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ *         GetCurrentPackageContext   (kernelbase.@)
++ */
++LONG WINAPI GetCurrentPackageContext( UINT32 index, UINT32 reserved, void **context )
++{
++    TRACE( "%u %#x %p\n", index, reserved, context );
++    return get_current_context( index, context );
++}
++
++/***********************************************************************
++ *         GetCurrentPackageApplicationContext   (kernelbase.@)
++ */
++LONG WINAPI GetCurrentPackageApplicationContext( UINT32 index, UINT32 reserved, void **context )
++{
++    TRACE( "%u %#x %p\n", index, reserved, context );
++    return get_current_context( index, context );
++}
++
++/***********************************************************************
++ *         GetCurrentPackageResourcesContext   (kernelbase.@)
++ */
++LONG WINAPI GetCurrentPackageResourcesContext( UINT32 index, UINT32 reserved, void **context )
++{
++    TRACE( "%u %#x %p\n", index, reserved, context );
++    return get_current_context( index, context );
++}
++
++/***********************************************************************
++ *         GetCurrentPackageApplicationResourcesContext   (kernelbase.@)
++ */
++LONG WINAPI GetCurrentPackageApplicationResourcesContext( UINT32 index, UINT32 reserved, void **context )
++{
++    TRACE( "%u %#x %p\n", index, reserved, context );
++    return get_current_context( index, context );
++}
++
++/***********************************************************************
++ *         GetPackageOSMaxVersionTested   (kernelbase.@)
++ */
++LONG WINAPI GetPackageOSMaxVersionTested( void *context, UINT64 *version )
++{
++    struct open_info *info = context;
++
++    TRACE( "%p %p\n", context, version );
++    if (!info || info->magic != PACKAGE_INFO_MAGIC || !version) return ERROR_INVALID_PARAMETER;
++    return AppXGetOSMaxVersionTested( info->name, version ) ? ERROR_NOT_FOUND : ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ *         GetPackagePropertyString   (kernelbase.@)
++ */
++LONG WINAPI GetPackagePropertyString( void *context, UINT32 property, UINT32 *len, WCHAR *buffer )
++{
++    TRACE( "%p %u %p %p\n", context, property, len, buffer );
++    if (len) *len = 0;
++    return ERROR_NOT_FOUND;
++}
++
++/***********************************************************************
++ *         GetPackageApplicationPropertyString   (kernelbase.@)
++ */
++LONG WINAPI GetPackageApplicationPropertyString( void *context, UINT32 property, UINT32 *len, WCHAR *buffer )
++{
++    TRACE( "%p %u %p %p\n", context, property, len, buffer );
++    if (len) *len = 0;
++    return ERROR_NOT_FOUND;
++}
++
++/***********************************************************************
++ *         GetPackageProperty   (kernelbase.@)
++ */
++LONG WINAPI GetPackageProperty( void *context, UINT32 property, UINT32 *size, void *buffer )
++{
++    TRACE( "%p %u %p %p\n", context, property, size, buffer );
++    if (size) *size = 0;
++    return ERROR_NOT_FOUND;
++}
++
++/***********************************************************************
++ *         GetPackageResourcesProperty   (kernelbase.@)
++ */
++LONG WINAPI GetPackageResourcesProperty( void *context, UINT32 property, UINT32 *size, void *buffer )
++{
++    TRACE( "%p %u %p %p\n", context, property, size, buffer );
++    if (size) *size = 0;
++    return ERROR_NOT_FOUND;
++}
++
+ /***********************************************************************
+  *         GetPackageInfo   (kernelbase.@)
+  */
+diff --git a/dlls/kernelbase/psm.c b/dlls/kernelbase/psm.c
+new file mode 100644
+index 0000000..13eedc8
+--- /dev/null
++++ b/dlls/kernelbase/psm.c
+@@ -0,0 +1,855 @@
++/*
++ * Lifetime of packaged applications
++ *
++ * Copyright 2026 the win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* The process state manager and the broker of background tasks, as the immersive shell uses them.
++ * On Windows they are services: they put the processes of an application into a job, freeze them when
++ * the application is not on the screen and tell the shell when the last one ended.  Their client side is
++ * twinapi.appcore on Windows 8.1 and later; it is here because a prefix may have Microsoft's.
++ *
++ * Here an application is the processes with its name (see package.c). The shell is the only
++ * one that changes states, so that they are kept in its process; an application out of sight counts as
++ * suspended, but goes on running. There are no background tasks; events are in background.c.
++ *
++ * Windows 8.0 knows an application by its user model ID (family name!application), 8.1 and later by a
++ * key, "full name+application" (see PsmCreateKey()). */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "appmodel.h"
++
++#include "wine/debug.h"
++#include "wine/list.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(psm);
++
++static void *heap_alloc( SIZE_T size )
++{
++    return RtlAllocateHeap( GetProcessHeap(), 0, size );
++}
++
++static void *heap_calloc( SIZE_T size )
++{
++    return RtlAllocateHeap( GetProcessHeap(), HEAP_ZERO_MEMORY, size );
++}
++
++static void heap_free( void *ptr )
++{
++    RtlFreeHeap( GetProcessHeap(), 0, ptr );
++}
++
++static WCHAR *heap_wcsdup( const WCHAR *str )
++{
++    SIZE_T size = (wcslen( str ) + 1) * sizeof(WCHAR);
++    WCHAR *ret = heap_alloc( size );
++
++    if (ret) memcpy( ret, str, size );
++    return ret;
++}
++
++#define PSM_ID_LEN  128
++#define PSM_KEY_LEN 232
++
++enum app_state
++{
++    STATE_RUNNING,
++    STATE_SUSPENDING,
++    STATE_SUSPENDED,
++    STATE_3,
++    STATE_TERMINATED,
++    STATE_NONE,
++};
++
++struct app_entry
++{
++    DWORD state;
++    WCHAR name[PSM_ID_LEN];
++};
++
++struct app_entry_win81
++{
++    DWORD state;
++    DWORD priority;
++    WCHAR name[PSM_KEY_LEN];
++};
++
++struct app_information
++{
++    DWORD  state;
++    HANDLE handles[3];
++};
++
++/* what keeps the application from being suspended; the first is whether it is on the screen */
++struct app_information_win81
++{
++    ULONGLONG counts[4];
++};
++
++/* 8.1: times, transferred bytes and the like, all of them 0 here */
++struct app_resource_usage
++{
++    ULONGLONG values[7];
++};
++
++/* what a callback gets; nothing at all when the application ended */
++struct app_notification
++{
++    DWORD type;        /* 1: another state */
++    DWORD reserved;
++    DWORD state;
++    DWORD unknown[3];
++};
++
++/* the same for 8.1: the counts are others */
++struct app_information_notification
++{
++    DWORD                        type;  /* 0 */
++    DWORD                        reserved;
++    struct app_information_win81 info;
++};
++
++typedef void (WINAPI *app_callback)( const WCHAR *name, const struct app_notification *info, void *context );
++
++struct process
++{
++    struct list entry;
++    DWORD       pid;
++    FILETIME    created;
++    BOOL        seen;
++    WCHAR       name[PSM_KEY_LEN];  /* empty for one without a package */
++};
++
++struct app
++{
++    struct list  entry;
++    WCHAR        name[PSM_KEY_LEN];
++    DWORD        state;
++    DWORD        priority;
++    app_callback callback;
++    void        *context;
++};
++
++static CRITICAL_SECTION psm_cs;
++static CRITICAL_SECTION_DEBUG psm_cs_debug =
++{
++    0, 0, &psm_cs,
++    { &psm_cs_debug.ProcessLocksList, &psm_cs_debug.ProcessLocksList },
++    0, 0, { (DWORD_PTR)(__FILE__ ": psm_cs") }
++};
++static CRITICAL_SECTION psm_cs = { &psm_cs_debug, -1, 0, 0, 0, 0 };
++
++static struct list processes = LIST_INIT( processes );
++static struct list apps = LIST_INIT( apps );
++static DWORD active_pid, told_pid;  /* the one on the screen, and which the shell knows of */
++static BOOL telling;
++
++static BOOL use_keys(void)
++{
++    const PEB *peb = NtCurrentTeb()->Peb;
++
++    return peb->OSMajorVersion > 6 || (peb->OSMajorVersion == 6 && peb->OSMinorVersion > 2);
++}
++
++static void get_process_app( DWORD pid, WCHAR name[PSM_KEY_LEN] )
++{
++    WCHAR id[PSM_ID_LEN], package[PSM_ID_LEN], *app;
++    UINT32 len = ARRAY_SIZE(id);
++    HANDLE process;
++
++    name[0] = 0;
++    if (!(process = OpenProcess( PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, FALSE, pid ))) return;
++    if (!GetApplicationUserModelId( process, &len, id ))
++    {
++        len = ARRAY_SIZE(package);
++        if (!use_keys()) wcscpy( name, id );
++        else if ((app = wcschr( id, '!' )) && !GetPackageFullName( process, &len, package ))
++            swprintf( name, PSM_KEY_LEN, L"%s+%s", package, app + 1 );
++    }
++    CloseHandle( process );
++}
++
++/* reading another process's name takes a while: each one is asked once */
++static BOOL update_processes(void)
++{
++    SYSTEM_PROCESS_INFORMATION *info, *spi;
++    struct process *process, *next;
++    ULONG size = 0x10000;
++    NTSTATUS status;
++
++    for (;;)
++    {
++        if (!(info = heap_alloc( size ))) return FALSE;
++        if (!(status = NtQuerySystemInformation( SystemProcessInformation, info, size, &size ))) break;
++        heap_free( info );
++        if (status != STATUS_INFO_LENGTH_MISMATCH) return FALSE;
++        size += 0x4000;
++    }
++
++    LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry ) process->seen = FALSE;
++    for (spi = info;; spi = (SYSTEM_PROCESS_INFORMATION *)((char *)spi + spi->NextEntryOffset))
++    {
++        DWORD pid = HandleToULong( spi->UniqueProcessId );
++        FILETIME created = { spi->CreationTime.LowPart, spi->CreationTime.HighPart };
++        BOOL found = FALSE;
++
++        LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++        {
++            if (process->pid != pid || CompareFileTime( &process->created, &created )) continue;
++            found = process->seen = TRUE;
++            break;
++        }
++        if (!found && pid && (process = heap_calloc( sizeof(*process) )))
++        {
++            process->pid = pid;
++            process->created = created;
++            process->seen = TRUE;
++            get_process_app( pid, process->name );
++            list_add_tail( &processes, &process->entry );
++        }
++        if (!spi->NextEntryOffset) break;
++    }
++    LIST_FOR_EACH_ENTRY_SAFE( process, next, &processes, struct process, entry )
++    {
++        if (process->seen) continue;
++        list_remove( &process->entry );
++        heap_free( process );
++    }
++    heap_free( info );
++    return TRUE;
++}
++
++static struct app *find_app( const WCHAR *name )
++{
++    struct app *app;
++
++    LIST_FOR_EACH_ENTRY( app, &apps, struct app, entry ) if (!wcsicmp( app->name, name )) return app;
++    return NULL;
++}
++
++/* the applications with a process are there, the others are forgotten once nobody waits for their end */
++static void update_apps(void)
++{
++    struct process *process;
++    struct app *app, *next;
++
++    if (!update_processes()) return;
++    LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++    {
++        if (!process->name[0] || find_app( process->name )) continue;
++        if (!(app = heap_calloc( sizeof(*app) ))) return;
++        wcscpy( app->name, process->name );
++        list_add_tail( &apps, &app->entry );
++    }
++    LIST_FOR_EACH_ENTRY_SAFE( app, next, &apps, struct app, entry )
++    {
++        BOOL running = FALSE;
++
++        LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++            if ((running = !wcsicmp( process->name, app->name ))) break;
++        if (running || app->callback) continue;
++        list_remove( &app->entry );
++        heap_free( app );
++    }
++}
++
++static struct app *get_app( const WCHAR *name )
++{
++    update_apps();
++    return find_app( name );
++}
++
++static BOOL is_process_of_app( DWORD pid, const WCHAR *name )
++{
++    struct process *process;
++
++    LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++        if (process->pid == pid) return !wcsicmp( process->name, name );
++    return FALSE;
++}
++
++/* The shell may hold its locks when it changes the active process, so that it is told from another thread,
++ * one change after the other. */
++static void CALLBACK active_process_changed( TP_CALLBACK_INSTANCE *instance, void *arg )
++{
++    struct { app_callback callback; void *context; WCHAR name[PSM_KEY_LEN]; BOOL active; } calls[2];
++    struct app *app, *changed[2];
++    unsigned int i, count;
++
++    RtlEnterCriticalSection( &psm_cs );
++    while (active_pid != told_pid)
++    {
++        update_apps();
++        changed[0] = changed[1] = NULL;
++        LIST_FOR_EACH_ENTRY( app, &apps, struct app, entry )
++        {
++            if (is_process_of_app( told_pid, app->name )) changed[0] = app;
++            if (is_process_of_app( active_pid, app->name )) changed[1] = app;
++        }
++        told_pid = active_pid;
++        for (i = count = 0; i < ARRAY_SIZE(changed) && changed[0] != changed[1]; i++)
++        {
++            if (!changed[i] || !changed[i]->callback) continue;
++            calls[count].callback = changed[i]->callback;
++            calls[count].context = changed[i]->context;
++            calls[count].active = i;
++            wcscpy( calls[count++].name, changed[i]->name );
++        }
++        RtlLeaveCriticalSection( &psm_cs );
++        for (i = 0; i < count; i++)
++        {
++            struct app_information_notification info = { 0 };
++
++            TRACE( "%s active %d\n", debugstr_w(calls[i].name), calls[i].active );
++            info.info.counts[0] = calls[i].active;
++            calls[i].callback( calls[i].name, (struct app_notification *)&info, calls[i].context );
++        }
++        RtlEnterCriticalSection( &psm_cs );
++    }
++    telling = FALSE;
++    RtlLeaveCriticalSection( &psm_cs );
++}
++
++/***********************************************************************
++ *           wine_psm_set_active_process   (kernelbase.@)
++ *
++ * For SetActiveProcessForMonitor(): 8.1's shell resumes a suspended application only when it hears
++ * that this process is the active one.
++ */
++void WINAPI wine_psm_set_active_process( DWORD pid )
++{
++    if (!use_keys()) return;
++    RtlEnterCriticalSection( &psm_cs );
++    active_pid = pid;
++    if (!telling) telling = TrySubmitThreadpoolCallback( active_process_changed, NULL, NULL );
++    RtlLeaveCriticalSection( &psm_cs );
++}
++
++/***********************************************************************
++ *           PsmQueryApplicationList   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmQueryApplicationList( void *buffer, UINT *count )
++{
++    struct app_entry_win81 *entry = buffer;
++    struct app_entry *list = buffer;
++    NTSTATUS status = STATUS_SUCCESS;
++    struct app *app;
++    UINT needed;
++
++    TRACE( "%p, %p\n", buffer, count );
++
++    RtlEnterCriticalSection( &psm_cs );
++    update_apps();
++    needed = list_count( &apps );
++    if (*count < needed || (!list && needed)) status = STATUS_BUFFER_OVERFLOW;
++    else LIST_FOR_EACH_ENTRY( app, &apps, struct app, entry )
++    {
++        if (use_keys())
++        {
++            entry->state = app->state;
++            entry->priority = app->priority;
++            wcscpy( entry->name, app->name );
++            entry++;
++        }
++        else
++        {
++            list->state = app->state;
++            wcscpy( list->name, app->name );
++            list++;
++        }
++    }
++    *count = needed;
++    RtlLeaveCriticalSection( &psm_cs );
++    return status;
++}
++
++/***********************************************************************
++ *           PsmQueryProcessList   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmQueryProcessList( const WCHAR *name, DWORD *list, UINT *count )
++{
++    NTSTATUS status = STATUS_SUCCESS;
++    struct process *process;
++    UINT needed = 0;
++
++    TRACE( "%s, %p, %p\n", debugstr_w(name), list, count );
++
++    RtlEnterCriticalSection( &psm_cs );
++    update_apps();
++    LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++    {
++        if (!process->name[0] || wcsicmp( process->name, name )) continue;
++        if (list && needed < *count) list[needed] = process->pid;
++        needed++;
++    }
++    if (!needed) status = STATUS_NOT_FOUND;
++    else if (needed > *count || !list) status = STATUS_BUFFER_OVERFLOW;
++    *count = needed;
++    RtlLeaveCriticalSection( &psm_cs );
++    return status;
++}
++
++/***********************************************************************
++ *           PsmIsProcessInApplication   (kernelbase.@)
++ */
++BOOLEAN WINAPI PsmIsProcessInApplication( const WCHAR *name, HANDLE process )
++{
++    WCHAR id[PSM_KEY_LEN];
++
++    TRACE( "%s, %p\n", debugstr_w(name), process );
++
++    get_process_app( GetProcessId( process ), id );
++    return id[0] && !wcsicmp( id, name );
++}
++
++/***********************************************************************
++ *           PsmQueryApplicationInformation   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmQueryApplicationInformation( const WCHAR *name, void *buffer, DWORD *state )
++{
++    NTSTATUS status = STATUS_NOT_FOUND;
++    struct app *app;
++
++    TRACE( "%s, %p, %p\n", debugstr_w(name), buffer, state );
++
++    RtlEnterCriticalSection( &psm_cs );
++    if ((app = get_app( name )))
++    {
++        if (buffer && use_keys())
++        {
++            struct app_information_win81 *info = buffer;
++
++            memset( info, 0, sizeof(*info) );
++            info->counts[0] = is_process_of_app( active_pid, name );
++        }
++        else if (buffer)
++        {
++            struct app_information *info = buffer;
++
++            memset( info, 0, sizeof(*info) );
++            info->state = app->state;
++        }
++        if (state) *state = app->state;
++        status = STATUS_SUCCESS;
++    }
++    RtlLeaveCriticalSection( &psm_cs );
++    return status;
++}
++
++/* wait for the end of an application's last process */
++static DWORD WINAPI app_thread( void *arg )
++{
++    WCHAR *name = arg;
++    app_callback callback = NULL;
++    void *context = NULL;
++    struct app *app;
++
++    SetThreadDescription( GetCurrentThread(), L"wine_psm_application" );
++    for (;;)
++    {
++        struct process *process;
++        HANDLE handle = NULL;
++        BOOL found = FALSE;
++
++        RtlEnterCriticalSection( &psm_cs );
++        update_apps();
++        LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++        {
++            if (wcsicmp( process->name, name )) continue;
++            found = TRUE;
++            if ((handle = OpenProcess( SYNCHRONIZE, FALSE, process->pid ))) break;
++        }
++        if (!found && (app = find_app( name )))
++        {
++            callback = app->callback;
++            context = app->context;
++            list_remove( &app->entry );
++            heap_free( app );
++        }
++        RtlLeaveCriticalSection( &psm_cs );
++        if (!found) break;
++        if (handle)
++        {
++            WaitForSingleObject( handle, INFINITE );
++            CloseHandle( handle );
++        }
++        else Sleep( 100 );
++    }
++    TRACE( "%s ended\n", debugstr_w(name) );
++    if (callback) callback( name, NULL, context );
++    heap_free( name );
++    return 0;
++}
++
++/***********************************************************************
++ *           PsmRegisterApplicationNotification   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmRegisterApplicationNotification( const WCHAR *name, app_callback callback, void *context )
++{
++    NTSTATUS status = STATUS_NOT_FOUND;
++    struct app *app;
++    HANDLE thread;
++    WCHAR *copy;
++
++    TRACE( "%s, %p, %p\n", debugstr_w(name), callback, context );
++
++    RtlEnterCriticalSection( &psm_cs );
++    if ((app = callback ? get_app( name ) : find_app( name )))
++    {
++        if (!callback)
++        {
++            app->callback = NULL;
++            status = STATUS_SUCCESS;
++        }
++        else if (app->callback) status = STATUS_ALREADY_REGISTERED;
++        else if (!(copy = heap_wcsdup( name ))) status = STATUS_NO_MEMORY;
++        else
++        {
++            app->callback = callback;
++            app->context = context;
++            if ((thread = CreateThread( NULL, 0, app_thread, copy, 0, NULL )))
++            {
++                CloseHandle( thread );
++                status = STATUS_SUCCESS;
++            }
++            else
++            {
++                app->callback = NULL;
++                heap_free( copy );
++                status = STATUS_NO_MEMORY;
++            }
++        }
++    }
++    RtlLeaveCriticalSection( &psm_cs );
++    return status;
++}
++
++/* the change is done: here nothing takes time */
++static void CALLBACK state_changed( TP_CALLBACK_INSTANCE *instance, void *arg )
++{
++    struct app_notification info = { 1 };
++    app_callback callback = NULL;
++    void *context = NULL;
++    WCHAR *name = arg;
++    struct app *app;
++
++    RtlEnterCriticalSection( &psm_cs );
++    if ((app = find_app( name )))
++    {
++        if (app->state == STATE_SUSPENDING) app->state = STATE_SUSPENDED;
++        info.state = app->state;
++        callback = app->callback;
++        context = app->context;
++    }
++    RtlLeaveCriticalSection( &psm_cs );
++    if (callback) callback( name, &info, context );
++    heap_free( name );
++}
++
++/***********************************************************************
++ *           PsmSetApplicationState   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmSetApplicationState( const WCHAR *name, DWORD state )
++{
++    NTSTATUS status = STATUS_NOT_FOUND;
++    struct process *process;
++    struct app *app;
++    HANDLE handle;
++    WCHAR *copy;
++
++    TRACE( "%s, %lu\n", debugstr_w(name), state );
++
++    RtlEnterCriticalSection( &psm_cs );
++    if ((app = get_app( name )))
++    {
++        status = STATUS_SUCCESS;
++        app->state = state;
++        if (state == STATE_TERMINATED)
++        {
++            LIST_FOR_EACH_ENTRY( process, &processes, struct process, entry )
++            {
++                if (wcsicmp( process->name, name )) continue;
++                if (!(handle = OpenProcess( PROCESS_TERMINATE, FALSE, process->pid ))) continue;
++                TerminateProcess( handle, 1 );
++                CloseHandle( handle );
++            }
++        }
++        else if (state == STATE_SUSPENDING && (copy = heap_wcsdup( name )))
++        {
++            if (!TrySubmitThreadpoolCallback( state_changed, copy, NULL )) heap_free( copy );
++        }
++    }
++    RtlLeaveCriticalSection( &psm_cs );
++    return status;
++}
++
++/***********************************************************************
++ *           PsmShutdownApplication   (kernelbase.@)
++ */
++void WINAPI PsmShutdownApplication(void)
++{
++    TRACE( "\n" );
++}
++
++/***********************************************************************
++ *           BiNotifyNewSession   (kernelbase.@)
++ */
++LONG WINAPI BiNotifyNewSession(void)
++{
++    TRACE( "\n" );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiChangeSessionState   (kernelbase.@)
++ */
++LONG WINAPI BiChangeSessionState( ULONG session, ULONG state )
++{
++    TRACE( "session %lu, state %lu\n", session, state );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiUpdateLockScreenApplications   (kernelbase.@)
++ */
++LONG WINAPI BiUpdateLockScreenApplications( const WCHAR **names, ULONG count )
++{
++    TRACE( "names %p, count %lu\n", names, count );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiSetActiveSessionForPackage   (kernelbase.@)
++ */
++LONG WINAPI BiSetActiveSessionForPackage( const WCHAR *name, ULONG session )
++{
++    TRACE( "%s, session %lu\n", debugstr_w(name), session );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiResetActiveSessionForPackage   (kernelbase.@)
++ */
++LONG WINAPI BiResetActiveSessionForPackage( const WCHAR *name )
++{
++    TRACE( "%s\n", debugstr_w(name) );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiChangeApplicationStateForPackageName   (kernelbase.@)
++ */
++LONG WINAPI BiChangeApplicationStateForPackageName( const UNICODE_STRING *name, ULONG state, BOOLEAN *done )
++{
++    TRACE( "%s, state %lu\n", debugstr_wn( name->Buffer, name->Length / sizeof(WCHAR) ), state );
++    if (done) *done = TRUE;  /* no task of the package runs */
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtEnumerateWorkItemsForPackageName   (kernelbase.@)
++ */
++LONG WINAPI BiPtEnumerateWorkItemsForPackageName( const UNICODE_STRING *name, ULONG access, ULONG *count, GUID **items )
++{
++    TRACE( "%s, access %#lx\n", debugstr_wn( name->Buffer, name->Length / sizeof(WCHAR) ), access );
++    *count = 0;
++    *items = NULL;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtQueryWorkItem   (kernelbase.@)
++ */
++LONG WINAPI BiPtQueryWorkItem( const GUID *item, void **info, void **more )
++{
++    TRACE( "%s\n", debugstr_guid(item) );
++    return STATUS_NOT_FOUND;
++}
++
++/***********************************************************************
++ *           BiPtActivateWorkItem   (kernelbase.@)
++ */
++LONG WINAPI BiPtActivateWorkItem( const GUID *item )
++{
++    TRACE( "%s\n", debugstr_guid(item) );
++    return STATUS_NOT_FOUND;
++}
++
++/***********************************************************************
++ *           BiPtQuerySystemStateBroadcastChannels   (kernelbase.@)
++ */
++LONG WINAPI BiPtQuerySystemStateBroadcastChannels( ULONG64 *channels )
++{
++    unsigned int i;
++
++    TRACE( "%p\n", channels );
++    /* names of the states where the broker tells about network, user presence, lock screen
++     * apps..; nothing publishes them here, so those who listen see them empty */
++    for (i = 0; i < 8; i++) channels[i] = 0x41c61629a3bc0000ull | (0x35 + 0x40 * i);
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiPtFreeMemory   (kernelbase.@)
++ */
++void WINAPI BiPtFreeMemory( void *ptr )
++{
++    RtlFreeHeap( GetProcessHeap(), 0, ptr );
++}
++
++/***********************************************************************
++ *           PsmSetApplicationPriority   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmSetApplicationPriority( const WCHAR *key, DWORD priority )
++{
++    struct app *app;
++
++    TRACE( "%s, %lu\n", debugstr_w(key), priority );
++
++    RtlEnterCriticalSection( &psm_cs );
++    if ((app = get_app( key ))) app->priority = priority;
++    RtlLeaveCriticalSection( &psm_cs );
++    return app ? STATUS_SUCCESS : STATUS_NOT_FOUND;
++}
++
++/***********************************************************************
++ *           PsmQueryApplicationResourceUsage   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmQueryApplicationResourceUsage( const WCHAR *key, struct app_resource_usage *usage )
++{
++    struct app *app;
++
++    TRACE( "%s, %p\n", debugstr_w(key), usage );
++
++    RtlEnterCriticalSection( &psm_cs );
++    app = get_app( key );
++    RtlLeaveCriticalSection( &psm_cs );
++    if (!app) return STATUS_NOT_FOUND;
++    memset( usage, 0, sizeof(*usage) );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           PsmQueryApplicationInterferenceCount   (kernelbase.@)
++ */
++NTSTATUS WINAPI PsmQueryApplicationInterferenceCount( const WCHAR *key, ULONGLONG *count )
++{
++    struct app *app;
++
++    TRACE( "%s, %p\n", debugstr_w(key), count );
++
++    RtlEnterCriticalSection( &psm_cs );
++    app = get_app( key );
++    RtlLeaveCriticalSection( &psm_cs );
++    if (!app) return STATUS_NOT_FOUND;
++    *count = 0;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           PsmRegisterKeyNotification   (kernelbase.@)
++ *
++ * About processes that an application starts under keys of their own; there are none.
++ */
++NTSTATUS WINAPI PsmRegisterKeyNotification( app_callback callback, void *context )
++{
++    TRACE( "%p, %p\n", callback, context );
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           PsmDisconnect   (kernelbase.@)
++ */
++void WINAPI PsmDisconnect(void)
++{
++    TRACE( "\n" );
++}
++
++/***********************************************************************
++ *           BiChangeApplicationStateForPsmKey   (kernelbase.@)
++ */
++LONG WINAPI BiChangeApplicationStateForPsmKey( const UNICODE_STRING *key, ULONG state, BOOLEAN *done )
++{
++    TRACE( "%s, state %lu\n", debugstr_wn( key->Buffer, key->Length / sizeof(WCHAR) ), state );
++    if (done) *done = TRUE;  /* no task of the application runs */
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *           BiIsApplicationTerminateSensitive   (kernelbase.@)
++ */
++LONG WINAPI BiIsApplicationTerminateSensitive( const UNICODE_STRING *key, BOOLEAN *sensitive )
++{
++    TRACE( "%s\n", debugstr_wn( key->Buffer, key->Length / sizeof(WCHAR) ) );
++    *sensitive = FALSE;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *         PsmQueryCurrentAppState   (kernelbase.@)
++ *
++ * The state of the application that the caller is a part of: while it can ask, it runs.
++ */
++DWORD WINAPI PsmQueryCurrentAppState(void)
++{
++    return STATE_RUNNING;
++}
++
++/***********************************************************************
++ *         PsmRegisterAppStateChangeNotification   (kernelbase.@)
++ *
++ * The callback hears whether the application goes quiet, which it never does here.
++ */
++NTSTATUS WINAPI PsmRegisterAppStateChangeNotification( void (WINAPI *callback)(BOOLEAN,void *), DWORD type, DWORD flags,
++                                                       void *context, BOOLEAN *quiet, HANDLE *registration )
++{
++    TRACE( "%p, %lu, %#lx, %p, %p, %p\n", callback, type, flags, context, quiet, registration );
++    if (!callback || !registration) return STATUS_INVALID_PARAMETER;
++    if (quiet) *quiet = FALSE;
++    *registration = (HANDLE)callback;
++    return STATUS_SUCCESS;
++}
++
++/***********************************************************************
++ *         PsmUnregisterAppStateChangeNotification   (kernelbase.@)
++ */
++void WINAPI PsmUnregisterAppStateChangeNotification( HANDLE registration )
++{
++    TRACE( "%p\n", registration );
++}
++
++/***********************************************************************
++ *         RegisterAppStateChangeNotification   (kernelbase.@)
++ */
++ULONG WINAPI RegisterAppStateChangeNotification( void (NTAPI *callback)(BOOLEAN,void *), void *context, HANDLE *registration )
++{
++    return RtlNtStatusToDosError( PsmRegisterAppStateChangeNotification( callback, 0, 0, context, NULL, registration ));
++}
++
++/***********************************************************************
++ *         UnregisterAppStateChangeNotification   (kernelbase.@)
++ */
++void WINAPI UnregisterAppStateChangeNotification( HANDLE registration )
++{
++    PsmUnregisterAppStateChangeNotification( registration );
++}
+diff --git a/dlls/kernelbase/string.c b/dlls/kernelbase/string.c
+index 3d0a09c..5134ed1 100644
+--- a/dlls/kernelbase/string.c
++++ b/dlls/kernelbase/string.c
+@@ -1469,6 +1469,25 @@ DWORD WINAPI SHTruncateString(char *str, DWORD size)
+     return size;
+ }
+ 
++/* "@{package?ms-resource:name}": a text or the path of a file in an app's resources, which
++ * Windows 8's own mrmcorer.dll finds. */
++static HRESULT load_app_resource(const WCHAR *src, WCHAR *dst, UINT dst_len)
++{
++    static HRESULT (WINAPI *pIsResourceReference)(const WCHAR *);
++    static HRESULT (WINAPI *pGetString)(const WCHAR *, void *, void *, WCHAR *, SIZE_T, void *);
++
++    if (!pGetString)
++    {
++        HMODULE module = LoadLibraryExW(L"mrmcorer.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
++
++        pIsResourceReference = (void *)GetProcAddress(module, "ResourceManagerQueueIsResourceReference");
++        pGetString = (void *)GetProcAddress(module, "ResourceManagerQueueGetString");
++        if (!pIsResourceReference || !pGetString) return E_FAIL;
++    }
++    if (FAILED(pIsResourceReference(src))) return E_FAIL;
++    return pGetString(src, NULL, NULL, dst, dst_len, NULL);
++}
++
+ HRESULT WINAPI SHLoadIndirectString(const WCHAR *src, WCHAR *dst, UINT dst_len, void **reserved)
+ {
+     WCHAR *dllname = NULL;
+@@ -1483,6 +1502,7 @@ HRESULT WINAPI SHLoadIndirectString(const WCHAR *src, WCHAR *dst, UINT dst_len,
+         int index;
+ 
+         dst[0] = 0;
++        if (src[1] == '{') return load_app_resource(src, dst, dst_len);
+         dllname = StrDupW(src + 1);
+         index_str = wcschr(dllname, ',');
+ 
+@@ -1513,6 +1533,12 @@ HRESULT WINAPI SHLoadIndirectString(const WCHAR *src, WCHAR *dst, UINT dst_len,
+ 
+         if (index < 0)
+         {
++            const WCHAR *string;
++            UINT len = LoadStringW(hmod, -index, (WCHAR *)&string, 0);
++
++            /* win4wine: since Windows 8 a string that doesn't fit is an error;
++             * Windows 8.1's shlwapi stops adding up a setting's keywords then. */
++            if (len >= dst_len && NtCurrentTeb()->Peb->OSMajorVersion * 256 + NtCurrentTeb()->Peb->OSMinorVersion >= 0x602) goto end;
+             if (LoadStringW(hmod, -index, dst, dst_len))
+                 hr = S_OK;
+         }
+diff --git a/dlls/kernelbase/thread.c b/dlls/kernelbase/thread.c
+index c11f30f..957f3c3 100644
+--- a/dlls/kernelbase/thread.c
++++ b/dlls/kernelbase/thread.c
+@@ -387,9 +387,10 @@ BOOL WINAPI DECLSPEC_HOTPATCH GetThreadTimes( HANDLE thread, LPFILETIME creation
+  */
+ LANGID WINAPI DECLSPEC_HOTPATCH GetThreadUILanguage(void)
+ {
++    static int once;
+     LANGID lang;
+ 
+-    FIXME(": stub, returning default language.\n");
++    if (!once++) FIXME(": stub, returning default language.\n");
+     NtQueryDefaultUILanguage( &lang );
+     return lang;
+ }
+diff --git a/dlls/ntdll/alpc.c b/dlls/ntdll/alpc.c
+index edf6990..bab0aff 100644
+--- a/dlls/ntdll/alpc.c
++++ b/dlls/ntdll/alpc.c
+@@ -105,6 +105,12 @@ NTSTATUS WINAPI NtAlpcSendWaitReceivePort( HANDLE port, ULONG flags, void *send,
+     if (!port) return STATUS_INVALID_HANDLE;
+     /* only the power dependency coordinator has a port: the answer is the message itself, a success */
+     if (send && receive && send != receive && size) memcpy( receive, send, *size );
++    if (send && receive)
++    {
++        struct { ULONG type; ULONG pad; NTSTATUS status; } *request = (void *)((LPC_MESSAGE *)receive)->Data;
++        /* starting and ending an activity: the first field of the answer is what came of it */
++        if (request->type == 4) request->status = STATUS_SUCCESS;
++    }
+     return receive && !send ? STATUS_TIMEOUT : STATUS_SUCCESS;
+ }
+ 
+diff --git a/dlls/ntdll/misc.c b/dlls/ntdll/misc.c
+index c3997e6..f3b5b69 100644
+--- a/dlls/ntdll/misc.c
++++ b/dlls/ntdll/misc.c
+@@ -281,7 +281,9 @@ void WINAPI ShipAssert(DWORD unk1, DWORD unk2)
+  */
+ BOOL WINAPI WinSqmIsOptedIn(void)
+ {
+-    FIXME("(): stub\n");
++    static int once;
++
++    if (!once++) FIXME("(): stub\n");
+     return FALSE;
+ }
+ 
+@@ -320,6 +322,14 @@ void WINAPI WinSqmSetDWORD(HANDLE session, DWORD datapoint_id, DWORD datapoint_v
+     FIXME("(%p, %ld, %ld): stub\n", session, datapoint_id, datapoint_value);
+ }
+ 
++/******************************************************************************
++ *          WinSqmSetDWORD64 (NTDLL.@)
++ */
++void WINAPI WinSqmSetDWORD64(HANDLE session, DWORD datapoint_id, ULONGLONG datapoint_value)
++{
++    TRACE("(%p, %ld, %s)\n", session, datapoint_id, wine_dbgstr_longlong(datapoint_value));
++}
++
+ /******************************************************************************
+  *          WinSqmSetIfMaxDWORD (NTDLL.@)
+  */
+diff --git a/dlls/ntdll/ntdll.spec b/dlls/ntdll/ntdll.spec
+index b1719f9..448f02b 100644
+--- a/dlls/ntdll/ntdll.spec
++++ b/dlls/ntdll/ntdll.spec
+@@ -3,6 +3,16 @@
+ #if you change a Nt.. function DON'T FORGET to change the
+ #Zw one too.
+ 
++# Windows exports these by number only; its other DLLs import them that way
++1 stdcall -noname RtlpReportApiUsage(ptr)
++2 stub -noname RtlpReportFault2
++3 stub -noname RtlpReportFault3
++4 stub -noname RtlpReportFault4
++5 stdcall -noname RtlpEndApiUsage()
++6 stdcall -noname RtlpApiUsageWanted()
++7 stdcall -noname RtlpStartApiUsage()
++8 stub -noname RtlpCallWithActCtx
++
+ @ stdcall A_SHAFinal(ptr ptr)
+ @ stdcall A_SHAInit(ptr)
+ @ stdcall A_SHAUpdate(ptr ptr long)
+@@ -737,6 +747,7 @@
+ @ stub RtlGenerate8dot3Name
+ @ stdcall RtlGetAce(ptr long ptr)
+ @ stdcall RtlGetActiveActivationContext(ptr)
++@ stdcall RtlGetAppContainerNamedObjectPath(ptr ptr long ptr)
+ @ stdcall RtlGetAppContainerParent(ptr ptr)
+ @ stdcall RtlGetAppContainerSidType(ptr ptr)
+ @ stdcall RtlGetCallersAddress(ptr ptr)
+@@ -872,6 +883,7 @@
+ @ stdcall RtlIsNameLegalDOS8Dot3(ptr ptr ptr)
+ @ stdcall RtlIsNormalizedString(long wstr long ptr)
+ @ stdcall RtlIsPackageSid(ptr)
++@ stdcall RtlIsParentOfChildAppContainer(ptr ptr)
+ @ stdcall RtlIsProcessorFeaturePresent(long)
+ # @ stub RtlIsRangeAvailable
+ @ stdcall RtlIsTextUnicode(ptr long ptr)
+@@ -1216,6 +1228,7 @@
+ @ stdcall TpReleaseWork(ptr)
+ @ stdcall TpSetPoolMaxThreads(ptr long)
+ @ stdcall TpSetPoolMinThreads(ptr long)
++@ stdcall TpSetPoolThreadBasePriority(ptr long)
+ @ stdcall TpSetPoolStackInformation(ptr ptr)
+ @ stdcall TpSetTimer(ptr ptr long long)
+ @ stdcall TpSetWait(ptr long ptr)
+@@ -1235,6 +1248,7 @@
+ @ stdcall WinSqmIsOptedIn()
+ @ stdcall WinSqmIsOptedInEx(long)
+ @ stdcall WinSqmSetDWORD(ptr long long)
++@ stdcall WinSqmSetDWORD64(ptr long int64)
+ @ stdcall WinSqmSetIfMaxDWORD(long long long)
+ @ stdcall WinSqmSetString(ptr long ptr)
+ @ stdcall WinSqmStartSession(ptr long long)
+diff --git a/dlls/ntdll/rtl.c b/dlls/ntdll/rtl.c
+index 2afbaa4..2c90a4e 100644
+--- a/dlls/ntdll/rtl.c
++++ b/dlls/ntdll/rtl.c
+@@ -1622,14 +1622,74 @@ void * WINAPI RtlLookupElementGenericTableAvl(PRTL_AVL_TABLE table, void *buffer
+     return NULL;
+ }
+ 
++struct token_security_attribute
++{
++    UNICODE_STRING name;
++    USHORT type;
++    USHORT reserved;
++    ULONG flags;
++    ULONG count;
++    void *values;
++};
++
++struct token_security_attributes
++{
++    USHORT version;
++    USHORT reserved;
++    ULONG count;
++    struct token_security_attribute *attributes;
++};
++
++static NTSTATUS get_package_string( const UNICODE_STRING *str, WCHAR *buffer, SIZE_T *size )
++{
++    SIZE_T len = *size;
++
++    *size = str->Length + sizeof(WCHAR);
++    if (len < *size) return STATUS_BUFFER_TOO_SMALL;
++    memcpy( buffer, str->Buffer, str->Length );
++    buffer[str->Length / sizeof(WCHAR)] = 0;
++    return STATUS_SUCCESS;
++}
++
+ /*********************************************************************
+  *           RtlQueryPackageIdentity [NTDLL.@]
++ *
++ * The package and the application in it that a token is of, from the token's WIN://SYSAPPID.
+  */
+ NTSTATUS WINAPI RtlQueryPackageIdentity(HANDLE token, WCHAR *fullname, SIZE_T *fullname_size,
+                                         WCHAR *appid, SIZE_T *appid_size, BOOLEAN *packaged)
+ {
+-    FIXME("(%p, %p, %p, %p, %p, %p): stub\n", token, fullname, fullname_size, appid, appid_size, packaged);
+-    return STATUS_NOT_FOUND;
++    static const UNICODE_STRING sysappid = RTL_CONSTANT_STRING( L"WIN://SYSAPPID" );
++    struct token_security_attributes *info;
++    const UNICODE_STRING *strings = NULL;
++    NTSTATUS status;
++    ULONG i, size;
++
++    TRACE( "(%p, %p, %p, %p, %p, %p)\n", token, fullname, fullname_size, appid, appid_size, packaged );
++
++    if (packaged) *packaged = FALSE;
++    status = NtQueryInformationToken( token, TokenSecurityAttributes, NULL, 0, &size );
++    if (status != STATUS_BUFFER_TOO_SMALL) return status ? status : STATUS_NOT_FOUND;
++    if (!(info = RtlAllocateHeap( GetProcessHeap(), 0, size ))) return STATUS_NO_MEMORY;
++    if (!(status = NtQueryInformationToken( token, TokenSecurityAttributes, info, size, &size )))
++    {
++        for (i = 0; i < info->count && !strings; i++)
++            if (info->attributes[i].count >= 2 && RtlEqualUnicodeString( &info->attributes[i].name, &sysappid, TRUE ))
++                strings = info->attributes[i].values;
++
++        if (strings)
++        {
++            NTSTATUS app_status = STATUS_SUCCESS;
++
++            status = get_package_string( &strings[0], fullname, fullname_size );
++            if (appid_size) app_status = get_package_string( &strings[1], appid, appid_size );
++            if (!status) status = app_status;
++            if (packaged) *packaged = TRUE;
++        }
++        else status = STATUS_NOT_FOUND;
++    }
++    RtlFreeHeap( GetProcessHeap(), 0, info );
++    return status;
+ }
+ 
+ /*********************************************************************
+@@ -1742,3 +1802,37 @@ NTSTATUS WINAPI RtlGetSetBootStatusData( HANDLE handle, BOOLEAN write, ULONG typ
+     if (ret_size) *ret_size = 0;
+     return STATUS_INVALID_HANDLE;
+ }
++
++/******************************************************************************
++ *  RtlpReportApiUsage   (NTDLL.1)
++ *
++ * Windows' DLLs count here which of their old interfaces a program uses, for
++ * its usage statistics. Nothing is counted in Wine.
++ */
++void WINAPI RtlpReportApiUsage( const void *interface )
++{
++    TRACE( "%p\n", interface );
++}
++
++/******************************************************************************
++ *  RtlpEndApiUsage   (NTDLL.5)
++ */
++ULONG WINAPI RtlpEndApiUsage(void)
++{
++    return 0;
++}
++
++/******************************************************************************
++ *  RtlpApiUsageWanted   (NTDLL.6)
++ */
++BOOLEAN WINAPI RtlpApiUsageWanted(void)
++{
++    return FALSE;
++}
++
++/******************************************************************************
++ *  RtlpStartApiUsage   (NTDLL.7)
++ */
++void WINAPI RtlpStartApiUsage(void)
++{
++}
+diff --git a/dlls/ntdll/sec.c b/dlls/ntdll/sec.c
+index bb9c9c3..1b88124 100644
+--- a/dlls/ntdll/sec.c
++++ b/dlls/ntdll/sec.c
+@@ -2020,3 +2020,28 @@ NTSTATUS WINAPI NtQuerySecurityAttributesToken( HANDLE token, UNICODE_STRING *na
+     info->version = 1;
+     return STATUS_SUCCESS;
+ }
++
++/**************************************************************************
++ *                 RtlGetAppContainerNamedObjectPath     [NTDLL.@]
++ *
++ * Where the named objects of an app are, for others. An app is in no container
++ * of its own here: they are among the session's, and "Local" names those.
++ */
++NTSTATUS WINAPI RtlGetAppContainerNamedObjectPath( HANDLE token, PSID sid, BOOLEAN relative, UNICODE_STRING *path )
++{
++    WCHAR buffer[64];
++
++    TRACE( "%p %p %u %p\n", token, sid, relative, path );
++
++    if (!sid)
++    {
++        DWORD container = 0, size;
++
++        NtQueryInformationToken( token ? token : GetCurrentProcessToken(), TokenIsAppContainer,
++                                 &container, sizeof(container), &size );
++        if (!container) return STATUS_NOT_APPCONTAINER;
++    }
++    if (relative) wcscpy( buffer, L"Local" );
++    else swprintf( buffer, ARRAY_SIZE(buffer), L"\\Sessions\\%u\\BaseNamedObjects", NtCurrentTeb()->Peb->SessionId );
++    return RtlCreateUnicodeString( path, buffer ) ? STATUS_SUCCESS : STATUS_NO_MEMORY;
++}
+diff --git a/dlls/ntdll/thread.c b/dlls/ntdll/thread.c
+index 3d1e6e0..fe69a9c 100644
+--- a/dlls/ntdll/thread.c
++++ b/dlls/ntdll/thread.c
+@@ -496,6 +496,14 @@ static unsigned int fls_chunk_index_from_index( unsigned int index, unsigned int
+     return chunk_index;
+ }
+ 
++/* The lock of a single index. When the process ends it may still belong to a thread that is gone,
++ * and there is nobody else any more: NULL. */
++static RTL_SRWLOCK *fls_index_lock( FLS_INFO_CHUNK *chunk, unsigned int index )
++{
++    C_ASSERT( sizeof(chunk->callbacks[0].unknown) == sizeof(RTL_SRWLOCK) );
++    return RtlDllShutdownInProgress() ? NULL : (RTL_SRWLOCK *)&chunk->callbacks[index].unknown;
++}
++
+ TEB_FLS_DATA *fls_alloc_data(void)
+ {
+     TEB_FLS_DATA *fls;
+@@ -585,6 +593,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH RtlFlsFree( ULONG index )
+     unsigned int chunk_index, idx;
+     FLS_INFO_CHUNK *chunk;
+     LIST_ENTRY *entry;
++    RTL_SRWLOCK *lock;
+ 
+     lock_fls_data();
+ 
+@@ -602,6 +611,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH RtlFlsFree( ULONG index )
+         return STATUS_INVALID_PARAMETER;
+     }
+ 
++    if ((lock = fls_index_lock( chunk, idx ))) RtlAcquireSRWLockExclusive( lock );
+     for (entry = fls_data.fls_list_head.Flink; entry != &fls_data.fls_list_head; entry = entry->Flink)
+     {
+         TEB_FLS_DATA *fls = CONTAINING_RECORD(entry, TEB_FLS_DATA, fls_list_entry);
+@@ -621,6 +631,7 @@ NTSTATUS WINAPI DECLSPEC_HOTPATCH RtlFlsFree( ULONG index )
+ 
+     --chunk->count;
+     chunk->callbacks[idx].callback = NULL;
++    if (lock) RtlReleaseSRWLockExclusive( lock );
+ 
+     unlock_fls_data();
+     return STATUS_SUCCESS;
+@@ -691,7 +702,6 @@ void WINAPI DECLSPEC_HOTPATCH RtlProcessFlsData( void *teb_fls_data, ULONG flags
+ 
+     if (flags & 1)
+     {
+-        lock_fls_data();
+         for (i = 0; i < ARRAY_SIZE(fls->fls_data_chunks); ++i)
+         {
+             if (!fls->fls_data_chunks[i] || !fls_data.fls_callback_chunks[i]
+@@ -700,11 +710,16 @@ void WINAPI DECLSPEC_HOTPATCH RtlProcessFlsData( void *teb_fls_data, ULONG flags
+ 
+             for (index = 0; index < fls_chunk_size( i ); ++index)
+             {
+-                PFLS_CALLBACK_FUNCTION callback = fls_data.fls_callback_chunks[i]->callbacks[index].callback;
++                PFLS_CALLBACK_FUNCTION callback;
++                RTL_SRWLOCK *lock;
+ 
+                 if (!fls->fls_data_chunks[i][index + 1])
+                     continue;
+ 
++                /* A callback may need the loader's lock, whose owner may be in RtlFlsAlloc(),
++                 * so only the index itself is protected (from RtlFlsFree()) meanwhile. */
++                if ((lock = fls_index_lock( fls_data.fls_callback_chunks[i], index ))) RtlAcquireSRWLockShared( lock );
++                callback = fls_data.fls_callback_chunks[i]->callbacks[index].callback;
+                 if (callback && callback != (void *)~(ULONG_PTR)0)
+                 {
+                     TRACE_(relay)("Calling FLS callback %p, arg %p.\n", callback,
+@@ -713,8 +728,10 @@ void WINAPI DECLSPEC_HOTPATCH RtlProcessFlsData( void *teb_fls_data, ULONG flags
+                     callback( fls->fls_data_chunks[i][index + 1] );
+                 }
+                 fls->fls_data_chunks[i][index + 1] = NULL;
++                if (lock) RtlReleaseSRWLockShared( lock );
+             }
+         }
++        lock_fls_data();
+         /* Not using RemoveEntryList() as Windows does not zero list entry here. */
+         fls->fls_list_entry.Flink->Blink = fls->fls_list_entry.Blink;
+         fls->fls_list_entry.Blink->Flink = fls->fls_list_entry.Flink;
+diff --git a/dlls/ntdll/threadpool.c b/dlls/ntdll/threadpool.c
+index 169c21d..4687e37 100644
+--- a/dlls/ntdll/threadpool.c
++++ b/dlls/ntdll/threadpool.c
+@@ -116,6 +116,7 @@ struct threadpool
+     int                     num_busy_workers;
+     HANDLE                  compl_port;
+     TP_POOL_STACK_INFORMATION stack_info;
++    LONG                    base_priority;
+ };
+ 
+ enum threadpool_objtype
+@@ -1714,6 +1715,7 @@ static NTSTATUS tp_threadpool_alloc( struct threadpool **out )
+     pool->min_workers             = 0;
+     pool->num_workers             = 0;
+     pool->num_busy_workers        = 0;
++    pool->base_priority           = 0;
+     pool->stack_info.StackReserve = nt->OptionalHeader.SizeOfStackReserve;
+     pool->stack_info.StackCommit  = nt->OptionalHeader.SizeOfStackCommit;
+ 
+@@ -2374,6 +2376,7 @@ static void CALLBACK threadpool_worker_proc( void *param )
+     struct threadpool *pool = param;
+     LARGE_INTEGER timeout;
+     struct list *ptr;
++    LONG priority = 0;
+ 
+     TRACE( "starting worker thread for pool %p\n", pool );
+     set_thread_name(L"wine_threadpool_worker");
+@@ -2392,6 +2395,12 @@ static void CALLBACK threadpool_worker_proc( void *param )
+             if (object->num_pending_callbacks > 1)
+                 tp_object_prio_queue( object );
+ 
++            if (priority != pool->base_priority)
++            {
++                priority = pool->base_priority;
++                NtSetInformationThread( GetCurrentThread(), ThreadBasePriority, &priority, sizeof(priority) );
++            }
++
+             tp_object_execute( object, FALSE );
+ 
+             assert(pool->num_busy_workers);
+@@ -3004,6 +3013,21 @@ BOOL WINAPI TpSetPoolMinThreads( TP_POOL *pool, DWORD minimum )
+     return !status;
+ }
+ 
++/***********************************************************************
++ *           TpSetPoolThreadBasePriority    (NTDLL.@)
++ */
++NTSTATUS WINAPI TpSetPoolThreadBasePriority( TP_POOL *pool, LONG priority )
++{
++    struct threadpool *this = impl_from_TP_POOL( pool );
++
++    TRACE( "%p %ld\n", pool, priority );
++
++    RtlEnterCriticalSection( &this->cs );
++    this->base_priority = priority; /* the workers take it over before their next callback */
++    RtlLeaveCriticalSection( &this->cs );
++    return STATUS_SUCCESS;
++}
++
+ /***********************************************************************
+  *           TpSetTimer    (NTDLL.@)
+  */
+diff --git a/dlls/ntdll/unix/hostproc.c b/dlls/ntdll/unix/hostproc.c
+index ec05a13..f5bf32a 100644
+--- a/dlls/ntdll/unix/hostproc.c
++++ b/dlls/ntdll/unix/hostproc.c
+@@ -83,10 +83,14 @@ BOOL host_processes_visible(void)
+     if (task_manager == -1)
+     {
+         static const WCHAR taskmgrW[] = {'t','a','s','k','m','g','r','.','e','x','e'};
+-        const UNICODE_STRING *path = &NtCurrentTeb()->Peb->ProcessParameters->ImagePathName;
+-        const int len = path->Length / sizeof(WCHAR), name = ARRAY_SIZE(taskmgrW);
+-        int i = 0;
+-
++        const RTL_USER_PROCESS_PARAMETERS *params = NtCurrentTeb()->Peb->ProcessParameters;
++        const UNICODE_STRING *path;
++        const int name = ARRAY_SIZE(taskmgrW);
++        int i = 0, len;
++
++        if (!params) return FALSE; /* a program that couldn't be started */
++        path = &params->ImagePathName;
++        len = path->Length / sizeof(WCHAR);
+         if (win4wine_external_shell() && path->Buffer && len > name && path->Buffer[len - name - 1] == '\\')
+             while (i < name && (path->Buffer[len - name + i] | 0x20) == (taskmgrW[i] | 0x20)) i++;
+         task_manager = i == name;
+diff --git a/dlls/ntdll/wnf.c b/dlls/ntdll/wnf.c
+index d0e3910..16b6748 100644
+--- a/dlls/ntdll/wnf.c
++++ b/dlls/ntdll/wnf.c
+@@ -372,13 +372,31 @@ BOOLEAN WINAPI RtlEqualWnfChangeStamps( ULONG stamp1, ULONG stamp2 )
+     return stamp1 == stamp2;
+ }
+ 
+-/* There are no app containers. */
++/* What an identifier of the package kind stands for; nothing here has a child container. */
+ NTSTATUS WINAPI RtlGetAppContainerSidType( PSID sid, ULONG *type )
+ {
++    static const SID_IDENTIFIER_AUTHORITY authority = { SECURITY_APP_PACKAGE_AUTHORITY };
++    const SID *app = sid;
++
+     *type = 0;  /* NotAppContainerSidType */
++    if (!RtlValidSid( sid )) return STATUS_INVALID_SID;
++    if (memcmp( &app->IdentifierAuthority, &authority, sizeof(authority) ) || app->SubAuthority[0] != SECURITY_APP_PACKAGE_BASE_RID)
++        return STATUS_SUCCESS;
++    if (app->SubAuthorityCount == SECURITY_CHILD_PACKAGE_RID_COUNT) *type = 1;  /* ChildAppContainerSidType */
++    else if (app->SubAuthorityCount == SECURITY_APP_PACKAGE_RID_COUNT) *type = 2;  /* ParentAppContainerSidType */
+     return STATUS_SUCCESS;
+ }
+ 
++/* A child's identifier begins with its parent's. */
++BOOLEAN WINAPI RtlIsParentOfChildAppContainer( PSID parent, PSID child )
++{
++    ULONG type;
++
++    if (RtlGetAppContainerSidType( parent, &type ) || type != 2) return FALSE;
++    if (RtlGetAppContainerSidType( child, &type ) || type != 1) return FALSE;
++    return !memcmp( ((SID *)parent)->SubAuthority, ((SID *)child)->SubAuthority, SECURITY_APP_PACKAGE_RID_COUNT * sizeof(DWORD) );
++}
++
+ NTSTATUS WINAPI RtlGetAppContainerParent( PSID sid, PSID *parent )
+ {
+     *parent = NULL;

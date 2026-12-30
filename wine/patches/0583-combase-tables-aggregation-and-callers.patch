@@ -1,0 +1,397 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase: proxies in tables, aggregated marshalers, who calls
+
+Purpose: Windows 8's shell and apps, whose objects go through the global interface table
+and which ask who called.
+Wine before: a proxy in the table lost its object after the first use;
+CoGetStdMarshalEx() and CoGetCallerTID() were stubs; the call context did not know the
+calling process.
+Change: marshaling a proxy for a table keeps a reference of its own; the functions work.
+Evidence: Reader and PC settings of Windows 8.
+Scope: every program.
+---
+ dlls/combase/combase.c         |  83 ++++++++++++++++++++++-
+ dlls/combase/combase_private.h |   2 +
+ dlls/combase/marshal.c         | 150 +++++++++++++++++++++++++++++++++++++++--
+ dlls/combase/rpc.c             |  16 ++++-
+ 4 files changed, 241 insertions(+), 10 deletions(-)
+
+diff --git a/dlls/combase/combase.c b/dlls/combase/combase.c
+index 5c31198..dab9030 100644
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -2043,6 +2043,66 @@ void WINAPI DECLSPEC_HOTPATCH CoFreeUnusedLibraries(void)
+     CoFreeUnusedLibrariesEx(INFINITE, 0);
+ }
+ 
++/* What Windows' components ask a call's context for to get at the process that made it */
++static const GUID IID_ICallingProcessInfo = {0x68c6a1b9,0xde39,0x42c3,{0x8d,0x28,0xbf,0x40,0xa5,0x12,0x65,0x41}};
++
++struct calling_process_info
++{
++    const struct calling_process_info_vtbl *vtbl;
++    LONG refcount;
++    DWORD pid;
++};
++
++struct calling_process_info_vtbl
++{
++    HRESULT (WINAPI *QueryInterface)(struct calling_process_info *info, REFIID riid, void **obj);
++    ULONG (WINAPI *AddRef)(struct calling_process_info *info);
++    ULONG (WINAPI *Release)(struct calling_process_info *info);
++    HRESULT (WINAPI *OpenCallerProcessHandle)(struct calling_process_info *info, DWORD access, HANDLE *process);
++};
++
++static ULONG WINAPI calling_process_info_AddRef(struct calling_process_info *info)
++{
++    return InterlockedIncrement(&info->refcount);
++}
++
++static HRESULT WINAPI calling_process_info_QueryInterface(struct calling_process_info *info, REFIID riid, void **obj)
++{
++    if (IsEqualGUID(riid, &IID_IUnknown) || IsEqualGUID(riid, &IID_ICallingProcessInfo))
++    {
++        calling_process_info_AddRef(info);
++        *obj = info;
++        return S_OK;
++    }
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI calling_process_info_Release(struct calling_process_info *info)
++{
++    ULONG refcount = InterlockedDecrement(&info->refcount);
++
++    if (!refcount) free(info);
++    return refcount;
++}
++
++static HRESULT WINAPI calling_process_info_OpenCallerProcessHandle(struct calling_process_info *info, DWORD access,
++        HANDLE *process)
++{
++    TRACE("pid %#lx, access %#lx\n", info->pid, access);
++
++    if (!(*process = OpenProcess(access, FALSE, info->pid))) return HRESULT_FROM_WIN32(GetLastError());
++    return S_OK;
++}
++
++static const struct calling_process_info_vtbl calling_process_info_vtbl =
++{
++    calling_process_info_QueryInterface,
++    calling_process_info_AddRef,
++    calling_process_info_Release,
++    calling_process_info_OpenCallerProcessHandle,
++};
++
+ /***********************************************************************
+  *           CoGetCallContext        (combase.@)
+  */
+@@ -2056,6 +2116,18 @@ HRESULT WINAPI CoGetCallContext(REFIID riid, void **obj)
+     if (FAILED(hr = com_get_tlsdata(&tlsdata)))
+         return hr;
+ 
++    if (tlsdata->incoming_call != CALL_NONE && IsEqualGUID(riid, &IID_ICallingProcessInfo))
++    {
++        struct calling_process_info *info;
++
++        if (!(info = malloc(sizeof(*info)))) return E_OUTOFMEMORY;
++        info->vtbl = &calling_process_info_vtbl;
++        info->refcount = 1;
++        info->pid = tlsdata->caller_pid;
++        *obj = info;
++        return S_OK;
++    }
++
+     if (!tlsdata->call_state)
+         return RPC_E_CALL_COMPLETE;
+ 
+@@ -3470,8 +3542,15 @@ HRESULT WINAPI CoEnableCallCancellation(void *reserved)
+  */
+ HRESULT WINAPI CoGetCallerTID(DWORD *tid)
+ {
+-    FIXME("stub!\n");
+-    return E_NOTIMPL;
++    struct tlsdata *tlsdata;
++    HRESULT hr;
++
++    TRACE("%p\n", tid);
++
++    if (!tid) return E_INVALIDARG;
++    if (FAILED(hr = com_get_tlsdata(&tlsdata))) return hr;
++    *tid = tlsdata->caller_tid;
++    return tlsdata->incoming_call == CALL_INPROC ? S_OK : S_FALSE;
+ }
+ 
+ /***********************************************************************
+diff --git a/dlls/combase/combase_private.h b/dlls/combase/combase_private.h
+index 21f14b9..0e9e3ef 100644
+--- a/dlls/combase/combase_private.h
++++ b/dlls/combase/combase_private.h
+@@ -108,6 +108,8 @@ struct tlsdata
+         CALL_INPROC,                 /* it came from another apartment of this process */
+         CALL_REMOTE,                 /* it came from another process */
+     } incoming_call;
++    DWORD             caller_tid;    /* the thread it came from, 0 with CALL_REMOTE */
++    DWORD             caller_pid;    /* the process it came from */
+     struct server_start *server_start; /* the classes whose servers this thread is starting */
+     BOOL              detaching;     /* the thread ends without CoUninitialize, inside of DllMain */
+ };
+diff --git a/dlls/combase/marshal.c b/dlls/combase/marshal.c
+index f981440..da54a37 100644
+--- a/dlls/combase/marshal.c
++++ b/dlls/combase/marshal.c
+@@ -50,6 +50,9 @@ static HRESULT unmarshal_object(const STDOBJREF *stdobjref, struct apartment *ap
+ /* private flag indicating that the caller does not want to notify the stub
+  * when the proxy disconnects or is destroyed */
+ #define SORFP_NOLIFETIMEMGMT SORF_OXRES2
++/* private flag indicating that a proxy was marshaled as table-strong: the
++ * marshaled data holds one reference, which unmarshaling doesn't take over */
++#define SORFP_PROXYTABLESTRONG SORF_OXRES3
+ 
+ /* imported interface proxy */
+ struct ifproxy
+@@ -682,7 +685,8 @@ static HRESULT std_release_marshal_data(IStream *stream)
+         return RPC_E_INVALID_OBJREF;
+     }
+ 
+-    stub_manager_release_marshal_data(stubmgr, obj.std.cPublicRefs, &obj.std.ipid, obj.std.flags & SORFP_TABLEWEAK);
++    stub_manager_release_marshal_data(stubmgr, obj.std.flags & SORFP_PROXYTABLESTRONG ? 1 : obj.std.cPublicRefs,
++            &obj.std.ipid, obj.std.flags & SORFP_TABLEWEAK);
+ 
+     stub_manager_int_release(stubmgr);
+     apartment_release(apt);
+@@ -1229,6 +1233,8 @@ static HRESULT WINAPI Proxy_MarshalInterface(
+                      * client that unmarshals the STDOBJREF */
+                     if (mshlflags != MSHLFLAGS_TABLESTRONG)
+                         stdobjref.cPublicRefs = rif.cPublicRefs;
++                    else
++                        stdobjref.flags |= SORFP_PROXYTABLESTRONG;
+                 }
+                 else
+                     ERR("IRemUnknown_RemAddRef returned with %#lx, hrref = %#lx\n", hr, hrref);
+@@ -1268,16 +1274,25 @@ static HRESULT WINAPI Proxy_MarshalInterface(
+ 
+         if (hr == S_OK)
+         {
+-            hr = IRemUnknown_RemQueryInterface(remunk, ipid, NORMALEXTREFS,
++            hr = IRemUnknown_RemQueryInterface(remunk, ipid,
++                                               mshlflags == MSHLFLAGS_TABLESTRONG ? 1 : NORMALEXTREFS,
+                                                1, &iid, &qiresults);
+             if (SUCCEEDED(hr))
+             {
++                STDOBJREF stdobjref = qiresults->std;
+                 OBJREF objref;
+ 
+-                fill_std_objref(&objref, riid, &qiresults->std);
++                /* the same rules as above: who unmarshals from a table gets no references */
++                if (mshlflags == MSHLFLAGS_TABLESTRONG || mshlflags == MSHLFLAGS_TABLEWEAK)
++                {
++                    stdobjref.cPublicRefs = 0;
++                    if (mshlflags == MSHLFLAGS_TABLESTRONG) stdobjref.flags |= SORFP_PROXYTABLESTRONG;
++                }
++
++                fill_std_objref(&objref, riid, &stdobjref);
+                 hr = IStream_Write(pStm, &objref, FIELD_OFFSET(OBJREF,
+                             u_objref.u_standard.saResAddr.aStringArray), NULL);
+-                if (FAILED(hr))
++                if (FAILED(hr) || mshlflags == MSHLFLAGS_TABLEWEAK)
+                 {
+                     REMINTERFACEREF rif;
+                     rif.ipid = qiresults->std.ipid;
+@@ -2323,12 +2338,133 @@ HRESULT WINAPI CoGetStandardMarshal(REFIID riid, IUnknown *pUnk, DWORD dwDestCon
+     return StdMarshalImpl_Construct(&IID_IMarshal, dwDestContext, dest_context, (void **)marshal);
+ }
+ 
++/* CoGetStdMarshalEx flags */
++#define SMEXF_SERVER  1
++#define SMEXF_HANDLER 2
++
++/* The standard marshaler as a part of the object that it marshals */
++struct aggregated_marshal
++{
++    struct stdmarshal marshal;
++    IUnknown IUnknown_inner;
++    IUnknown *outer;
++};
++
++static inline struct aggregated_marshal *aggregated_from_IUnknown(IUnknown *iface)
++{
++    return CONTAINING_RECORD(iface, struct aggregated_marshal, IUnknown_inner);
++}
++
++static inline struct aggregated_marshal *aggregated_from_IMarshal(IMarshal *iface)
++{
++    return CONTAINING_RECORD(iface, struct aggregated_marshal, marshal.IMarshal_iface);
++}
++
++static HRESULT WINAPI aggregated_marshal_inner_QueryInterface(IUnknown *iface, REFIID riid, void **ppv)
++{
++    struct aggregated_marshal *object = aggregated_from_IUnknown(iface);
++
++    *ppv = NULL;
++    if (IsEqualIID(&IID_IUnknown, riid)) *ppv = iface;
++    else if (IsEqualIID(&IID_IMarshal, riid)) *ppv = &object->marshal.IMarshal_iface;
++    else return E_NOINTERFACE;
++
++    IUnknown_AddRef((IUnknown *)*ppv);
++    return S_OK;
++}
++
++static ULONG WINAPI aggregated_marshal_inner_AddRef(IUnknown *iface)
++{
++    return InterlockedIncrement(&aggregated_from_IUnknown(iface)->marshal.refcount);
++}
++
++static ULONG WINAPI aggregated_marshal_inner_Release(IUnknown *iface)
++{
++    struct aggregated_marshal *object = aggregated_from_IUnknown(iface);
++    ULONG refcount = InterlockedDecrement(&object->marshal.refcount);
++
++    if (!refcount) free(object);
++    return refcount;
++}
++
++static const IUnknownVtbl aggregated_marshal_inner_vtbl =
++{
++    aggregated_marshal_inner_QueryInterface,
++    aggregated_marshal_inner_AddRef,
++    aggregated_marshal_inner_Release,
++};
++
++static HRESULT WINAPI aggregated_marshal_QueryInterface(IMarshal *iface, REFIID riid, void **ppv)
++{
++    return IUnknown_QueryInterface(aggregated_from_IMarshal(iface)->outer, riid, ppv);
++}
++
++static ULONG WINAPI aggregated_marshal_AddRef(IMarshal *iface)
++{
++    return IUnknown_AddRef(aggregated_from_IMarshal(iface)->outer);
++}
++
++static ULONG WINAPI aggregated_marshal_Release(IMarshal *iface)
++{
++    return IUnknown_Release(aggregated_from_IMarshal(iface)->outer);
++}
++
++static HRESULT WINAPI aggregated_marshal_DisconnectObject(IMarshal *iface, DWORD reserved)
++{
++    struct aggregated_marshal *object = aggregated_from_IMarshal(iface);
++    struct stub_manager *manager;
++    struct apartment *apt;
++
++    TRACE("%p, %#lx.\n", iface, reserved);
++
++    if (!(apt = apartment_get_current_or_mta())) return CO_E_NOTINITIALIZED;
++    if ((manager = get_stub_manager_from_object(apt, object->outer, FALSE)))
++    {
++        stub_manager_disconnect(manager);
++        /* release stub manager reference and the apartment's */
++        stub_manager_int_release(manager);
++        stub_manager_int_release(manager);
++    }
++    apartment_release(apt);
++    return S_OK;
++}
++
++static const IMarshalVtbl aggregated_marshal_vtbl =
++{
++    aggregated_marshal_QueryInterface,
++    aggregated_marshal_AddRef,
++    aggregated_marshal_Release,
++    StdMarshalImpl_GetUnmarshalClass,
++    StdMarshalImpl_GetMarshalSizeMax,
++    StdMarshalImpl_MarshalInterface,
++    StdMarshalImpl_UnmarshalInterface,
++    StdMarshalImpl_ReleaseMarshalData,
++    aggregated_marshal_DisconnectObject,
++};
++
+ /***********************************************************************
+  *            CoGetStdMarshalEx    (combase.@)
+  */
+ HRESULT WINAPI CoGetStdMarshalEx(IUnknown *outer, DWORD flags, IUnknown **inner)
+ {
+-    FIXME("%p, %#lx, %p: stub.\n", outer, flags, inner);
+-    if (inner) *inner = NULL;
+-    return E_NOTIMPL;
++    struct aggregated_marshal *object;
++
++    TRACE("%p, %#lx, %p.\n", outer, flags, inner);
++
++    if (!outer || !inner) return E_INVALIDARG;
++    *inner = NULL;
++    if (flags != SMEXF_SERVER)
++    {
++        if (flags != SMEXF_HANDLER) return E_INVALIDARG;
++        FIXME("no handler for %p.\n", outer);
++        return E_NOTIMPL;
++    }
++
++    if (!(object = calloc(1, sizeof(*object)))) return E_OUTOFMEMORY;
++    object->IUnknown_inner.lpVtbl = &aggregated_marshal_inner_vtbl;
++    object->marshal.IMarshal_iface.lpVtbl = &aggregated_marshal_vtbl;
++    object->marshal.refcount = 1;
++    object->outer = outer;
++    *inner = &object->IUnknown_inner;
++    return S_OK;
+ }
+diff --git a/dlls/combase/rpc.c b/dlls/combase/rpc.c
+index 4d28207..691361d 100644
+--- a/dlls/combase/rpc.c
++++ b/dlls/combase/rpc.c
+@@ -109,6 +109,8 @@ struct dispatch_params
+     HANDLE             handle; /* handle that will become signaled when call finishes */
+     BOOL               bypass_rpcrt; /* bypass RPC runtime? */
+     BOOL               remote; /* the caller is another process */
++    DWORD              caller_tid; /* calling thread, when it is one of this process */
++    DWORD              caller_pid; /* calling process, 0 if not known */
+     RPC_STATUS         status; /* status (out) */
+     HRESULT            hr; /* hresult (out) */
+ };
+@@ -1323,6 +1325,8 @@ static HRESULT WINAPI ClientRpcChannelBuffer_GetBuffer(LPRPCCHANNELBUFFER iface,
+         {
+             message_state->params.bypass_rpcrt = TRUE;
+             message_state->params.remote = FALSE;
++            message_state->params.caller_tid = GetCurrentThreadId();
++            message_state->params.caller_pid = GetCurrentProcessId();
+             message_state->target_hwnd = apartment_getwindow(apt);
+             message_state->target_tid = apt->tid;
+             /* we assume later on that this being non-NULL is the indicator that
+@@ -1972,6 +1976,7 @@ void rpc_execute_call(struct dispatch_params *params)
+     ORPC_EXTENT_ARRAY orpc_ext_array;
+     WIRE_ORPC_EXTENT *first_wire_orpc_extent;
+     GUID old_causality_id;
++    DWORD old_caller_tid, old_caller_pid;
+     int old_incoming_call;
+     struct tlsdata *tlsdata;
+     struct apartment *apt;
+@@ -2070,8 +2075,14 @@ void rpc_execute_call(struct dispatch_params *params)
+     tlsdata->pending_call_count_server++;
+     old_incoming_call = tlsdata->incoming_call;
+     tlsdata->incoming_call = params->remote ? CALL_REMOTE : CALL_INPROC;
++    old_caller_tid = tlsdata->caller_tid;
++    tlsdata->caller_tid = params->caller_tid;
++    old_caller_pid = tlsdata->caller_pid;
++    tlsdata->caller_pid = params->caller_pid;
+     params->hr = IRpcStubBuffer_Invoke(params->stub, params->msg, params->chan);
+     tlsdata->incoming_call = old_incoming_call;
++    tlsdata->caller_tid = old_caller_tid;
++    tlsdata->caller_pid = old_caller_pid;
+     tlsdata->pending_call_count_server--;
+     tlsdata->causality_id = old_causality_id;
+ 
+@@ -2124,9 +2135,12 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
+     params->hr = S_OK;
+     params->handle = NULL;
+     params->bypass_rpcrt = FALSE;
++    params->caller_tid = 0;
+     {
+         ULONG pid;
+-        params->remote = I_RpcBindingInqLocalClientPID(msg->Handle, &pid) != RPC_S_OK || pid != GetCurrentProcessId();
++        if (I_RpcBindingInqLocalClientPID(msg->Handle, &pid) != RPC_S_OK) pid = 0;
++        params->remote = pid != GetCurrentProcessId();
++        params->caller_pid = pid;
+     }
+ 
+     /* Note: this is the important difference between STAs and MTAs - we

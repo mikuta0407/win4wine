@@ -1,0 +1,354 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, winex11: windows stay in the order of their bands
+
+Purpose: Start, the charms and the apps of Windows 8 above each other as they should be.
+Change: SetWindowPos() keeps a window among those of its band, and the window manager is
+told the band. The owner of a picker of the system gets its input back; a hidden app
+that the shell is about to show keeps the foreground, a hidden window of the shell
+doesn't; apps don't confine the mouse as games do; the shell may take the foreground
+after the Windows key also in the millisecond of the press.
+Evidence: 30 of 30 presses of the Windows key; pickers over Reader.
+Scope: windows of a band, which only Windows 8's shell makes.
+---
+ dlls/user32/bands.c            | 19 +++++++++---
+ dlls/win32u/input.c            |  6 ++++
+ dlls/win32u/message.c          |  2 +-
+ dlls/win32u/window.c           | 68 ++++++++++++++++++++++++++++++++++++++++++
+ dlls/winex11.drv/window.c      | 50 +++++++++++++++++++++++++------
+ dlls/winex11.drv/x11drv.h      |  2 ++
+ dlls/winex11.drv/x11drv_main.c |  1 +
+ 7 files changed, 134 insertions(+), 14 deletions(-)
+
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+index 1f4b43d..f246214 100644
+--- a/dlls/user32/bands.c
++++ b/dlls/user32/bands.c
+@@ -2,8 +2,8 @@
+  * Window bands and what else Windows 8's shell asks of user32
+  *
+  * Windows 8 puts its immersive windows (the Start screen, the charms) in
+- * bands above those of the desktop. Here every window is in the desktop's
+- * band; a window made for a higher one is a topmost window.
++ * bands above those of the desktop. Here a window of a higher band is a
++ * topmost window, which SetWindowPos (win32u) keeps among those of its band.
+  *
+  * This library is free software; you can redistribute it and/or
+  * modify it under the terms of the GNU Lesser General Public
+@@ -20,7 +20,7 @@
+ #undef GetWindowDC
+ #undef ReleaseDC
+ 
+-WINE_DEFAULT_DEBUG_CHANNEL(win);
++WINE_DEFAULT_DEBUG_CHANNEL(bands);
+ 
+ /* What the whole screen is magnified by, 65536 for 1, and whether its colours are inverted */
+ static UINT magnification = 65536;
+@@ -53,6 +53,8 @@ HWND WINAPI CreateWindowInBand( DWORD ex_style, const WCHAR *class, const WCHAR
+                                  instance, param )))
+     {
+         set_band( hwnd, band );
++        if (band > ZBID_DESKTOP) NtUserSetWindowPos( hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
++                                                     SWP_NOACTIVATE | SWP_NOSENDCHANGING );
+         /* apps, their background and the panes next to them come hidden: the shell uncovers them in time */
+         if (band >= 8 && band <= 15 && band != 14 && !GetWindow( hwnd, GW_OWNER )) cloak_window( hwnd, CLOAKED_SHELL, TRUE );
+         if (style & WS_VISIBLE) NtUserShowWindow( hwnd, SW_SHOW );
+@@ -288,7 +290,16 @@ BOOL WINAPI SetBrokeredForeground( HWND hwnd )
+  */
+ BOOL WINAPI DisableImmersiveOwner( HWND hwnd )
+ {
+-    return FALSE;
++    /* the window of an app while a picker or a message of the system is shown on top of it;
++     * EnableWindow() gives the app its input back, or the end of what is on top of it */
++    if (!IsWindow( hwnd ))
++    {
++        SetLastError( ERROR_INVALID_WINDOW_HANDLE );
++        return FALSE;
++    }
++    NtUserEnableWindow( hwnd, FALSE );
++    SetPropW( hwnd, L"Win4WineDisabledOwner", (HANDLE)1 );
++    return TRUE;
+ }
+ 
+ /***********************************************************************
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 2036bf8..5df8257 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -3040,9 +3040,11 @@ static BOOL is_fullscreen( const MONITORINFO *info, const RECT *rect )
+  */
+ BOOL clip_fullscreen_window( HWND hwnd, BOOL reset )
+ {
++    static const WCHAR bandW[] = {'W','i','n','4','W','i','n','e','B','a','n','d',0};
+     struct user_thread_info *thread_info = get_user_thread_info();
+     MONITORINFO monitor_info = {.cbSize = sizeof(MONITORINFO)};
+     RECT monitor_rect, window_rect, virtual_rect;
++    HWND owner;
+     DWORD style;
+     UINT ctx;
+     BOOL ret;
+@@ -3054,6 +3056,10 @@ BOOL clip_fullscreen_window( HWND hwnd, BOOL reset )
+      * All of that thread's windows: XP's Win+D raises the desktop in a WorkerW of its own */
+     if (win4wine_external_shell() &&
+         NtUserGetWindowThread( hwnd, NULL ) == NtUserGetWindowThread( get_shell_window(), NULL )) return FALSE;
++    /* nor are the windows of Windows 8's apps, which always cover it: the same happens when a
++     * file picker opens and closes over one, and the corners are the shell's */
++    for (owner = hwnd; owner; owner = get_window_relative( owner, GW_OWNER ))
++        if (NtUserGetProp( owner, bandW )) return FALSE;
+ 
+     style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
+     if (!(style & WS_VISIBLE)) return FALSE;
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 8271874..0183312 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2680,7 +2680,7 @@ BOOL allow_shell_foreground( DWORD time )
+     if (time) return NtUserSetProp( taskman, foregroundW, (HANDLE)(ULONG_PTR)time );
+     if (!is_current_process_window( taskman )) return FALSE;
+     time = HandleToULong( NtUserGetProp( taskman, foregroundW ));
+-    return time && NtGetTickCount() - time < 2000;
++    return time && (int)(NtGetTickCount() - time) < 2000;  /* the odd time may be a millisecond ahead */
+ }
+ 
+ static void post_task_list( BOOL foreground )
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 4d1de14..b78e6c7 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -1001,6 +1001,9 @@ BOOL is_window_unicode( HWND hwnd )
+     return ret;
+ }
+ 
++/* set by DisableImmersiveOwner() */
++static const WCHAR disabled_ownerW[] = {'W','i','n','4','W','i','n','e','D','i','s','a','b','l','e','d','O','w','n','e','r',0};
++
+ /*****************************************************************
+  *           NtUserEnableWindow (win32u.@)
+  */
+@@ -1018,6 +1021,7 @@ BOOL WINAPI NtUserEnableWindow( HWND hwnd, BOOL enable )
+ 
+     if (enable)
+     {
++        if (NtUserGetProp( hwnd, disabled_ownerW )) NtUserRemoveProp( hwnd, disabled_ownerW );
+         ret = (set_window_style_bits( hwnd, 0, WS_DISABLED ) & WS_DISABLED) != 0;
+         if (ret)
+         {
+@@ -4378,6 +4382,48 @@ static UINT calc_ncsize( WINDOWPOS *winpos, const struct window_rects *old_rects
+     return wvr_flags;
+ }
+ 
++/* win4wine: Windows 8's window bands (user32's CreateWindowInBand) from the lowest to the highest, which their
++ * numbers don't say. An owned window is in its owner's band. */
++static int get_band_rank( HWND hwnd )
++{
++    static const WCHAR bandW[] = {'W','i','n','4','W','i','n','e','B','a','n','d',0};
++    static const BYTE order[] = { 1 /* desktop */, 12 /* background */, 8 /* inactive app */, 9 /* and next to it */,
++                                  5 /* app chrome */, 10 /* active app */, 11 /* and next to it */, 6 /* Start */,
++                                  13 /* search */, 7 /* edges */, 4 /* notifications */, 3 /* input */,
++                                  16 /* system tools */, 14 /* activation */, 2 /* accessibility */ };
++    UINT_PTR band = 0;
++    int i;
++
++    while (hwnd && !(band = (UINT_PTR)NtUserGetProp( hwnd, bandW ))) hwnd = get_window_relative( hwnd, GW_OWNER );
++    if (!band) return 0;
++    for (i = 0; i < ARRAY_SIZE(order); i++) if (order[i] == band) break;
++    return i;
++}
++
++/* A window of a higher band than the desktop's stays among those of its band */
++static HWND band_insert_after( HWND hwnd, HWND after )
++{
++    BOOL bottom = after == HWND_BOTTOM;
++    HWND win, last = HWND_TOPMOST;
++    int rank, other;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !(rank = get_band_rank( hwnd ))) return after;
++    if (after && !bottom && after != HWND_TOPMOST && after != HWND_NOTOPMOST)
++    {
++        if ((other = get_band_rank( after )) == rank && after != hwnd) return after;
++        bottom = other < rank;
++    }
++    for (win = get_window_relative( hwnd, GW_HWNDFIRST ); win; win = get_window_relative( win, GW_HWNDNEXT ))
++    {
++        if (win == hwnd) continue;
++        if (!(get_window_long( win, GWL_EXSTYLE ) & WS_EX_TOPMOST)) break;
++        other = get_band_rank( win );
++        if (other < rank || (other == rank && !bottom)) break;
++        last = win;
++    }
++    return last;
++}
++
+ /* fix redundant flags and values in the WINDOWPOS structure */
+ static BOOL fixup_swp_flags( WINDOWPOS *winpos, const RECT *old_window_rect, int parent_x, int parent_y )
+ {
+@@ -4440,6 +4486,9 @@ static BOOL fixup_swp_flags( WINDOWPOS *winpos, const RECT *old_window_rect, int
+         else if (after) winpos->hwndInsertAfter = after;
+     }
+ 
++    if (!(winpos->flags & SWP_NOZORDER) && (win->dwStyle & (WS_POPUP | WS_CHILD)) != WS_CHILD)
++        winpos->hwndInsertAfter = band_insert_after( winpos->hwnd, winpos->hwndInsertAfter );
++
+     /* Check hwndInsertAfter */
+     if (winpos->flags & SWP_NOZORDER) goto done;
+ 
+@@ -5066,6 +5115,24 @@ static BOOL is_top_window( HWND hwnd )
+     return FALSE;
+ }
+ 
++/* The window of an app that is disabled while a picker of the system is on top of it: Windows enables
++ * and activates it as the picker goes away, which is the window of another process. */
++static HWND enable_immersive_owner( HWND hwnd )
++{
++    HWND owner = hwnd;
++
++    while ((owner = get_window_relative( owner, GW_OWNER )))
++    {
++        if (NtUserGetProp( owner, disabled_ownerW ))
++        {
++            NtUserEnableWindow( owner, TRUE );
++            return owner;
++        }
++        if (get_window_long( owner, GWL_STYLE ) & WS_VISIBLE) break;
++    }
++    return 0;
++}
++
+ static void activate_other_window( HWND hwnd )
+ {
+     activate_other_window_from( hwnd, FALSE );
+@@ -5082,6 +5149,7 @@ static void activate_other_window_from( HWND hwnd, BOOL from_taskbar )
+     {
+         hwnd_to = NtUserGetAncestor( hwnd_to, GA_ROOT );
+         if (can_activate_window( hwnd_to )) goto done;
++        if ((hwnd_to = enable_immersive_owner( hwnd )) && can_activate_window( hwnd_to )) goto done;
+     }
+ 
+     /* win4wine: a window that is closed or hidden gives way to the one that was
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 10ddd9c..1cb566f 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2179,6 +2179,15 @@ static UINT window_update_client_config( struct x11drv_win_data *data )
+     return flags;
+ }
+ 
++/* Whether a window that is visible for the programs is not to be seen, as Windows 8's Start screen
++ * while the desktop is up (DwmSetWindowAttribute's DWMWA_CLOAK) */
++static BOOL is_window_cloaked( HWND hwnd )
++{
++    static const WCHAR cloaked_prop[] = {'W','i','n','4','W','i','n','e','C','l','o','a','k','e','d',0};
++
++    return !!NtUserGetProp( hwnd, cloaked_prop );
++}
++
+ /***********************************************************************
+  *      GetWindowStateUpdates   (X11DRV.@)
+  */
+@@ -2208,6 +2217,14 @@ BOOL X11DRV_GetWindowStateUpdates( HWND hwnd, UINT *state_cmd, UINT *swp_flags,
+         if (win4wine_external_shell() && *foreground == NtUserGetDesktopWindow() && active != root_window &&
+             active != X11DRV_get_whole_window( *foreground ))
+             *foreground = 0;
++        /* win4wine: the WM doesn't know the window of a Windows 8 app that the shell has yet to show,
++         * which it does when that is the foreground window. The shell's own hidden windows give it up. */
++        if (*foreground && is_window_cloaked( old_foreground ))
++        {
++            DWORD shell = 0;
++            NtUserGetWindowThread( NtUserGetShellWindow(), &shell );
++            if (shell != GetCurrentProcessId()) *foreground = 0;
++        }
+     }
+ 
+     if ((data = get_win_data( hwnd )))
+@@ -2531,15 +2548,6 @@ void make_window_embedded( struct x11drv_win_data *data )
+ }
+ 
+ 
+-/* Whether a window that is visible for the programs is not to be seen, as Windows 8's Start screen
+- * while the desktop is up (DwmSetWindowAttribute's DWMWA_CLOAK) */
+-static BOOL is_window_cloaked( HWND hwnd )
+-{
+-    static const WCHAR cloaked_prop[] = {'W','i','n','4','W','i','n','e','C','l','o','a','k','e','d',0};
+-
+-    return !!NtUserGetProp( hwnd, cloaked_prop );
+-}
+-
+ 
+ /***********************************************************************
+  *		sync_window_cloak
+@@ -2560,6 +2568,27 @@ static void sync_window_cloak( struct x11drv_win_data *data, BOOL cloaked )
+ }
+ 
+ 
++/***********************************************************************
++ *		sync_window_band
++ *
++ * The window manager keeps the managed windows of Windows 8's immersive shell and its apps in the order of their bands
++ */
++static void sync_window_band( struct x11drv_win_data *data )
++{
++    static const WCHAR band_prop[] = {'W','i','n','4','W','i','n','e','B','a','n','d',0};
++    unsigned long band = 0;
++    HWND hwnd = data->hwnd;
++
++    /* an owned window is in its owner's band */
++    while (hwnd && !(band = HandleToULong( NtUserGetProp( hwnd, band_prop ) )))
++        hwnd = NtUserGetWindowRelative( hwnd, GW_OWNER );
++    if (!data->whole_window || data->band == band) return;
++    if ((data->band = band)) XChangeProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_BAND),
++                                              XA_CARDINAL, 32, PropModeReplace, (unsigned char *)&band, 1 );
++    else XDeleteProperty( data->display, data->whole_window, x11drv_atom(_WIN4WINE_BAND) );
++}
++
++
+ /***********************************************************************
+  *		sync_window_position
+  *
+@@ -2972,6 +3001,8 @@ static void create_whole_window( struct x11drv_win_data *data )
+     /* set the window opacity */
+     if (!NtUserGetLayeredWindowAttributes( data->hwnd, &key, &alpha, &layered_flags )) layered_flags = 0;
+     sync_window_opacity( data->display, data->whole_window, alpha, layered_flags );
++    data->band = 0;
++    sync_window_band( data );
+     if (data->cloaked)  /* a new window for another visual */
+     {
+         data->cloaked = FALSE;
+@@ -4365,6 +4396,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+         WARN( "win %p/%lx not yet hidden, delaying unmapping\n", hwnd, data->whole_window );
+         new_style |= WS_VISIBLE;
+     }
++    sync_window_band( data );
+     if (is_window_cloaked( hwnd ))
+     {
+         /* the preview in Windows 8's bottom left corner is that of a window that is never seen itself */
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index 8fa2c2d..94471a9 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -593,6 +593,7 @@ enum x11drv_atoms
+     XATOM__NET_WM_USER_TIME,
+     XATOM__NET_WM_USER_TIME_WINDOW,
+     XATOM__NET_WM_WINDOW_OPACITY,
++    XATOM__WIN4WINE_BAND,
+     XATOM__WIN4WINE_BEHIND,
+     XATOM__WIN4WINE_CLIENT,
+     XATOM__WIN4WINE_CLOAKED,
+@@ -752,6 +753,7 @@ struct x11drv_win_data
+     UINT        is_resizable : 1; /* window is allowed to be resized by the window manager */
+     UINT        cloaked : 1;    /* mapped for the compositor's pictures of it only */
+     UINT        plain_alpha : 1; /* the compositor knows that the window has alpha but no glass */
++    UINT        band;           /* Windows 8's band that the window manager knows, 0 for the desktop's */
+     UINT        behind;         /* one of the shell's windows behind all others: 1, or 2 for the lower one */
+     RECT        told_client;    /* the client area that the compositor knows */
+     Window      embedder;       /* window id of embedder */
+diff --git a/dlls/winex11.drv/x11drv_main.c b/dlls/winex11.drv/x11drv_main.c
+index 693d6e9..82b496d 100644
+--- a/dlls/winex11.drv/x11drv_main.c
++++ b/dlls/winex11.drv/x11drv_main.c
+@@ -154,6 +154,7 @@ const char * const X11DRV_atom_names[NB_XATOMS - FIRST_XATOM] =
+     "_NET_WM_USER_TIME",
+     "_NET_WM_USER_TIME_WINDOW",
+     "_NET_WM_WINDOW_OPACITY",
++    "_WIN4WINE_BAND",
+     "_WIN4WINE_BEHIND",
+     "_WIN4WINE_CLIENT",
+     "_WIN4WINE_CLOAKED",

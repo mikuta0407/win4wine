@@ -1,0 +1,427 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] urlmon, uiautomationcore, combase, user32: small parts for the apps of Windows 8
+
+Purpose: functions that the libraries of Windows 8's apps call.
+Change: among them ResolveAppxUri() and ResolveAppDataUri() (ms-appx: and ms-appdata:
+addresses), GetQueueStatusReadonly(), UiaDisconnectAllProviders() and the 64-bit
+marshalers of HSTRING.
+Evidence: Reader and PC settings of Windows 8 start.
+Scope: programs that call them.
+---
+ dlls/combase/combase.spec                   |  10 +-
+ dlls/uiautomationcore/uia_provider.c        |  10 ++
+ dlls/uiautomationcore/uiautomationcore.spec |   2 +-
+ dlls/urlmon/sec_mgr.c                       |  26 +++++
+ dlls/urlmon/uri.c                           | 164 ++++++++++++++++++++++++++++
+ dlls/urlmon/urlmon.spec                     |   7 ++
+ dlls/user32/bands.c                         |  18 +++
+ dlls/user32/user32.spec                     |   8 +-
+ dlls/win32u/input.c                         |  17 +++
+ include/ntuser.h                            |   3 +-
+ 10 files changed, 254 insertions(+), 11 deletions(-)
+
+diff --git a/dlls/combase/combase.spec b/dlls/combase/combase.spec
+index a95d442..083e107 100644
+--- a/dlls/combase/combase.spec
++++ b/dlls/combase/combase.spec
+@@ -76,7 +76,7 @@
+ 61 cdecl NdrProxyForwardingFunction32() rpcrt4.NdrProxyForwardingFunction32
+ @ stub NdrOleInitializeExtension
+ @ stdcall RoFailFastWithErrorContextInternal2(long long ptr)
+-@ stub RoFailFastWithErrorContextInternal
++@ stdcall RoFailFastWithErrorContextInternal(long long ptr) RoFailFastWithErrorContextInternal2
+ @ stub UpdateProcessTracing
+ @ stdcall CLIPFORMAT_UserFree(ptr ptr)
+ @ stdcall CLIPFORMAT_UserMarshal(ptr ptr ptr)
+@@ -265,13 +265,13 @@
+ @ stdcall HPALETTE_UserSize(ptr long ptr)
+ @ stdcall HPALETTE_UserUnmarshal(ptr ptr ptr)
+ @ stdcall HSTRING_UserFree(ptr ptr)
+-@ stub -arch=win64 HSTRING_UserFree64
++@ stdcall -arch=win64 HSTRING_UserFree64(ptr ptr) HSTRING_UserFree
+ @ stdcall HSTRING_UserMarshal(ptr ptr ptr)
+-@ stub -arch=win64 HSTRING_UserMarshal64
++@ stdcall -arch=win64 HSTRING_UserMarshal64(ptr ptr ptr) HSTRING_UserMarshal
+ @ stdcall HSTRING_UserSize(ptr long ptr)
+-@ stub -arch=win64 HSTRING_UserSize64
++@ stdcall -arch=win64 HSTRING_UserSize64(ptr long ptr) HSTRING_UserSize
+ @ stdcall HSTRING_UserUnmarshal(ptr ptr ptr)
+-@ stub -arch=win64 HSTRING_UserUnmarshal64
++@ stdcall -arch=win64 HSTRING_UserUnmarshal64(ptr ptr ptr) HSTRING_UserUnmarshal
+ @ stdcall HMONITOR_UserFree(ptr ptr)
+ @ stdcall HMONITOR_UserMarshal(ptr ptr ptr)
+ @ stdcall HMONITOR_UserSize(ptr long ptr)
+diff --git a/dlls/uiautomationcore/uia_provider.c b/dlls/uiautomationcore/uia_provider.c
+index 68a9190..ec5351d 100644
+--- a/dlls/uiautomationcore/uia_provider.c
++++ b/dlls/uiautomationcore/uia_provider.c
+@@ -2330,3 +2330,13 @@ HRESULT WINAPI UiaProviderForNonClient(HWND hwnd, LONG object, LONG child, IRawE
+     *provider = NULL;
+     return E_NOTIMPL;
+ }
++
++/***********************************************************************
++ *          UiaDisconnectAllProviders (uiautomationcore.@)
++ */
++HRESULT WINAPI UiaDisconnectAllProviders(void)
++{
++    /* the process is about to end, or to stop showing windows: what others hold of it ends with it */
++    TRACE("\n");
++    return S_OK;
++}
+diff --git a/dlls/uiautomationcore/uiautomationcore.spec b/dlls/uiautomationcore/uiautomationcore.spec
+index 2417641..bfbaacc 100644
+--- a/dlls/uiautomationcore/uiautomationcore.spec
++++ b/dlls/uiautomationcore/uiautomationcore.spec
+@@ -55,7 +55,7 @@
+ @ stub TransformPattern_Rotate
+ @ stdcall UiaAddEvent(ptr long ptr long ptr long ptr ptr)
+ @ stdcall UiaClientsAreListening()
+-#@ stub UiaDisconnectAllProviders
++@ stdcall UiaDisconnectAllProviders()
+ @ stdcall UiaDisconnectProvider(ptr)
+ @ stdcall UiaEventAddWindow(ptr long)
+ @ stdcall UiaEventRemoveWindow(ptr long)
+diff --git a/dlls/urlmon/sec_mgr.c b/dlls/urlmon/sec_mgr.c
+index 21aeecf..2ca4a8a 100644
+--- a/dlls/urlmon/sec_mgr.c
++++ b/dlls/urlmon/sec_mgr.c
+@@ -2128,3 +2128,29 @@ BOOL WINAPI IsInternetESCEnabledLocal(void)
+ 
+     return esc_enabled;
+ }
++
++/***********************************************************************
++ *           CreateDefaultPermanentSecurityManager (urlmon.498)
++ */
++HRESULT WINAPI CreateDefaultPermanentSecurityManager(IInternetSecurityManager **manager)
++{
++    TRACE("(%p)\n", manager);
++
++    if(!manager)
++        return E_INVALIDARG;
++    return CoInternetCreateSecurityManager(NULL, manager, 0);
++}
++
++/***********************************************************************
++ *           RegisterWebPlatformPermanentSecurityManager (urlmon.@)
++ *
++ * The security manager for what this process shows of the web. NULL is the
++ * default one, which it has anyway.
++ */
++HRESULT WINAPI RegisterWebPlatformPermanentSecurityManager(IInternetSecurityManager *manager)
++{
++    if(!manager)
++        return S_OK;
++    FIXME("(%p)\n", manager);
++    return E_NOTIMPL;
++}
+diff --git a/dlls/urlmon/uri.c b/dlls/urlmon/uri.c
+index cb52665..65f1268 100644
+--- a/dlls/urlmon/uri.c
++++ b/dlls/urlmon/uri.c
+@@ -25,6 +25,7 @@
+ 
+ #define NO_SHLWAPI_REG
+ #include "shlwapi.h"
++#include "appmodel.h"
+ 
+ #include "strsafe.h"
+ #include "winternl.h"
+@@ -7006,3 +7007,166 @@ HRESULT WINAPI CoInternetParseIUri(IUri *pIUri, PARSEACTION ParseAction, DWORD d
+ 
+     return hr;
+ }
++
++/* The apps' URIs, ms-appx://PACKAGE/PATH and ms-appdata://PACKAGE/local/PATH */
++
++typedef struct IResourceMap IResourceMap;
++typedef struct
++{
++    void *base[3];
++    void *unknown[4];
++    HRESULT (WINAPI *GetFilePath)(IResourceMap *iface, const WCHAR *uri, WCHAR **path);
++} IResourceMapVtbl;
++struct IResourceMap { const IResourceMapVtbl *lpVtbl; };
++
++/* The package whose name is the URI's host, the first of them when it has none, and the URI's path */
++static HRESULT get_app_uri(IUri *uri, const WCHAR *scheme, const PACKAGE_INFO *packages, UINT count,
++        const PACKAGE_INFO **package, BSTR *path)
++{
++    BSTR str = NULL;
++    HRESULT hr;
++    UINT i;
++
++    *path = NULL;
++    if(FAILED(hr = IUri_GetSchemeName(uri, &str)))
++        return hr;
++    hr = wcscmp(str, scheme) && (wcscmp(scheme, L"ms-appx") || wcscmp(str, L"ms-appx-web")) ? E_INVALIDARG : S_OK;
++    SysFreeString(str);
++    if(FAILED(hr))
++        return hr;
++
++    str = NULL;
++    if(FAILED(hr = IUri_GetHost(uri, &str)))
++        return hr;
++    *package = NULL;
++    for(i = 0; i < count && !*package; i++)
++        if(!SysStringLen(str) || !wcsicmp(str, packages[i].packageId.name))
++            *package = packages + i;
++    SysFreeString(str);
++    if(!*package)
++        return E_INVALIDARG;
++
++    hr = IUri_GetPath(uri, path);
++    if(hr == S_OK && SysStringLen(*path) > 1)
++        return S_OK;
++    SysFreeString(*path);
++    *path = NULL;
++    return FAILED(hr) ? hr : E_INVALIDARG;
++}
++
++static HRESULT create_file_uri(const WCHAR *folder, const WCHAR *path, IUri **ret)
++{
++    WCHAR *file, *p;
++    DWORD len;
++    HRESULT hr;
++
++    if(!(file = malloc((wcslen(folder) + wcslen(path) + 1) * sizeof(WCHAR))))
++        return E_OUTOFMEMORY;
++    wcscpy(file, folder);
++    len = wcslen(file);
++    while(len && file[len - 1] == '\\') len--;
++    wcscpy(file + len, path);
++    UrlUnescapeW(file + len, NULL, NULL, URL_UNESCAPE_INPLACE);
++    for(p = file + len; *p; p++)
++        if(*p == '/') *p = '\\';
++    /* the package's folder is as far up as it goes */
++    if(wcsstr(file + len, L"\\..\\"))
++        hr = E_INVALIDARG;
++    else
++        hr = CreateUri(file, Uri_CREATE_ALLOW_IMPLICIT_FILE_SCHEME | Uri_CREATE_FILE_USE_DOS_PATH | Uri_CREATE_CANONICALIZE, 0, ret);
++    free(file);
++    return hr;
++}
++
++/***********************************************************************
++ *           ResolveAppxUri (urlmon.503)
++ *
++ * The file of a package that an ms-appx URI means: what the package's
++ * resource index has for the screen's scale and the language, or the file of
++ * that name.
++ */
++HRESULT WINAPI ResolveAppxUri(IUri *uri, IResourceMap *map, const PACKAGE_INFO *packages, UINT count, IUri **ret)
++{
++    const PACKAGE_INFO *package;
++    WCHAR *resource, *file = NULL;
++    BSTR path;
++    HRESULT hr;
++    DWORD len;
++
++    TRACE("(%p %p %p %u %p)\n", uri, map, packages, count, ret);
++
++    if(!uri || !packages || !count || !ret)
++        return E_INVALIDARG;
++    if(FAILED(hr = get_app_uri(uri, L"ms-appx", packages, count, &package, &path)))
++        return hr;
++
++    hr = E_FAIL;
++    if(map)
++    {
++        len = wcslen(L"ms-resource:///Files") + wcslen(package->packageId.name) + wcslen(path) + 1;
++        if((resource = malloc(len * sizeof(WCHAR))))
++        {
++            swprintf(resource, len, L"ms-resource://%s/Files%s", package->packageId.name, path);
++            hr = map->lpVtbl->GetFilePath(map, resource, &file);
++            TRACE("%s -> %#lx %s\n", debugstr_w(resource), hr, SUCCEEDED(hr) ? debugstr_w(file) : "");
++            free(resource);
++        }
++        if(hr == S_OK)
++        {
++            hr = CreateUri(file, Uri_CREATE_ALLOW_IMPLICIT_FILE_SCHEME | Uri_CREATE_FILE_USE_DOS_PATH | Uri_CREATE_CANONICALIZE, 0, ret);
++            CoTaskMemFree(file);
++        }
++        else hr = E_FAIL;
++    }
++    if(FAILED(hr))
++        hr = create_file_uri(package->path, path, ret);
++    SysFreeString(path);
++    return hr;
++}
++
++typedef LONG (WINAPI *get_state_folder)(const WCHAR *family, UINT kind, void *user, WCHAR *buffer, UINT *length);
++
++/***********************************************************************
++ *           ResolveAppDataUri (urlmon.504)
++ *
++ * The file in an app's own data that an ms-appdata URI means.
++ */
++HRESULT WINAPI ResolveAppDataUri(IUri *uri, const PACKAGE_INFO *packages, UINT count, get_state_folder get_folder,
++        void *user, IUri **ret)
++{
++    static const WCHAR *kinds[] = { L"local", L"roaming", L"temp" };
++    const PACKAGE_INFO *package;
++    WCHAR *folder;
++    UINT length = 0, i, len;
++    BSTR path;
++    HRESULT hr;
++
++    TRACE("(%p %p %u %p %p %p)\n", uri, packages, count, get_folder, user, ret);
++
++    if(!uri || !packages || !count || !get_folder || !ret)
++        return E_INVALIDARG;
++    *ret = NULL;
++    if(FAILED(hr = get_app_uri(uri, L"ms-appdata", packages, count, &package, &path)))
++        return hr;
++
++    for(i = 0; i < ARRAY_SIZE(kinds); i++)
++    {
++        len = wcslen(kinds[i]);
++        if(!wcsnicmp(path + 1, kinds[i], len) && path[len + 1] == '/') break;
++    }
++    if(i == ARRAY_SIZE(kinds))
++        hr = E_INVALIDARG;
++    else if((hr = get_folder(user ? package->packageFamilyName : NULL, i + 1, user, NULL, &length)) != HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER))
++        hr = FAILED(hr) ? hr : E_UNEXPECTED;
++    else if(!(folder = malloc(length * sizeof(WCHAR))))
++        hr = E_OUTOFMEMORY;
++    else
++    {
++        hr = get_folder(user ? package->packageFamilyName : NULL, i + 1, user, folder, &length);
++        if(SUCCEEDED(hr))
++            hr = create_file_uri(folder, path + 1 + len, ret);
++        free(folder);
++    }
++    SysFreeString(path);
++    return hr;
++}
+diff --git a/dlls/urlmon/urlmon.spec b/dlls/urlmon/urlmon.spec
+index deb302e..70ae556 100644
+--- a/dlls/urlmon/urlmon.spec
++++ b/dlls/urlmon/urlmon.spec
+@@ -74,6 +74,7 @@
+ @ stdcall RegisterFormatEnumerator(ptr ptr long)
+ @ stub RegisterMediaTypeClass
+ @ stdcall RegisterMediaTypes(long ptr ptr)
++@ stdcall RegisterWebPlatformPermanentSecurityManager(ptr)
+ @ stdcall ReleaseBindInfo(ptr)
+ @ stdcall RevokeBindStatusCallback(ptr ptr)
+ @ stdcall RevokeFormatEnumerator(ptr ptr)
+@@ -114,3 +115,9 @@
+ 445 stdcall -noname MapBrowserEmulationModeToUserAgent(ptr ptr)
+ 446 stdcall @(long) CoInternetGetBrowserProfile
+ 455 stdcall @() FlushUrlmonZonesCache
++498 stdcall -noname CreateDefaultPermanentSecurityManager(ptr)
++503 stdcall -noname ResolveAppxUri(ptr ptr ptr long ptr)
++504 stdcall -noname ResolveAppDataUri(ptr ptr long ptr ptr ptr)
++505 stub @
++507 stub @
++508 stub @
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+index f246214..57bfc02 100644
+--- a/dlls/user32/bands.c
++++ b/dlls/user32/bands.c
+@@ -876,3 +876,21 @@ BOOL WINAPI user32_2534( HWND hwnd, BOOL hide )
+     TRACE( "%p, %d\n", hwnd, hide );
+     return TRUE;
+ }
++
++/***********************************************************************
++ *              GetQueueStatusReadonly   (USER32.2541)
++ *
++ * GetQueueStatus(), after which the messages still count as new.
++ */
++DWORD WINAPI GetQueueStatusReadonly( UINT flags )
++{
++    DWORD status;
++
++    if (flags & ~(QS_ALLINPUT | QS_ALLPOSTMESSAGE | QS_SMRESULT))
++    {
++        SetLastError( ERROR_INVALID_FLAGS );
++        return 0;
++    }
++    status = NtUserGetThreadState( UserThreadStateQueueStatus );
++    return MAKELONG( LOWORD(status) & flags, HIWORD(status) & flags );
++}
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 51caf9a..7ce9fac 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -53,7 +53,7 @@
+ 2538 stdcall -noname LayoutCompleted(long)
+ 2539 stub -noname HidePointerContactVisualization  # NtUserHidePointerContactVisualization
+ 2540 stdcall -noname SetCancelRotationDelayHintWindow(long)
+-2541 stub -noname GetQueueStatusReadonly  # NtUserGetQueueStatusReadonly
++2541 stdcall -noname GetQueueStatusReadonly(long)
+ 2542 stub SetCoveredWindowStates  # NtUserSetCoveredWindowStates
+ 
+ 2544 stub -noname EnableTouchPad  # NtUserEnableTouchPad
+@@ -489,7 +489,7 @@
+ @ stdcall EnumWindowStationsW(ptr long)
+ @ stdcall EnumWindows(ptr long)
+ @ stdcall EqualRect(ptr ptr)
+-# @ stub EvaluateProximityToPolygon
++@ stdcall EvaluateProximityToPolygon(long ptr ptr ptr)
+ @ stdcall EvaluateProximityToRect(ptr ptr ptr)
+ @ stdcall ExcludeUpdateRgn(long long) NtUserExcludeUpdateRgn
+ @ stdcall ExitWindowsEx(long long)
+@@ -705,7 +705,7 @@
+ @ stdcall GetWindowDisplayAffinity(long ptr) NtUserGetWindowDisplayAffinity
+ @ stdcall GetWindowDpiAwarenessContext(long)
+ @ stdcall GetWindowDpiHostingBehavior(long)
+-# @ stub GetWindowFeedbackSetting
++@ stdcall GetWindowFeedbackSetting(long long long ptr ptr)
+ @ stdcall GetWindowInfo(long ptr)
+ @ stdcall GetWindowLongA(long long)
+ @ stdcall -arch=win64 GetWindowLongPtrA(long long)
+@@ -1110,7 +1110,7 @@
+ # @ stub SetWindowCompositionTransition
+ @ stdcall SetWindowContextHelpId(long long) NtUserSetWindowContextHelpId
+ @ stdcall SetWindowDisplayAffinity(long long)
+-# @ stub SetWindowFeedbackSetting
++@ stdcall SetWindowFeedbackSetting(long long long long ptr)
+ @ stdcall SetWindowLongA(long long long)
+ @ stdcall -arch=win64 SetWindowLongPtrA(long long long)
+ @ stdcall -arch=win64 SetWindowLongPtrW(long long long)
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 5df8257..844535e 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -955,6 +955,23 @@ ULONG_PTR WINAPI NtUserGetThreadState( USERTHREADSTATECLASS cls )
+     case UserThreadStateMessageTime:
+         return NtUserGetThreadInfo()->message_time;
+ 
++    case UserThreadStateQueueStatus: /* as NtUserGetQueueStatus, and nothing is marked as seen */
++    {
++        UINT wake_bits = 0, changed_bits = 0;
++
++        if (!get_shared_queue_bits( &wake_bits, &changed_bits )) SERVER_START_REQ( get_queue_status )
++        {
++            req->clear_bits = 0;
++            if (!wine_server_call( req ))
++            {
++                wake_bits = reply->wake_bits;
++                changed_bits = reply->changed_bits;
++            }
++        }
++        SERVER_END_REQ;
++        return MAKELONG( changed_bits, wake_bits );
++    }
++
+     case UserThreadStateIsForeground:
+     default:
+         WARN( "unsupported class %u\n", cls );
+diff --git a/include/ntuser.h b/include/ntuser.h
+index 1b69d47..7b8bc28 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -818,7 +818,8 @@ typedef enum _USERTHREADSTATECLASS
+     UserThreadStateExtraInfo,
+     UserThreadStateInSendMessage,
+     UserThreadStateMessageTime,
+-    UserThreadStateIsForeground
++    UserThreadStateIsForeground,
++    UserThreadStateQueueStatus,
+ } USERTHREADSTATECLASS;
+ 
+ W32KAPI HKL     WINAPI NtUserActivateKeyboardLayout( HKL layout, UINT flags );

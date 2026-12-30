@@ -1,0 +1,2166 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase, ole32: apartments of app windows, objects released where they live
+
+Purpose: Windows 8.1's shell and its apps, whose windows live in apartments that let no
+unrelated call in while they wait.
+Wine before: the last release of a marshaled object ran on whichever thread dropped it;
+classes that only live in the multithreaded apartment were made in the caller's; there
+were no handlers (InprocHandler32), agile references kept their proxies, and each
+creation of an object read the registry anew.
+Change: objects are released in their own apartment. App windows get the apartment that
+Windows gives them (also RoInitialize() in an app). CoWaitForMultipleHandles() minds
+COWAIT_DISPATCH_WINDOW_MESSAGES. Handlers, IContextCallback, asynchronous causality and
+errors that are kept for their report work, classes are kept in a table, and
+OleGetPackageClipboardOwner() is there. msvcrt exports what the C++ runtime of apps asks
+for.
+Evidence: Windows 8.1's Start, side by side view, Calculator, Alarms and Sound Recorder;
+creating an object takes 27 instead of 90 microseconds.
+Scope: every program. The app window's apartment is for apps only.
+---
+ dlls/combase/activation.c      |   9 +-
+ dlls/combase/apartment.c       | 236 +++++++++++++++++++++++-
+ dlls/combase/combase.c         | 229 ++++++++++++++++++++++-
+ dlls/combase/combase.spec      |  13 +-
+ dlls/combase/combase_private.h |  30 ++-
+ dlls/combase/marshal.c         | 401 ++++++++++++++++++++++++++++++++++-------
+ dlls/combase/roapi.c           | 196 +++++++++++++++++---
+ dlls/combase/rpc.c             |  21 ++-
+ dlls/combase/stubmanager.c     |  25 ++-
+ dlls/msvcrt/cpp.c              |   3 +
+ dlls/msvcrt/exception_ptr.c    |   6 +-
+ dlls/msvcrt/msvcrt.spec        |  10 +
+ dlls/ole32/clipboard.c         |  30 +++
+ dlls/ole32/ole32.spec          |  61 +++++++
+ include/objbase.h              |   4 +-
+ 15 files changed, 1157 insertions(+), 117 deletions(-)
+
+diff --git a/dlls/combase/activation.c b/dlls/combase/activation.c
+index f9e87f3..9da857f 100644
+--- a/dlls/combase/activation.c
++++ b/dlls/combase/activation.c
+@@ -139,16 +139,21 @@ static HRESULT get_clsid( struct class_info *info, CLSID *clsid )
+     return hr;
+ }
+ 
+-/* The DLL of a class that runs inside the program, or the CLSID of one that has a program of its own */
+-HRESULT winrt_get_class_location( const WCHAR *classid, WCHAR **dll, CLSID *clsid )
++/* The DLL of a class that runs inside the program, or the CLSID of one that has a program of its own.
++ * mta_only tells whether its objects must live in the multi-threaded apartment. */
++HRESULT winrt_get_class_location( const WCHAR *classid, WCHAR **dll, CLSID *clsid, BOOL *mta_only )
+ {
++    DWORD threading, size = sizeof(threading);
+     struct class_info info;
+     WCHAR path[MAX_PATH];
+     UINT32 len;
+     HRESULT hr;
+ 
+     *dll = NULL;
++    *mta_only = FALSE;
+     if (FAILED( hr = find_class( classid, &info ))) return hr;
++    if (!RegGetValueW( info.key, NULL, L"Threading", RRF_RT_REG_DWORD, NULL, &threading, &size ))
++        *mta_only = threading == 2; /* 0 both, 1 STA */
+     if (info.type == ACTIVATE_IN_PROCESS || FAILED( get_clsid( &info, clsid )))
+     {
+         if (!(*dll = get_string( info.key, L"DllPath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND )))
+diff --git a/dlls/combase/apartment.c b/dlls/combase/apartment.c
+index 0fb7f48..b888638 100644
+--- a/dlls/combase/apartment.c
++++ b/dlls/combase/apartment.c
+@@ -30,6 +30,7 @@
+ #include "windef.h"
+ #include "winbase.h"
+ #include "servprov.h"
++#include "ctxtcall.h"
+ 
+ #include "combase_private.h"
+ 
+@@ -370,8 +371,10 @@ static struct apartment *apartment_construct(DWORD model)
+ 
+     list_init(&apt->proxies);
+     list_init(&apt->stubmgrs);
++    list_init(&apt->dead_stubmgrs);
+     list_init(&apt->loaded_dlls);
+     list_init(&apt->shutdown_callbacks);
++    list_init(&apt->deferred_calls);
+     list_init(&apt->usage_cookies);
+     apt->ipidc = 0;
+     apt->refs = 1;
+@@ -494,6 +497,8 @@ HRESULT apartment_remove_shutdown_callback(void *cookie)
+     return hr;
+ }
+ 
++static void apartment_fail_deferred_calls(struct apartment *apt);
++
+ void apartment_release(struct apartment *apt)
+ {
+     DWORD refcount;
+@@ -559,9 +564,12 @@ void apartment_release(struct apartment *apt)
+ 
+         apartment_disconnectproxies(apt);
+ 
++        apartment_fail_deferred_calls(apt);
+         if (apt->win) DestroyWindow(apt->win);
+         if (apt->host_apt_tid) PostThreadMessageW(apt->host_apt_tid, WM_QUIT, 0, 0);
+ 
++        apartment_release_dead_stubs(apt);
++
+         LIST_FOR_EACH_SAFE(cursor, cursor2, &apt->stubmgrs)
+         {
+             struct stub_manager *stubmgr = LIST_ENTRY(cursor, struct stub_manager, entry);
+@@ -771,7 +779,7 @@ struct host_object_params
+ };
+ 
+ /* Returns expanded dll path from the registry or activation context. */
+-static BOOL get_object_dll_path(const struct class_reg_data *regdata, WCHAR *dst, DWORD dstlen)
++BOOL get_object_dll_path(const struct class_reg_data *regdata, WCHAR *dst, DWORD dstlen)
+ {
+     DWORD ret;
+ 
+@@ -805,6 +813,11 @@ static BOOL get_object_dll_path(const struct class_reg_data *regdata, WCHAR *dst
+         }
+         return !ret;
+     }
++    else if (regdata->origin == CLASS_REG_CACHED)
++    {
++        lstrcpynW(dst, regdata->u.cached->path, dstlen);
++        return TRUE;
++    }
+     else
+     {
+         ULONG_PTR cookie;
+@@ -1065,7 +1078,7 @@ static HRESULT apartment_hostobject_in_hostapt(struct apartment *apt, BOOL multi
+     return hr;
+ }
+ 
+-static enum comclass_threadingmodel get_threading_model(const struct class_reg_data *data)
++DWORD get_threading_model(const struct class_reg_data *data)
+ {
+     if (data->origin == CLASS_REG_REGISTRY)
+     {
+@@ -1086,6 +1099,8 @@ static enum comclass_threadingmodel get_threading_model(const struct class_reg_d
+         if (threading_model[0]) return ThreadingModel_Neutral;
+         return ThreadingModel_No;
+     }
++    else if (data->origin == CLASS_REG_CACHED)
++        return data->u.cached->threading_model;
+     else
+         return data->u.actctx.threading_model;
+ }
+@@ -1169,20 +1184,237 @@ static HRESULT apartment_hostobject(struct apartment *apt, const struct host_obj
+ 
+ struct dispatch_params;
+ 
++/* A function that a thread wants to run in another apartment. When that ends first, nobody waits any more */
++struct context_call
++{
++    LONG refs;
++    LONG taken;
++    PFNCONTEXTCALL callback;
++    ComCallData *param;
++    HANDLE done;
++    HRESULT hr;
++    GUID causality_id;
++};
++
++static void context_call_release(struct context_call *call)
++{
++    if (InterlockedDecrement(&call->refs)) return;
++    CloseHandle(call->done);
++    free(call);
++}
++
++static void context_call_execute(struct context_call *call)
++{
++    if (!InterlockedExchange(&call->taken, TRUE))
++    {
++        struct tlsdata *tlsdata;
++        GUID old_causality_id;
++
++        if (SUCCEEDED(com_get_tlsdata(&tlsdata)))
++        {
++            old_causality_id = tlsdata->causality_id;
++            tlsdata->causality_id = call->causality_id;
++        }
++        else tlsdata = NULL;
++        call->hr = call->callback(call->param);
++        if (tlsdata) tlsdata->causality_id = old_causality_id;
++        SetEvent(call->done);
++    }
++    context_call_release(call);
++}
++
++static DWORD WINAPI context_call_mta_thread(void *arg)
++{
++    HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
++
++    context_call_execute(arg);
++    if (SUCCEEDED(hr)) CoUninitialize();
++    return 0;
++}
++
++HRESULT apartment_context_call(OXID oxid, PFNCONTEXTCALL callback, ComCallData *param)
++{
++    struct apartment *current = com_get_current_apt(), *apt;
++    struct context_call *call;
++    HANDLE handles[2] = { 0 };
++    BOOL sent = FALSE;
++    DWORD index = 0;
++    HRESULT hr;
++
++    if (current && current->oxid == oxid) return callback(param);
++    if (!(apt = apartment_findfromoxid(oxid)))
++    {
++        WARN("Apartment %s is gone.\n", wine_dbgstr_longlong(oxid));
++        return RPC_E_DISCONNECTED;
++    }
++    /* a thread without an apartment of its own is in the multi-threaded one */
++    if (apt->multi_threaded && !current)
++    {
++        apartment_release(apt);
++        return callback(param);
++    }
++
++    if (!(call = calloc(1, sizeof(*call))) || !(call->done = CreateEventW(NULL, TRUE, FALSE, NULL)))
++    {
++        free(call);
++        apartment_release(apt);
++        return E_OUTOFMEMORY;
++    }
++    call->refs = 2;
++    call->callback = callback;
++    call->param = param;
++    CoGetCurrentLogicalThreadId(&call->causality_id);
++    handles[0] = call->done;
++
++    if (apt->multi_threaded)
++    {
++        if ((handles[1] = CreateThread(NULL, 0, context_call_mta_thread, call, 0, NULL))) sent = TRUE;
++    }
++    else if ((handles[1] = OpenThread(SYNCHRONIZE, FALSE, apt->tid)))
++    {
++        sent = apt->win && PostMessageW(apt->win, DM_CONTEXTCALL, 0, (LPARAM)call);
++        if (!sent) WARN("Apartment %s has no window.\n", wine_dbgstr_longlong(oxid));
++    }
++    apartment_release(apt);
++
++    if (!sent)
++    {
++        context_call_release(call);
++        hr = RPC_E_DISCONNECTED;
++    }
++    else
++    {
++        if (current && !current->multi_threaded)
++            hr = CoWaitForMultipleHandles(0, INFINITE, 2, handles, &index);
++        else
++        {
++            index = WaitForMultipleObjects(2, handles, FALSE, INFINITE);
++            hr = S_OK;
++        }
++        if (SUCCEEDED(hr) && !index) hr = call->hr;
++        /* the thread ended before it came to the call */
++        else if (!InterlockedExchange(&call->taken, TRUE)) hr = RPC_E_DISCONNECTED;
++        /* it is at it, with the caller's parameters, or it ended meanwhile */
++        else hr = WaitForMultipleObjects(2, handles, FALSE, INFINITE) ? RPC_E_DISCONNECTED : call->hr;
++    }
++    context_call_release(call);
++    if (handles[1]) CloseHandle(handles[1]);
++    return hr;
++}
++
++struct deferred_call
++{
++    struct list entry;
++    UINT msg;
++    LPARAM lparam;
++};
++
++/* The thread of an application expects that nothing else happens on it while it waits, for example with
++ * a lock held for the answer to a call. Only what comes from that call itself is executed meanwhile. */
++static BOOL apartment_defer_call(UINT msg, LPARAM lparam)
++{
++    struct apartment *apt = com_get_current_apt();
++    struct deferred_call *call;
++    struct tlsdata *tlsdata;
++    GUID id;
++
++    if (!apt || !apt->asta || FAILED(com_get_tlsdata(&tlsdata)) || !tlsdata->asta_waits) return FALSE;
++
++    id = msg == DM_EXECUTERPC ? rpc_get_call_causality((struct dispatch_params *)lparam)
++                              : ((struct context_call *)lparam)->causality_id;
++    if (!IsEqualGUID(&id, &GUID_NULL) && IsEqualGUID(&id, &tlsdata->causality_id)) return FALSE;
++
++    if (!(call = malloc(sizeof(*call)))) return FALSE;
++    TRACE("%#x %#Ix has to wait.\n", msg, lparam);
++    call->msg = msg;
++    call->lparam = lparam;
++    list_add_tail(&apt->deferred_calls, &call->entry);
++    return TRUE;
++}
++
++static struct deferred_call *apartment_next_deferred_call(struct apartment *apt)
++{
++    struct list *entry = list_head(&apt->deferred_calls);
++
++    if (entry) list_remove(entry);
++    return entry ? LIST_ENTRY(entry, struct deferred_call, entry) : NULL;
++}
++
++/* before any newer call */
++static void apartment_execute_deferred_calls(void)
++{
++    struct apartment *apt = com_get_current_apt();
++    struct deferred_call *call;
++    struct tlsdata *tlsdata;
++
++    if (!apt || !apt->asta || FAILED(com_get_tlsdata(&tlsdata)) || tlsdata->asta_waits) return;
++
++    while (com_get_current_apt() == apt && (call = apartment_next_deferred_call(apt)))
++    {
++        if (call->msg == DM_EXECUTERPC) rpc_execute_call((struct dispatch_params *)call->lparam);
++        else context_call_execute((struct context_call *)call->lparam);
++        free(call);
++    }
++}
++
+ static LRESULT CALLBACK apartment_wndproc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam)
+ {
+     switch (msg)
+     {
++    case DM_EXECUTERPC:
++    case DM_CONTEXTCALL:
++        if (apartment_defer_call(msg, lParam)) return 0;
++        /* fall through */
++    case DM_DEFERREDCALLS:
++        apartment_execute_deferred_calls();
++        break;
++    }
++
++    switch (msg)
++    {
++    case DM_DEFERREDCALLS:
++        return 0;
++    case DM_RELEASESTUBS:
++    {
++        struct apartment *apt = com_get_current_apt();
++        if (apt) apartment_release_dead_stubs(apt);
++        return 0;
++    }
+     case DM_EXECUTERPC:
+         rpc_execute_call((struct dispatch_params *)lParam);
+         return 0;
+     case DM_HOSTOBJECT:
+         return apartment_hostobject(com_get_current_apt(), (const struct host_object_params *)lParam);
++    case DM_CONTEXTCALL:
++        context_call_execute((struct context_call *)lParam);
++        return 0;
+     default:
+         return DefWindowProcW(hWnd, msg, wParam, lParam);
+     }
+ }
+ 
++static void apartment_fail_deferred_calls(struct apartment *apt)
++{
++    struct deferred_call *call;
++
++    while ((call = apartment_next_deferred_call(apt)))
++    {
++        if (call->msg == DM_EXECUTERPC) rpc_fail_call((struct dispatch_params *)call->lparam, RPC_E_DISCONNECTED);
++        else
++        {
++            struct context_call *context_call = (struct context_call *)call->lparam;
++
++            if (!InterlockedExchange(&context_call->taken, TRUE))
++            {
++                context_call->hr = RPC_E_DISCONNECTED;
++                SetEvent(context_call->done);
++            }
++            context_call_release(context_call);
++        }
++        free(call);
++    }
++}
++
+ static BOOL apartment_is_model(const struct apartment *apt, DWORD model)
+ {
+     return (apt->multi_threaded == !(model & COINIT_APARTMENTTHREADED));
+diff --git a/dlls/combase/combase.c b/dlls/combase/combase.c
+index dab9030..1597c13 100644
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -1753,6 +1753,141 @@ HRESULT WINAPI CoCreateInstanceFromApp(REFCLSID rclsid, IUnknown *outer, DWORD c
+             count, results);
+ }
+ 
++/* win4wine: the classes that the process creates again and again. Windows'
++ * shell makes a bind context for each step of each item, and with it an object
++ * of a class of its own; every time that takes some 15 questions to the
++ * registry. What was found is kept until something changes there.
++ */
++static CRITICAL_SECTION class_cache_cs;
++static CRITICAL_SECTION_DEBUG class_cache_cs_debug =
++{
++    0, 0, &class_cache_cs,
++    { &class_cache_cs_debug.ProcessLocksList, &class_cache_cs_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": class_cache_cs") }
++};
++static CRITICAL_SECTION class_cache_cs = { &class_cache_cs_debug, -1, 0, 0, 0, 0 };
++static struct cached_class *class_cache[61];
++static HANDLE class_cache_event; /* set when the registry changes */
++static HKEY class_cache_keys[3];
++static LONG class_cache_uses;
++static LONG class_cache_flushes;
++
++/* Few programs create so many objects that this is worth its keys and event */
++#define CLASS_CACHE_MIN_USES 100
++
++static void cached_class_release(struct cached_class *class)
++{
++    if (class && !InterlockedDecrement(&class->refs)) free(class);
++}
++
++static BOOL class_cache_watch(void)
++{
++    static const DWORD filter = REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET;
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(class_cache_keys); ++i)
++        if (class_cache_keys[i]) RegCloseKey(class_cache_keys[i]);
++    memset(class_cache_keys, 0, sizeof(class_cache_keys));
++    ResetEvent(class_cache_event);
++
++    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Classes\\CLSID", 0, KEY_NOTIFY, &class_cache_keys[0])
++            || RegNotifyChangeKeyValue(class_cache_keys[0], TRUE, filter, class_cache_event, TRUE))
++        return FALSE;
++    /* The user's own classes come before; there may be none yet */
++    if (!RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes\\CLSID", 0, KEY_NOTIFY, &class_cache_keys[1]))
++        return !RegNotifyChangeKeyValue(class_cache_keys[1], TRUE, filter, class_cache_event, TRUE);
++    if (!RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Classes", 0, KEY_NOTIFY, &class_cache_keys[2]))
++        return !RegNotifyChangeKeyValue(class_cache_keys[2], FALSE, REG_NOTIFY_CHANGE_NAME, class_cache_event, TRUE);
++    return FALSE;
++}
++
++/* With the lock held: FALSE when nothing may be kept. */
++static BOOL class_cache_check(void)
++{
++    static BOOL broken;
++    unsigned int i;
++
++    if (broken || class_cache_uses < CLASS_CACHE_MIN_USES) return FALSE;
++    if (class_cache_event && WaitForSingleObject(class_cache_event, 0) == WAIT_TIMEOUT) return TRUE;
++
++    class_cache_flushes++;
++    for (i = 0; i < ARRAY_SIZE(class_cache); ++i)
++    {
++        struct cached_class *class;
++        while ((class = class_cache[i]))
++        {
++            class_cache[i] = class->next;
++            cached_class_release(class);
++        }
++    }
++    if ((!class_cache_event && !(class_cache_event = CreateEventW(NULL, TRUE, FALSE, NULL))) || !class_cache_watch())
++    {
++        broken = TRUE;
++        return FALSE;
++    }
++    return TRUE;
++}
++
++/* The class if it is known, else NULL. */
++static struct cached_class *class_cache_find(REFCLSID clsid)
++{
++    struct cached_class *class = NULL;
++
++    if (class_cache_uses < CLASS_CACHE_MIN_USES && InterlockedIncrement(&class_cache_uses) < CLASS_CACHE_MIN_USES)
++        return NULL;
++    EnterCriticalSection(&class_cache_cs);
++    if (class_cache_check())
++    {
++        for (class = class_cache[clsid->Data1 % ARRAY_SIZE(class_cache)]; class; class = class->next)
++            if (IsEqualCLSID(&class->clsid, clsid)) break;
++        if (class) InterlockedIncrement(&class->refs);
++    }
++    LeaveCriticalSection(&class_cache_cs);
++    return class;
++}
++
++/* Reads the class from the registry and keeps it if it has an in-process server. */
++static struct cached_class *class_cache_get(REFCLSID clsid)
++{
++    struct class_reg_data regdata = { CLASS_REG_REGISTRY };
++    struct cached_class *class, **list;
++    LONG flushes;
++    HKEY hkey;
++
++    class = class_cache_find(clsid);
++    flushes = class_cache_flushes;
++    if (class || class_cache_uses < CLASS_CACHE_MIN_USES) return class;
++    if (FAILED(open_key_for_clsid(clsid, L"InprocServer32", KEY_READ, &hkey))) return NULL;
++    if ((class = calloc(1, sizeof(*class))))
++    {
++        class->refs = 2;
++        class->clsid = *clsid;
++        CoGetTreatAsClass(clsid, &class->treat_as);
++        regdata.u.hkey = hkey;
++        class->threading_model = get_threading_model(&regdata);
++        if (get_object_dll_path(&regdata, class->path, ARRAY_SIZE(class->path)))
++        {
++            EnterCriticalSection(&class_cache_cs);
++            /* A change since it was read flushes it with the others, or already has */
++            list = &class_cache[clsid->Data1 % ARRAY_SIZE(class_cache)];
++            if (class_cache_event && flushes == class_cache_flushes)
++            {
++                class->next = *list;
++                *list = class;
++            }
++            else class->refs = 1;
++            LeaveCriticalSection(&class_cache_cs);
++        }
++        else
++        {
++            free(class);
++            class = NULL;
++        }
++    }
++    RegCloseKey(hkey);
++    return class;
++}
++
+ /* win4wine: the class's InprocServer32 key has "LocalServerInProcess". */
+ static BOOL local_server_in_process(REFCLSID rclsid)
+ {
+@@ -1841,8 +1976,22 @@ static HRESULT com_get_class_object(REFCLSID rclsid, DWORD clscontext,
+     /* First try in-process server */
+     if (clscontext & CLSCTX_INPROC_SERVER)
+     {
++        struct cached_class *cached;
+         HKEY hkey;
+ 
++        if ((cached = class_cache_get(rclsid)))
++        {
++            clsreg.u.cached = cached;
++            clsreg.origin = CLASS_REG_CACHED;
++            hr = apartment_get_inproc_class_object(apt, &clsreg, rclsid, riid, clscontext, obj);
++            cached_class_release(cached);
++            if (SUCCEEDED(hr))
++            {
++                apartment_release(apt);
++                return hr;
++            }
++        }
++
+         hr = open_key_for_clsid(rclsid, L"InprocServer32", KEY_READ, &hkey);
+         if (FAILED(hr))
+         {
+@@ -1986,7 +2135,14 @@ HRESULT WINAPI DECLSPEC_HOTPATCH CoCreateInstanceEx(REFCLSID rclsid, IUnknown *o
+     if (!(cls_context & CLSCTX_APPCONTAINER))
+     {
+         CLSID original = clsid;
+-        CoGetTreatAsClass(&original, &clsid);
++        struct cached_class *cached;
++
++        if ((cached = class_cache_find(&original)))
++        {
++            clsid = cached->treat_as;
++            cached_class_release(cached);
++        }
++        else CoGetTreatAsClass(&original, &clsid);
+     }
+ 
+     if (FAILED(hr = com_get_class_object(&clsid, cls_context, NULL, &IID_IClassFactory, (void **)&factory)))
+@@ -2229,8 +2385,11 @@ HRESULT WINAPI CoRevokeInitializeSpy(ULARGE_INTEGER cookie)
+     return S_OK;
+ }
+ 
+-static BOOL com_peek_message(struct apartment *apt, MSG *msg)
++static BOOL com_peek_message(struct apartment *apt, MSG *msg, DWORD flags)
+ {
++    /* The caller has no other message loop than this wait */
++    if (flags & COWAIT_DISPATCH_WINDOW_MESSAGES) return PeekMessageW(msg, NULL, 0, 0, PM_REMOVE | PM_NOYIELD);
++
+     /* First try to retrieve messages for incoming COM calls to the apartment window */
+     return (apt->win && PeekMessageW(msg, apt->win, 0, 0, PM_REMOVE | PM_NOYIELD)) ||
+             /* Next retrieve other messages necessary for the app to remain responsive */
+@@ -2245,6 +2404,7 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
+         DWORD *index)
+ {
+     BOOL check_apc = !!(flags & COWAIT_ALERTABLE), message_loop;
++    LONG asta_waits;
+     struct { BOOL post; UINT code; } quit = { .post = FALSE };
+     DWORD start_time, wait_flags = 0;
+     struct tlsdata *tlsdata;
+@@ -2277,6 +2437,10 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
+ 
+     start_time = GetTickCount();
+ 
++    asta_waits = tlsdata->asta_waits;
++    if (message_loop && apt->asta)
++        tlsdata->asta_waits = flags & COWAIT_DISPATCH_CALLS ? 0 : asta_waits + 1;
++
+     while (TRUE)
+     {
+         DWORD now = GetTickCount(), res;
+@@ -2302,7 +2466,8 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
+             if (res == WAIT_TIMEOUT)
+                 res = MsgWaitForMultipleObjectsEx(handle_count, handles,
+                         timeout == INFINITE ? INFINITE : start_time + timeout - now,
+-                        QS_SENDMESSAGE | QS_ALLPOSTMESSAGE | QS_PAINT, wait_flags);
++                        flags & COWAIT_DISPATCH_WINDOW_MESSAGES ? QS_ALLINPUT : QS_SENDMESSAGE | QS_ALLPOSTMESSAGE | QS_PAINT,
++                        wait_flags);
+ 
+             if (res == WAIT_OBJECT_0 + handle_count)  /* messages available */
+             {
+@@ -2344,7 +2509,7 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
+ 
+                 /* Some apps (e.g. Visio 2010) don't handle WM_PAINT properly and loop forever,
+                  * so after processing 100 messages we go back to checking the wait handles */
+-                while (msg_count++ < 100 && com_peek_message(apt, &msg))
++                while (msg_count++ < 100 && com_peek_message(apt, &msg, flags))
+                 {
+                     if (msg.message == WM_QUIT)
+                     {
+@@ -2386,6 +2551,10 @@ HRESULT WINAPI CoWaitForMultipleHandles(DWORD flags, DWORD timeout, ULONG handle
+     }
+     if (quit.post) PostQuitMessage(quit.code);
+ 
++    tlsdata->asta_waits = asta_waits;
++    if (!asta_waits && message_loop && com_get_current_apt() == apt && apt->asta && apt->win && !list_empty(&apt->deferred_calls))
++        PostMessageW(apt->win, DM_DEFERREDCALLS, 0, 0);
++
+     TRACE("-- %#lx\n", hr);
+ 
+     return hr;
+@@ -2579,6 +2748,7 @@ struct thread_context
+     IContextCallback IContextCallback_iface;
+     IObjContext IObjContext_iface;
+     LONG refcount;
++    OXID oxid;   /* the apartment it was made in */
+ };
+ 
+ static inline struct thread_context *impl_from_IComThreadingInfo(IComThreadingInfo *iface)
+@@ -2609,6 +2779,10 @@ static HRESULT WINAPI thread_context_info_QueryInterface(IComThreadingInfo *ifac
+     }
+     else if (IsEqualIID(riid, &IID_IContextCallback))
+     {
++        struct apartment *apt = com_get_current_apt();
++
++        /* others may send calls here through it */
++        if (apt && !apt->multi_threaded) apartment_createwindowifneeded(apt);
+         *obj = &context->IContextCallback_iface;
+     }
+     else if (IsEqualIID(riid, &IID_IObjContext))
+@@ -2727,9 +2901,12 @@ static ULONG WINAPI thread_context_callback_Release(IContextCallback *iface)
+ static HRESULT WINAPI thread_context_callback_ContextCallback(IContextCallback *iface,
+         PFNCONTEXTCALL callback, ComCallData *param, REFIID riid, int method, IUnknown *punk)
+ {
+-    FIXME("%p, %p, %p, %s, %d, %p\n", iface, callback, param, debugstr_guid(riid), method, punk);
++    struct thread_context *context = impl_from_IContextCallback(iface);
+ 
+-    return E_NOTIMPL;
++    TRACE("%p, %p, %p, %s, %d, %p\n", iface, callback, param, debugstr_guid(riid), method, punk);
++
++    if (!callback) return E_INVALIDARG;
++    return apartment_context_call(context->oxid, callback, param);
+ }
+ 
+ static const IContextCallbackVtbl thread_context_callback_vtbl =
+@@ -2864,6 +3041,7 @@ HRESULT WINAPI CoGetContextToken(ULONG_PTR *token)
+     if (!tlsdata->context_token)
+     {
+         struct thread_context *context;
++        struct apartment *apt;
+ 
+         context = calloc(1, sizeof(*context));
+         if (!context)
+@@ -2875,6 +3053,11 @@ HRESULT WINAPI CoGetContextToken(ULONG_PTR *token)
+         /* Context token does not take a reference, it's always zero until the
+            interface is explicitly requested with CoGetObjectContext(). */
+         context->refcount = 0;
++        if ((apt = apartment_get_current_or_mta()))
++        {
++            context->oxid = apt->oxid;
++            apartment_release(apt);
++        }
+ 
+         tlsdata->context_token = &context->IObjContext_iface;
+     }
+@@ -3662,6 +3845,40 @@ HRESULT WINAPI CombaseContext90(DWORD *context)
+     return S_OK;
+ }
+ 
++/***********************************************************************
++ *           CombaseCall133    (combase.133)
++ *
++ * Whether the thread is in a call of the given kind.
++ */
++BOOL WINAPI CombaseCall133(DWORD kind)
++{
++    TRACE("%lu\n", kind);
++    return FALSE;
++}
++
++/* The single-threaded apartment of an application */
++HRESULT apartment_initialize_asta(void)
++{
++    struct apartment *apt;
++    HRESULT hr;
++
++    hr = CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
++    if (hr == S_OK && (apt = com_get_current_apt())) apt->asta = TRUE;
++    return hr;
++}
++
++/***********************************************************************
++ *           CombaseInitializeASTA134    (combase.134)
++ *
++ * The single-threaded apartment of a packaged application, for a thread of
++ * the desktop. SHCreateThread() starts one when flag 0x4000 is set.
++ */
++HRESULT WINAPI CombaseInitializeASTA134(void)
++{
++    TRACE("\n");
++    return apartment_initialize_asta();
++}
++
+ /* Registrations of the packaged applications' classes: there are no such applications. */
+ HRESULT WINAPI combase_not_implemented(void)
+ {
+diff --git a/dlls/combase/combase.spec b/dlls/combase/combase.spec
+index 083e107..bbe9051 100644
+--- a/dlls/combase/combase.spec
++++ b/dlls/combase/combase.spec
+@@ -1,4 +1,4 @@
+-# Windows 8's twinui and twinapi take these by number
++# The shells of Windows 8 and later take these by number
+ 65 stdcall -noname RoGetExtensionRegistration(ptr ptr ptr ptr)
+ 69 stdcall -noname CoSetServerIdleEvent(ptr long)
+ 79 stdcall -noname -arch=win64 CombasePackage79(ptr ptr ptr) combase_not_implemented
+@@ -8,11 +8,18 @@
+ 87 stdcall -noname CoMessageWait(ptr long ptr long long long)
+ 88 stdcall -noname CoEndMessageWait(ptr long)
+ 90 stdcall -noname CombaseContext90(ptr)
++91 stdcall -noname -arch=win64 Combase91(ptr ptr ptr ptr ptr ptr) combase_not_implemented
+ 95 stdcall -noname CoWakeApartments()
+ 110 stdcall -noname CoSetApartmentDispatcher(ptr)
+ 111 stdcall -noname CoHandleApartmentCalls(long)
+ 120 stdcall -noname CombaseShutdown120(ptr ptr ptr) RoRegisterForApartmentShutdown
+ 122 stdcall -noname CombaseApartment122(ptr) RoGetApartmentIdentifier
++133 stdcall -noname CombaseCall133(long)
++134 stdcall -noname CombaseInitializeASTA134()
++135 stdcall -noname -arch=win64 Combase135(ptr ptr ptr) combase_not_implemented
++139 stdcall -noname -arch=win64 Combase139(ptr) combase_not_implemented
++140 stdcall -noname -arch=win64 Combase140(ptr ptr) combase_not_implemented
++148 stdcall -noname -arch=win64 Combase148(ptr ptr ptr ptr) combase_not_implemented
+ 
+ 2 cdecl ObjectStublessClient3() rpcrt4.ObjectStublessClient3
+ 3 cdecl ObjectStublessClient4() rpcrt4.ObjectStublessClient4
+@@ -346,9 +353,9 @@
+ @ stdcall PropVariantCopy(ptr ptr)
+ @ stub ReleaseFuncDescs
+ @ stdcall RoActivateInstance(ptr ptr)
+-@ stub RoCaptureErrorContext
++@ stdcall RoCaptureErrorContext(long)
+ @ stub RoClearError
+-@ stub RoFailFastWithErrorContext
++@ stdcall RoFailFastWithErrorContext(long)
+ @ stub RoFreeParameterizedTypeExtra
+ @ stdcall RoGetActivatableClassRegistration(ptr ptr)
+ @ stdcall RoGetActivationFactory(ptr ptr ptr)
+diff --git a/dlls/combase/combase_private.h b/dlls/combase/combase_private.h
+index e817bbb..d8b708e 100644
+--- a/dlls/combase/combase_private.h
++++ b/dlls/combase/combase_private.h
+@@ -33,6 +33,7 @@ struct apartment
+     CRITICAL_SECTION cs;     /* thread safety */
+     struct list proxies;     /* imported objects (CS cs) */
+     struct list stubmgrs;    /* stub managers for exported objects (CS cs) */
++    struct list dead_stubmgrs; /* the ones that wait for the apartment's thread to release their object (CS cs) */
+     BOOL remunk_exported;    /* has the IRemUnknown interface for this apartment been created yet? (CS cs) */
+     LONG remoting_started;   /* has the RPC system been started for this apartment? (LOCK) */
+     struct list loaded_dlls; /* list of dlls loaded by this apartment (CS cs) */
+@@ -49,6 +50,8 @@ struct apartment
+     HWND win;                /* message window (LOCK) */
+     IMessageFilter *filter;  /* message filter (CS cs) */
+     BOOL main;               /* is this a main-threaded-apartment? (RO) */
++    BOOL asta;               /* that of an application: while it waits, unrelated calls do too (RO) */
++    struct list deferred_calls; /* the ones that wait (only used by the apartment's thread) */
+ 
+     /* MTA-only */
+     struct list usage_cookies; /* Used for refcount control with CoIncrementMTAUsage()/CoDecrementMTAUsage(). */
+@@ -60,6 +63,9 @@ HRESULT open_appidkey_from_clsid(REFCLSID clsid, REGSAM access, HKEY *subkey);
+ /* DCOM messages used by the apartment window (not compatible with native) */
+ #define DM_EXECUTERPC   (WM_USER + 0) /* WPARAM = 0, LPARAM = (struct dispatch_params *) */
+ #define DM_HOSTOBJECT   (WM_USER + 1) /* WPARAM = 0, LPARAM = (struct host_object_params *) */
++#define DM_CONTEXTCALL  (WM_USER + 2) /* WPARAM = 0, LPARAM = (struct context_call *) */
++#define DM_DEFERREDCALLS (WM_USER + 3) /* the calls that waited can be executed */
++#define DM_RELEASESTUBS (WM_USER + 4) /* there is something in dead_stubmgrs */
+ 
+ #define CHARS_IN_GUID 39
+ 
+@@ -111,6 +117,7 @@ struct tlsdata
+     DWORD             caller_tid;    /* the thread it came from, 0 with CALL_REMOTE */
+     DWORD             caller_pid;    /* the process it came from */
+     struct server_start *server_start; /* the classes whose servers this thread is starting */
++    LONG              asta_waits;    /* waits in progress that unrelated calls must not interrupt */
+     BOOL              detaching;     /* the thread ends without CoUninitialize, inside of DllMain */
+ };
+ 
+@@ -154,11 +161,26 @@ void rpc_unregister_channel_hooks(void);
+ 
+ struct dispatch_params;
+ void rpc_execute_call(struct dispatch_params *params);
++void rpc_fail_call(struct dispatch_params *params, HRESULT hr);
++HRESULT apartment_initialize_asta(void);
++GUID rpc_get_call_causality(const struct dispatch_params *params);
+ 
+ enum class_reg_data_origin
+ {
+     CLASS_REG_ACTCTX,
+     CLASS_REG_REGISTRY,
++    CLASS_REG_CACHED, /* win4wine: found in the registry before */
++};
++
++/* A class with an in-process server, as it was found in the registry */
++struct cached_class
++{
++    LONG refs;
++    struct cached_class *next;
++    CLSID clsid;
++    CLSID treat_as;
++    DWORD threading_model;
++    WCHAR path[MAX_PATH + 1]; /* empty: only treat_as is known */
+ };
+ 
+ struct class_reg_data
+@@ -173,6 +195,7 @@ struct class_reg_data
+             HANDLE hactctx;
+         } actctx;
+         HKEY hkey;
++        const struct cached_class *cached;
+     } u;
+ };
+ 
+@@ -191,6 +214,10 @@ IUnknown *com_get_registered_class_object(const struct apartment *apartment, REF
+         DWORD clscontext);
+ void apartment_revoke_all_classes(const struct apartment *apt);
+ struct apartment * apartment_findfromoxid(OXID oxid);
++DWORD get_threading_model(const struct class_reg_data *data);
++BOOL get_object_dll_path(const struct class_reg_data *regdata, WCHAR *dst, DWORD dstlen);
++struct tagComCallData;
++HRESULT apartment_context_call(OXID oxid, HRESULT (WINAPI *callback)(struct tagComCallData *), struct tagComCallData *param);
+ struct apartment * apartment_findfromtid(DWORD tid);
+ 
+ HRESULT marshal_object(struct apartment *apt, STDOBJREF *stdobjref, REFIID riid, IUnknown *object,
+@@ -264,6 +291,7 @@ struct stub_manager
+ };
+ 
+ ULONG stub_manager_int_release(struct stub_manager *stub_manager);
++void apartment_release_dead_stubs(struct apartment *apt);
+ struct stub_manager * get_stub_manager_from_object(struct apartment *apt, IUnknown *object, BOOL alloc);
+ void stub_manager_disconnect(struct stub_manager *m);
+ ULONG stub_manager_ext_addref(struct stub_manager *m, ULONG refs, BOOL tableweak);
+@@ -285,6 +313,6 @@ HRESULT apartment_add_shutdown_callback(IApartmentShutdown *callback, void **coo
+ HRESULT apartment_remove_shutdown_callback(void *cookie);
+ 
+ /* activation.c */
+-HRESULT winrt_get_class_location(const WCHAR *classid, WCHAR **dll, CLSID *clsid);
++HRESULT winrt_get_class_location(const WCHAR *classid, WCHAR **dll, CLSID *clsid, BOOL *mta_only);
+ HRESULT winrt_create_server(REFCLSID clsid, HANDLE *process);
+ WCHAR *winrt_create_environment(const WCHAR *package, const WCHAR *app, const WCHAR *sid);
+diff --git a/dlls/combase/marshal.c b/dlls/combase/marshal.c
+index da54a37..820adb4 100644
+--- a/dlls/combase/marshal.c
++++ b/dlls/combase/marshal.c
+@@ -53,6 +53,8 @@ static HRESULT unmarshal_object(const STDOBJREF *stdobjref, struct apartment *ap
+ /* private flag indicating that a proxy was marshaled as table-strong: the
+  * marshaled data holds one reference, which unmarshaling doesn't take over */
+ #define SORFP_PROXYTABLESTRONG SORF_OXRES3
++/* the object is agile, and any thread may call it through the same proxy */
++#define SORF_FREETHREADED 0x10
+ 
+ /* imported interface proxy */
+ struct ifproxy
+@@ -86,6 +88,8 @@ struct proxy_manager
+     HANDLE remoting_mutex;    /* mutex used for synchronizing access to IRemUnknown */
+     MSHCTX dest_context;      /* context used for activating optimisations (LOCK) */
+     void *dest_context_data;  /* reserved context value (LOCK) */
++    IUnknown *handler;        /* the class that stands for the object here, aggregated (LOCK) */
++    CLSID handler_clsid;      /* its class (RO once there is a handler) */
+ };
+ 
+ static inline struct proxy_manager *impl_from_IMultiQI(IMultiQI *iface)
+@@ -103,6 +107,58 @@ static inline struct proxy_manager *impl_from_IClientSecurity(IClientSecurity *i
+     return CONTAINING_RECORD(iface, struct proxy_manager, IClientSecurity_iface);
+ }
+ 
++/* An object with IStdMarshalInfo names a class that stands for it where it is unmarshaled:
++ * that class gets the proxies as an inner object, and may answer calls itself.
++ * The common header's flags are OBJREF_HANDLER then. */
++#define STD_OBJREF_SIZE     FIELD_OFFSET(OBJREF, u_objref.u_standard.saResAddr.aStringArray)
++#define HANDLER_OBJREF_SIZE FIELD_OFFSET(OBJREF, u_objref.u_handler.saResAddr.aStringArray)
++
++static HRESULT write_objref(IStream *stream, const OBJREF *objref, const CLSID *handler)
++{
++    struct OR_HANDLER data;
++    OBJREF header = *objref;
++    HRESULT hr;
++
++    if (!handler) return IStream_Write(stream, objref, STD_OBJREF_SIZE, NULL);
++
++    header.flags = OBJREF_HANDLER;
++    data.std = objref->u_objref.u_standard.std;
++    data.clsid = *handler;
++    memset(&data.saResAddr, 0, sizeof(data.saResAddr));
++    if (FAILED(hr = IStream_Write(stream, &header, FIELD_OFFSET(OBJREF, u_objref), NULL))) return hr;
++    return IStream_Write(stream, &data, HANDLER_OBJREF_SIZE - FIELD_OFFSET(OBJREF, u_objref), NULL);
++}
++
++/* the common header is read already */
++static HRESULT read_std_objref(IStream *stream, ULONG flags, STDOBJREF *std, CLSID *handler)
++{
++    HRESULT hr;
++    ULONG res;
++
++    if (flags & OBJREF_HANDLER)
++    {
++        const ULONG size = HANDLER_OBJREF_SIZE - FIELD_OFFSET(OBJREF, u_objref);
++        struct OR_HANDLER data;
++
++        hr = IStream_Read(stream, &data, size, &res);
++        if (hr != S_OK || res != size) return STG_E_READFAULT;
++        *std = data.std;
++        if (handler) *handler = data.clsid;
++        if (!data.saResAddr.wNumEntries) return S_OK;
++    }
++    else
++    {
++        struct OR_STANDARD data;
++
++        hr = IStream_Read(stream, &data, FIELD_OFFSET(struct OR_STANDARD, saResAddr.aStringArray), &res);
++        if (hr != S_OK) return STG_E_READFAULT;
++        *std = data.std;
++        if (!data.saResAddr.wNumEntries) return S_OK;
++    }
++    ERR("unsupported size of DUALSTRINGARRAY\n");
++    return E_NOTIMPL;
++}
++
+ struct ftmarshaler
+ {
+     IUnknown IUnknown_inner;
+@@ -195,7 +251,7 @@ static HRESULT WINAPI ftmarshaler_inner_QueryInterface(IUnknown *iface, REFIID r
+         *obj = &marshaler->IMarshal_iface;
+     else
+     {
+-        FIXME("No interface for %s\n", debugstr_guid(riid));
++        WARN("No interface for %s\n", debugstr_guid(riid));
+         return E_NOINTERFACE;
+     }
+ 
+@@ -590,7 +646,7 @@ cleanup:
+  * The function leaves the stream pointer at the start of the data written
+  * to the stream by the IMarshal* object.
+  */
+-static HRESULT get_unmarshaler_from_stream(IStream *stream, IMarshal **marshal, IID *iid)
++static HRESULT get_unmarshaler_from_stream(IStream *stream, IMarshal **marshal, IID *iid, ULONG *flags)
+ {
+     OBJREF objref;
+     HRESULT hr;
+@@ -612,9 +668,9 @@ static HRESULT get_unmarshaler_from_stream(IStream *stream, IMarshal **marshal,
+     }
+ 
+     if (iid) *iid = objref.iid;
++    *flags = objref.flags;
+ 
+-    /* FIXME: handler marshaling */
+-    if (objref.flags & OBJREF_STANDARD)
++    if (objref.flags & (OBJREF_STANDARD | OBJREF_HANDLER))
+     {
+         TRACE("Using standard unmarshaling\n");
+         *marshal = NULL;
+@@ -650,45 +706,42 @@ static HRESULT get_unmarshaler_from_stream(IStream *stream, IMarshal **marshal,
+     return hr;
+ }
+ 
+-static HRESULT std_release_marshal_data(IStream *stream)
++static HRESULT std_release_marshal_data(IStream *stream, ULONG flags)
+ {
+     struct stub_manager *stubmgr;
+-    struct OR_STANDARD  obj;
++    STDOBJREF std;
+     struct apartment *apt;
+-    ULONG res;
+     HRESULT hr;
+ 
+-    hr = IStream_Read(stream, &obj, FIELD_OFFSET(struct OR_STANDARD, saResAddr.aStringArray), &res);
+-    if (hr != S_OK) return STG_E_READFAULT;
++    if (FAILED(hr = read_std_objref(stream, flags, &std, NULL))) return hr;
+ 
+-    if (obj.saResAddr.wNumEntries)
+-    {
+-        ERR("unsupported size of DUALSTRINGARRAY\n");
+-        return E_NOTIMPL;
+-    }
++    TRACE("oxid = %s, oid = %s, ipid = %s\n", wine_dbgstr_longlong(std.oxid),
++            wine_dbgstr_longlong(std.oid), wine_dbgstr_guid(&std.ipid));
+ 
+-    TRACE("oxid = %s, oid = %s, ipid = %s\n", wine_dbgstr_longlong(obj.std.oxid),
+-            wine_dbgstr_longlong(obj.std.oid), wine_dbgstr_guid(&obj.std.ipid));
+-
+-    if (!(apt = apartment_findfromoxid(obj.std.oxid)))
++    if (!(apt = apartment_findfromoxid(std.oxid)))
+     {
+         WARN("Could not map OXID %s to apartment object\n",
+-            wine_dbgstr_longlong(obj.std.oxid));
++            wine_dbgstr_longlong(std.oxid));
+         return RPC_E_INVALID_OBJREF;
+     }
+ 
+-    if (!(stubmgr = get_stub_manager(apt, obj.std.oid)))
++    if (!(stubmgr = get_stub_manager(apt, std.oid)))
+     {
+         apartment_release(apt);
+         ERR("could not map object ID to stub manager, oxid=%s, oid=%s\n",
+-            wine_dbgstr_longlong(obj.std.oxid), wine_dbgstr_longlong(obj.std.oid));
++            wine_dbgstr_longlong(std.oxid), wine_dbgstr_longlong(std.oid));
+         return RPC_E_INVALID_OBJREF;
+     }
+ 
+-    stub_manager_release_marshal_data(stubmgr, obj.std.flags & SORFP_PROXYTABLESTRONG ? 1 : obj.std.cPublicRefs,
+-            &obj.std.ipid, obj.std.flags & SORFP_TABLEWEAK);
++    stub_manager_release_marshal_data(stubmgr, std.flags & SORFP_PROXYTABLESTRONG ? 1 : std.cPublicRefs,
++            &std.ipid, std.flags & SORFP_TABLEWEAK);
+ 
+-    stub_manager_int_release(stubmgr);
++    if (!stub_manager_int_release(stubmgr) && !apt->multi_threaded && apt->tid != GetCurrentThreadId())
++    {
++        /* the object is released on its own thread: wait for that, but not for a thread that waits itself */
++        DWORD_PTR result;
++        if (apt->win) SendMessageTimeoutW(apt->win, DM_RELEASESTUBS, 0, 0, SMTO_NORMAL, 1000, &result);
++    }
+     apartment_release(apt);
+ 
+     return S_OK;
+@@ -700,14 +753,15 @@ static HRESULT std_release_marshal_data(IStream *stream)
+ HRESULT WINAPI CoReleaseMarshalData(IStream *stream)
+ {
+     IMarshal *marshal;
++    ULONG flags;
+     HRESULT hr;
+ 
+     TRACE("%p\n", stream);
+ 
+-    hr = get_unmarshaler_from_stream(stream, &marshal, NULL);
++    hr = get_unmarshaler_from_stream(stream, &marshal, NULL, &flags);
+     if (hr == S_FALSE)
+     {
+-        hr = std_release_marshal_data(stream);
++        hr = std_release_marshal_data(stream, flags);
+         if (hr != S_OK)
+             ERR("StdMarshal ReleaseMarshalData failed with error %#lx\n", hr);
+         return hr;
+@@ -725,11 +779,10 @@ HRESULT WINAPI CoReleaseMarshalData(IStream *stream)
+ }
+ 
+ static HRESULT std_unmarshal_interface(MSHCTX dest_context, void *dest_context_data,
+-        IStream *stream, REFIID riid, void **ppv, BOOL dest_context_known)
++        IStream *stream, ULONG flags, REFIID riid, void **ppv, BOOL dest_context_known)
+ {
+     struct stub_manager *stubmgr = NULL;
+-    struct OR_STANDARD obj;
+-    ULONG res;
++    STDOBJREF std;
+     HRESULT hres;
+     struct apartment *apt, *stub_apt;
+ 
+@@ -743,21 +796,14 @@ static HRESULT std_unmarshal_interface(MSHCTX dest_context, void *dest_context_d
+     }
+ 
+     /* read STDOBJREF from wire */
+-    hres = IStream_Read(stream, &obj, FIELD_OFFSET(struct OR_STANDARD, saResAddr.aStringArray), &res);
+-    if (hres != S_OK)
++    if (FAILED(hres = read_std_objref(stream, flags, &std, NULL)))
+     {
+         apartment_release(apt);
+-        return STG_E_READFAULT;
+-    }
+-
+-    if (obj.saResAddr.wNumEntries)
+-    {
+-        ERR("unsupported size of DUALSTRINGARRAY\n");
+-        return E_NOTIMPL;
++        return hres;
+     }
+ 
+     /* check if we're marshalling back to ourselves */
+-    if ((apartment_getoxid(apt) == obj.std.oxid) && (stubmgr = get_stub_manager(apt, obj.std.oid)))
++    if ((apartment_getoxid(apt) == std.oxid) && (stubmgr = get_stub_manager(apt, std.oid)))
+     {
+         TRACE("Unmarshalling object marshalled in same apartment for iid %s, "
+               "returning original object %p\n", debugstr_guid(riid), stubmgr->object);
+@@ -765,8 +811,8 @@ static HRESULT std_unmarshal_interface(MSHCTX dest_context, void *dest_context_d
+         hres = IUnknown_QueryInterface(stubmgr->object, riid, ppv);
+ 
+         /* unref the ifstub. FIXME: only do this on success? */
+-        if (!stub_manager_is_table_marshaled(stubmgr, &obj.std.ipid))
+-            stub_manager_ext_release(stubmgr, obj.std.cPublicRefs, obj.std.flags & SORFP_TABLEWEAK, FALSE);
++        if (!stub_manager_is_table_marshaled(stubmgr, &std.ipid))
++            stub_manager_ext_release(stubmgr, std.cPublicRefs, std.flags & SORFP_TABLEWEAK, FALSE);
+ 
+         stub_manager_int_release(stubmgr);
+         apartment_release(apt);
+@@ -778,29 +824,29 @@ static HRESULT std_unmarshal_interface(MSHCTX dest_context, void *dest_context_d
+      * ignore table marshaling and normal marshaling rules regarding number of
+      * unmarshals, etc, but if you abuse these rules then your proxy could end
+      * up returning RPC_E_DISCONNECTED. */
+-    if ((stub_apt = apartment_findfromoxid(obj.std.oxid)))
++    if ((stub_apt = apartment_findfromoxid(std.oxid)))
+     {
+-        if ((stubmgr = get_stub_manager(stub_apt, obj.std.oid)))
++        if ((stubmgr = get_stub_manager(stub_apt, std.oid)))
+         {
+-            if (!stub_manager_notify_unmarshal(stubmgr, &obj.std.ipid))
++            if (!stub_manager_notify_unmarshal(stubmgr, &std.ipid))
+                 hres = CO_E_OBJNOTCONNECTED;
+             if (SUCCEEDED(hres) && !dest_context_known)
+-                hres = ipid_get_dest_context(&obj.std.ipid, &dest_context, &dest_context_data);
++                hres = ipid_get_dest_context(&std.ipid, &dest_context, &dest_context_data);
+         }
+         else
+         {
+             WARN("Couldn't find object for OXID %s, OID %s, assuming disconnected\n",
+-                wine_dbgstr_longlong(obj.std.oxid),
+-                wine_dbgstr_longlong(obj.std.oid));
++                wine_dbgstr_longlong(std.oxid),
++                wine_dbgstr_longlong(std.oid));
+             hres = CO_E_OBJNOTCONNECTED;
+         }
+     }
+     else
+         TRACE("Treating unmarshal from OXID %s as inter-process\n",
+-            wine_dbgstr_longlong(obj.std.oxid));
++            wine_dbgstr_longlong(std.oxid));
+ 
+     if (hres == S_OK)
+-        hres = unmarshal_object(&obj.std, apt, dest_context,
++        hres = unmarshal_object(&std, apt, dest_context,
+                                 dest_context_data, riid,
+                                 stubmgr ? &stubmgr->oxid_info : NULL, ppv);
+ 
+@@ -814,6 +860,8 @@ static HRESULT std_unmarshal_interface(MSHCTX dest_context, void *dest_context_d
+     return hres;
+ }
+ 
++static HRESULT handler_unmarshal_interface(IStream *stream, REFIID riid, void **ppv);
++
+ /***********************************************************************
+  *            CoUnmarshalInterface        (combase.@)
+  */
+@@ -821,6 +869,7 @@ HRESULT WINAPI CoUnmarshalInterface(IStream *stream, REFIID riid, void **ppv)
+ {
+     IMarshal *marshal;
+     IUnknown *object;
++    ULONG flags;
+     HRESULT hr;
+     IID iid;
+ 
+@@ -829,10 +878,13 @@ HRESULT WINAPI CoUnmarshalInterface(IStream *stream, REFIID riid, void **ppv)
+     if (!stream || !ppv)
+         return E_INVALIDARG;
+ 
+-    hr = get_unmarshaler_from_stream(stream, &marshal, &iid);
++    hr = get_unmarshaler_from_stream(stream, &marshal, &iid, &flags);
+     if (hr == S_FALSE)
+     {
+-        hr = std_unmarshal_interface(0, NULL, stream, &iid, (void **)&object, FALSE);
++        if (flags & OBJREF_HANDLER)
++            hr = handler_unmarshal_interface(stream, &iid, (void **)&object);
++        else
++            hr = std_unmarshal_interface(0, NULL, stream, flags, &iid, (void **)&object, FALSE);
+         if (hr != S_OK)
+             ERR("StdMarshal UnmarshalInterface failed, hr %#lx\n", hr);
+     }
+@@ -894,6 +946,15 @@ static inline HRESULT get_facbuf_for_iid(REFIID riid, IPSFactoryBuffer **facbuf)
+ }
+ 
+ /* marshals an object into a STDOBJREF structure */
++static BOOL is_agile(IUnknown *object)
++{
++    IUnknown *unk;
++
++    if (FAILED(IUnknown_QueryInterface(object, &IID_IAgileObject, (void **)&unk)) || !unk) return FALSE;
++    IUnknown_Release(unk);
++    return TRUE;
++}
++
+ HRESULT marshal_object(struct apartment *apt, STDOBJREF *stdobjref, REFIID riid, IUnknown *object,
+     DWORD dest_context, void *dest_context_data, MSHLFLAGS mshlflags)
+ {
+@@ -916,6 +977,8 @@ HRESULT marshal_object(struct apartment *apt, STDOBJREF *stdobjref, REFIID riid,
+         stdobjref->flags |= SORFP_TABLEWEAK;
+     if (mshlflags & MSHLFLAGS_NOPING)
+         stdobjref->flags |= SORF_NOPING;
++    if (is_agile(object))
++        stdobjref->flags |= SORF_FREETHREADED;
+     stdobjref->oid = manager->oid;
+ 
+     tablemarshal = ((mshlflags & MSHLFLAGS_TABLESTRONG) || (mshlflags & MSHLFLAGS_TABLEWEAK));
+@@ -991,15 +1054,21 @@ static void proxy_manager_destroy(struct proxy_manager * This);
+ static HRESULT proxy_manager_find_ifproxy(struct proxy_manager * This, REFIID riid, struct ifproxy ** ifproxy_found);
+ static HRESULT proxy_manager_query_local_interface(struct proxy_manager * This, REFIID riid, void ** ppv);
+ 
++static HRESULT proxy_manager_query_interfaces(struct proxy_manager *This, ULONG cMQIs, MULTI_QI *pMQIs);
++
+ static HRESULT WINAPI ClientIdentity_QueryInterface(IMultiQI * iface, REFIID riid, void ** ppv)
+ {
++    struct proxy_manager *This = impl_from_IMultiQI(iface);
+     HRESULT hr;
+     MULTI_QI mqi;
+ 
+     TRACE("%s\n", debugstr_guid(riid));
+ 
++    if (This->handler && !IsEqualIID(riid, &IID_IUnknown))
++        return IUnknown_QueryInterface(This->handler, riid, ppv);
++
+     mqi.pIID = riid;
+-    hr = IMultiQI_QueryMultipleInterfaces(iface, 1, &mqi);
++    hr = proxy_manager_query_interfaces(This, 1, &mqi);
+     *ppv = mqi.pItf;
+ 
+     return hr;
+@@ -1025,6 +1094,22 @@ static ULONG WINAPI ClientIdentity_Release(IMultiQI *iface)
+ static HRESULT WINAPI ClientIdentity_QueryMultipleInterfaces(IMultiQI *iface, ULONG cMQIs, MULTI_QI *pMQIs)
+ {
+     struct proxy_manager *This = impl_from_IMultiQI(iface);
++    ULONG i, count = 0;
++
++    if (!This->handler) return proxy_manager_query_interfaces(This, cMQIs, pMQIs);
++
++    for (i = 0; i < cMQIs; i++)
++    {
++        pMQIs[i].pItf = NULL;
++        pMQIs[i].hr = IMultiQI_QueryInterface(iface, pMQIs[i].pIID, (void **)&pMQIs[i].pItf);
++        if (pMQIs[i].hr == S_OK) count++;
++    }
++    return count == cMQIs ? S_OK : count ? S_FALSE : E_NOINTERFACE;
++}
++
++/* what the proxy manager itself and the remote object have */
++static HRESULT proxy_manager_query_interfaces(struct proxy_manager *This, ULONG cMQIs, MULTI_QI *pMQIs)
++{
+     REMQIRESULT *qiresults = NULL;
+     ULONG nonlocal_mqis = 0;
+     ULONG i;
+@@ -1053,6 +1138,17 @@ static HRESULT WINAPI ClientIdentity_QueryMultipleInterfaces(IMultiQI *iface, UL
+ 
+     TRACE("%ld interfaces not found locally\n", nonlocal_mqis);
+ 
++    /* a handler is there before the first interface */
++    if (nonlocal_mqis && list_empty(&This->interfaces))
++    {
++        for (i = 0; i < nonlocal_mqis; i++)
++        {
++            pMQIs[mapping[i]].pItf = NULL;
++            pMQIs[mapping[i]].hr = E_NOINTERFACE;
++        }
++        nonlocal_mqis = 0;
++    }
++
+     /* if we have more than one interface not found locally then we must try
+      * to query the remote object for it */
+     if (nonlocal_mqis != 0)
+@@ -1163,7 +1259,7 @@ static HRESULT WINAPI Proxy_GetMarshalSizeMax(
+     IMarshal *iface, REFIID riid, void* pv, DWORD dwDestContext,
+     void* pvDestContext, DWORD mshlflags, DWORD* pSize)
+ {
+-    *pSize = FIELD_OFFSET(OBJREF, u_objref.u_standard.saResAddr.aStringArray);
++    *pSize = impl_from_IMarshal(iface)->handler ? HANDLER_OBJREF_SIZE : STD_OBJREF_SIZE;
+     return S_OK;
+ }
+ 
+@@ -1251,8 +1347,7 @@ static HRESULT WINAPI Proxy_MarshalInterface(
+                 wine_dbgstr_longlong(stdobjref.oid),
+                 debugstr_guid(&stdobjref.ipid));
+             fill_std_objref(&objref, riid, &stdobjref);
+-            hr = IStream_Write(pStm, &objref, FIELD_OFFSET(OBJREF,
+-                        u_objref.u_standard.saResAddr.aStringArray), NULL);
++            hr = write_objref(pStm, &objref, This->handler ? &This->handler_clsid : NULL);
+         }
+     }
+     else
+@@ -1290,8 +1385,7 @@ static HRESULT WINAPI Proxy_MarshalInterface(
+                 }
+ 
+                 fill_std_objref(&objref, riid, &stdobjref);
+-                hr = IStream_Write(pStm, &objref, FIELD_OFFSET(OBJREF,
+-                            u_objref.u_standard.saResAddr.aStringArray), NULL);
++                hr = write_objref(pStm, &objref, This->handler ? &This->handler_clsid : NULL);
+                 if (FAILED(hr) || mshlflags == MSHLFLAGS_TABLEWEAK)
+                 {
+                     REMINTERFACEREF rif;
+@@ -1631,6 +1725,9 @@ static HRESULT proxy_manager_construct(
+     This->IMarshal_iface.lpVtbl = &ProxyMarshal_Vtbl;
+     This->IClientSecurity_iface.lpVtbl = &ProxyCliSec_Vtbl;
+ 
++    This->handler = NULL;
++    memset(&This->handler_clsid, 0, sizeof(This->handler_clsid));
++
+     list_init(&This->entry);
+     list_init(&This->interfaces);
+ 
+@@ -2002,6 +2099,16 @@ static void proxy_manager_destroy(struct proxy_manager * This)
+         LeaveCriticalSection(&This->parent->cs);
+     }
+ 
++    /* the handler still uses its outer object: that must not end once more */
++    if (This->handler)
++    {
++        IUnknown *handler = This->handler;
++
++        This->refs = 0x10000;
++        This->handler = NULL;
++        IUnknown_Release(handler);
++    }
++
+     /* destroy all of the interface proxies */
+     while ((cursor = list_head(&This->interfaces)))
+     {
+@@ -2115,14 +2222,16 @@ static HRESULT WINAPI StdMarshalImpl_GetUnmarshalClass(IMarshal *iface, REFIID r
+ static HRESULT WINAPI StdMarshalImpl_GetMarshalSizeMax(IMarshal *iface, REFIID riid, void *pv,
+         DWORD dwDestContext, void *pvDestContext, DWORD mshlflags, DWORD *pSize)
+ {
+-    *pSize = FIELD_OFFSET(OBJREF, u_objref.u_standard.saResAddr.aStringArray);
++    *pSize = HANDLER_OBJREF_SIZE; /* the largest */
+     return S_OK;
+ }
+ 
+ static HRESULT WINAPI StdMarshalImpl_MarshalInterface(IMarshal *iface, IStream *stream, REFIID riid, void *pv,
+         DWORD dest_context, void *dest_context_data, DWORD mshlflags)
+ {
+-    ULONG res;
++    IStdMarshalInfo *info;
++    BOOL handler = FALSE;
++    CLSID clsid;
+     HRESULT hr;
+     OBJREF objref;
+     struct apartment *apt;
+@@ -2148,7 +2257,15 @@ static HRESULT WINAPI StdMarshalImpl_MarshalInterface(IMarshal *iface, IStream *
+         return hr;
+     }
+ 
+-    return IStream_Write(stream, &objref, FIELD_OFFSET(OBJREF, u_objref.u_standard.saResAddr.aStringArray), &res);
++    if (SUCCEEDED(IUnknown_QueryInterface((IUnknown *)pv, &IID_IStdMarshalInfo, (void **)&info)))
++    {
++        handler = SUCCEEDED(IStdMarshalInfo_GetClassForHandler(info, dest_context, dest_context_data, &clsid)) &&
++                  !IsEqualGUID(&clsid, &GUID_NULL);
++        if (handler) TRACE("handler %s\n", debugstr_guid(&clsid));
++        IStdMarshalInfo_Release(info);
++    }
++
++    return write_objref(stream, &objref, handler ? &clsid : NULL);
+ }
+ 
+ /* helper for StdMarshalImpl_UnmarshalInterface - does the unmarshaling with
+@@ -2191,7 +2308,8 @@ static HRESULT unmarshal_object(const STDOBJREF *stdobjref, struct apartment *ap
+             IRpcChannelBuffer *chanbuf;
+             hr = rpc_create_clientchannel(&stdobjref->oxid, &stdobjref->ipid,
+                     &proxy_manager->oxid_info, riid, proxy_manager->dest_context,
+-                    proxy_manager->dest_context_data, &chanbuf, apt);
++                    proxy_manager->dest_context_data, &chanbuf,
++                    (stdobjref->flags & SORF_FREETHREADED) ? NULL : apt);
+             if (hr == S_OK)
+                 hr = proxy_manager_create_ifproxy(proxy_manager, stdobjref, riid, chanbuf, &ifproxy);
+         }
+@@ -2238,13 +2356,13 @@ static HRESULT WINAPI StdMarshalImpl_UnmarshalInterface(IMarshal *iface, IStream
+         return RPC_E_INVALID_OBJREF;
+     }
+ 
+-    if (!(objref.flags & OBJREF_STANDARD))
++    if (!(objref.flags & (OBJREF_STANDARD | OBJREF_HANDLER)))
+     {
+         FIXME("unsupported objref.flags = %lx\n", objref.flags);
+         return E_NOTIMPL;
+     }
+ 
+-    return std_unmarshal_interface(marshal->dest_context, marshal->dest_context_data, stream, riid, ppv, TRUE);
++    return std_unmarshal_interface(marshal->dest_context, marshal->dest_context_data, stream, objref.flags, riid, ppv, TRUE);
+ }
+ 
+ static HRESULT WINAPI StdMarshalImpl_ReleaseMarshalData(IMarshal *iface, IStream *stream)
+@@ -2268,13 +2386,13 @@ static HRESULT WINAPI StdMarshalImpl_ReleaseMarshalData(IMarshal *iface, IStream
+         return RPC_E_INVALID_OBJREF;
+     }
+ 
+-    if (!(objref.flags & OBJREF_STANDARD))
++    if (!(objref.flags & (OBJREF_STANDARD | OBJREF_HANDLER)))
+     {
+         FIXME("unsupported objref.flags = %lx\n", objref.flags);
+         return E_NOTIMPL;
+     }
+ 
+-    return std_release_marshal_data(stream);
++    return std_release_marshal_data(stream, objref.flags);
+ }
+ 
+ static HRESULT WINAPI StdMarshalImpl_DisconnectObject(IMarshal *iface, DWORD reserved)
+@@ -2442,6 +2560,156 @@ static const IMarshalVtbl aggregated_marshal_vtbl =
+     aggregated_marshal_DisconnectObject,
+ };
+ 
++/* What a handler gets: all that the proxy manager has without the handler */
++struct handler_inner
++{
++    IUnknown IUnknown_iface;
++    LONG refcount;
++    struct proxy_manager *manager;   /* holds the handler, and that holds this */
++};
++
++static inline struct handler_inner *handler_inner_from_IUnknown(IUnknown *iface)
++{
++    return CONTAINING_RECORD(iface, struct handler_inner, IUnknown_iface);
++}
++
++static HRESULT WINAPI handler_inner_QueryInterface(IUnknown *iface, REFIID riid, void **ppv)
++{
++    MULTI_QI mqi = {riid};
++    HRESULT hr;
++
++    if (IsEqualIID(&IID_IUnknown, riid))
++    {
++        IUnknown_AddRef(iface);
++        *ppv = iface;
++        return S_OK;
++    }
++    hr = proxy_manager_query_interfaces(handler_inner_from_IUnknown(iface)->manager, 1, &mqi);
++    *ppv = mqi.pItf;
++    return hr;
++}
++
++static ULONG WINAPI handler_inner_AddRef(IUnknown *iface)
++{
++    return InterlockedIncrement(&handler_inner_from_IUnknown(iface)->refcount);
++}
++
++static ULONG WINAPI handler_inner_Release(IUnknown *iface)
++{
++    struct handler_inner *inner = handler_inner_from_IUnknown(iface);
++    ULONG refcount = InterlockedDecrement(&inner->refcount);
++
++    if (!refcount) free(inner);
++    return refcount;
++}
++
++static const IUnknownVtbl handler_inner_vtbl =
++{
++    handler_inner_QueryInterface,
++    handler_inner_AddRef,
++    handler_inner_Release,
++};
++
++static HRESULT handler_inner_create(IUnknown *outer, IUnknown **inner)
++{
++    struct handler_inner *object;
++
++    /* the outer object can only be what proxy_manager_create_handler() gave */
++    if (((IMultiQI *)outer)->lpVtbl != &ClientIdentity_Vtbl)
++    {
++        FIXME("%p is no proxy\n", outer);
++        return E_NOTIMPL;
++    }
++    if (!(object = malloc(sizeof(*object)))) return E_OUTOFMEMORY;
++    object->IUnknown_iface.lpVtbl = &handler_inner_vtbl;
++    object->refcount = 1;
++    object->manager = impl_from_IMultiQI((IMultiQI *)outer);
++    *inner = &object->IUnknown_iface;
++    return S_OK;
++}
++
++static void proxy_manager_create_handler(struct proxy_manager *This, const CLSID *clsid)
++{
++    IClassFactory *factory;
++    IUnknown *handler;
++    HRESULT hr;
++
++    /* handlers live in every kind of apartment, like proxies */
++    if (FAILED(hr = CoGetClassObject(clsid, CLSCTX_INPROC_HANDLER | CLSCTX_PS_DLL, NULL, &IID_IClassFactory, (void **)&factory)))
++    {
++        WARN("no handler %s, hr %#lx\n", debugstr_guid(clsid), hr);
++        return;
++    }
++    hr = IClassFactory_CreateInstance(factory, (IUnknown *)&This->IMultiQI_iface, &IID_IUnknown, (void **)&handler);
++    IClassFactory_Release(factory);
++    if (FAILED(hr))
++    {
++        WARN("handler %s can't be created, hr %#lx\n", debugstr_guid(clsid), hr);
++        return;
++    }
++
++    EnterCriticalSection(&This->cs);
++    if (!This->handler)
++    {
++        This->handler_clsid = *clsid;
++        This->handler = handler;
++        handler = NULL;
++    }
++    LeaveCriticalSection(&This->cs);
++    if (handler) IUnknown_Release(handler);
++}
++
++/* the common header is read already */
++static HRESULT handler_unmarshal_interface(IStream *stream, REFIID riid, void **ppv)
++{
++    struct proxy_manager *manager = NULL;
++    struct stub_manager *stubmgr;
++    LARGE_INTEGER offset;
++    struct apartment *apt;
++    IUnknown *object;
++    IMarshal *marshal;
++    STDOBJREF std;
++    CLSID clsid;
++    HRESULT hr;
++
++    if (FAILED(hr = read_std_objref(stream, OBJREF_HANDLER, &std, &clsid))) return hr;
++    offset.QuadPart = (LONG)(FIELD_OFFSET(OBJREF, u_objref) - HANDLER_OBJREF_SIZE);
++    if (FAILED(hr = IStream_Seek(stream, offset, STREAM_SEEK_CUR, NULL))) return hr;
++
++    if (!(apt = apartment_get_current_or_mta())) return CO_E_NOTINITIALIZED;
++
++    /* the object itself needs no handler */
++    if (apartment_getoxid(apt) == std.oxid && (stubmgr = get_stub_manager(apt, std.oid)))
++        stub_manager_int_release(stubmgr);
++    else
++    {
++        if (!find_proxy_manager(apt, std.oxid, std.oid, &manager) &&
++            FAILED(hr = proxy_manager_construct(apt, std.flags, std.oxid, std.oid, NULL, &manager)))
++            WARN("no proxy manager, hr %#lx\n", hr);
++        if (manager && !manager->handler) proxy_manager_create_handler(manager, &clsid);
++    }
++    apartment_release(apt);
++
++    if (manager && manager->handler &&
++        SUCCEEDED(IUnknown_QueryInterface(manager->handler, &IID_IMarshal, (void **)&marshal)))
++    {
++        offset.QuadPart = -(LONG)FIELD_OFFSET(OBJREF, u_objref);
++        if (SUCCEEDED(hr = IStream_Seek(stream, offset, STREAM_SEEK_CUR, NULL)))
++            hr = IMarshal_UnmarshalInterface(marshal, stream, riid, (void **)&object);
++        IMarshal_Release(marshal);
++        if (hr == S_OK)
++        {
++            /* the handler may have the interface itself */
++            hr = IMultiQI_QueryInterface(&manager->IMultiQI_iface, riid, ppv);
++            IUnknown_Release(object);
++        }
++    }
++    else hr = std_unmarshal_interface(0, NULL, stream, OBJREF_HANDLER, riid, ppv, FALSE);
++
++    if (manager) IMultiQI_Release(&manager->IMultiQI_iface);
++    return hr;
++}
++
+ /***********************************************************************
+  *            CoGetStdMarshalEx    (combase.@)
+  */
+@@ -2456,8 +2724,7 @@ HRESULT WINAPI CoGetStdMarshalEx(IUnknown *outer, DWORD flags, IUnknown **inner)
+     if (flags != SMEXF_SERVER)
+     {
+         if (flags != SMEXF_HANDLER) return E_INVALIDARG;
+-        FIXME("no handler for %p.\n", outer);
+-        return E_NOTIMPL;
++        return handler_inner_create(outer, inner);
+     }
+ 
+     if (!(object = calloc(1, sizeof(*object)))) return E_OUTOFMEMORY;
+diff --git a/dlls/combase/roapi.c b/dlls/combase/roapi.c
+index aff0204..7524e7e 100644
+--- a/dlls/combase/roapi.c
++++ b/dlls/combase/roapi.c
+@@ -41,11 +41,12 @@ struct activatable_class_data
+ };
+ 
+ /* The library of a class, or the CLSID of one that is in another program */
+-static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out, CLSID *clsid)
++static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out, CLSID *clsid, BOOL *mta_only)
+ {
+     ACTCTX_SECTION_KEYED_DATA data;
+ 
+     *out = NULL;
++    *mta_only = FALSE;
+ 
+     /* search activation context first */
+     data.cbSize = sizeof(data);
+@@ -58,10 +59,24 @@ static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out, CLSID
+         return S_OK;
+     }
+ 
+-    return winrt_get_class_location(classid, out, clsid);
++    return winrt_get_class_location(classid, out, clsid, mta_only);
+ }
+ 
+ 
++/* Applications have a token of their own kind */
++static BOOL is_app_container(void)
++{
++    static int container = -1;
++    DWORD value = 0, size;
++
++    if (container == -1)
++    {
++        if (!GetTokenInformation(GetCurrentProcessToken(), TokenIsAppContainer, &value, sizeof(value), &size)) value = 0;
++        container = !!value;
++    }
++    return container;
++}
++
+ /***********************************************************************
+  *      RoInitialize (combase.@)
+  */
+@@ -69,6 +84,7 @@ HRESULT WINAPI RoInitialize(RO_INIT_TYPE type)
+ {
+     switch (type) {
+     case RO_INIT_SINGLETHREADED:
++        if (is_app_container()) return apartment_initialize_asta();
+         return CoInitializeEx(NULL, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+     default:
+         FIXME("type %d\n", type);
+@@ -85,39 +101,17 @@ void WINAPI RoUninitialize(void)
+     CoUninitialize();
+ }
+ 
+-/***********************************************************************
+- *      RoGetActivationFactory (combase.@)
+- */
+-HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID iid, void **class_factory)
++static HRESULT get_factory_from_library(HSTRING classid, const WCHAR *library, REFIID iid, void **class_factory)
+ {
+     PFNGETACTIVATIONFACTORY pDllGetActivationFactory;
+     IActivationFactory *factory;
+-    WCHAR *library;
+     HMODULE module;
+-    CLSID clsid;
+     HRESULT hr;
+ 
+-    TRACE("(%s, %s, %p)\n", debugstr_hstring(classid), debugstr_guid(iid), class_factory);
+-
+-    if (!iid || !class_factory)
+-        return E_INVALIDARG;
+-
+-    if (FAILED(hr = ensure_mta()))
+-        return hr;
+-
+-    hr = get_library_for_classid(WindowsGetStringRawBuffer(classid, NULL), &library, &clsid);
+-    if (FAILED(hr))
+-    {
+-        ERR("Failed to find library for %s\n", debugstr_hstring(classid));
+-        return hr;
+-    }
+-    if (!library) return CoGetClassObject(&clsid, CLSCTX_LOCAL_SERVER, NULL, iid, class_factory);
+-
+     if (!(module = LoadLibraryW(library)))
+     {
+         ERR("Failed to load module %s\n", debugstr_w(library));
+-        hr = HRESULT_FROM_WIN32(GetLastError());
+-        goto done;
++        return HRESULT_FROM_WIN32(GetLastError());
+     }
+ 
+     if (!(pDllGetActivationFactory = (void *)GetProcAddress(module, "DllGetActivationFactory")))
+@@ -146,11 +140,130 @@ HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID
+     }
+ 
+ done:
+-    free(library);
+     if (module) FreeLibrary(module);
+     return hr;
+ }
+ 
++/* Classes that say so in the registry only live in the multi-threaded apartment:
++ * threads that have an apartment of their own get a proxy. */
++struct mta_activation
++{
++    HSTRING classid;
++    const WCHAR *library;
++    const IID *iid;
++    BOOL instance;
++    IStream *stream;
++    HANDLE done;
++    HRESULT hr;
++    GUID causality_id;
++};
++
++static DWORD CALLBACK mta_activation_proc(void *arg)
++{
++    struct mta_activation *activation = arg;
++    IUnknown *obj = NULL;
++    struct tlsdata *tlsdata;
++    GUID old_causality_id;
++    HRESULT hr, init;
++
++    init = CoInitializeEx(NULL, COINIT_MULTITHREADED);
++    /* what it calls in the thread that waits belongs to that thread's call */
++    if (SUCCEEDED(com_get_tlsdata(&tlsdata)))
++    {
++        old_causality_id = tlsdata->causality_id;
++        tlsdata->causality_id = activation->causality_id;
++    }
++    else tlsdata = NULL;
++
++    if (activation->instance)
++    {
++        IActivationFactory *factory;
++
++        hr = get_factory_from_library(activation->classid, activation->library, &IID_IActivationFactory, (void **)&factory);
++        if (SUCCEEDED(hr))
++        {
++            hr = IActivationFactory_ActivateInstance(factory, (IInspectable **)&obj);
++            IActivationFactory_Release(factory);
++        }
++    }
++    else hr = get_factory_from_library(activation->classid, activation->library, activation->iid, (void **)&obj);
++
++    if (SUCCEEDED(hr))
++    {
++        hr = CoMarshalInterThreadInterfaceInStream(activation->iid, obj, &activation->stream);
++        IUnknown_Release(obj);
++    }
++    activation->hr = hr;
++    if (tlsdata) tlsdata->causality_id = old_causality_id;
++    if (SUCCEEDED(init)) CoUninitialize();
++    SetEvent(activation->done);
++    return 0;
++}
++
++static BOOL is_in_sta(void)
++{
++    struct tlsdata *data;
++
++    return SUCCEEDED(com_get_tlsdata(&data)) && data->apt && !data->apt->multi_threaded;
++}
++
++static HRESULT activate_in_mta(HSTRING classid, const WCHAR *library, REFIID iid, BOOL instance, void **obj)
++{
++    struct mta_activation activation = { classid, library, iid, instance };
++    DWORD index;
++
++    CoGetCurrentLogicalThreadId(&activation.causality_id);
++
++    TRACE("%s from %s\n", debugstr_hstring(classid), debugstr_w(library));
++
++    *obj = NULL;
++    if (!(activation.done = CreateEventW(NULL, TRUE, FALSE, NULL)))
++        return HRESULT_FROM_WIN32(GetLastError());
++    if (!QueueUserWorkItem(mta_activation_proc, &activation, WT_EXECUTELONGFUNCTION))
++        activation.hr = HRESULT_FROM_WIN32(GetLastError());
++    else
++    {
++        if (FAILED(CoWaitForMultipleHandles(0, INFINITE, 1, &activation.done, &index)))
++            WaitForSingleObject(activation.done, INFINITE);
++        if (SUCCEEDED(activation.hr))
++            activation.hr = CoGetInterfaceAndReleaseStream(activation.stream, iid, obj);
++    }
++    CloseHandle(activation.done);
++    return activation.hr;
++}
++
++/***********************************************************************
++ *      RoGetActivationFactory (combase.@)
++ */
++HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID iid, void **class_factory)
++{
++    WCHAR *library;
++    BOOL mta_only;
++    CLSID clsid;
++    HRESULT hr;
++
++    TRACE("(%s, %s, %p)\n", debugstr_hstring(classid), debugstr_guid(iid), class_factory);
++
++    if (!iid || !class_factory)
++        return E_INVALIDARG;
++
++    if (FAILED(hr = ensure_mta()))
++        return hr;
++
++    hr = get_library_for_classid(WindowsGetStringRawBuffer(classid, NULL), &library, &clsid, &mta_only);
++    if (FAILED(hr))
++    {
++        ERR("Failed to find library for %s\n", debugstr_hstring(classid));
++        return hr;
++    }
++    if (!library) return CoGetClassObject(&clsid, CLSCTX_LOCAL_SERVER, NULL, iid, class_factory);
++
++    if (!mta_only || !is_in_sta() || FAILED(hr = activate_in_mta(classid, library, iid, FALSE, class_factory)))
++        hr = get_factory_from_library(classid, library, iid, class_factory);
++    free(library);
++    return hr;
++}
++
+ /***********************************************************************
+  *      RoGetParameterizedTypeInstanceIID (combase.@)
+  */
+@@ -170,10 +283,21 @@ HRESULT WINAPI RoGetParameterizedTypeInstanceIID(UINT32 name_element_count, cons
+ HRESULT WINAPI RoActivateInstance(HSTRING classid, IInspectable **instance)
+ {
+     IActivationFactory *factory;
++    WCHAR *library;
++    BOOL mta_only;
++    CLSID clsid;
+     HRESULT hr;
+ 
+     TRACE("(%s, %p)\n", debugstr_hstring(classid), instance);
+ 
++    if (instance && is_in_sta() && SUCCEEDED(ensure_mta()) &&
++        SUCCEEDED(get_library_for_classid(WindowsGetStringRawBuffer(classid, NULL), &library, &clsid, &mta_only)))
++    {
++        hr = library && mta_only ? activate_in_mta(classid, library, &IID_IInspectable, TRUE, (void **)instance) : E_FAIL;
++        free(library);
++        if (SUCCEEDED(hr)) return hr;
++    }
++
+     hr = RoGetActivationFactory(classid, &IID_IActivationFactory, (void **)&factory);
+     if (SUCCEEDED(hr))
+     {
+@@ -389,6 +513,15 @@ void WINAPI RoFailFastWithErrorContextInternal2(HRESULT error, ULONG exception_c
+     RaiseFailFastException(NULL, NULL, 0);
+ }
+ 
++/***********************************************************************
++ *      RoFailFastWithErrorContext (combase.@)
++ */
++void WINAPI RoFailFastWithErrorContext(HRESULT error)
++{
++    ERR("ends for error %#lx.\n", error);
++    RaiseFailFastException(NULL, NULL, 0);
++}
++
+ /***********************************************************************
+  *      RoGetApartmentIdentifier (combase.@)
+  */
+@@ -464,6 +597,15 @@ BOOL WINAPI RoOriginateLanguageException(HRESULT error, HSTRING message, IUnknow
+     return FALSE;
+ }
+ 
++/***********************************************************************
++ *      RoCaptureErrorContext (combase.@)
++ */
++HRESULT WINAPI RoCaptureErrorContext(HRESULT error)
++{
++    TRACE("%#lx\n", error);
++    return S_OK;
++}
++
+ /***********************************************************************
+  *      RoOriginateError (combase.@)
+  */
+diff --git a/dlls/combase/rpc.c b/dlls/combase/rpc.c
+index df47f12..983947a 100644
+--- a/dlls/combase/rpc.c
++++ b/dlls/combase/rpc.c
+@@ -1451,7 +1451,7 @@ static inline HRESULT ClientRpcChannelBuffer_IsCorrectApartment(ClientRpcChannel
+ {
+     if (!apt)
+         return S_FALSE;
+-    if (This->oxid != apartment_getoxid(apt))
++    if (This->oxid && This->oxid != apartment_getoxid(apt))
+         return S_FALSE;
+     return S_OK;
+ }
+@@ -1489,10 +1489,10 @@ static HRESULT WINAPI ClientRpcChannelBuffer_SendReceive(LPRPCCHANNELBUFFER ifac
+      * because the calling thread isn't re-enterable.
+      * Note: doing a COM call during the processing of a sent message is
+      * only disallowed if a client call is already being waited for
+-     * completion */
++     * completion, and if the sender waits: it doesn't for a notification */
+     if (!apt->multi_threaded &&
+         tlsdata->pending_call_count_client &&
+-        InSendMessage())
++        (InSendMessageEx( NULL ) & (ISMEX_SEND | ISMEX_REPLIED)) == ISMEX_SEND)
+     {
+         ERR("can't make an outgoing COM call in response to a sent message\n");
+         apartment_release(apt);
+@@ -1807,7 +1807,7 @@ HRESULT rpc_create_clientchannel(const OXID *oxid, const IPID *ipid,
+     This->super.dest_context = dest_context;
+     This->super.dest_context_data = dest_context_data;
+     This->bind = bind;
+-    This->oxid = apartment_getoxid(apt);
++    This->oxid = apt ? apartment_getoxid(apt) : 0; /* 0: for all apartments */
+     This->server_pid = oxid_info->dwPid;
+     This->event = NULL;
+     This->iid = *iid;
+@@ -1982,6 +1982,19 @@ static HRESULT unmarshal_ORPCTHAT(RPC_MESSAGE *msg, ORPCTHAT *orpcthat,
+     return S_OK;
+ }
+ 
++GUID rpc_get_call_causality(const struct dispatch_params *params)
++{
++    if (params->msg->cbBuffer < sizeof(WIRE_ORPCTHIS)) return GUID_NULL;
++    return ((const WIRE_ORPCTHIS *)params->msg->Buffer)->cid;
++}
++
++/* for a call that is not going to be executed */
++void rpc_fail_call(struct dispatch_params *params, HRESULT hr)
++{
++    params->hr = hr;
++    if (params->handle) SetEvent(params->handle);
++}
++
+ void rpc_execute_call(struct dispatch_params *params)
+ {
+     struct message_state *message_state = NULL;
+diff --git a/dlls/combase/stubmanager.c b/dlls/combase/stubmanager.c
+index 566f92c..86b3307 100644
+--- a/dlls/combase/stubmanager.c
++++ b/dlls/combase/stubmanager.c
+@@ -291,6 +291,21 @@ static void stub_manager_delete(struct stub_manager *m)
+     free(m);
+ }
+ 
++/* what the thread of a single-threaded apartment has to release because the last reference went elsewhere */
++void apartment_release_dead_stubs(struct apartment *apt)
++{
++    struct list *entry;
++
++    for (;;)
++    {
++        EnterCriticalSection(&apt->cs);
++        if ((entry = list_head(&apt->dead_stubmgrs))) list_remove(entry);
++        LeaveCriticalSection(&apt->cs);
++        if (!entry) break;
++        stub_manager_delete(LIST_ENTRY(entry, struct stub_manager, entry));
++    }
++}
++
+ /* increments the internal refcount */
+ static ULONG stub_manager_int_addref(struct stub_manager *m)
+ {
+@@ -310,6 +325,7 @@ ULONG stub_manager_int_release(struct stub_manager *m)
+ {
+     ULONG refs;
+     struct apartment *apt = m->apt;
++    HWND win = NULL;
+ 
+     EnterCriticalSection(&apt->cs);
+     refs = --m->refs;
+@@ -318,12 +334,19 @@ ULONG stub_manager_int_release(struct stub_manager *m)
+ 
+     /* remove from apartment so no other thread can access it... */
+     if (!refs)
++    {
+         list_remove(&m->entry);
++        /* the object may have windows, for example, so its last release belongs on its thread */
++        if (!apt->multi_threaded && apt->tid != GetCurrentThreadId() && (win = apt->win))
++            list_add_tail(&apt->dead_stubmgrs, &m->entry);
++    }
+ 
+     LeaveCriticalSection(&apt->cs);
+ 
+     /* ... so now we can delete it without being inside the apartment critsec */
+-    if (!refs)
++    if (win)
++        PostMessageW(win, DM_RELEASESTUBS, 0, 0);
++    else if (!refs)
+         stub_manager_delete(m);
+ 
+     return refs;
+diff --git a/dlls/msvcrt/cpp.c b/dlls/msvcrt/cpp.c
+index c8537bd..6b81ba4 100644
+--- a/dlls/msvcrt/cpp.c
++++ b/dlls/msvcrt/cpp.c
+@@ -910,7 +910,10 @@ void WINAPI _CxxThrowException( void *object, const cxx_exception_type *type )
+          winrt_exception_info **info = *(winrt_exception_info ***)object - 1;
+ 
+          type = (*info)->exception_type;
++#if _MSVCR_VER
++         /* the exceptions of Windows' own wincorlib.dll, which uses msvcrt.dll, end before this */
+          (*info)->set_exception_info( info );
++#endif
+     }
+ 
+     args[0] = CXX_FRAME_MAGIC_VC6;
+diff --git a/dlls/msvcrt/exception_ptr.c b/dlls/msvcrt/exception_ptr.c
+index 383d161..4feebb4 100644
+--- a/dlls/msvcrt/exception_ptr.c
++++ b/dlls/msvcrt/exception_ptr.c
+@@ -50,7 +50,7 @@ __ASM_GLOBAL_FUNC( call_dtor,
+                    "ret" )
+ #endif
+ 
+-#if _MSVCR_VER >= 100
++#if _MSVCR_VER >= 100 || !_MSVCR_VER
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(msvcrt);
+ 
+@@ -189,7 +189,7 @@ void __cdecl __ExceptionPtrCurrentException(exception_ptr *ep)
+     exception_ptr_from_record(ep, msvcrt_get_thread_data()->exc_record);
+ }
+ 
+-#if _MSVCR_VER >= 110
++#if _MSVCR_VER >= 110 || !_MSVCR_VER
+ /*********************************************************************
+  * ?__ExceptionPtrToBool@@YA_NPBX@Z
+  * ?__ExceptionPtrToBool@@YA_NPEBX@Z
+@@ -244,4 +244,4 @@ bool __cdecl __ExceptionPtrCompare(const exception_ptr *ep1, const exception_ptr
+ 
+ #endif
+ 
+-#endif /* _MSVCR_VER >= 100 */
++#endif /* _MSVCR_VER >= 100 || !_MSVCR_VER */
+diff --git a/dlls/msvcrt/msvcrt.spec b/dlls/msvcrt/msvcrt.spec
+index 93e85ad..3f73862 100644
+--- a/dlls/msvcrt/msvcrt.spec
++++ b/dlls/msvcrt/msvcrt.spec
+@@ -174,6 +174,16 @@
+ @ extern _HUGE MSVCRT__HUGE
+ @ cdecl _Strftime(ptr long str ptr ptr)
+ @ cdecl _XcptFilter(long ptr)
++@ cdecl __ExceptionPtrAssign(ptr ptr)
++@ cdecl __ExceptionPtrCompare(ptr ptr)
++@ cdecl __ExceptionPtrCopy(ptr ptr)
++@ cdecl __ExceptionPtrCopyException(ptr ptr ptr)
++@ cdecl __ExceptionPtrCreate(ptr)
++@ cdecl __ExceptionPtrCurrentException(ptr)
++@ cdecl __ExceptionPtrDestroy(ptr)
++@ cdecl __ExceptionPtrRethrow(ptr)
++@ stub __ExceptionPtrSwap
++@ cdecl __ExceptionPtrToBool(ptr)
+ @ stdcall -arch=!i386 __C_specific_handler(ptr long ptr ptr)
+ @ cdecl __CppXcptFilter(long ptr)
+ # stub __CxxCallUnwindDelDtor
+diff --git a/dlls/ole32/clipboard.c b/dlls/ole32/clipboard.c
+index 88d1d1b..ac66e5e 100644
+--- a/dlls/ole32/clipboard.c
++++ b/dlls/ole32/clipboard.c
+@@ -70,6 +70,7 @@
+ #include "winuser.h"
+ #include "winerror.h"
+ #include "winnls.h"
++#include "appmodel.h"
+ #include "ole2.h"
+ #include "wine/debug.h"
+ #include "olestd.h"
+@@ -2324,3 +2325,32 @@ HRESULT WINAPI OleIsCurrentClipboard(IDataObject *data)
+ 
+     return (data == clipbrd->src_data) ? S_OK : S_FALSE;
+ }
++
++/***********************************************************************
++ *           OleGetPackageClipboardOwner [OLE32.@]
++ *
++ * The full name of the package whose app owns the clipboard, NULL if it has no owner or a desktop program.
++ */
++HRESULT WINAPI OleGetPackageClipboardOwner(WCHAR **name)
++{
++    HWND owner = GetClipboardOwner();
++    UINT32 len = 0;
++    HANDLE process;
++    DWORD pid = 0;
++
++    TRACE("(%p)\n", name);
++
++    if (!name) return E_INVALIDARG;
++    *name = NULL;
++
++    if (!owner || !GetWindowThreadProcessId(owner, &pid)) return S_OK;
++    if (!(process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid))) return S_OK;
++    if (GetPackageFullName(process, &len, NULL) == ERROR_INSUFFICIENT_BUFFER &&
++        (*name = CoTaskMemAlloc(len * sizeof(WCHAR))) && GetPackageFullName(process, &len, *name))
++    {
++        CoTaskMemFree(*name);
++        *name = NULL;
++    }
++    CloseHandle(process);
++    return S_OK;
++}
+diff --git a/dlls/ole32/ole32.spec b/dlls/ole32/ole32.spec
+index 3c94b42..70a7871 100644
+--- a/dlls/ole32/ole32.spec
++++ b/dlls/ole32/ole32.spec
+@@ -220,6 +220,66 @@
+ @ stdcall MonikerCommonPrefixWith(ptr ptr ptr)
+ @ stub MonikerRelativePathTo
+ @ stdcall Ole32DllGetClassObject(ptr ptr ptr)
++@ stdcall -private NdrProxyForwardingFunction3() rpcrt4.NdrProxyForwardingFunction3
++@ stdcall -private NdrProxyForwardingFunction4() rpcrt4.NdrProxyForwardingFunction4
++@ stdcall -private NdrProxyForwardingFunction5() rpcrt4.NdrProxyForwardingFunction5
++@ stdcall -private NdrProxyForwardingFunction6() rpcrt4.NdrProxyForwardingFunction6
++@ stdcall -private NdrProxyForwardingFunction7() rpcrt4.NdrProxyForwardingFunction7
++@ stdcall -private NdrProxyForwardingFunction8() rpcrt4.NdrProxyForwardingFunction8
++@ stdcall -private NdrProxyForwardingFunction9() rpcrt4.NdrProxyForwardingFunction9
++@ stdcall -private NdrProxyForwardingFunction10() rpcrt4.NdrProxyForwardingFunction10
++@ stdcall -private NdrProxyForwardingFunction11() rpcrt4.NdrProxyForwardingFunction11
++@ stdcall -private NdrProxyForwardingFunction12() rpcrt4.NdrProxyForwardingFunction12
++@ stdcall -private NdrProxyForwardingFunction13() rpcrt4.NdrProxyForwardingFunction13
++@ stdcall -private NdrProxyForwardingFunction14() rpcrt4.NdrProxyForwardingFunction14
++@ stdcall -private NdrProxyForwardingFunction15() rpcrt4.NdrProxyForwardingFunction15
++@ stdcall -private NdrProxyForwardingFunction16() rpcrt4.NdrProxyForwardingFunction16
++@ stdcall -private NdrProxyForwardingFunction17() rpcrt4.NdrProxyForwardingFunction17
++@ stdcall -private NdrProxyForwardingFunction18() rpcrt4.NdrProxyForwardingFunction18
++@ stdcall -private NdrProxyForwardingFunction19() rpcrt4.NdrProxyForwardingFunction19
++@ stdcall -private NdrProxyForwardingFunction20() rpcrt4.NdrProxyForwardingFunction20
++@ stdcall -private NdrProxyForwardingFunction21() rpcrt4.NdrProxyForwardingFunction21
++@ stdcall -private NdrProxyForwardingFunction22() rpcrt4.NdrProxyForwardingFunction22
++@ stdcall -private NdrProxyForwardingFunction23() rpcrt4.NdrProxyForwardingFunction23
++@ stdcall -private NdrProxyForwardingFunction24() rpcrt4.NdrProxyForwardingFunction24
++@ stdcall -private NdrProxyForwardingFunction25() rpcrt4.NdrProxyForwardingFunction25
++@ stdcall -private NdrProxyForwardingFunction26() rpcrt4.NdrProxyForwardingFunction26
++@ stdcall -private NdrProxyForwardingFunction27() rpcrt4.NdrProxyForwardingFunction27
++@ stdcall -private NdrProxyForwardingFunction28() rpcrt4.NdrProxyForwardingFunction28
++@ stdcall -private NdrProxyForwardingFunction29() rpcrt4.NdrProxyForwardingFunction29
++@ stdcall -private NdrProxyForwardingFunction30() rpcrt4.NdrProxyForwardingFunction30
++@ stdcall -private NdrProxyForwardingFunction31() rpcrt4.NdrProxyForwardingFunction31
++@ stdcall -private NdrProxyForwardingFunction32() rpcrt4.NdrProxyForwardingFunction32
++@ stdcall -private ObjectStublessClient3() rpcrt4.ObjectStublessClient3
++@ stdcall -private ObjectStublessClient4() rpcrt4.ObjectStublessClient4
++@ stdcall -private ObjectStublessClient5() rpcrt4.ObjectStublessClient5
++@ stdcall -private ObjectStublessClient6() rpcrt4.ObjectStublessClient6
++@ stdcall -private ObjectStublessClient7() rpcrt4.ObjectStublessClient7
++@ stdcall -private ObjectStublessClient8() rpcrt4.ObjectStublessClient8
++@ stdcall -private ObjectStublessClient9() rpcrt4.ObjectStublessClient9
++@ stdcall -private ObjectStublessClient10() rpcrt4.ObjectStublessClient10
++@ stdcall -private ObjectStublessClient11() rpcrt4.ObjectStublessClient11
++@ stdcall -private ObjectStublessClient12() rpcrt4.ObjectStublessClient12
++@ stdcall -private ObjectStublessClient13() rpcrt4.ObjectStublessClient13
++@ stdcall -private ObjectStublessClient14() rpcrt4.ObjectStublessClient14
++@ stdcall -private ObjectStublessClient15() rpcrt4.ObjectStublessClient15
++@ stdcall -private ObjectStublessClient16() rpcrt4.ObjectStublessClient16
++@ stdcall -private ObjectStublessClient17() rpcrt4.ObjectStublessClient17
++@ stdcall -private ObjectStublessClient18() rpcrt4.ObjectStublessClient18
++@ stdcall -private ObjectStublessClient19() rpcrt4.ObjectStublessClient19
++@ stdcall -private ObjectStublessClient20() rpcrt4.ObjectStublessClient20
++@ stdcall -private ObjectStublessClient21() rpcrt4.ObjectStublessClient21
++@ stdcall -private ObjectStublessClient22() rpcrt4.ObjectStublessClient22
++@ stdcall -private ObjectStublessClient23() rpcrt4.ObjectStublessClient23
++@ stdcall -private ObjectStublessClient24() rpcrt4.ObjectStublessClient24
++@ stdcall -private ObjectStublessClient25() rpcrt4.ObjectStublessClient25
++@ stdcall -private ObjectStublessClient26() rpcrt4.ObjectStublessClient26
++@ stdcall -private ObjectStublessClient27() rpcrt4.ObjectStublessClient27
++@ stdcall -private ObjectStublessClient28() rpcrt4.ObjectStublessClient28
++@ stdcall -private ObjectStublessClient29() rpcrt4.ObjectStublessClient29
++@ stdcall -private ObjectStublessClient30() rpcrt4.ObjectStublessClient30
++@ stdcall -private ObjectStublessClient31() rpcrt4.ObjectStublessClient31
++@ stdcall -private ObjectStublessClient32() rpcrt4.ObjectStublessClient32
+ @ stdcall OleBuildVersion()
+ @ stdcall OleConvertIStorageToOLESTREAM(ptr ptr)
+ @ stdcall OleConvertIStorageToOLESTREAMEx(ptr long long long long ptr ptr)
+@@ -250,6 +310,7 @@
+ @ stdcall OleGetClipboard(ptr)
+ @ stdcall OleGetIconOfClass(ptr ptr long)
+ @ stdcall OleGetIconOfFile(wstr long)
++@ stdcall OleGetPackageClipboardOwner(ptr)
+ @ stdcall OleInitialize(ptr)
+ @ stdcall OleInitializeWOW(long long)
+ @ stdcall OleIsCurrentClipboard(ptr)
+diff --git a/include/objbase.h b/include/objbase.h
+index 116e78a..0bbce48 100644
+--- a/include/objbase.h
++++ b/include/objbase.h
+@@ -413,7 +413,9 @@ typedef enum tagCOWAIT_FLAGS
+     COWAIT_DEFAULT        = 0x00000000,
+     COWAIT_WAITALL        = 0x00000001,
+     COWAIT_ALERTABLE      = 0x00000002,
+-    COWAIT_INPUTAVAILABLE = 0x00000004
++    COWAIT_INPUTAVAILABLE = 0x00000004,
++    COWAIT_DISPATCH_CALLS = 0x00000008,
++    COWAIT_DISPATCH_WINDOW_MESSAGES = 0x00000010
+ } COWAIT_FLAGS;
+ 
+ WINOLE32API HRESULT WINAPI CoWaitForMultipleHandles(DWORD dwFlags,DWORD dwTimeout,ULONG cHandles,LPHANDLE pHandles,LPDWORD lpdwindex);

@@ -1,0 +1,605 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwrite: justified text, functions of Windows 10
+
+Purpose: text in apps.
+Wine before: GetJustificationOpportunities() and the calls after it were stubs.
+Change: they work, with the values that Windows gives; no kashidas for Arabic. The
+private interfaces that Windows 10's XAML asks for are there.
+Evidence: compared with dwrite.dll of Windows 10; Calculator.
+Scope: programs that justify text themselves.
+---
+ dlls/dwrite/analyzer.c       | 349 ++++++++++++++++++++++++++++++++++++++++++-
+ dlls/dwrite/dwrite_private.h |   3 +
+ dlls/dwrite/format.c         | 127 ++++++++++++++++
+ 3 files changed, 472 insertions(+), 7 deletions(-)
+
+diff --git a/dlls/dwrite/analyzer.c b/dlls/dwrite/analyzer.c
+index 8548d85..32ae73a 100644
+--- a/dlls/dwrite/analyzer.c
++++ b/dlls/dwrite/analyzer.c
+@@ -21,6 +21,7 @@
+ 
+ #define COBJMACROS
+ 
++#include <float.h>
+ #include <math.h>
+ 
+ #include "dwrite_private.h"
+@@ -1284,6 +1285,10 @@ static HRESULT analyze_linebreaks(IDWriteTextAnalysisSource *source, UINT32 posi
+     return S_OK;
+ }
+ 
++/* Not documented: Windows 10's XAML asks it for the direction of a text */
++static const GUID iid_text_analyzer_private = {0xb7e6163e, 0x7f46, 0x43b4, {0x84, 0xb3, 0xe4, 0xe6, 0x24, 0x9c, 0x36, 0x5e}};
++static IUnknown textanalyzer_private;
++
+ static HRESULT WINAPI dwritetextanalyzer_QueryInterface(IDWriteTextAnalyzer2 *iface, REFIID riid, void **obj)
+ {
+     TRACE("%s, %p.\n", debugstr_guid(riid), obj);
+@@ -1297,6 +1302,12 @@ static HRESULT WINAPI dwritetextanalyzer_QueryInterface(IDWriteTextAnalyzer2 *if
+         return S_OK;
+     }
+ 
++    if (IsEqualIID(riid, &iid_text_analyzer_private))
++    {
++        *obj = &textanalyzer_private;
++        return S_OK;
++    }
++
+     WARN("%s not implemented.\n", debugstr_guid(riid));
+ 
+     *obj = NULL;
+@@ -2174,22 +2185,262 @@ static HRESULT WINAPI dwritetextanalyzer1_GetTextComplexity(IDWriteTextAnalyzer2
+     return hr;
+ }
+ 
++/* The first character that belongs to a cluster; index is that of its first glyph, *pos where to go on. */
++static UINT32 get_cluster_char(const WCHAR *text, const UINT16 *clustermap, UINT32 length, UINT32 index, UINT32 *pos)
++{
++    UINT32 i = *pos;
++
++    while (i < length && clustermap[i] < index) i++;
++    if (i == length || clustermap[i] > index) return 0;
++    *pos = i;
++    if (IS_HIGH_SURROGATE(text[i]) && i + 1 < length && IS_LOW_SURROGATE(text[i + 1]))
++        return 0x10000 + ((text[i] - 0xd800) << 10) + (text[i + 1] - 0xdc00);
++    return text[i];
++}
++
+ static HRESULT WINAPI dwritetextanalyzer1_GetJustificationOpportunities(IDWriteTextAnalyzer2 *iface,
+     IDWriteFontFace *face, FLOAT font_em_size, DWRITE_SCRIPT_ANALYSIS sa, UINT32 length, UINT32 glyph_count,
+     const WCHAR *text, const UINT16 *clustermap, const DWRITE_SHAPING_GLYPH_PROPERTIES *prop, DWRITE_JUSTIFICATION_OPPORTUNITY *jo)
+ {
+-    FIXME("(%p %.2f %u %u %u %s %p %p %p): stub\n", face, font_em_size, sa.script, length, glyph_count,
++    float space_compression = font_em_size / 8.0f;
++    UINT32 i, end, last, pos = 0;
++
++    TRACE("%p, %.2f, %u, %u, %u, %s, %p, %p, %p.\n", face, font_em_size, sa.script, length, glyph_count,
+         debugstr_wn(text, length), clustermap, prop, jo);
+-    return E_NOTIMPL;
++
++    if (font_em_size < 0.0f) return E_INVALIDARG;
++    if (!glyph_count) return S_OK;
++    if (!length || !text || !clustermap || !prop || !jo) return E_INVALIDARG;
++
++    if (face)
++    {
++        DWRITE_GLYPH_METRICS glyph_metrics;
++        DWRITE_FONT_METRICS metrics;
++        UINT32 space = ' ';
++        UINT16 glyph = 0;
++
++        IDWriteFontFace_GetMetrics(face, &metrics);
++        IDWriteFontFace_GetGlyphIndices(face, &space, 1, &glyph);
++        if (metrics.designUnitsPerEm && SUCCEEDED(IDWriteFontFace_GetDesignGlyphMetrics(face, &glyph, 1, &glyph_metrics, FALSE)))
++            space_compression = (float)glyph_metrics.advanceWidth * font_em_size / metrics.designUnitsPerEm / 2.0f;
++    }
++
++    /* kashidas are not inserted: such glyphs get no opportunity */
++    for (i = 0; i < glyph_count; i = end)
++    {
++        DWRITE_JUSTIFICATION_OPPORTUNITY o = { 0 };
++        BOOL whole_cluster = FALSE;
++        unsigned int class;
++        UINT32 ch;
++
++        for (end = i + 1; end < glyph_count && !prop[end].isClusterStart; end++) ;
++        if (prop[i].isZeroWidthSpace)
++        {
++            jo[i] = o;
++            end = i + 1;
++            continue;
++        }
++
++        class = prop[i].justification;
++        ch = get_cluster_char(text, clustermap, length, i, &pos);
++        if (class == SCRIPT_JUSTIFY_NONE || class == SCRIPT_JUSTIFY_CHARACTER)
++            class = opentype_is_whitespace(ch) ? SCRIPT_JUSTIFY_BLANK : SCRIPT_JUSTIFY_CHARACTER;
++
++        switch (class)
++        {
++        case SCRIPT_JUSTIFY_CHARACTER:
++        {
++            const DWRITE_SCRIPT_PROPERTIES *script = &dwritescripts_properties[get_char_script(ch)].props;
++
++            o.applyToLeadingEdge = o.applyToTrailingEdge = 1;
++            if (!script->isDiscreteWriting) break;
++            o.compressionPriority = 2;
++            o.compressionMaximum = font_em_size / 32.0f;
++            if (script->isBlockWriting || (script->isDistributedWithinCluster && !script->usesWordDividers))
++            {
++                o.expansionPriority = 2;
++                o.expansionMaximum = font_em_size / 4.0f;
++                o.allowResidualExpansion = 1;
++            }
++            else
++            {
++                o.expansionPriority = 3;
++                o.expansionMaximum = font_em_size / 8.0f;
++            }
++            whole_cluster = script->isDistributedWithinCluster;
++            break;
++        }
++        case SCRIPT_JUSTIFY_ARABIC_BLANK:
++        case SCRIPT_JUSTIFY_BLANK:
++        {
++            /* the spaces of a given width do not change */
++            BOOL fixed = class == SCRIPT_JUSTIFY_BLANK && ch >= 0x2000 && ch <= 0x200b;
++
++            if (!fixed && (class != SCRIPT_JUSTIFY_BLANK || ch != 0x3000))
++            {
++                o.expansionPriority = 2;
++                o.expansionMaximum = font_em_size / 2.0f;
++                o.allowResidualExpansion = 1;
++            }
++            if (!fixed)
++            {
++                o.compressionPriority = 2;
++                o.compressionMaximum = min(space_compression, font_em_size / 4.0f);
++            }
++            o.applyToTrailingEdge = 1;
++            break;
++        }
++        }
++
++        for (last = i; i < end; i++)
++        {
++            jo[i] = o;
++            if (whole_cluster)
++            {
++                if (prop[i].isDiacritic || prop[i].isZeroWidthSpace) jo[i].applyToLeadingEdge = jo[i].applyToTrailingEdge = 0;
++                continue;
++            }
++            if (i != last && !prop[i].isZeroWidthSpace)
++            {
++                jo[last].applyToTrailingEdge = 0;
++                last = i;
++            }
++            else if (i != last) jo[i].applyToTrailingEdge = 0;
++            if (!prop[i].isClusterStart) jo[i].applyToLeadingEdge = 0;
++        }
++    }
++
++    return S_OK;
++}
++
++static inline unsigned int justification_edges(const DWRITE_JUSTIFICATION_OPPORTUNITY *jo)
++{
++    return jo->applyToLeadingEdge + jo->applyToTrailingEdge;
++}
++
++/* How much more of the line is to be filled after every glyph got its share; the shares go to delta. */
++static void justify_expand(float width, UINT32 count, const DWRITE_JUSTIFICATION_OPPORTUNITY *jo, float *delta)
++{
++    unsigned int priority, i, edges = 0;
++
++    for (priority = 1; priority < 256 && width > FLT_EPSILON; priority++)
++    {
++        unsigned int limited = 0, unlimited = 0;
++        float sum = 0.0f, share, total, amount;
++        BOOL full;
++
++        for (i = 0; i < count; i++)
++        {
++            if (jo[i].expansionPriority != priority) continue;
++            if ((amount = jo[i].expansionMaximum * justification_edges(&jo[i])) <= 0.0f) continue;
++            if (amount < FLT_MAX)
++            {
++                sum += amount;
++                limited++;
++            }
++            else unlimited++;
++        }
++        if (!(limited + unlimited)) continue;
++
++        share = width / (limited + unlimited);
++        total = sum + unlimited * share;
++        if ((full = total < width) && unlimited) share = (width - sum) / unlimited;
++        total = width / total;
++
++        for (i = 0; i < count; i++)
++        {
++            if (jo[i].expansionPriority != priority) continue;
++            if ((amount = jo[i].expansionMaximum * justification_edges(&jo[i])) <= 0.0f) continue;
++            if (amount >= FLT_MAX) amount = share;
++            if (!full) amount *= total;
++            if (amount < jo[i].expansionMinimum) continue;
++            width -= amount;
++            delta[i] += amount;
++        }
++    }
++
++    for (i = 0; i < count; i++) edges += justification_edges(&jo[i]);
++    if (width <= FLT_EPSILON || !edges) return;
++    for (i = 0; i < count; i++)
++        if (jo[i].allowResidualExpansion) delta[i] += width / edges * justification_edges(&jo[i]);
++}
++
++static void justify_compress(float width, UINT32 count, const DWRITE_JUSTIFICATION_OPPORTUNITY *jo, const float *advances,
++        float *delta)
++{
++    unsigned int priority, i, edges = 0;
++
++    for (priority = 1; priority < 256 && width < -FLT_EPSILON; priority++)
++    {
++        float sum = 0.0f, scale, amount;
++
++        for (i = 0; i < count; i++)
++        {
++            if (jo[i].compressionPriority != priority) continue;
++            amount = jo[i].compressionMaximum * justification_edges(&jo[i]);
++            if (amount > 0.0f) sum += min(amount, advances[i]);
++        }
++        if (sum <= 0.0f) continue;
++
++        scale = min(-width / sum, 1.0f);
++        for (i = 0; i < count && width < 0.0f; i++)
++        {
++            if (jo[i].compressionPriority != priority) continue;
++            amount = jo[i].compressionMaximum * justification_edges(&jo[i]);
++            if (amount <= 0.0f) continue;
++            amount = min(amount, advances[i]) * scale;
++            width += amount;
++            delta[i] -= amount;
++        }
++    }
++
++    for (i = 0; i < count; i++) edges += justification_edges(&jo[i]);
++    if (width >= -FLT_EPSILON || !edges) return;
++    for (i = 0; i < count; i++)
++        if (jo[i].allowResidualCompression) delta[i] -= min(-width / edges * justification_edges(&jo[i]), advances[i]);
+ }
+ 
+ static HRESULT WINAPI dwritetextanalyzer1_JustifyGlyphAdvances(IDWriteTextAnalyzer2 *iface,
+     FLOAT width, UINT32 glyph_count, const DWRITE_JUSTIFICATION_OPPORTUNITY *jo, const FLOAT *advances,
+     const DWRITE_GLYPH_OFFSET *offsets, FLOAT *justifiedadvances, DWRITE_GLYPH_OFFSET *justifiedoffsets)
+ {
+-    FIXME("(%.2f %u %p %p %p %p %p): stub\n", width, glyph_count, jo, advances, offsets, justifiedadvances,
+-        justifiedoffsets);
+-    return E_NOTIMPL;
++    float sum = 0.0f, missing, *delta;
++    UINT32 i, j;
++
++    TRACE("%.2f, %u, %p, %p, %p, %p, %p.\n", width, glyph_count, jo, advances, offsets, justifiedadvances, justifiedoffsets);
++
++    if (width < 0.0f) return E_INVALIDARG;
++    if (!glyph_count) return S_OK;
++    if (!jo || !advances || !offsets || !justifiedadvances || !justifiedoffsets) return E_INVALIDARG;
++    if (!(delta = calloc(glyph_count, sizeof(*delta)))) return E_OUTOFMEMORY;
++
++    for (i = 0; i < glyph_count; i++) sum += advances[i];
++    missing = width - sum;
++    if (missing > 0.0f && missing >= sum / glyph_count * FLT_EPSILON) justify_expand(missing, glyph_count, jo, delta);
++    else if (missing < 0.0f) justify_compress(missing, glyph_count, jo, advances, delta);
++
++    memmove(justifiedadvances, advances, glyph_count * sizeof(*advances));
++    memmove(justifiedoffsets, offsets, glyph_count * sizeof(*offsets));
++    for (i = 0; i < glyph_count; i++)
++    {
++        float after = delta[i];
++
++        if (!delta[i]) continue;
++        justifiedadvances[i] += delta[i];
++        if (jo[i].applyToLeadingEdge)
++        {
++            float before = jo[i].applyToTrailingEdge ? delta[i] / 2.0f : delta[i];
++
++            justifiedoffsets[i].advanceOffset += before;
++            after -= before;
++        }
++        /* marks without a width of their own stay where their letter is */
++        for (j = i + 1; j < glyph_count && !justifiedadvances[j] && !delta[j]; j++)
++            justifiedoffsets[j].advanceOffset -= after;
++    }
++
++    free(delta);
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dwritetextanalyzer1_GetJustifiedGlyphs(IDWriteTextAnalyzer2 *iface,
+@@ -2199,10 +2450,24 @@ static HRESULT WINAPI dwritetextanalyzer1_GetJustifiedGlyphs(IDWriteTextAnalyzer
+     const DWRITE_SHAPING_GLYPH_PROPERTIES *prop, UINT32 *actual_count, UINT16 *modified_clustermap,
+     UINT16 *modified_indices, FLOAT *modified_advances, DWRITE_GLYPH_OFFSET *modified_offsets)
+ {
+-    FIXME("(%p %.2f %u %u %u %u %p %p %p %p %p %p %p %p %p %p %p): stub\n", face, font_em_size, sa.script,
++    TRACE("%p, %.2f, %u, %u, %u, %u, %p, %p, %p, %p, %p, %p, %p, %p, %p, %p, %p.\n", face, font_em_size, sa.script,
+         length, glyph_count, max_glyphcount, clustermap, indices, advances, justifiedadvances, justifiedoffsets,
+         prop, actual_count, modified_clustermap, modified_indices, modified_advances, modified_offsets);
+-    return E_NOTIMPL;
++
++    *actual_count = 0;
++    if (font_em_size < 0.0f || (length && (!clustermap || !modified_clustermap))) return E_INVALIDARG;
++    if (max_glyphcount && (!modified_indices || !modified_advances || !modified_offsets)) return E_INVALIDARG;
++    if (!glyph_count) return S_OK;
++    if (!indices || !advances || !justifiedadvances || !justifiedoffsets || !prop) return E_INVALIDARG;
++
++    /* only kashidas would be new glyphs, and GetJustificationOpportunities() leaves no room for them */
++    *actual_count = glyph_count;
++    if (max_glyphcount < glyph_count) return E_NOT_SUFFICIENT_BUFFER;
++    memmove(modified_indices, indices, glyph_count * sizeof(*indices));
++    memmove(modified_advances, justifiedadvances, glyph_count * sizeof(*justifiedadvances));
++    memmove(modified_offsets, justifiedoffsets, glyph_count * sizeof(*justifiedoffsets));
++    memmove(modified_clustermap, clustermap, length * sizeof(*clustermap));
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI dwritetextanalyzer2_GetGlyphOrientationTransform(IDWriteTextAnalyzer2 *iface,
+@@ -2336,6 +2601,76 @@ static const IDWriteTextAnalyzer2Vtbl textanalyzervtbl =
+ 
+ static IDWriteTextAnalyzer2 textanalyzer = { &textanalyzervtbl };
+ 
++static HRESULT WINAPI textanalyzer_private_QueryInterface(IUnknown *iface, REFIID riid, void **obj)
++{
++    return dwritetextanalyzer_QueryInterface(&textanalyzer, riid, obj);
++}
++
++static ULONG WINAPI textanalyzer_private_AddRef(IUnknown *iface)
++{
++    return 2;
++}
++
++static ULONG WINAPI textanalyzer_private_Release(IUnknown *iface)
++{
++    return 1;
++}
++
++/* The direction of the first letter that has one; without any, that of the paragraph. */
++static HRESULT WINAPI textanalyzer_private_GetFirstDirection(IUnknown *iface, IDWriteTextAnalysisSource *source,
++        UINT32 position, UINT32 length, DWRITE_READING_DIRECTION *direction, BOOL *none)
++{
++    enum { CLASS_L = 1, CLASS_R = 2, CLASS_AL = 5, CLASS_B = 13 }; /* see bidi.c */
++    struct text_source_context context;
++    HRESULT hr;
++
++    TRACE("%p, %u, %u, %p, %p.\n", source, position, length, direction, none);
++
++    *direction = DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
++    *none = TRUE;
++    if (!source || position + length < position) return E_INVALIDARG;
++
++    *direction = IDWriteTextAnalysisSource_GetParagraphReadingDirection(source);
++    if (!length) return S_OK;
++    if (FAILED(hr = text_source_context_init(&context, source, position, length))) return hr;
++    while (!text_source_get_next_u32_char(&context))
++    {
++        switch (get_char_bidi_class(context.ch))
++        {
++            case CLASS_L:
++                *direction = DWRITE_READING_DIRECTION_LEFT_TO_RIGHT;
++                *none = FALSE;
++                return S_OK;
++            case CLASS_R:
++            case CLASS_AL:
++                *direction = DWRITE_READING_DIRECTION_RIGHT_TO_LEFT;
++                *none = FALSE;
++                return S_OK;
++            case CLASS_B:
++                return S_OK;
++        }
++    }
++    return S_OK;
++}
++
++static const struct
++{
++    IUnknownVtbl unk;
++    HRESULT (WINAPI *GetFirstDirection)(IUnknown *iface, IDWriteTextAnalysisSource *source, UINT32 position,
++            UINT32 length, DWRITE_READING_DIRECTION *direction, BOOL *none);
++}
++textanalyzer_private_vtbl =
++{
++    {
++        textanalyzer_private_QueryInterface,
++        textanalyzer_private_AddRef,
++        textanalyzer_private_Release,
++    },
++    textanalyzer_private_GetFirstDirection,
++};
++
++static IUnknown textanalyzer_private = { &textanalyzer_private_vtbl.unk };
++
+ IDWriteTextAnalyzer2 *get_text_analyzer(void)
+ {
+     return &textanalyzer;
+diff --git a/dlls/dwrite/dwrite_private.h b/dlls/dwrite/dwrite_private.h
+index 2d7987d..a6b7f00 100644
+--- a/dlls/dwrite/dwrite_private.h
++++ b/dlls/dwrite/dwrite_private.h
+@@ -436,8 +436,11 @@ struct dwrite_textformat_data
+ struct dwrite_textformat
+ {
+     IDWriteTextFormat3 IDWriteTextFormat3_iface;
++    IUnknown private_iface;
+     LONG refcount;
+     struct dwrite_textformat_data format;
++    BOOL private_flags[3];
++    WCHAR *private_text;
+ };
+ 
+ struct dwrite_textformat *unsafe_impl_from_IDWriteTextFormat(IDWriteTextFormat *iface);
+diff --git a/dlls/dwrite/format.c b/dlls/dwrite/format.c
+index 01a6dfd..97f31ce 100644
+--- a/dlls/dwrite/format.c
++++ b/dlls/dwrite/format.c
+@@ -212,6 +212,9 @@ HRESULT format_set_vertical_orientation(struct dwrite_textformat_data *format, D
+     return S_OK;
+ }
+ 
++/* Not documented: Windows 10's XAML writes a text to it, which can be read back */
++static const GUID iid_text_format_private = {0x28d5197f, 0x3940, 0x4535, {0xb3, 0x15, 0xe3, 0x27, 0xe1, 0x3d, 0x84, 0x5b}};
++
+ static HRESULT WINAPI dwritetextformat_QueryInterface(IDWriteTextFormat3 *iface, REFIID riid, void **obj)
+ {
+     TRACE("%p, %s, %p.\n", iface, debugstr_guid(riid), obj);
+@@ -227,6 +230,13 @@ static HRESULT WINAPI dwritetextformat_QueryInterface(IDWriteTextFormat3 *iface,
+         return S_OK;
+     }
+ 
++    if (IsEqualIID(riid, &iid_text_format_private))
++    {
++        *obj = &impl_from_IDWriteTextFormat3(iface)->private_iface;
++        IDWriteTextFormat3_AddRef(iface);
++        return S_OK;
++    }
++
+     WARN("%s not implemented.\n", debugstr_guid(riid));
+ 
+     *obj = NULL;
+@@ -254,6 +264,7 @@ static ULONG WINAPI dwritetextformat_Release(IDWriteTextFormat3 *iface)
+     if (!refcount)
+     {
+         release_format_data(&format->format);
++        free(format->private_text);
+         free(format);
+     }
+ 
+@@ -705,6 +716,121 @@ static const IDWriteTextFormat3Vtbl dwritetextformatvtbl =
+     dwritetextformat3_SetAutomaticFontAxes,
+ };
+ 
++static inline struct dwrite_textformat *impl_from_private(IUnknown *iface)
++{
++    return CONTAINING_RECORD(iface, struct dwrite_textformat, private_iface);
++}
++
++static HRESULT WINAPI format_private_QueryInterface(IUnknown *iface, REFIID riid, void **obj)
++{
++    return IDWriteTextFormat3_QueryInterface(&impl_from_private(iface)->IDWriteTextFormat3_iface, riid, obj);
++}
++
++static ULONG WINAPI format_private_AddRef(IUnknown *iface)
++{
++    return IDWriteTextFormat3_AddRef(&impl_from_private(iface)->IDWriteTextFormat3_iface);
++}
++
++static ULONG WINAPI format_private_Release(IUnknown *iface)
++{
++    return IDWriteTextFormat3_Release(&impl_from_private(iface)->IDWriteTextFormat3_iface);
++}
++
++static HRESULT WINAPI format_private_SetFlag0(IUnknown *iface, BOOL set)
++{
++    impl_from_private(iface)->private_flags[0] = !!set;
++    return S_OK;
++}
++
++static BOOL WINAPI format_private_GetFlag0(IUnknown *iface)
++{
++    return impl_from_private(iface)->private_flags[0];
++}
++
++static HRESULT WINAPI format_private_SetFlag1(IUnknown *iface, BOOL set)
++{
++    impl_from_private(iface)->private_flags[1] = !!set;
++    return S_OK;
++}
++
++static BOOL WINAPI format_private_GetFlag1(IUnknown *iface)
++{
++    return impl_from_private(iface)->private_flags[1];
++}
++
++static HRESULT WINAPI format_private_SetFlag2(IUnknown *iface, BOOL set)
++{
++    impl_from_private(iface)->private_flags[2] = !!set;
++    return S_OK;
++}
++
++static BOOL WINAPI format_private_GetFlag2(IUnknown *iface)
++{
++    return impl_from_private(iface)->private_flags[2];
++}
++
++static UINT32 WINAPI format_private_GetTextLength(IUnknown *iface)
++{
++    struct dwrite_textformat *format = impl_from_private(iface);
++
++    return format->private_text ? wcslen(format->private_text) : 0;
++}
++
++static HRESULT WINAPI format_private_GetText(IUnknown *iface, WCHAR *text, UINT32 size)
++{
++    struct dwrite_textformat *format = impl_from_private(iface);
++
++    if (size) *text = 0;
++    if (size <= format_private_GetTextLength(iface)) return E_NOT_SUFFICIENT_BUFFER;
++    if (format->private_text) wcscpy(text, format->private_text);
++    return S_OK;
++}
++
++static HRESULT WINAPI format_private_SetText(IUnknown *iface, const WCHAR *text)
++{
++    struct dwrite_textformat *format = impl_from_private(iface);
++    WCHAR *copy;
++
++    TRACE("%p, %s.\n", iface, debugstr_w(text));
++
++    if (!text) return E_INVALIDARG;
++    if (!(copy = wcsdup(text))) return E_OUTOFMEMORY;
++    free(format->private_text);
++    format->private_text = copy;
++    return S_OK;
++}
++
++static const struct
++{
++    IUnknownVtbl unk;
++    HRESULT (WINAPI *SetFlag0)(IUnknown *iface, BOOL set);
++    BOOL (WINAPI *GetFlag0)(IUnknown *iface);
++    HRESULT (WINAPI *SetFlag1)(IUnknown *iface, BOOL set);
++    BOOL (WINAPI *GetFlag1)(IUnknown *iface);
++    HRESULT (WINAPI *SetFlag2)(IUnknown *iface, BOOL set);
++    BOOL (WINAPI *GetFlag2)(IUnknown *iface);
++    UINT32 (WINAPI *GetTextLength)(IUnknown *iface);
++    HRESULT (WINAPI *GetText)(IUnknown *iface, WCHAR *text, UINT32 size);
++    HRESULT (WINAPI *SetText)(IUnknown *iface, const WCHAR *text);
++}
++format_private_vtbl =
++{
++    {
++        format_private_QueryInterface,
++        format_private_AddRef,
++        format_private_Release,
++    },
++    format_private_SetFlag0,
++    format_private_GetFlag0,
++    format_private_SetFlag1,
++    format_private_GetFlag1,
++    format_private_SetFlag2,
++    format_private_GetFlag2,
++    format_private_GetTextLength,
++    format_private_GetText,
++    format_private_SetText,
++};
++
+ struct dwrite_textformat *unsafe_impl_from_IDWriteTextFormat(IDWriteTextFormat *iface)
+ {
+     return (iface->lpVtbl == (IDWriteTextFormatVtbl *)&dwritetextformatvtbl) ?
+@@ -735,6 +861,7 @@ HRESULT create_text_format(const WCHAR *family_name, IDWriteFontCollection *coll
+         return E_OUTOFMEMORY;
+ 
+     object->IDWriteTextFormat3_iface.lpVtbl = &dwritetextformatvtbl;
++    object->private_iface.lpVtbl = &format_private_vtbl.unk;
+     object->refcount = 1;
+     object->format.family_name = wcsdup(family_name);
+     object->format.family_len = wcslen(family_name);

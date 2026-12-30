@@ -1,0 +1,359 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] twinapi.appcore: services of windows and processes
+
+Purpose: Windows 8.1's and 10's file dialogs and shell windows.
+Windows behavior: twinapi.appcore.dll exports by ordinals 1 to 12 functions
+that attach objects to a window or the process under a GUID and find them
+again.
+Wine before: no such exports, and the file dialog lost its settings or
+crashed.
+Change: the functions, for the objects of the process that asks.
+Evidence: the calls of twinapi.dll, twinui.dll and comdlg32.dll on Windows 8.1
+and 10.
+Scope: all processes. Windows shares the objects with other processes too.
+---
+ dlls/twinapi.appcore/Makefile.in          |   5 +-
+ dlls/twinapi.appcore/services.c           | 294 ++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/twinapi.appcore/twinapi.appcore.spec |  12 ++
+ 3 files changed, 309 insertions(+), 2 deletions(-)
+ create mode 100644 dlls/twinapi.appcore/services.c
+
+diff --git a/dlls/twinapi.appcore/Makefile.in b/dlls/twinapi.appcore/Makefile.in
+index a68379f..9fbd1a4 100644
+--- a/dlls/twinapi.appcore/Makefile.in
++++ b/dlls/twinapi.appcore/Makefile.in
+@@ -1,6 +1,6 @@
+ EXTRADEFS = -D_CONTRACT_GEN
+ MODULE    = twinapi.appcore.dll
+-IMPORTS   = combase advapi32
++IMPORTS   = combase user32 advapi32
+ 
+ SOURCES = \
+ 	advertising_manager.c \
+@@ -8,4 +8,5 @@
+ 	application_view.c \
+ 	classes.idl \
+ 	client_device_information.c \
+-	main.c
++	main.c \
++	services.c
+diff --git a/dlls/twinapi.appcore/services.c b/dlls/twinapi.appcore/services.c
+new file mode 100644
+index 0000000..4a6e96b
+--- /dev/null
++++ b/dlls/twinapi.appcore/services.c
+@@ -0,0 +1,294 @@
++/*
++ * Window and process services
++ *
++ * Copyright 2026 the win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* twinapi.dll, twinui.dll and shell32.dll of Windows 8.1 and 10 attach COM objects to a window or to
++ * their process under a service's GUID, and look them up again (comdlg32.dll's file dialog does so
++ * for its window's settings). The functions are exported by ordinal only. Windows shares the
++ * marshaled objects with every process; here a process sees its own ones. */
++
++#include "private.h"
++#include "winuser.h"
++#include "objbase.h"
++
++#include "wine/list.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(twinapi);
++
++/* CLSID_StdGlobalInterfaceTable */
++static const GUID clsid_global_interface_table = {0x00000323, 0x0000, 0x0000, {0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
++
++struct service
++{
++    struct list entry;
++    HWND        hwnd;   /* NULL for the process's own services */
++    GUID        guid;
++    DWORD       cookie;
++};
++
++static struct list services = LIST_INIT( services );
++static CRITICAL_SECTION services_cs;
++static CRITICAL_SECTION_DEBUG services_cs_debug =
++{
++    0, 0, &services_cs,
++    { &services_cs_debug.ProcessLocksList, &services_cs_debug.ProcessLocksList },
++    0, 0, { (DWORD_PTR)(__FILE__ ": services_cs") }
++};
++static CRITICAL_SECTION services_cs = { &services_cs_debug, -1, 0, 0, 0, 0 };
++
++static HRESULT get_interface_table( IGlobalInterfaceTable **table )
++{
++    return CoCreateInstance( &clsid_global_interface_table, NULL, CLSCTX_INPROC_SERVER,
++                             &IID_IGlobalInterfaceTable, (void **)table );
++}
++
++static void free_service( struct service *service )
++{
++    IGlobalInterfaceTable *table;
++
++    if (SUCCEEDED(get_interface_table( &table )))
++    {
++        IGlobalInterfaceTable_RevokeInterfaceFromGlobal( table, service->cookie );
++        IGlobalInterfaceTable_Release( table );
++    }
++    free( service );
++}
++
++/* Takes the services of HWND, or only GUID, and those of windows that no longer exist from the list */
++static BOOL remove_services( HWND hwnd, const GUID *guid )
++{
++    struct service *service, *next;
++    struct list removed = LIST_INIT( removed );
++    BOOL found = FALSE;
++
++    EnterCriticalSection( &services_cs );
++    LIST_FOR_EACH_ENTRY_SAFE( service, next, &services, struct service, entry )
++    {
++        BOOL match = service->hwnd == hwnd && (!guid || IsEqualGUID( &service->guid, guid ));
++
++        if (!match && (!service->hwnd || IsWindow( service->hwnd ))) continue;
++        found |= match;
++        list_remove( &service->entry );
++        list_add_tail( &removed, &service->entry );
++    }
++    LeaveCriticalSection( &services_cs );
++
++    LIST_FOR_EACH_ENTRY_SAFE( service, next, &removed, struct service, entry ) free_service( service );
++    return found;
++}
++
++static HRESULT add_service( HWND hwnd, const GUID *guid, IUnknown *object )
++{
++    IGlobalInterfaceTable *table;
++    struct service *service;
++    HRESULT hr;
++
++    if (!object) return E_INVALIDARG;
++    if (!(service = calloc( 1, sizeof(*service) ))) return E_OUTOFMEMORY;
++    service->hwnd = hwnd;
++    service->guid = *guid;
++    if (SUCCEEDED(hr = get_interface_table( &table )))
++    {
++        hr = IGlobalInterfaceTable_RegisterInterfaceInGlobal( table, object, &IID_IUnknown, &service->cookie );
++        IGlobalInterfaceTable_Release( table );
++    }
++    if (FAILED(hr))
++    {
++        free( service );
++        return hr;
++    }
++    remove_services( hwnd, guid );
++    EnterCriticalSection( &services_cs );
++    list_add_tail( &services, &service->entry );
++    LeaveCriticalSection( &services_cs );
++    return S_OK;
++}
++
++/* The object of a service, or only whether there is one (OUT is NULL) */
++static HRESULT find_service( HWND hwnd, const GUID *guid, const GUID *iid, void **out )
++{
++    IGlobalInterfaceTable *table;
++    struct service *service;
++    DWORD cookie = 0;
++    IUnknown *object;
++    HRESULT hr;
++
++    EnterCriticalSection( &services_cs );
++    LIST_FOR_EACH_ENTRY( service, &services, struct service, entry )
++    {
++        if (service->hwnd != hwnd || !IsEqualGUID( &service->guid, guid )) continue;
++        cookie = service->cookie;
++        break;
++    }
++    LeaveCriticalSection( &services_cs );
++
++    if (!cookie) return REGDB_E_IIDNOTREG;
++    if (!out) return S_OK;
++    if (FAILED(hr = get_interface_table( &table ))) return hr;
++    hr = IGlobalInterfaceTable_GetInterfaceFromGlobal( table, cookie, &IID_IUnknown, (void **)&object );
++    IGlobalInterfaceTable_Release( table );
++    if (FAILED(hr)) return hr;
++    hr = IUnknown_QueryInterface( object, iid, out );
++    IUnknown_Release( object );
++    return hr;
++}
++
++static HRESULT check_window( HWND hwnd )
++{
++    return IsWindow( hwnd ) ? S_OK : HRESULT_FROM_WIN32( ERROR_INVALID_WINDOW_HANDLE );
++}
++
++/***********************************************************************
++ *           register_process_service (twinapi.appcore.1)
++ */
++HRESULT WINAPI register_process_service( const GUID *service, IUnknown *object )
++{
++    TRACE( "service %s, object %p.\n", debugstr_guid( service ), object );
++    return add_service( NULL, service, object );
++}
++
++/***********************************************************************
++ *           get_process_service (twinapi.appcore.2)
++ */
++HRESULT WINAPI get_process_service( DWORD pid, const GUID *service, const GUID *iid, void **out )
++{
++    TRACE( "pid %#lx, service %s, iid %s, out %p.\n", pid, debugstr_guid( service ), debugstr_guid( iid ), out );
++    *out = NULL;
++    if (pid != GetCurrentProcessId()) return REGDB_E_IIDNOTREG;
++    return find_service( NULL, service, iid, out );
++}
++
++/***********************************************************************
++ *           has_process_service (twinapi.appcore.3)
++ */
++HRESULT WINAPI has_process_service( DWORD pid, const GUID *service )
++{
++    TRACE( "pid %#lx, service %s.\n", pid, debugstr_guid( service ) );
++    if (pid != GetCurrentProcessId()) return REGDB_E_IIDNOTREG;
++    return find_service( NULL, service, NULL, NULL );
++}
++
++/***********************************************************************
++ *           unregister_process_service (twinapi.appcore.4)
++ */
++HRESULT WINAPI unregister_process_service( const GUID *service )
++{
++    TRACE( "service %s.\n", debugstr_guid( service ) );
++    return remove_services( NULL, service ) ? S_OK : REGDB_E_IIDNOTREG;
++}
++
++/***********************************************************************
++ *           unregister_process_services (twinapi.appcore.5)
++ */
++HRESULT WINAPI unregister_process_services(void)
++{
++    TRACE( "\n" );
++    remove_services( NULL, NULL );
++    return S_OK;
++}
++
++/***********************************************************************
++ *           register_window_service (twinapi.appcore.6)
++ */
++HRESULT WINAPI register_window_service( HWND hwnd, const GUID *service, IUnknown *object )
++{
++    HRESULT hr;
++
++    TRACE( "hwnd %p, service %s, object %p.\n", hwnd, debugstr_guid( service ), object );
++    if (FAILED(hr = check_window( hwnd ))) return hr;
++    return add_service( hwnd, service, object );
++}
++
++/***********************************************************************
++ *           get_window_service (twinapi.appcore.7)
++ */
++HRESULT WINAPI get_window_service( HWND hwnd, const GUID *service, const GUID *iid, void **out )
++{
++    HRESULT hr;
++
++    TRACE( "hwnd %p, service %s, iid %s, out %p.\n", hwnd, debugstr_guid( service ), debugstr_guid( iid ), out );
++    *out = NULL;
++    if (FAILED(hr = check_window( hwnd ))) return hr;
++    return find_service( hwnd, service, iid, out );
++}
++
++/***********************************************************************
++ *           has_window_service (twinapi.appcore.8)
++ */
++HRESULT WINAPI has_window_service( HWND hwnd, const GUID *service )
++{
++    HRESULT hr;
++
++    TRACE( "hwnd %p, service %s.\n", hwnd, debugstr_guid( service ) );
++    if (FAILED(hr = check_window( hwnd ))) return hr;
++    return find_service( hwnd, service, NULL, NULL );
++}
++
++/***********************************************************************
++ *           unregister_window_service (twinapi.appcore.9)
++ */
++HRESULT WINAPI unregister_window_service( HWND hwnd, const GUID *service )
++{
++    TRACE( "hwnd %p, service %s.\n", hwnd, debugstr_guid( service ) );
++    return hwnd && remove_services( hwnd, service ) ? S_OK : REGDB_E_IIDNOTREG;
++}
++
++/***********************************************************************
++ *           unregister_window_services (twinapi.appcore.10)
++ */
++HRESULT WINAPI unregister_window_services( HWND hwnd )
++{
++    TRACE( "hwnd %p.\n", hwnd );
++    if (hwnd) remove_services( hwnd, NULL );
++    return S_OK;
++}
++
++/***********************************************************************
++ *           enum_window_services (twinapi.appcore.11)
++ */
++HRESULT WINAPI enum_window_services( HWND hwnd, UINT *count, GUID **guids )
++{
++    struct service *service;
++    UINT n = 0;
++    HRESULT hr;
++
++    TRACE( "hwnd %p, count %p, guids %p.\n", hwnd, count, guids );
++    *count = 0;
++    *guids = NULL;
++    if (FAILED(hr = check_window( hwnd ))) return hr;
++    EnterCriticalSection( &services_cs );
++    LIST_FOR_EACH_ENTRY( service, &services, struct service, entry ) if (service->hwnd == hwnd) n++;
++    if (n && !(*guids = CoTaskMemAlloc( n * sizeof(**guids) ))) hr = E_OUTOFMEMORY;
++    else LIST_FOR_EACH_ENTRY( service, &services, struct service, entry )
++        if (service->hwnd == hwnd) (*guids)[(*count)++] = service->guid;
++    LeaveCriticalSection( &services_cs );
++    return hr;
++}
++
++/***********************************************************************
++ *           is_immersive_window (twinapi.appcore.12)
++ *
++ * Whether a window is in one of the bands of the immersive shell, which Wine does not have
++ */
++BOOL WINAPI is_immersive_window( HWND hwnd )
++{
++    TRACE( "hwnd %p.\n", hwnd );
++    SetLastError( 0 );
++    return FALSE;
++}
+diff --git a/dlls/twinapi.appcore/twinapi.appcore.spec b/dlls/twinapi.appcore/twinapi.appcore.spec
+index 2cb930b..f03c164 100644
+--- a/dlls/twinapi.appcore/twinapi.appcore.spec
++++ b/dlls/twinapi.appcore/twinapi.appcore.spec
+@@ -1,3 +1,15 @@
++1 stdcall -noname register_process_service(ptr ptr)
++2 stdcall -noname get_process_service(long ptr ptr ptr)
++3 stdcall -noname has_process_service(long ptr)
++4 stdcall -noname unregister_process_service(ptr)
++5 stdcall -noname unregister_process_services()
++6 stdcall -noname register_window_service(ptr ptr ptr)
++7 stdcall -noname get_window_service(ptr ptr ptr ptr)
++8 stdcall -noname has_window_service(ptr ptr)
++9 stdcall -noname unregister_window_service(ptr ptr)
++10 stdcall -noname unregister_window_services(ptr)
++11 stdcall -noname enum_window_services(ptr ptr ptr)
++12 stdcall -noname is_immersive_window(ptr)
+ @ stub ValidateSystemShutdown
+ @ stub BiActivateWorkItemForUser
+ @ stub BiChangeApplicationStateForPackageName

@@ -1,0 +1,630 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user32, server: who comes to the front among Windows 8.1's windows
+
+Purpose: arranging, switching and closing apps in Windows 8.1's own shell.
+Wine before: a hotkey's program was refused the foreground when the key was released
+quickly; an app that finished loading came to the front over the Start screen that the
+user had opened meanwhile; a window with a DirectComposition picture lost its WM_PAINT.
+Change: the shell gets its events (shown, hidden, moved, laid out) and
+SetActiveProcessForMonitor(); an active window rises within its band. An app may only
+come to the front if the user stayed. Keys that the window manager passes on
+(WIN4WINE_SHELL_KEY) don't open Start a second time. The server lets go of the registry
+when it ends.
+Evidence: Win+arrows, Win+Tab, Alt+Tab, and the Windows key at any time while an app
+starts.
+Scope: sessions with a shell of win4wine (win4wine_external_shell()); WM_PAINT and the
+registry always. No change of the protocol.
+---
+ dlls/user32/bands.c          | 84 ++++++++++++++++++++++++++++++++++++++++++--
+ dlls/user32/input.c          | 17 +++++++++
+ dlls/user32/user32.spec      | 12 +++----
+ dlls/win32u/input.c          | 11 +++---
+ dlls/win32u/message.c        | 11 +++---
+ dlls/win32u/ntuser_private.h |  1 +
+ dlls/win32u/win32u_private.h |  2 ++
+ dlls/win32u/window.c         | 19 +++++++++-
+ include/wine/win4wine.h      |  4 +++
+ server/queue.c               | 42 +++++++++++++++++++++-
+ server/registry.c            |  3 ++
+ server/user.h                |  1 +
+ server/window.c              | 26 +++++++++++++-
+ 13 files changed, 211 insertions(+), 22 deletions(-)
+
+diff --git a/dlls/user32/bands.c b/dlls/user32/bands.c
+index 57bfc02..2b1e1f5 100644
+--- a/dlls/user32/bands.c
++++ b/dlls/user32/bands.c
+@@ -55,8 +55,11 @@ HWND WINAPI CreateWindowInBand( DWORD ex_style, const WCHAR *class, const WCHAR
+         set_band( hwnd, band );
+         if (band > ZBID_DESKTOP) NtUserSetWindowPos( hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE |
+                                                      SWP_NOACTIVATE | SWP_NOSENDCHANGING );
+-        /* apps, their background and the panes next to them come hidden: the shell uncovers them in time */
+-        if (band >= 8 && band <= 15 && band != 14 && !GetWindow( hwnd, GW_OWNER )) cloak_window( hwnd, CLOAKED_SHELL, TRUE );
++        /* apps and the panes next to them come hidden: the shell uncovers them in time. Windows 8.1's does
++         * not for the background (band 12), which has the place of an app that is not there: it hides that itself. */
++        if (band >= 8 && band <= 15 && (band != 12 || NtCurrentTeb()->Peb->OSMinorVersion < 3) && band != 14 &&
++            !GetWindow( hwnd, GW_OWNER ))
++            cloak_window( hwnd, CLOAKED_SHELL, TRUE );
+         if (style & WS_VISIBLE) NtUserShowWindow( hwnd, SW_SHOW );
+     }
+     return hwnd;
+@@ -302,6 +305,48 @@ BOOL WINAPI DisableImmersiveOwner( HWND hwnd )
+     return TRUE;
+ }
+ 
++/***********************************************************************
++ *              SetActivationFilter   (USER32.2556)
++ *
++ * Windows 8.1: an app's window that is not to become the active one, because the app is not on
++ * the screen.  Nothing but the shell activates apps here.
++ */
++BOOL WINAPI SetActivationFilter( HWND hwnd, BOOL filter )
++{
++    TRACE( "%p %d\n", hwnd, filter );
++    return TRUE;
++}
++
++/***********************************************************************
++ *              GetPointerInputScale   (USER32.2560)
++ *
++ * Windows 8.1: how many pixels of the screen at this place make one of the application's, for
++ * applications that do not know the scale of every monitor.  The name is ours.
++ */
++BOOL WINAPI GetPointerInputScale( HANDLE device, POINT pt, UINT *x, UINT *y )
++{
++    TRACE( "%p %s %p %p\n", device, wine_dbgstr_point( &pt ), x, y );
++    if (!device || !x || !y)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    *x = *y = 1;
++    return TRUE;
++}
++
++/***********************************************************************
++ *              ClearForeground   (USER32.2563)
++ *
++ * Windows 8.1: no window is in the foreground.  The shell calls it before it brings another
++ * window there.
++ */
++BOOL WINAPI ClearForeground(void)
++{
++    TRACE( "\n" );
++    return TRUE;
++}
++
+ /***********************************************************************
+  *              WaitAvailableMessageEx   (USER32.2530)
+  */
+@@ -457,12 +502,15 @@ BOOL WINAPI SetFallbackForeground( HWND hwnd, BOOL enable )
+     return TRUE;
+ }
+ 
++extern void WINAPI wine_psm_set_active_process( DWORD process );
++
+ /***********************************************************************
+  *              SetActiveProcessForMonitor   (USER32.2513)
+  */
+ BOOL WINAPI SetActiveProcessForMonitor( DWORD process )
+ {
+     TRACE( "%#lx\n", process );
++    wine_psm_set_active_process( process );
+     return TRUE;
+ }
+ 
+@@ -489,10 +537,19 @@ BOOL WINAPI GetDisplayAutoRotationPreferencesByProcessId( DWORD process, DWORD *
+ 
+ /***********************************************************************
+  *              LayoutCompleted   (USER32.2538)
++ *
++ * An app has laid out its window for a new size. 8.1's shell keeps a picture in the place of
++ * the window until it hears of this, by the message of the shell's hook.
+  */
+ BOOL WINAPI LayoutCompleted( HWND hwnd )
+ {
+-    return TRUE;
++    const PEB *peb = NtCurrentTeb()->Peb;
++    HWND taskman = NtUserGetTaskmanWindow();
++
++    TRACE( "%p\n", hwnd );
++    if (peb->OSMajorVersion < 6 || (peb->OSMajorVersion == 6 && peb->OSMinorVersion < 3)) return TRUE;
++    if (!taskman || !GetPropW( taskman, L"Win4WineShellEvents" )) return TRUE;
++    return PostMessageW( taskman, RegisterWindowMessageW( L"SHELLHOOK" ), 0x26, (LPARAM)hwnd );
+ }
+ 
+ /***********************************************************************
+@@ -783,6 +840,15 @@ BOOL WINAPI GetPrecisionTouchPadConfiguration( void *config )
+     return FALSE;
+ }
+ 
++/***********************************************************************
++ *              SetPrecisionTouchPadConfiguration   (USER32.2549)
++ */
++BOOL WINAPI SetPrecisionTouchPadConfiguration( const void *config )
++{
++    SetLastError( ERROR_NOT_SUPPORTED );
++    return FALSE;
++}
++
+ /* While a finger is on a touch screen Windows can hide the pointer and drop the mouse's input. */
+ 
+ BOOL WINAPI EnableMouseInputForCursorSuppression( BOOL enable )
+@@ -894,3 +960,15 @@ DWORD WINAPI GetQueueStatusReadonly( UINT flags )
+     status = NtUserGetThreadState( UserThreadStateQueueStatus );
+     return MAKELONG( LOWORD(status) & flags, HIWORD(status) & flags );
+ }
++
++/***********************************************************************
++ *              GetWindowMinimizeRect   (USER32.@)
++ *
++ * Where the task bar shows a window: it answers by itself.
++ */
++BOOL WINAPI GetWindowMinimizeRect( HWND hwnd, RECT *rect )
++{
++    TRACE( "%p, %p\n", hwnd, rect );
++    SetRectEmpty( rect );
++    return FALSE;
++}
+diff --git a/dlls/user32/input.c b/dlls/user32/input.c
+index a6ec63d..7132442 100644
+--- a/dlls/user32/input.c
++++ b/dlls/user32/input.c
+@@ -797,6 +797,23 @@ BOOL WINAPI GetPointerDeviceRects( HANDLE device, RECT *device_rect, RECT *displ
+     return TRUE;
+ }
+ 
++BOOL WINAPI GetPointerInputTransform( UINT32 id, UINT32 count, INPUT_TRANSFORM *transform )
++{
++    UINT32 i, j;
++
++    TRACE( "id %u, count %u, transform %p\n", id, count, transform );
++
++    if (!count || !transform)
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return FALSE;
++    }
++    /* no input is transformed on its way to a window */
++    memset( transform, 0, count * sizeof(*transform) );
++    for (i = 0; i < count; i++) for (j = 0; j < 4; j++) transform[i].m[j][j] = 1.0f;
++    return TRUE;
++}
++
+ BOOL WINAPI GetPointerPenInfo( UINT32 id, POINTER_PEN_INFO *info )
+ {
+     FIXME( "id %u, info %p stub!\n", id, info );
+diff --git a/dlls/user32/user32.spec b/dlls/user32/user32.spec
+index 7ce9fac..ee764fd 100644
+--- a/dlls/user32/user32.spec
++++ b/dlls/user32/user32.spec
+@@ -61,21 +61,21 @@
+ 2546 stdcall -noname RegisterTouchPadCapable(long) NtUserRegisterTouchPadCapable
+ 
+ 2548 stdcall -noname GetPrecisionTouchPadConfiguration(ptr)  # NtUserGetPrecisionTouchPadConfiguration
+-2549 stub -noname SetPrecisionTouchPadConfiguration  # NtUserSetPrecisionTouchPadConfiguration
++2549 stdcall -noname SetPrecisionTouchPadConfiguration(ptr)  # NtUserSetPrecisionTouchPadConfiguration
+ 2550 stub -noname CompositionInputSinkLuidFromPoint  # NtUserCompositionInputSinkLuidFromPoint
+ # 2551 stub ReportInertia
+ 2552 stub @
+ 2553 stub @
+ 2554 stub @
+ 2555 stub @
+-2556 stub -noname SetActivationFilter  # NtUserSetActivationFilter
++2556 stdcall -noname SetActivationFilter(long long)
+ 2557 stub @
+ 2558 stub @
+ 2559 stdcall -noname GetOwnerTransformedMonitorRect(long long long ptr)
+-2560 stub @
++2560 stdcall -noname GetPointerInputScale(ptr int64 ptr ptr)
+ 2561 stdcall -noname EnableMouseInPointerForThread() NtUserEnableMouseInPointerForThread
+ 
+-2563 stub -noname ClearForeground  # NtUserClearForeground
++2563 stdcall -noname ClearForeground()
+ 2564 stub -noname RegisterWindowArrangementCallout  # NtUserRegisterWindowArrangementCallout
+ 2565 stub @
+ 2566 stub @
+@@ -642,7 +642,7 @@
+ # @ stub GetPointerFrameTouchInfoHistory
+ @ stdcall GetPointerInfo(long ptr)
+ @ stdcall GetPointerInfoHistory(long ptr ptr)
+-# @ stub GetPointerInputTransform
++@ stdcall GetPointerInputTransform(long long ptr)
+ @ stdcall GetPointerPenInfo(long ptr)
+ @ stdcall GetPointerPenInfoHistory(long ptr ptr)
+ @ stdcall GetPointerTouchInfo(long ptr)
+@@ -711,7 +711,7 @@
+ @ stdcall -arch=win64 GetWindowLongPtrA(long long)
+ @ stdcall -arch=win64 GetWindowLongPtrW(long long)
+ @ stdcall GetWindowLongW(long long)
+-# @ stub GetWindowMinimizeRect
++@ stdcall GetWindowMinimizeRect(long ptr)
+ @ stdcall GetWindowModuleFileName(long ptr long) GetWindowModuleFileNameA
+ @ stdcall GetWindowModuleFileNameA(long ptr long)
+ @ stdcall GetWindowModuleFileNameW(long ptr long)
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 844535e..c1c78bc 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2256,6 +2256,7 @@ BOOL set_active_window( HWND hwnd, HWND *prev, BOOL mouse, BOOL focus, DWORD new
+             send_message_timeout( HWND_BROADCAST, WM_PALETTEISCHANGING, (WPARAM)hwnd, 0,
+                                   SMTO_ABORTIFHUNG, 2000, FALSE );
+         if (!is_window(hwnd)) return FALSE;
++        raise_active_band_window( hwnd );
+     }
+ 
+     old_thread = previous ? get_window_thread( previous, NULL ) : 0;
+@@ -2861,7 +2862,7 @@ BOOL make_pointer_message( MSG *msg, UINT message, UINT first, UINT last )
+     LARGE_INTEGER counter;
+     BOOL others;
+ 
+-    if (!mouse_pointer_enabled) return FALSE;
++    if (!mouse_pointer_enabled && !get_user_thread_info()->mouse_in_pointer) return FALSE;
+ 
+     if (buttons & MK_LBUTTON) flags |= POINTER_FLAG_FIRSTBUTTON;
+     if (buttons & MK_RBUTTON) flags |= POINTER_FLAG_SECONDBUTTON;
+@@ -3024,9 +3025,9 @@ BOOL WINAPI NtUserEnableMouseInPointer( BOOL enable )
+  */
+ BOOL WINAPI NtUserEnableMouseInPointerForThread( void )
+ {
+-    FIXME( "stub!\n" );
+-    RtlSetLastWin32Error( ERROR_CALL_NOT_IMPLEMENTED );
+-    return FALSE;
++    TRACE( "\n" );
++    get_user_thread_info()->mouse_in_pointer = TRUE;
++    return TRUE;
+ }
+ 
+ /**********************************************************************
+@@ -3034,7 +3035,7 @@ BOOL WINAPI NtUserEnableMouseInPointerForThread( void )
+  */
+ BOOL WINAPI NtUserIsMouseInPointerEnabled(void)
+ {
+-    return mouse_pointer_enabled;
++    return mouse_pointer_enabled || get_user_thread_info()->mouse_in_pointer;
+ }
+ 
+ static BOOL is_captured_by_system(void)
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 0183312..8768a26 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2749,7 +2749,7 @@ static BOOL in_start_menu( HWND hwnd )
+ }
+ 
+ /* Whether the key message is the shell's, and not to be delivered. */
+-static BOOL task_list_key( const MSG *msg )
++static BOOL task_list_key( const MSG *msg, ULONG_PTR info )
+ {
+     BOOL win = msg->wParam == VK_LWIN || msg->wParam == VK_RWIN;
+ 
+@@ -2798,7 +2798,8 @@ static BOOL task_list_key( const MSG *msg )
+         /* Alone: no key or button event on the desktop between the press
+          * that this process saw and this release (the press may have been
+          * handled after the release was queued). */
+-        if (win && win_key_alone && desktop_key_serial() - win_key_serial <= 1 && !other_key_used())
++        if (win && win_key_alone && info != WIN4WINE_SHELL_KEY &&
++            desktop_key_serial() - win_key_serial <= 1 && !other_key_used())
+             post_task_list( !in_start_menu( msg->hwnd ));
+         if (win) win_key_down = FALSE;
+         win_key_alone = FALSE;
+@@ -2812,7 +2813,7 @@ static BOOL task_list_key( const MSG *msg )
+  *
+  * returns TRUE if the contents of 'msg' should be passed to the application
+  */
+-static BOOL process_keyboard_message( MSG *msg, UINT hw_id, HWND hwnd_filter,
++static BOOL process_keyboard_message( MSG *msg, UINT hw_id, ULONG_PTR info, HWND hwnd_filter,
+                                       UINT first, UINT last, BOOL remove )
+ {
+     EVENTMSG event;
+@@ -2845,7 +2846,7 @@ static BOOL process_keyboard_message( MSG *msg, UINT hw_id, HWND hwnd_filter,
+     if (msg->message < first || msg->message > last) return FALSE;
+     if (!check_hwnd_filter( msg, hwnd_filter )) return FALSE;
+ 
+-    if (remove && task_list_key( msg ))
++    if (remove && task_list_key( msg, info ))
+     {
+         accept_hardware_message( hw_id );
+         return FALSE;
+@@ -3159,7 +3160,7 @@ static BOOL process_hardware_message( MSG *msg, UINT hw_id, const struct hardwar
+     if (msg->message == WM_INPUT || msg->message == WM_INPUT_DEVICE_CHANGE)
+         ret = process_rawinput_message( msg, hw_id, msg_data );
+     else if (is_keyboard_message( msg->message ))
+-        ret = process_keyboard_message( msg, hw_id, hwnd_filter, first, last, remove );
++        ret = process_keyboard_message( msg, hw_id, msg_data->info, hwnd_filter, first, last, remove );
+     else if (is_mouse_message( msg->message ))
+         ret = process_mouse_message( msg, hw_id, msg_data->info, hwnd_filter, first, last, remove );
+     else if (msg->message >= WM_POINTERUPDATE && msg->message <= WM_POINTERLEAVE)
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index ea1341a..e02cffc 100644
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -133,6 +133,7 @@ struct user_thread_info
+     DWORD                         foreground_time;        /* win4wine: when the thread last made one of its windows the foreground window */
+     BOOL                          classic_menu_bar;       /* win4wine: DrawMenuBarTemp from a program draws a classic menu bar */
+     HWND                          clicked_taskbar;        /* win4wine: the taskbar whose button was clicked, while the click is handled */
++    BOOL                          mouse_in_pointer;       /* win4wine: EnableMouseInPointerForThread was called */
+ };
+ 
+ C_ASSERT( sizeof(struct user_thread_info) <= sizeof(((TEB *)0)->Win32ClientInfo) );
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 98dba53..7038720 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -147,6 +147,7 @@ enum
+     SHELL_EVENT_OWNED_SHOWN     = 0x15,
+     SHELL_EVENT_HIDDEN          = 0x16,
+     SHELL_EVENT_OWNED_ACTIVATED = 0x17,
++    SHELL_EVENT_POSITIONED      = 0x1f,
+ };
+ extern NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam );
+ extern LRESULT send_internal_message_timeout( DWORD dest_pid, DWORD dest_tid, UINT msg, WPARAM wparam,
+@@ -291,6 +292,7 @@ extern BOOL is_virtual_desktop(void);
+ extern BOOL is_service_process(void);
+ 
+ /* window.c */
++extern void raise_active_band_window( HWND hwnd );
+ struct tagWND;
+ extern BOOL client_to_screen( HWND hwnd, POINT *pt );
+ extern void destroy_thread_windows(void);
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index b78e6c7..2bc971e 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -2521,7 +2521,10 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
+             wine_server_add_data( req, extra_rects, sizeof(extra_rects) );
+         }
+         if (new_surface) req->paint_flags |= SET_WINPOS_PAINT_SURFACE;
+-        if (is_layered) req->paint_flags |= SET_WINPOS_LAYERED_WINDOW;
++        /* the server drops the update region of layered windows; one that only shows pictures of
++         * DirectComposition still gets its WM_PAINT, also when a picture comes before that */
++        if (is_layered && (win->dwExStyle & WS_EX_LAYERED || !(win->dwExStyle & WS_EX_NOREDIRECTIONBITMAP)))
++            req->paint_flags |= SET_WINPOS_LAYERED_WINDOW;
+         if (win->clip_clients) req->paint_flags |= SET_WINPOS_PIXEL_FORMAT;
+ 
+         if ((ret = !wine_server_call( req )))
+@@ -4400,6 +4403,14 @@ static int get_band_rank( HWND hwnd )
+     return i;
+ }
+ 
++/* The window manager raises a window that becomes active, but not one of the shell's bands: those are raised
++ * here, as Windows raises every window. Windows 8.1's window for choosing an app's side gets its clicks so. */
++void raise_active_band_window( HWND hwnd )
++{
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !get_band_rank( hwnd )) return;
++    NtUserSetWindowPos( hwnd, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE );
++}
++
+ /* A window of a higher band than the desktop's stays among those of its band */
+ static HWND band_insert_after( HWND hwnd, HWND after )
+ {
+@@ -4795,15 +4806,21 @@ static void notify_moved_window( struct moved_window *moved )
+     set_thread_dpi_awareness_context( context );
+ }
+ 
++/* Windows 8's shell arranges the apps without waiting for them, and wants to be told when an app's
++ * window has got its place, even if it was there already: it ends an app it doesn't hear of. */
++#define SWP_TELLSHELL 0x10000
++
+ /***********************************************************************
+  *           set_window_pos
+  */
+ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+ {
+     struct moved_window moved = { .winpos = winpos };
++    BOOL tell_shell = !!(winpos->flags & SWP_TELLSHELL);
+ 
+     if (!move_window( &moved, parent_x, parent_y, TRUE )) return FALSE;
+     notify_moved_window( &moved );
++    if (tell_shell) post_shell_event( SHELL_EVENT_POSITIONED, winpos->hwnd );
+     return TRUE;
+ }
+ 
+diff --git a/include/wine/win4wine.h b/include/wine/win4wine.h
+index a874196..26f8f5f 100644
+--- a/include/wine/win4wine.h
++++ b/include/wine/win4wine.h
+@@ -179,4 +179,8 @@ static inline int win4wine_win2(void)
+  * (dlls/ntdll/unix/hostproc.c); the base has more digits than any N (4194304). */
+ #define WIN4WINE_HOST_PID_BASE 10000000
+ 
++/* The extra information of keys that win4wine's window manager took and its helper passes on
++ * (bridge-wm/proxy.c): the helper opens the Start screen itself for the Windows key alone. */
++#define WIN4WINE_SHELL_KEY 0x5734574b
++
+ #endif  /* __WINE_WINE_WIN4WINE_H */
+diff --git a/server/queue.c b/server/queue.c
+index e3b8859..3b4d46a 100644
+--- a/server/queue.c
++++ b/server/queue.c
+@@ -699,6 +699,8 @@ static int pressed_elsewhere_since_start( struct process *process )
+ }
+ 
+ /* change the foreground input and reset the cursor clip rect */
++static timeout_t foreground_time;  /* since when the foreground is where it is */
++
+ static void set_foreground_input( struct desktop *desktop, struct thread_input *input )
+ {
+     input_shm_t *input_shm, *old_input_shm;
+@@ -706,6 +708,7 @@ static void set_foreground_input( struct desktop *desktop, struct thread_input *
+ 
+     if (input) input->user_time = monotonic_time;
+     if (desktop->foreground_input == input) return;
++    foreground_time = monotonic_time;
+     input_shm = input ? input->shared : &dummy_obj.shm.input;
+     old_input_shm = desktop->foreground_input ? desktop->foreground_input->shared : &dummy_obj.shm.input;
+ 
+@@ -2022,6 +2025,11 @@ static void queue_hardware_message( struct desktop *desktop, struct message *msg
+     }
+     else input = desktop->foreground_input;
+ 
++    /* a window that has the driver's focus while its thread has neither focus nor an active window,
++     * like a taskbar that was never clicked: the key is for the foreground window */
++    if (msg_bit == QS_KEY && input && !input->shared->focus && !input->shared->active && desktop->foreground_input)
++        input = desktop->foreground_input;
++
+     win = find_hardware_message_window( desktop, input, msg, &msg_code, &thread );
+     flags = thread ? get_rawinput_device_flags( thread->process, msg ) : 0;
+     if (thread) input = thread->queue->input;
+@@ -3910,6 +3918,30 @@ DECL_HANDLER(set_key_state)
+ 
+ 
+ /* set the system foreground window */
++/* win4wine: an app of Windows 8 shows its window seconds after it was started, over the splash
++ * screen that the shell shows meanwhile. It may not take the foreground when the user has gone
++ * elsewhere since then: to the Start screen, the desktop or another app. */
++static int user_left_starting_app( struct desktop *desktop, user_handle_t window )
++{
++    const unsigned int app_band = 8;
++    timeout_t created, dummy;
++    struct thread *thread;
++    int is_own;
++    user_handle_t active = desktop->foreground_input ? desktop->foreground_input->shared->active : 0;
++
++    if (!win4wine_external_shell() || !last_press_process || !active) return 0;
++    if (get_window_band( window, &created ) != app_band) return 0;
++    /* not is_current_process_foreground(): the shell, which started the app, has the Start screen */
++    if (!(thread = get_foreground_thread( desktop, 0 ))) return 0;
++    is_own = thread->process == current->process;
++    release_object( thread );
++    if (is_own) return 0;
++    if (get_window_band( active, &dummy ) == app_band)  /* its splash screen or another app's */
++        return created <= last_press_time && last_press_time <= foreground_time;
++    /* a click in Windows 8.0's Start screen started it */
++    return last_press_time <= foreground_time || last_press_time > created;
++}
++
+ DECL_HANDLER(set_foreground_window)
+ {
+     struct thread *thread = NULL;
+@@ -3932,11 +3964,19 @@ DECL_HANDLER(set_foreground_window)
+         set_error( STATUS_ACCESS_DENIED );
+         goto done;
+     }
++    if (!set_foreground && !req->internal && user_left_starting_app( desktop, req->handle ))
++    {
++        set_error( STATUS_ACCESS_DENIED );
++        goto done;
++    }
+     if (set_foreground && !req->internal)
+     {
+         if (!current->process->set_foreground) current->process->set_foreground = 1;
+         else if (!is_current_process_foreground( desktop ) && queue->input && desktop->foreground_input &&
+-                 queue->input->user_time < desktop->foreground_input->user_time)
++                 queue->input->user_time < desktop->foreground_input->user_time &&
++                 /* win4wine: the last press was this program's hotkey, only its release went to
++                  * the foreground: 8.1's Alt+Tab took the foreground just when it was faster */
++                 !(win4wine_external_shell() && last_press_process == current->process->id))
+         {
+             set_error( STATUS_ACCESS_DENIED );
+             goto done;
+diff --git a/server/registry.c b/server/registry.c
+index ed3bc23..7816bdd 100644
+--- a/server/registry.c
++++ b/server/registry.c
+@@ -1972,7 +1972,10 @@ void init_registry(void)
+         static const WCHAR software[] = {'S','o','f','t','w','a','r','e'};
+         struct unicode_str name = { software, sizeof(software) };
+         if ((hkcu_software = create_key_recursive( hkcu, &name, current_time )))
++        {
+             hkcu_software->wow6432node = NULL;
++            release_object( hkcu_software );  /* the tree keeps it */
++        }
+     }
+ 
+     /* set the shared flag on Software\Classes\Wow6432Node for all platforms */
+diff --git a/server/user.h b/server/user.h
+index 9f6c3dc..27022e6 100644
+--- a/server/user.h
++++ b/server/user.h
+@@ -178,6 +178,7 @@ extern struct thread *make_window_foreground( struct desktop *desktop, user_hand
+                                               int *is_desktop, int *set_foreground );
+ extern int is_window_visible( user_handle_t window );
+ extern int is_window_transparent( user_handle_t window );
++extern unsigned int get_window_band( user_handle_t handle, timeout_t *created );
+ extern int make_window_active( user_handle_t window );
+ extern struct thread *get_window_thread( user_handle_t handle );
+ extern user_handle_t shallow_window_from_point( struct desktop *desktop, int x, int y );
+diff --git a/server/window.c b/server/window.c
+index ce078c2..8511b97 100644
+--- a/server/window.c
++++ b/server/window.c
+@@ -97,6 +97,8 @@ struct window
+     int              nb_extra_bytes;  /* number of extra bytes */
+     char            *extra_bytes;     /* extra bytes storage */
+     window_shm_t    *shared;          /* window in session shared memory */
++    unsigned int     band;            /* the shell's band it is in, see user32's CreateWindowInBand */
++    timeout_t        create_time;
+ };
+ 
+ static void window_dump( struct object *obj, int verbose );
+@@ -683,6 +685,8 @@ static struct window *create_window( struct window *parent, struct window *owner
+     win->is_orphan      = 0;
+     win->set_foreground = 0;
+     win->is_cloaked     = 0;
++    win->band           = 0;
++    win->create_time    = monotonic_time;
+     win->monitor_dpi    = USER_DEFAULT_SCREEN_DPI;
+     win->user_data      = 0;
+     win->text           = NULL;
+@@ -819,6 +823,16 @@ struct thread *make_window_foreground( struct desktop *desktop, user_handle_t wi
+     return (struct thread *)grab_object( win->thread );
+ }
+ 
++/* the shell's band of a window, and when it was created */
++unsigned int get_window_band( user_handle_t handle, timeout_t *created )
++{
++    struct window *win = get_user_object( handle, NTUSER_OBJ_WINDOW );
++
++    if (!win) return 0;
++    *created = win->create_time;
++    return win->band;
++}
++
+ /* make a window active if possible */
+ int make_window_active( user_handle_t window )
+ {
+@@ -3069,11 +3083,12 @@ DECL_HANDLER(update_window_zorder)
+     struct window *ptr, *win = get_window( req->window );
+ 
+     if (!win || !win->parent || !is_visible( win )) return;  /* nothing to do */
++    if (win->band) return;  /* its place is win32u's to choose, the window manager follows */
+ 
+     LIST_FOR_EACH_ENTRY( ptr, &win->parent->children, struct window, entry )
+     {
+         if (ptr == win) break;
+-        if (!(ptr->style & WS_VISIBLE)) continue;
++        if (!(ptr->style & WS_VISIBLE) || ptr->is_cloaked) continue;
+         if (ptr->ex_style & WS_EX_TRANSPARENT) continue;
+         if (ptr->is_layered && (ptr->layered_flags & LWA_COLORKEY)) continue;
+         tmp = rect;
+@@ -3138,6 +3153,13 @@ static int is_cloaked_name( const struct unicode_str *name )
+     return name->len == sizeof(cloakedW) && !memcmp( name->str, cloakedW, sizeof(cloakedW) );
+ }
+ 
++static int is_band_name( const struct unicode_str *name )
++{
++    static const WCHAR bandW[] = {'W','i','n','4','W','i','n','e','B','a','n','d'};
++
++    return name->len == sizeof(bandW) && !memcmp( name->str, bandW, sizeof(bandW) );
++}
++
+ /* set a window property */
+ DECL_HANDLER(set_window_property)
+ {
+@@ -3154,6 +3176,7 @@ DECL_HANDLER(set_window_property)
+         {
+             set_property( win, atom, req->data, PROP_TYPE_STRING );
+             if (is_cloaked_name( &name )) win->is_cloaked = 1;
++            if (is_band_name( &name )) win->band = req->data;
+             release_atom( table, atom );
+         }
+     }
+@@ -3173,6 +3196,7 @@ DECL_HANDLER(remove_window_property)
+         atom_t atom = name.len ? find_atom( table, &name ) : req->atom;
+         if (atom) reply->data = remove_property( win, atom );
+         if (is_cloaked_name( &name )) win->is_cloaked = 0;
++        if (is_band_name( &name )) win->band = 0;
+     }
+ }
+ 

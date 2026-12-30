@@ -1,0 +1,326 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwrite: letters drawn with a big transform, kerning of one letter
+
+Purpose: the pages of Windows 8's Reader, which sets text of size 1 with the size in the
+transform.
+Wine before: outlines were scaled up from the tiny size, so that letters became blocks;
+and GetKerningPairAdjustments() refused a run of one letter.
+Change: the outline is taken at the size that is drawn; one letter has no pairs and is
+no error.
+Evidence: pages of a PDF in Reader; the module's own tests.
+Scope: every program.
+---
+ dlls/dwrite/font.c       |   2 +-
+ dlls/dwrite/freetype.c   | 137 ++++++++++++++++++++++++++---------------------
+ dlls/dwrite/tests/font.c |   7 +++
+ 3 files changed, 85 insertions(+), 61 deletions(-)
+
+diff --git a/dlls/dwrite/font.c b/dlls/dwrite/font.c
+index c1aae46..2d41283 100644
+--- a/dlls/dwrite/font.c
++++ b/dlls/dwrite/font.c
+@@ -1541,7 +1541,7 @@ static HRESULT WINAPI dwritefontface1_GetKerningPairAdjustments(IDWriteFontFace5
+     if (!(glyphs || values) || !count)
+         return E_INVALIDARG;
+ 
+-    if (!glyphs || count == 1)
++    if (!glyphs)
+     {
+         memset(values, 0, count * sizeof(*values));
+         return E_INVALIDARG;
+diff --git a/dlls/dwrite/freetype.c b/dlls/dwrite/freetype.c
+index bc8c38f..c53587c 100644
+--- a/dlls/dwrite/freetype.c
++++ b/dlls/dwrite/freetype.c
+@@ -107,6 +107,14 @@ static FT_Size freetype_set_face_size(FT_Face face, FT_UInt emsize)
+     return size;
+ }
+ 
++/* A size to load the outline of a glyph with that is transformed afterwards: the font size itself
++ * may be tiny, with a transform that makes up for it. Returns what the outline is to be scaled with. */
++static float get_outline_size(float emsize, FT_UInt *size)
++{
++    *size = max(256, (FT_UInt)emsize);
++    return emsize / *size;
++}
++
+ static BOOL freetype_glyph_has_contours(FT_Face face)
+ {
+     return face->glyph->format == FT_GLYPH_FORMAT_OUTLINE && face->glyph->outline.n_contours;
+@@ -242,15 +250,16 @@ static NTSTATUS get_design_glyph_metrics(void *args)
+ struct decompose_context
+ {
+     struct dwrite_outline *outline;
++    float scale;
+     BOOL figure_started;
+     BOOL move_to;     /* last call was 'move_to' */
+     FT_Vector origin; /* 'pen' position from last call */
+ };
+ 
+-static inline void ft_vector_to_d2d_point(const FT_Vector *v, D2D1_POINT_2F *p)
++static inline void ft_vector_to_d2d_point(const FT_Vector *v, float scale, D2D1_POINT_2F *p)
+ {
+-    p->x = v->x / 64.0f;
+-    p->y = v->y / 64.0f;
++    p->x = v->x * scale / 64.0f;
++    p->y = v->y * scale / 64.0f;
+ }
+ 
+ static int dwrite_outline_push_tag(struct dwrite_outline *outline, unsigned char tag)
+@@ -282,7 +291,7 @@ static int decompose_beginfigure(struct decompose_context *ctxt)
+     if (!ctxt->move_to)
+         return 0;
+ 
+-    ft_vector_to_d2d_point(&ctxt->origin, &point);
++    ft_vector_to_d2d_point(&ctxt->origin, ctxt->scale, &point);
+     if ((ret = dwrite_outline_push_tag(ctxt->outline, OUTLINE_BEGIN_FIGURE))) return ret;
+     if ((ret = dwrite_outline_push_points(ctxt->outline, &point, 1))) return ret;
+ 
+@@ -318,7 +327,7 @@ static int decompose_line_to(const FT_Vector *to, void *user)
+     if (ctxt->move_to && !memcmp(to, &ctxt->origin, sizeof(*to)))
+         return 0;
+ 
+-    ft_vector_to_d2d_point(to, &point);
++    ft_vector_to_d2d_point(to, ctxt->scale, &point);
+ 
+     if ((ret = decompose_beginfigure(ctxt))) return ret;
+     if ((ret = dwrite_outline_push_points(ctxt->outline, &point, 1))) return ret;
+@@ -368,9 +377,9 @@ static int decompose_conic_to(const FT_Vector *control, const FT_Vector *to, voi
+     cubic[1].y += (to->y + 1) / 3;
+     cubic[2] = *to;
+ 
+-    ft_vector_to_d2d_point(cubic, points);
+-    ft_vector_to_d2d_point(cubic + 1, points + 1);
+-    ft_vector_to_d2d_point(cubic + 2, points + 2);
++    ft_vector_to_d2d_point(cubic, ctxt->scale, points);
++    ft_vector_to_d2d_point(cubic + 1, ctxt->scale, points + 1);
++    ft_vector_to_d2d_point(cubic + 2, ctxt->scale, points + 2);
+     if ((ret = dwrite_outline_push_points(ctxt->outline, points, 3))) return ret;
+     if ((ret = dwrite_outline_push_tag(ctxt->outline, OUTLINE_BEZIER))) return ret;
+     ctxt->origin = *to;
+@@ -387,9 +396,9 @@ static int decompose_cubic_to(const FT_Vector *control1, const FT_Vector *contro
+     if ((ret = decompose_beginfigure(ctxt)))
+         return ret;
+ 
+-    ft_vector_to_d2d_point(control1, points);
+-    ft_vector_to_d2d_point(control2, points + 1);
+-    ft_vector_to_d2d_point(to, points + 2);
++    ft_vector_to_d2d_point(control1, ctxt->scale, points);
++    ft_vector_to_d2d_point(control2, ctxt->scale, points + 1);
++    ft_vector_to_d2d_point(to, ctxt->scale, points + 2);
+     ctxt->origin = *to;
+ 
+     if ((ret = dwrite_outline_push_points(ctxt->outline, points, 3))) return ret;
+@@ -398,7 +407,7 @@ static int decompose_cubic_to(const FT_Vector *control1, const FT_Vector *contro
+     return 0;
+ }
+ 
+-static int decompose_outline(FT_Outline *ft_outline, struct dwrite_outline *outline)
++static int decompose_outline(FT_Outline *ft_outline, struct dwrite_outline *outline, float scale)
+ {
+     static const FT_Outline_Funcs decompose_funcs =
+     {
+@@ -413,6 +422,7 @@ static int decompose_outline(FT_Outline *ft_outline, struct dwrite_outline *outl
+     int ret;
+ 
+     context.outline = outline;
++    context.scale = scale;
+ 
+     ret = pFT_Outline_Decompose(ft_outline, &decompose_funcs, &context);
+ 
+@@ -444,12 +454,15 @@ static NTSTATUS get_glyph_outline(void *args)
+ {
+     struct get_glyph_outline_params *params = args;
+     FT_Face face = FaceFromObject(params->object);
++    FT_UInt outline_size;
+     FT_Size size;
++    float scale;
+ 
+-    if (!(size = freetype_set_face_size(face, params->emsize)))
++    scale = get_outline_size(params->emsize, &outline_size);
++    if (!(size = freetype_set_face_size(face, outline_size)))
+         return STATUS_UNSUCCESSFUL;
+ 
+-    if (!pFT_Load_Glyph(face, params->glyph, FT_LOAD_NO_BITMAP))
++    if (!pFT_Load_Glyph(face, params->glyph, FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING))
+     {
+         FT_Outline *ft_outline = &face->glyph->outline;
+         FT_Matrix m;
+@@ -457,7 +470,7 @@ static NTSTATUS get_glyph_outline(void *args)
+         if (params->outline->points.values)
+         {
+             if (params->simulations & DWRITE_FONT_SIMULATIONS_BOLD)
+-                embolden_glyph_outline(ft_outline, params->emsize);
++                embolden_glyph_outline(ft_outline, outline_size);
+ 
+             m.xx = 1 << 16;
+             m.xy = params->simulations & DWRITE_FONT_SIMULATIONS_OBLIQUE ? (1 << 16) / 3 : 0;
+@@ -466,7 +479,7 @@ static NTSTATUS get_glyph_outline(void *args)
+ 
+             pFT_Outline_Transform(ft_outline, &m);
+ 
+-            decompose_outline(ft_outline, params->outline);
++            decompose_outline(ft_outline, params->outline, scale);
+         }
+         else
+         {
+@@ -528,43 +541,69 @@ static BOOL get_glyph_transform(unsigned int simulations, const MATRIX_2X2 *m, F
+     return TRUE;
+ }
+ 
+-static NTSTATUS get_glyph_bbox(void *args)
++/* Loads a glyph as it is to be drawn. Hinting fits an outline to the pixels of the size it is loaded with,
++ * which are not the ones on screen when there is a transform. */
++static FT_Glyph load_glyph(FT_Face face, UINT16 index, float emsize, unsigned int simulations, const MATRIX_2X2 *transform)
+ {
+-    struct get_glyph_bbox_params *params = args;
+-    FT_Face face = FaceFromObject(params->object);
+-    FT_Glyph glyph = NULL;
+-    FT_BBox bbox = { 0 };
++    FT_UInt size_px = emsize, flags = 0;
+     BOOL needs_transform;
++    MATRIX_2X2 scaled;
++    FT_Glyph glyph;
+     FT_Matrix m;
+     FT_Size size;
+ 
+-    SetRectEmpty(params->bbox);
++    if (FT_IS_SCALABLE(face) && memcmp(transform, &identity_2x2, sizeof(*transform)))
++    {
++        float scale = get_outline_size(emsize, &size_px);
++
++        scaled.m11 = transform->m11 * scale;
++        scaled.m12 = transform->m12 * scale;
++        scaled.m21 = transform->m21 * scale;
++        scaled.m22 = transform->m22 * scale;
++        transform = &scaled;
++        flags |= FT_LOAD_NO_HINTING;
++    }
+ 
+-    if (!(size = freetype_set_face_size(face, params->emsize)))
+-        return STATUS_UNSUCCESSFUL;
++    if (!(size = freetype_set_face_size(face, size_px))) return NULL;
+ 
+-    needs_transform = FT_IS_SCALABLE(face) && get_glyph_transform(params->simulations, &params->m, &m);
++    needs_transform = FT_IS_SCALABLE(face) && get_glyph_transform(simulations, transform, &m);
++    if (needs_transform) flags |= FT_LOAD_NO_BITMAP;
+ 
+-    if (pFT_Load_Glyph(face, params->glyph, needs_transform ? FT_LOAD_NO_BITMAP : 0))
++    if (pFT_Load_Glyph(face, index, flags))
+     {
+-        WARN("Failed to load glyph %u.\n", params->glyph);
++        WARN("Failed to load glyph %u.\n", index);
+         pFT_Done_Size(size);
+-        return STATUS_UNSUCCESSFUL;
++        return NULL;
+     }
+ 
+     pFT_Get_Glyph(face->glyph, &glyph);
+     if (needs_transform)
+     {
+-        if (params->simulations & DWRITE_FONT_SIMULATIONS_BOLD)
+-            embolden_glyph(glyph, params->emsize);
++        if (simulations & DWRITE_FONT_SIMULATIONS_BOLD)
++            embolden_glyph(glyph, size_px);
+ 
+         /* Includes oblique and user transform. */
+         pFT_Glyph_Transform(glyph, &m, NULL);
+     }
+ 
++    pFT_Done_Size(size);
++    return glyph;
++}
++
++static NTSTATUS get_glyph_bbox(void *args)
++{
++    struct get_glyph_bbox_params *params = args;
++    FT_Face face = FaceFromObject(params->object);
++    FT_BBox bbox = { 0 };
++    FT_Glyph glyph;
++
++    SetRectEmpty(params->bbox);
++
++    if (!(glyph = load_glyph(face, params->glyph, params->emsize, params->simulations, &params->m)))
++        return STATUS_UNSUCCESSFUL;
++
+     pFT_Glyph_Get_CBox(glyph, FT_GLYPH_BBOX_PIXELS, &bbox);
+     pFT_Done_Glyph(glyph);
+-    pFT_Done_Size(size);
+ 
+     /* flip Y axis */
+     SetRect(params->bbox, bbox.xMin, -bbox.yMax, bbox.xMax, -bbox.yMin);
+@@ -673,42 +712,20 @@ static NTSTATUS get_glyph_bitmap(void *args)
+ {
+     struct get_glyph_bitmap_params *params = args;
+     FT_Face face = FaceFromObject(params->object);
+-    BOOL needs_transform;
+-    BOOL ret = FALSE;
+     FT_Glyph glyph;
+-    FT_Size size;
+-    FT_Matrix m;
++    BOOL ret;
+ 
+     *params->is_1bpp = 0;
+ 
+-    if (!(size = freetype_set_face_size(face, params->emsize)))
++    if (!(glyph = load_glyph(face, params->glyph, params->emsize, params->simulations, &params->m)))
+         return STATUS_UNSUCCESSFUL;
+ 
+-    needs_transform = FT_IS_SCALABLE(face) && get_glyph_transform(params->simulations, &params->m, &m);
+-
+-    if (!pFT_Load_Glyph(face, params->glyph, needs_transform ? FT_LOAD_NO_BITMAP : 0))
+-    {
+-        pFT_Get_Glyph(face->glyph, &glyph);
+-
+-        if (needs_transform)
+-        {
+-            if (params->simulations & DWRITE_FONT_SIMULATIONS_BOLD)
+-                embolden_glyph(glyph, params->emsize);
+-
+-            /* Includes oblique and user transform. */
+-            pFT_Glyph_Transform(glyph, &m, NULL);
+-        }
+-
+-        if (params->mode == DWRITE_RENDERING_MODE1_ALIASED)
+-            ret = freetype_get_aliased_glyph_bitmap(params, glyph);
+-        else
+-            ret = freetype_get_aa_glyph_bitmap(params, glyph);
+-
+-        pFT_Done_Glyph(glyph);
+-    }
+-
+-    pFT_Done_Size(size);
++    if (params->mode == DWRITE_RENDERING_MODE1_ALIASED)
++        ret = freetype_get_aliased_glyph_bitmap(params, glyph);
++    else
++        ret = freetype_get_aa_glyph_bitmap(params, glyph);
+ 
++    pFT_Done_Glyph(glyph);
+     return ret;
+ }
+ 
+diff --git a/dlls/dwrite/tests/font.c b/dlls/dwrite/tests/font.c
+index c7aaf8f..01ebac9 100644
+--- a/dlls/dwrite/tests/font.c
++++ b/dlls/dwrite/tests/font.c
+@@ -5715,6 +5715,7 @@ static void test_GetKerningPairAdjustments(void)
+     hr = IDWriteFontFace_QueryInterface(fontface, &IID_IDWriteFontFace1, (void**)&fontface1);
+     if (hr == S_OK) {
+         INT32 adjustments[1];
++        UINT16 glyph;
+ 
+         hr = IDWriteFontFace1_GetKerningPairAdjustments(fontface1, 0, NULL, NULL);
+         ok(hr == E_INVALIDARG || broken(hr == S_OK) /* win8 */, "Unexpected hr %#lx.\n", hr);
+@@ -5727,6 +5728,12 @@ static void test_GetKerningPairAdjustments(void)
+         ok(hr == E_INVALIDARG, "Unexpected hr %#lx.\n", hr);
+         ok(adjustments[0] == 0, "got %d\n", adjustments[0]);
+ 
++        adjustments[0] = 1;
++        glyph = 0;
++        hr = IDWriteFontFace1_GetKerningPairAdjustments(fontface1, 1, &glyph, adjustments);
++        ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
++        ok(adjustments[0] == 0, "got %d\n", adjustments[0]);
++
+         IDWriteFontFace1_Release(fontface1);
+     }
+     else

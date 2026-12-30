@@ -1,0 +1,2060 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] combase: Windows Runtime classes and servers from the registry
+
+Purpose: Windows 8's shell looks for its extensions, and activates classes, through the
+registry and through servers in other processes.
+Windows behavior: ActivatableClassId has the classes of Windows and of each package,
+with their library or their server. The extension catalog lists what is registered for a
+contract. Objects are told when their apartment ends.
+Wine before: only classes in libraries of Windows itself; stubs for the rest.
+Change: activation.c reads the registrations and finds servers, the extension catalog
+and the objects that describe a registration. RoRegisterForApartmentShutdown, the
+message waits that the shell uses by ordinal and the marshaling of HMONITOR. A program
+that hands its class over to another one and ends (rundll32 for the Share and Devices
+charms) is no failure. GetDestCtx and the call category tell calls of this process from
+remote ones. A thread that ends without CoUninitialize no longer waits, inside of
+DllMain, for another thread of the process to release its proxies, if that one does not
+answer.
+Evidence: the charms bar with all five charms; Sign out, Shut down and Restart of the
+Start screen.
+Scope: all processes; what is not in the registry is looked for as before.
+---
+ dlls/combase/Makefile.in       |    2 +
+ dlls/combase/activation.c      | 1389 ++++++++++++++++++++++++++++++++++++++++
+ dlls/combase/apartment.c       |   62 ++
+ dlls/combase/classes.idl       |   45 ++
+ dlls/combase/combase.c         |    1 +
+ dlls/combase/combase.spec      |   25 +-
+ dlls/combase/combase_private.h |   16 +-
+ dlls/combase/marshal.c         |   19 +
+ dlls/combase/roapi.c           |  142 +---
+ dlls/combase/rpc.c             |   38 +-
+ dlls/combase/usrmarshal.c      |    2 +
+ 11 files changed, 1604 insertions(+), 137 deletions(-)
+
+diff --git a/dlls/combase/Makefile.in b/dlls/combase/Makefile.in
+index f0acc33..60bab2c 100644
+--- a/dlls/combase/Makefile.in
++++ b/dlls/combase/Makefile.in
+@@ -5,7 +5,9 @@ IMPORTS   = advapi32 ole32 user32 gdi32 uuid rpcrt4
+ DELAYIMPORTS = oleaut32
+ 
+ SOURCES = \
++	activation.c \
+ 	apartment.c \
++	classes.idl \
+ 	combase.c \
+ 	dcom.idl \
+ 	errorinfo.c \
+diff --git a/dlls/combase/activation.c b/dlls/combase/activation.c
+new file mode 100644
+index 0000000..c2b9ddd
+--- /dev/null
++++ b/dlls/combase/activation.c
+@@ -0,0 +1,1389 @@
++/*
++ * Classes of packaged applications and Windows Runtime servers
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* An application's class has a CLSID in the registry, so the program that has it
++ * is found, and started, as a local server is. */
++
++#define COBJMACROS
++#include "objbase.h"
++#include "appmodel.h"
++#include "roapi.h"
++#include "winstring.h"
++#define WIDL_using_Windows_Foundation
++#define WIDL_using_Windows_Foundation_Collections
++#include "windows.foundation.h"
++
++#include "combase_private.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(combase);
++
++#define SYSTEM_ROOT L"Software\\Microsoft\\WindowsRuntime"
++#define PACKAGE_ROOT L"Software\\Classes\\ActivatableClasses\\Package\\"
++
++/* the documented order of the interfaces that activationregistration.h has */
++enum activation_type { ACTIVATE_IN_PROCESS, ACTIVATE_OUT_OF_PROCESS };
++
++struct class_info
++{
++    WCHAR package[MAX_PATH];    /* empty: Windows' own */
++    HKEY root;                  /* the key that has ActivatableClassId and Server */
++    HKEY key;                   /* the class's */
++    DWORD type;
++};
++
++static HKEY open_root( const WCHAR *package, HKEY hive )
++{
++    WCHAR path[MAX_PATH + 64];
++    HKEY key;
++
++    if (!package || !*package) wcscpy( path, SYSTEM_ROOT );
++    else swprintf( path, ARRAY_SIZE(path), PACKAGE_ROOT L"%s", package );
++    if (RegOpenKeyExW( hive, path, 0, KEY_READ, &key )) return NULL;
++    return key;
++}
++
++static BOOL find_in_package( const WCHAR *package, const WCHAR *classid, struct class_info *info )
++{
++    static const HKEY hives[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
++    WCHAR path[MAX_PATH + 32];
++    unsigned int i;
++    DWORD size;
++
++    if (wcslen( classid ) >= MAX_PATH || wcschr( classid, '\\' )) return FALSE;
++    swprintf( path, ARRAY_SIZE(path), L"ActivatableClassId\\%s", classid );
++    for (i = package && *package ? 0 : 1; i < ARRAY_SIZE(hives); i++)
++    {
++        if (!(info->root = open_root( package, hives[i] ))) continue;
++        if (!RegOpenKeyExW( info->root, path, 0, KEY_READ, &info->key ))
++        {
++            wcscpy( info->package, package ? package : L"" );
++            size = sizeof(info->type);
++            if (RegGetValueW( info->key, NULL, L"ActivationType", RRF_RT_REG_DWORD, NULL, &info->type, &size ))
++                info->type = ACTIVATE_IN_PROCESS;
++            return TRUE;
++        }
++        RegCloseKey( info->root );
++    }
++    return FALSE;
++}
++
++/* A program's own package first, then those it needs, then Windows */
++static HRESULT find_class( const WCHAR *classid, struct class_info *info )
++{
++    WCHAR package[MAX_PATH];
++    UINT32 size = ARRAY_SIZE(package), count, i;
++    BYTE *buffer;
++    BOOL found = FALSE;
++
++    if (!GetCurrentPackageFullName( &size, package ))
++    {
++        if (find_in_package( package, classid, info )) return S_OK;
++        size = 0;
++        if (GetCurrentPackageInfo( 0x20, &size, NULL, &count ) == ERROR_INSUFFICIENT_BUFFER && (buffer = malloc( size )))
++        {
++            if (!GetCurrentPackageInfo( 0x20, &size, buffer, &count ))
++                for (i = 0; i < count && !found; i++)
++                    found = find_in_package( ((PACKAGE_INFO *)buffer)[i].packageFullName, classid, info );
++            free( buffer );
++            if (found) return S_OK;
++        }
++    }
++    return find_in_package( NULL, classid, info ) ? S_OK : REGDB_E_CLASSNOTREG;
++}
++
++static void close_class( struct class_info *info )
++{
++    RegCloseKey( info->key );
++    RegCloseKey( info->root );
++}
++
++static WCHAR *get_string( HKEY key, const WCHAR *name, DWORD flags )
++{
++    DWORD size = 0;
++    WCHAR *ret;
++
++    if (RegGetValueW( key, NULL, name, flags, NULL, NULL, &size )) return NULL;
++    size += 2 * sizeof(WCHAR);
++    if (!(ret = malloc( size ))) return NULL;
++    if (!RegGetValueW( key, NULL, name, flags, NULL, ret, &size )) return ret;
++    free( ret );
++    return NULL;
++}
++
++static HRESULT get_clsid( struct class_info *info, CLSID *clsid )
++{
++    WCHAR *str = get_string( info->key, L"CLSID", RRF_RT_REG_SZ );
++    HRESULT hr = str ? CLSIDFromString( str, clsid ) : REGDB_E_CLASSNOTREG;
++
++    free( str );
++    return hr;
++}
++
++/* The DLL of a class that runs inside the program, or the CLSID of one that has a program of its own */
++HRESULT winrt_get_class_location( const WCHAR *classid, WCHAR **dll, CLSID *clsid )
++{
++    struct class_info info;
++    WCHAR path[MAX_PATH];
++    UINT32 len;
++    HRESULT hr;
++
++    *dll = NULL;
++    if (FAILED( hr = find_class( classid, &info ))) return hr;
++    if (info.type == ACTIVATE_IN_PROCESS || FAILED( get_clsid( &info, clsid )))
++    {
++        if (!(*dll = get_string( info.key, L"DllPath", RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ | RRF_NOEXPAND )))
++            hr = REGDB_E_READREGDB;
++        else if (*dll)
++        {
++            WCHAR *full;
++
++            if (ExpandEnvironmentStringsW( *dll, path, ARRAY_SIZE(path) ) <= ARRAY_SIZE(path) &&
++                (full = wcsdup( path )))
++            {
++                free( *dll );
++                *dll = full;
++            }
++            /* relative to the package's folder */
++            len = ARRAY_SIZE(path);
++            if (info.package[0] && (*dll)[0] && (*dll)[1] != ':' && (*dll)[0] != '\\' &&
++                !GetPackagePathByFullName( info.package, &len, path ) &&
++                (full = malloc( (len + wcslen( *dll ) + 2) * sizeof(WCHAR) )))
++            {
++                wcscpy( full, path );
++                wcscat( full, L"\\" );
++                wcscat( full, *dll );
++                free( *dll );
++                *dll = full;
++            }
++        }
++    }
++    close_class( &info );
++    return hr;
++}
++
++/***********************************************************************
++ * Starting an application's program
++ */
++
++/* The environment of this program with the package's name in it */
++static WCHAR *create_environment( const WCHAR *package, const WCHAR *app )
++{
++    static const WCHAR *const names[] = { L"WINE_PACKAGE_FULL_NAME=", L"WINE_APP_USER_MODEL_ID=" };
++    WCHAR *env = GetEnvironmentStringsW(), *ret, *ptr, *dst;
++    const WCHAR *values[] = { package, app };
++    size_t len = 1;
++    unsigned int i;
++
++    if (!env) return NULL;
++    for (ptr = env; *ptr; ptr += wcslen( ptr ) + 1) len += wcslen( ptr ) + 1;
++    for (i = 0; i < ARRAY_SIZE(names); i++) len += wcslen( names[i] ) + (values[i] ? wcslen( values[i] ) : 0) + 1;
++    if ((ret = malloc( len * sizeof(WCHAR) )))
++    {
++        dst = ret;
++        for (ptr = env; *ptr; ptr += wcslen( ptr ) + 1)
++        {
++            for (i = 0; i < ARRAY_SIZE(names); i++) if (!wcsnicmp( ptr, names[i], wcslen( names[i] ) )) break;
++            if (i < ARRAY_SIZE(names)) continue;
++            wcscpy( dst, ptr );
++            dst += wcslen( dst ) + 1;
++        }
++        for (i = 0; i < ARRAY_SIZE(names); i++)
++        {
++            if (!values[i]) continue;
++            wcscpy( dst, names[i] );
++            wcscat( dst, values[i] );
++            dst += wcslen( dst ) + 1;
++        }
++        *dst = 0;
++    }
++    FreeEnvironmentStringsW( env );
++    return ret;
++}
++
++HRESULT winrt_create_server( REFCLSID clsid, HANDLE *process )
++{
++    static const HKEY hives[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
++    WCHAR path[160], *classid = NULL, *package = NULL, *server = NULL, *exe = NULL, *app = NULL, *command = NULL;
++    WCHAR folder[MAX_PATH], *env = NULL;
++    STARTUPINFOW startup = { sizeof(startup) };
++    PROCESS_INFORMATION pi;
++    struct class_info info = {{ 0 }};
++    UINT32 len = ARRAY_SIZE(folder);
++    HRESULT hr = REGDB_E_CLASSNOTREG;
++    HKEY key = NULL;
++    unsigned int i;
++
++    wcscpy( path, L"Software\\Classes\\ActivatableClasses\\CLSID\\" );
++    StringFromGUID2( clsid, path + wcslen( path ), CHARS_IN_GUID );
++    for (i = 0; i < ARRAY_SIZE(hives); i++)
++        if (!RegOpenKeyExW( hives[i], path, 0, KEY_READ, &key )) break;
++    if (i == ARRAY_SIZE(hives)) return hr;
++    classid = get_string( key, L"ActivatableClassId", RRF_RT_REG_SZ );
++    package = get_string( key, L"PackageMoniker", RRF_RT_REG_SZ );
++    RegCloseKey( key );
++    if (!classid || !find_in_package( package, classid, &info )) goto done;
++
++    if ((server = get_string( info.key, L"Server", RRF_RT_REG_SZ )))
++    {
++        swprintf( path, ARRAY_SIZE(path), L"Server\\%s", server );
++        if (!RegOpenKeyExW( info.root, path, 0, KEY_READ, &key ))
++        {
++            exe = get_string( key, L"ExePath", RRF_RT_REG_SZ );
++            app = get_string( key, L"AppUserModelId", RRF_RT_REG_SZ );
++            RegCloseKey( key );
++        }
++    }
++    close_class( &info );
++    if (!exe) goto done;
++
++    folder[0] = 0;
++    if (package) GetPackagePathByFullName( package, &len, folder );
++    if (exe[0] && exe[1] != ':' && exe[0] != '\\' && folder[0])
++    {
++        WCHAR *full = malloc( (wcslen( folder ) + wcslen( exe ) + 2) * sizeof(WCHAR) );
++        if (!full) goto done;
++        swprintf( full, wcslen( folder ) + wcslen( exe ) + 2, L"%s\\%s", folder, exe );
++        free( exe );
++        exe = full;
++    }
++    len = wcslen( exe ) + wcslen( server ) + 32;
++    if (!(command = malloc( len * sizeof(WCHAR) )) || !(env = create_environment( package, app )))
++    {
++        hr = E_OUTOFMEMORY;
++        goto done;
++    }
++    swprintf( command, len, L"\"%s\" -ServerName:%s", exe, server );
++    TRACE( "%s in %s as %s\n", debugstr_w(command), debugstr_w(folder), debugstr_w(app) );
++    if (CreateProcessW( exe, command, NULL, NULL, FALSE, CREATE_UNICODE_ENVIRONMENT, env,
++                        folder[0] ? folder : NULL, &startup, &pi ))
++    {
++        CloseHandle( pi.hThread );
++        *process = pi.hProcess;
++        hr = S_OK;
++    }
++    else
++    {
++        hr = HRESULT_FROM_WIN32( GetLastError() );
++        WARN( "could not start %s, %#lx\n", debugstr_w(command), hr );
++    }
++
++done:
++    free( classid );
++    free( package );
++    free( server );
++    free( exe );
++    free( app );
++    free( command );
++    free( env );
++    return hr;
++}
++
++/***********************************************************************
++ * What a program offers to others
++ */
++
++struct class_object
++{
++    IClassFactory IClassFactory_iface;
++    LONG refs;
++    HSTRING classid;
++    PFNGETACTIVATIONFACTORY get_factory;
++};
++
++struct registration
++{
++    UINT32 count;
++    DWORD cookies[1];
++};
++
++static inline struct class_object *impl_from_IClassFactory( IClassFactory *iface )
++{
++    return CONTAINING_RECORD( iface, struct class_object, IClassFactory_iface );
++}
++
++static HRESULT WINAPI class_object_QueryInterface( IClassFactory *iface, REFIID iid, void **out )
++{
++    struct class_object *object = impl_from_IClassFactory( iface );
++    IActivationFactory *factory;
++    HRESULT hr;
++
++    *out = NULL;
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IClassFactory ))
++    {
++        *out = iface;
++        IClassFactory_AddRef( iface );
++        return S_OK;
++    }
++    if (IsEqualGUID( iid, &IID_IMarshal ) || IsEqualGUID( iid, &IID_IAgileObject )) return E_NOINTERFACE;
++    if (FAILED( hr = object->get_factory( object->classid, &factory ))) return hr;
++    hr = IActivationFactory_QueryInterface( factory, iid, out );
++    IActivationFactory_Release( factory );
++    return hr;
++}
++
++static ULONG WINAPI class_object_AddRef( IClassFactory *iface )
++{
++    return InterlockedIncrement( &impl_from_IClassFactory( iface )->refs );
++}
++
++static ULONG WINAPI class_object_Release( IClassFactory *iface )
++{
++    struct class_object *object = impl_from_IClassFactory( iface );
++    ULONG refs = InterlockedDecrement( &object->refs );
++
++    if (!refs)
++    {
++        WindowsDeleteString( object->classid );
++        free( object );
++    }
++    return refs;
++}
++
++static HRESULT WINAPI class_object_CreateInstance( IClassFactory *iface, IUnknown *outer, REFIID iid, void **out )
++{
++    struct class_object *object = impl_from_IClassFactory( iface );
++    IActivationFactory *factory;
++    IInspectable *instance;
++    HRESULT hr;
++
++    TRACE( "%s %s\n", debugstr_hstring(object->classid), debugstr_guid(iid) );
++    *out = NULL;
++    if (outer) return CLASS_E_NOAGGREGATION;
++    if (FAILED( hr = object->get_factory( object->classid, &factory ))) return hr;
++    if (IsEqualGUID( iid, &IID_IActivationFactory ))
++    {
++        *out = factory;
++        return S_OK;
++    }
++    if (SUCCEEDED( hr = IActivationFactory_ActivateInstance( factory, &instance )))
++    {
++        hr = IInspectable_QueryInterface( instance, iid, out );
++        IInspectable_Release( instance );
++    }
++    IActivationFactory_Release( factory );
++    return hr;
++}
++
++static HRESULT WINAPI class_object_LockServer( IClassFactory *iface, BOOL lock )
++{
++    if (lock) CoAddRefServerProcess();
++    else CoReleaseServerProcess();
++    return S_OK;
++}
++
++static const IClassFactoryVtbl class_object_vtbl =
++{
++    class_object_QueryInterface,
++    class_object_AddRef,
++    class_object_Release,
++    class_object_CreateInstance,
++    class_object_LockServer,
++};
++
++/***********************************************************************
++ *      RoRevokeActivationFactories (combase.@)
++ */
++void WINAPI RoRevokeActivationFactories( RO_REGISTRATION_COOKIE cookie )
++{
++    struct registration *registration = (struct registration *)cookie;
++    UINT32 i;
++
++    TRACE( "%p\n", cookie );
++    if (!registration) return;
++    for (i = 0; i < registration->count; i++)
++        if (registration->cookies[i]) CoRevokeClassObject( registration->cookies[i] );
++    free( registration );
++}
++
++/***********************************************************************
++ *      RoRegisterActivationFactories (combase.@)
++ */
++HRESULT WINAPI RoRegisterActivationFactories( HSTRING *classes, PFNGETACTIVATIONFACTORY *callbacks, UINT32 count,
++                                              RO_REGISTRATION_COOKIE *cookie )
++{
++    struct registration *registration;
++    HRESULT hr = S_OK;
++    UINT32 i;
++
++    TRACE( "%p, %p, %u, %p\n", classes, callbacks, count, cookie );
++    *cookie = NULL;
++    if (!(registration = calloc( 1, offsetof( struct registration, cookies[count + 1] )))) return E_OUTOFMEMORY;
++    registration->count = count;
++    for (i = 0; i < count && SUCCEEDED(hr); i++)
++    {
++        struct class_object *object;
++        struct class_info info;
++        CLSID clsid;
++
++        if (FAILED( hr = find_class( WindowsGetStringRawBuffer( classes[i], NULL ), &info ))) break;
++        hr = info.type == ACTIVATE_OUT_OF_PROCESS ? get_clsid( &info, &clsid ) : REGDB_E_CLASSNOTREG;
++        close_class( &info );
++        if (FAILED(hr)) break;
++        if (!(object = calloc( 1, sizeof(*object) )))
++        {
++            hr = E_OUTOFMEMORY;
++            break;
++        }
++        object->IClassFactory_iface.lpVtbl = &class_object_vtbl;
++        object->refs = 1;
++        object->get_factory = callbacks[i];
++        WindowsDuplicateString( classes[i], &object->classid );
++        TRACE( "%s is %s\n", debugstr_hstring(classes[i]), debugstr_guid(&clsid) );
++        hr = CoRegisterClassObject( &clsid, (IUnknown *)&object->IClassFactory_iface, CLSCTX_LOCAL_SERVER,
++                                    REGCLS_MULTI_SEPARATE, &registration->cookies[i] );
++        IClassFactory_Release( &object->IClassFactory_iface );
++    }
++    if (SUCCEEDED(hr)) *cookie = (RO_REGISTRATION_COOKIE)registration;
++    else
++    {
++        WARN( "%#lx for %s\n", hr, i < count ? debugstr_hstring(classes[i]) : "" );
++        RoRevokeActivationFactories( (RO_REGISTRATION_COOKIE)registration );
++    }
++    return hr;
++}
++
++/***********************************************************************
++ *      RoGetServerActivatableClasses (combase.@)
++ */
++HRESULT WINAPI RoGetServerActivatableClasses( HSTRING server, HSTRING **classes, DWORD *count )
++{
++    static const HKEY hives[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
++    WCHAR package[MAX_PATH], path[MAX_PATH + 16], *names = NULL, *name;
++    UINT32 size = ARRAY_SIZE(package);
++    HKEY root, key;
++    unsigned int i;
++    HRESULT hr;
++    DWORD n = 0;
++
++    TRACE( "%s %p %p\n", debugstr_hstring(server), classes, count );
++    if (!classes || !count) return E_INVALIDARG;
++    *classes = NULL;
++    *count = 0;
++    if (GetCurrentPackageFullName( &size, package )) package[0] = 0;
++    if (WindowsGetStringLen( server ) >= MAX_PATH) return E_INVALIDARG;
++    swprintf( path, ARRAY_SIZE(path), L"Server\\%s", WindowsGetStringRawBuffer( server, NULL ) );
++    for (i = 0; i < ARRAY_SIZE(hives) && !names; i++)
++    {
++        if (!(root = open_root( package, hives[i] ))) continue;
++        if (!RegOpenKeyExW( root, path, 0, KEY_READ, &key ))
++        {
++            names = get_string( key, L"ActivatableClasses", RRF_RT_REG_MULTI_SZ );
++            RegCloseKey( key );
++        }
++        RegCloseKey( root );
++    }
++    if (!names) return REGDB_E_CLASSNOTREG;
++    for (name = names; *name; name += wcslen( name ) + 1) n++;
++    if (!n) hr = REGDB_E_CLASSNOTREG;
++    else if (!(*classes = CoTaskMemAlloc( n * sizeof(HSTRING) ))) hr = E_OUTOFMEMORY;
++    else
++    {
++        hr = S_OK;
++        *count = n;
++        for (n = 0, name = names; *name; name += wcslen( name ) + 1, n++)
++            if (FAILED( WindowsCreateString( name, wcslen( name ), &(*classes)[n] ))) (*classes)[n] = NULL;
++    }
++    free( names );
++    return hr;
++}
++
++/***********************************************************************
++ * IActivatableClassRegistration, and IExtensionRegistration
++ */
++
++/* {bb78502a-f79d-54fa-92c9-90c5039fdf7e} */
++static const GUID IID_PropertyValueStatics = { 0x629bdbc8, 0xd932, 0x4ff4, { 0x96, 0xb9, 0x8d, 0x96, 0xc5, 0xc1, 0xe8, 0x58 }};
++static const GUID IID_IActivatableClassRegistration = { 0x9bbcae23, 0x3dd6, 0x49c3, { 0xb6, 0x3c, 0x1c, 0x58, 0x7e, 0x7a, 0x6a, 0x67 }};
++static const GUID IID_IExeServerClassRegistration = { 0x9308c3c5, 0xc2ac, 0x49d1, { 0xa0, 0x24, 0x66, 0x0a, 0x2b, 0xb5, 0xd5, 0xac }};
++static const GUID IID_IExeServerRegistration = { 0xec734a06, 0x0401, 0x4317, { 0xba, 0xc1, 0x3b, 0x7e, 0x20, 0x72, 0x42, 0xe3 }};
++static const GUID IID_IExtensionCatalog = { 0x07cee0d8, 0xd555, 0x4d61, { 0x9c, 0x37, 0x01, 0xc1, 0x94, 0xb0, 0xf2, 0x08 }};
++static const GUID IID_IExtensionRegistration = { 0x905754d7, 0x1cc5, 0x404e, { 0xa9, 0xd4, 0xc5, 0x17, 0xbc, 0x35, 0xe8, 0x8d }};
++static const GUID IID_AttributeMapView = { 0xbb78502a, 0xf79d, 0x54fa, { 0x92, 0xc9, 0x90, 0xc5, 0x03, 0x9f, 0xdf, 0x7e }};
++
++struct class_registration
++{
++    const void *const *vtbl;            /* the registration */
++    const void *const *map_vtbl;        /* its attributes: IMapView<HSTRING, IInspectable *> */
++    const void *const *exe_vtbl;        /* of a class that a program serves: gives the program's registration */
++    LONG refs;
++    struct class_info info;
++    HSTRING classid;
++    HSTRING contract;
++    HKEY attributes;
++    DWORD flags;
++};
++
++static inline struct class_registration *impl_from_map( void *iface )
++{
++    return CONTAINING_RECORD( iface, struct class_registration, map_vtbl );
++}
++
++static inline struct class_registration *impl_from_exe( void *iface )
++{
++    return CONTAINING_RECORD( iface, struct class_registration, exe_vtbl );
++}
++
++static HRESULT WINAPI registration_QueryInterface( struct class_registration *reg, REFIID iid, void **out )
++{
++    TRACE( "%s\n", debugstr_guid(iid) );
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IActivatableClassRegistration )) *out = reg;
++    else if (IsEqualGUID( iid, &IID_IExeServerClassRegistration ) && reg->info.type == 1) *out = &reg->exe_vtbl;
++    else
++    {
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    InterlockedIncrement( &reg->refs );
++    return S_OK;
++}
++
++static ULONG WINAPI registration_AddRef( struct class_registration *reg )
++{
++    return InterlockedIncrement( &reg->refs );
++}
++
++static ULONG WINAPI registration_Release( struct class_registration *reg )
++{
++    ULONG refs = InterlockedDecrement( &reg->refs );
++
++    if (!refs)
++    {
++        close_class( &reg->info );
++        if (reg->attributes) RegCloseKey( reg->attributes );
++        WindowsDeleteString( reg->classid );
++        WindowsDeleteString( reg->contract );
++        free( reg );
++    }
++    return refs;
++}
++
++static HRESULT WINAPI inspectable_GetIids( void *iface, ULONG *count, IID **iids )
++{
++    *count = 0;
++    *iids = NULL;
++    return S_OK;
++}
++
++static HRESULT WINAPI inspectable_GetRuntimeClassName( void *iface, HSTRING *name )
++{
++    *name = NULL;
++    return S_OK;
++}
++
++static HRESULT WINAPI inspectable_GetTrustLevel( void *iface, TrustLevel *level )
++{
++    *level = BaseTrust;
++    return S_OK;
++}
++
++static HRESULT value_to_string( HKEY key, const WCHAR *name, HSTRING *out )
++{
++    WCHAR *str = get_string( key, name, RRF_RT_REG_SZ );
++    HRESULT hr;
++
++    *out = NULL;
++    if (!str) return S_OK;
++    hr = WindowsCreateString( str, wcslen( str ), out );
++    free( str );
++    return hr;
++}
++
++static HRESULT WINAPI registration_get_ActivatableClassId( struct class_registration *reg, HSTRING *out )
++{
++    return WindowsDuplicateString( reg->classid, out );
++}
++
++static HRESULT WINAPI registration_get_ActivationType( struct class_registration *reg, DWORD *out )
++{
++    *out = reg->info.type;
++    return S_OK;
++}
++
++static HRESULT WINAPI registration_get_RegistrationScope( struct class_registration *reg, DWORD *out )
++{
++    *out = reg->info.package[0] ? 1 : 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI registration_get_RemoteServerName( struct class_registration *reg, HSTRING *out )
++{
++    return value_to_string( reg->info.key, L"RemoteServerName", out );
++}
++
++static HRESULT WINAPI registration_get_Attributes( struct class_registration *reg, void **out )
++{
++    *out = &reg->map_vtbl;
++    registration_AddRef( reg );
++    return S_OK;
++}
++
++static const void *const registration_vtbl[] =
++{
++    registration_QueryInterface, registration_AddRef, registration_Release,
++    inspectable_GetIids, inspectable_GetRuntimeClassName, inspectable_GetTrustLevel,
++    registration_get_ActivatableClassId, registration_get_ActivationType, registration_get_RegistrationScope,
++    registration_get_RemoteServerName, registration_get_Attributes,
++};
++
++/* the program that serves a class */
++
++struct server_registration
++{
++    const void *const *vtbl;
++    LONG refs;
++    HKEY key;
++    HSTRING name;
++};
++
++static HRESULT WINAPI server_QueryInterface( struct server_registration *server, REFIID iid, void **out )
++{
++    TRACE( "%s\n", debugstr_guid(iid) );
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IExeServerRegistration ))
++    {
++        InterlockedIncrement( &server->refs );
++        *out = server;
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI server_AddRef( struct server_registration *server )
++{
++    return InterlockedIncrement( &server->refs );
++}
++
++static ULONG WINAPI server_Release( struct server_registration *server )
++{
++    ULONG refs = InterlockedDecrement( &server->refs );
++
++    if (!refs)
++    {
++        RegCloseKey( server->key );
++        WindowsDeleteString( server->name );
++        free( server );
++    }
++    return refs;
++}
++
++static HRESULT server_get_dword( struct server_registration *server, const WCHAR *name, DWORD *out )
++{
++    DWORD size = sizeof(*out);
++
++    if (RegGetValueW( server->key, NULL, name, RRF_RT_REG_DWORD, NULL, out, &size )) *out = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI server_get_ServerName( struct server_registration *server, HSTRING *out )
++{
++    return WindowsDuplicateString( server->name, out );
++}
++
++static HRESULT WINAPI server_get_ExePath( struct server_registration *server, HSTRING *out )
++{
++    return value_to_string( server->key, L"ExePath", out );
++}
++
++static HRESULT WINAPI server_get_CommandLine( struct server_registration *server, HSTRING *out )
++{
++    return value_to_string( server->key, L"CommandLine", out );
++}
++
++static HRESULT WINAPI server_get_AppUserModelId( struct server_registration *server, HSTRING *out )
++{
++    return value_to_string( server->key, L"AppUserModelId", out );
++}
++
++static HRESULT WINAPI server_get_IdentityType( struct server_registration *server, DWORD *out )
++{
++    return server_get_dword( server, L"IdentityType", out );
++}
++
++static HRESULT WINAPI server_get_Identity( struct server_registration *server, HSTRING *out )
++{
++    return value_to_string( server->key, L"Identity", out );
++}
++
++static HRESULT WINAPI server_get_Instancing( struct server_registration *server, DWORD *out )
++{
++    return server_get_dword( server, L"Instancing", out );
++}
++
++static HRESULT WINAPI server_get_Permissions( struct server_registration *server, HSTRING *out )
++{
++    FIXME( "%s\n", debugstr_hstring(server->name) );
++    *out = NULL;
++    return S_OK;
++}
++
++static const void *const server_vtbl[] =
++{
++    server_QueryInterface, server_AddRef, server_Release,
++    inspectable_GetIids, inspectable_GetRuntimeClassName, inspectable_GetTrustLevel,
++    server_get_ServerName, server_get_ExePath, server_get_CommandLine, server_get_AppUserModelId,
++    server_get_IdentityType, server_get_Identity, server_get_Instancing, server_get_Permissions,
++};
++
++static HRESULT WINAPI exe_QueryInterface( void *iface, REFIID iid, void **out )
++{
++    return registration_QueryInterface( impl_from_exe( iface ), iid, out );
++}
++
++static ULONG WINAPI exe_AddRef( void *iface )
++{
++    return registration_AddRef( impl_from_exe( iface ) );
++}
++
++static ULONG WINAPI exe_Release( void *iface )
++{
++    return registration_Release( impl_from_exe( iface ) );
++}
++
++static HRESULT WINAPI exe_get_Server( void *iface, void **out )
++{
++    struct class_registration *reg = impl_from_exe( iface );
++    struct server_registration *server;
++    WCHAR *name, path[MAX_PATH + 16];
++    LSTATUS status;
++    HRESULT hr;
++
++    *out = NULL;
++    if (!(name = get_string( reg->info.key, L"Server", RRF_RT_REG_SZ ))) return REGDB_E_INVALIDVALUE;
++    if (wcslen( name ) >= MAX_PATH || !(server = calloc( 1, sizeof(*server) )))
++    {
++        free( name );
++        return E_OUTOFMEMORY;
++    }
++    server->vtbl = server_vtbl;
++    server->refs = 1;
++    swprintf( path, ARRAY_SIZE(path), L"Server\\%s", name );
++    hr = WindowsCreateString( name, wcslen( name ), &server->name );
++    free( name );
++    if (SUCCEEDED(hr) && (status = RegOpenKeyExW( reg->info.root, path, 0, KEY_READ, &server->key )))
++        hr = status == ERROR_FILE_NOT_FOUND ? REGDB_E_INVALIDVALUE : HRESULT_FROM_WIN32( status );
++    TRACE( "%s: %#lx\n", debugstr_w(path), hr );
++    if (SUCCEEDED(hr)) *out = server;
++    else
++    {
++        WindowsDeleteString( server->name );
++        free( server );
++    }
++    return hr;
++}
++
++static const void *const exe_vtbl[] =
++{
++    exe_QueryInterface, exe_AddRef, exe_Release,
++    inspectable_GetIids, inspectable_GetRuntimeClassName, inspectable_GetTrustLevel,
++    exe_get_Server,
++};
++
++static HRESULT WINAPI map_QueryInterface( void *iface, REFIID iid, void **out )
++{
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_AttributeMapView ))
++    {
++        *out = iface;
++        registration_AddRef( impl_from_map( iface ) );
++        return S_OK;
++    }
++    WARN( "%s not supported\n", debugstr_guid(iid) );
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI map_AddRef( void *iface )
++{
++    return registration_AddRef( impl_from_map( iface ) );
++}
++
++static ULONG WINAPI map_Release( void *iface )
++{
++    return registration_Release( impl_from_map( iface ) );
++}
++
++static HRESULT WINAPI map_Lookup( void *iface, HSTRING key, IInspectable **value )
++{
++    static const WCHAR property_value[] = L"Windows.Foundation.PropertyValue";
++    struct class_registration *reg = impl_from_map( iface );
++    const WCHAR *name = WindowsGetStringRawBuffer( key, NULL );
++    IPropertyValueStatics *statics;
++    HSTRING_HEADER header;
++    HSTRING str, data;
++    DWORD type, number, size;
++    HRESULT hr;
++
++    TRACE( "%s %s\n", debugstr_hstring(reg->classid), debugstr_hstring(key) );
++    *value = NULL;
++    if (!reg->attributes || RegQueryValueExW( reg->attributes, name, NULL, &type, NULL, NULL )) return E_BOUNDS;
++    WindowsCreateStringReference( property_value, ARRAY_SIZE(property_value) - 1, &header, &str );
++    if (FAILED( hr = RoGetActivationFactory( str, &IID_PropertyValueStatics, (void **)&statics ))) return hr;
++    if (type == REG_DWORD)
++    {
++        size = sizeof(number);
++        if (RegQueryValueExW( reg->attributes, name, NULL, NULL, (BYTE *)&number, &size )) number = 0;
++        hr = IPropertyValueStatics_CreateUInt32( statics, number, value );
++    }
++    else if (SUCCEEDED( hr = value_to_string( reg->attributes, name, &data )))
++    {
++        hr = IPropertyValueStatics_CreateString( statics, data, value );
++        WindowsDeleteString( data );
++    }
++    IPropertyValueStatics_Release( statics );
++    return hr;
++}
++
++static HRESULT WINAPI map_get_Size( void *iface, UINT32 *size )
++{
++    struct class_registration *reg = impl_from_map( iface );
++    DWORD count = 0;
++
++    if (reg->attributes) RegQueryInfoKeyW( reg->attributes, NULL, NULL, NULL, NULL, NULL, NULL, &count, NULL, NULL, NULL, NULL );
++    *size = count;
++    return S_OK;
++}
++
++static HRESULT WINAPI map_HasKey( void *iface, HSTRING key, boolean *found )
++{
++    struct class_registration *reg = impl_from_map( iface );
++
++    *found = reg->attributes && !RegQueryValueExW( reg->attributes, WindowsGetStringRawBuffer( key, NULL ), NULL, NULL, NULL, NULL );
++    return S_OK;
++}
++
++static HRESULT WINAPI map_Split( void *iface, void **first, void **second )
++{
++    *first = *second = NULL;
++    return S_OK;
++}
++
++static const void *const map_vtbl[] =
++{
++    map_QueryInterface, map_AddRef, map_Release,
++    inspectable_GetIids, inspectable_GetRuntimeClassName, inspectable_GetTrustLevel,
++    map_Lookup, map_get_Size, map_HasKey, map_Split,
++};
++
++static HRESULT create_registration( const void *const *vtbl, HSTRING classid, HSTRING contract, struct class_info *info,
++                                    HKEY attributes, void **out )
++{
++    struct class_registration *reg;
++
++    if (!(reg = calloc( 1, sizeof(*reg) )))
++    {
++        close_class( info );
++        if (attributes) RegCloseKey( attributes );
++        return E_OUTOFMEMORY;
++    }
++    reg->vtbl = vtbl;
++    reg->map_vtbl = map_vtbl;
++    reg->exe_vtbl = exe_vtbl;
++    reg->refs = 1;
++    reg->info = *info;
++    reg->attributes = attributes;
++    WindowsDuplicateString( classid, &reg->classid );
++    WindowsDuplicateString( contract, &reg->contract );
++    *out = reg;
++    return S_OK;
++}
++
++/***********************************************************************
++ *      RoGetActivatableClassRegistration (combase.@)
++ */
++HRESULT WINAPI RoGetActivatableClassRegistration( HSTRING classid, void **registration )
++{
++    struct class_info info;
++    HKEY attributes;
++    HRESULT hr;
++
++    TRACE( "%s %p\n", debugstr_hstring(classid), registration );
++    *registration = NULL;
++    if (FAILED( hr = find_class( WindowsGetStringRawBuffer( classid, NULL ), &info ))) return hr;
++    if (RegOpenKeyExW( info.key, L"CustomAttributes", 0, KEY_READ, &attributes )) attributes = NULL;
++    return create_registration( registration_vtbl, classid, NULL, &info, attributes, registration );
++}
++
++static HRESULT WINAPI extension_QueryInterface( struct class_registration *reg, REFIID iid, void **out )
++{
++    TRACE( "%s\n", debugstr_guid(iid) );
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) ||
++        IsEqualGUID( iid, &IID_IExtensionRegistration ))
++    {
++        *out = reg;
++        registration_AddRef( reg );
++        return S_OK;
++    }
++    WARN( "%s not supported\n", debugstr_guid(iid) );
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static HRESULT WINAPI extension_get_ContractId( struct class_registration *reg, HSTRING *out )
++{
++    return WindowsDuplicateString( reg->contract, out );
++}
++
++static HRESULT WINAPI extension_get_PackageId( struct class_registration *reg, HSTRING *out )
++{
++    return WindowsCreateString( reg->info.package, wcslen( reg->info.package ), out );
++}
++
++static BOOL get_family( const WCHAR *package, WCHAR *family )
++{
++    UINT32 size = PACKAGE_FAMILY_NAME_MAX_LENGTH + 1;
++
++    return !PackageFamilyNameFromFullName( package, &size, family );
++}
++
++static HRESULT WINAPI extension_get_ExtensionId( struct class_registration *reg, HSTRING *out )
++{
++    WCHAR id[PACKAGE_FAMILY_NAME_MAX_LENGTH + MAX_PATH + 2];
++
++    *out = NULL;
++    if (!get_family( reg->info.package, id )) return E_INVALIDARG;
++    swprintf( id + wcslen( id ), ARRAY_SIZE(id) - wcslen( id ), L":%s", WindowsGetStringRawBuffer( reg->classid, NULL ) );
++    return WindowsCreateString( id, wcslen( id ), out );
++}
++
++static HRESULT create_class_registration( const WCHAR *package, HSTRING classid, void **out )
++{
++    struct class_info info;
++    HKEY attributes;
++
++    if (!find_in_package( package, WindowsGetStringRawBuffer( classid, NULL ), &info )) return REGDB_E_CLASSNOTREG;
++    if (RegOpenKeyExW( info.key, L"CustomAttributes", 0, KEY_READ, &attributes )) attributes = NULL;
++    return create_registration( registration_vtbl, classid, NULL, &info, attributes, out );
++}
++
++static HRESULT WINAPI extension_get_Registration( struct class_registration *reg, void **out )
++{
++    *out = NULL;
++    return create_class_registration( reg->info.package, reg->classid, out );
++}
++
++static HRESULT WINAPI extension_get_Vendor( struct class_registration *reg, HSTRING *out )
++{
++    return value_to_string( reg->info.key, L"Vendor", out );
++}
++
++static HRESULT WINAPI extension_get_Icon( struct class_registration *reg, HSTRING *out )
++{
++    return value_to_string( reg->info.key, L"Icon", out );
++}
++
++static HRESULT WINAPI extension_get_DisplayName( struct class_registration *reg, HSTRING *out )
++{
++    return value_to_string( reg->info.key, L"DisplayName", out );
++}
++
++static HRESULT WINAPI extension_get_Description( struct class_registration *reg, HSTRING *out )
++{
++    return value_to_string( reg->info.key, L"Description", out );
++}
++
++static HRESULT WINAPI extension_get_ActivationFlags( struct class_registration *reg, DWORD *flags )
++{
++    *flags = reg->flags;
++    return S_OK;
++}
++
++static HRESULT WINAPI extension_put_ActivationFlags( struct class_registration *reg, DWORD flags )
++{
++    reg->flags = flags;
++    return S_OK;
++}
++
++static HRESULT WINAPI extension_Activate( struct class_registration *reg, IInspectable **out )
++{
++    IActivationFactory *factory;
++    struct class_info info;
++    CLSID clsid;
++    HRESULT hr;
++
++    TRACE( "%s %s\n", debugstr_w(reg->info.package), debugstr_hstring(reg->classid) );
++    *out = NULL;
++    if (!find_in_package( reg->info.package, WindowsGetStringRawBuffer( reg->classid, NULL ), &info )) return REGDB_E_CLASSNOTREG;
++    hr = info.type == ACTIVATE_OUT_OF_PROCESS ? get_clsid( &info, &clsid ) : E_ACCESSDENIED;
++    close_class( &info );
++    if (FAILED( hr )) return hr;
++    if (FAILED( hr = CoGetClassObject( &clsid, CLSCTX_LOCAL_SERVER, NULL, &IID_IActivationFactory, (void **)&factory ))) return hr;
++    hr = IActivationFactory_ActivateInstance( factory, out );
++    IActivationFactory_Release( factory );
++    return hr;
++}
++
++static const void *const extension_vtbl[] =
++{
++    extension_QueryInterface, registration_AddRef, registration_Release,
++    inspectable_GetIids, inspectable_GetRuntimeClassName, inspectable_GetTrustLevel,
++    registration_get_ActivatableClassId, extension_get_ContractId, extension_get_PackageId,
++    extension_get_ExtensionId, extension_get_Registration, extension_get_Vendor, extension_get_Icon,
++    extension_get_DisplayName, extension_get_Description, registration_get_RegistrationScope,
++    registration_get_Attributes, extension_get_ActivationFlags, extension_put_ActivationFlags, extension_Activate,
++};
++
++/***********************************************************************
++ *           (combase.65)
++ *
++ * What the registry says about a class of a package that stands for a contract
++ */
++HRESULT WINAPI RoGetExtensionRegistration( HSTRING contract, HSTRING package, HSTRING classid, void **registration )
++{
++    static const HKEY hives[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
++    struct class_info info = {{ 0 }};
++    HKEY attributes;
++    WCHAR *path;
++    unsigned int i;
++    size_t len;
++
++    TRACE( "%s %s %s\n", debugstr_hstring(contract), debugstr_hstring(package), debugstr_hstring(classid) );
++    *registration = NULL;
++    if (!contract || !package || !classid || WindowsGetStringLen( package ) >= MAX_PATH) return E_INVALIDARG;
++    len = WindowsGetStringLen( contract ) + WindowsGetStringLen( package ) + WindowsGetStringLen( classid ) + 128;
++    if (!(path = malloc( len * sizeof(WCHAR) ))) return E_OUTOFMEMORY;
++    swprintf( path, len, L"Software\\Classes\\Extensions\\ContractId\\%s\\PackageId\\%s", WindowsGetStringRawBuffer( contract, NULL ),
++              WindowsGetStringRawBuffer( package, NULL ) );
++    for (i = 0; i < ARRAY_SIZE(hives); i++)
++        if (!RegOpenKeyExW( hives[i], path, 0, KEY_READ, &info.root )) break;
++    if (i < ARRAY_SIZE(hives))
++    {
++        swprintf( path, len, L"ActivatableClassId\\%s", WindowsGetStringRawBuffer( classid, NULL ) );
++        if (RegOpenKeyExW( info.root, path, 0, KEY_READ, &info.key ))
++        {
++            RegCloseKey( info.root );
++            i = ARRAY_SIZE(hives);
++        }
++    }
++    free( path );
++    if (i == ARRAY_SIZE(hives)) return REGDB_E_CLASSNOTREG;
++    wcscpy( info.package, WindowsGetStringRawBuffer( package, NULL ) );
++    info.type = ACTIVATE_OUT_OF_PROCESS;
++    if (RegOpenKeyExW( info.key, L"CustomProperties", 0, KEY_READ, &attributes )) attributes = NULL;
++    return create_registration( extension_vtbl, classid, contract, &info, attributes, registration );
++}
++
++/***********************************************************************
++ * Windows.Foundation.ExtensionCatalog: the classes that stand for a contract
++ */
++
++struct extension_iterator
++{
++    const void *const *vtbl;
++    LONG refs;
++    HSTRING contract;
++    unsigned int count, pos;
++    struct { HSTRING package, classid; } entries[1];
++};
++
++static HRESULT WINAPI iterator_QueryInterface( struct extension_iterator *iter, REFIID iid, void **out )
++{
++    TRACE( "%s\n", debugstr_guid(iid) );
++    if (!IsEqualGUID( iid, &IID_IUnknown ) && !IsEqualGUID( iid, &IID_IInspectable ))
++    {
++        WARN( "%s not supported\n", debugstr_guid(iid) );
++        *out = NULL;
++        return E_NOINTERFACE;
++    }
++    *out = iter;
++    InterlockedIncrement( &iter->refs );
++    return S_OK;
++}
++
++static ULONG WINAPI iterator_AddRef( struct extension_iterator *iter )
++{
++    return InterlockedIncrement( &iter->refs );
++}
++
++static ULONG WINAPI iterator_Release( struct extension_iterator *iter )
++{
++    ULONG refs = InterlockedDecrement( &iter->refs );
++    unsigned int i;
++
++    if (!refs)
++    {
++        for (i = 0; i < iter->count; i++)
++        {
++            WindowsDeleteString( iter->entries[i].package );
++            WindowsDeleteString( iter->entries[i].classid );
++        }
++        WindowsDeleteString( iter->contract );
++        free( iter );
++    }
++    return refs;
++}
++
++static HRESULT WINAPI iterator_get_Current( struct extension_iterator *iter, void **out )
++{
++    *out = NULL;
++    if (iter->pos >= iter->count) return E_BOUNDS;
++    return RoGetExtensionRegistration( iter->contract, iter->entries[iter->pos].package, iter->entries[iter->pos].classid, out );
++}
++
++static HRESULT WINAPI iterator_get_HasCurrent( struct extension_iterator *iter, boolean *has )
++{
++    *has = iter->pos < iter->count;
++    return S_OK;
++}
++
++static HRESULT WINAPI iterator_MoveNext( struct extension_iterator *iter, boolean *has )
++{
++    if (iter->pos < iter->count) iter->pos++;
++    *has = iter->pos < iter->count;
++    return S_OK;
++}
++
++static HRESULT WINAPI iterator_GetMany( struct extension_iterator *iter, UINT32 size, void **items, UINT32 *count )
++{
++    HRESULT hr;
++
++    for (*count = 0; *count < size && iter->pos < iter->count; iter->pos++, ++*count)
++        if (FAILED( hr = iterator_get_Current( iter, &items[*count] ))) return hr;
++    return S_OK;
++}
++
++static const void *const iterator_vtbl[] =
++{
++    iterator_QueryInterface, iterator_AddRef, iterator_Release,
++    inspectable_GetIids, inspectable_GetRuntimeClassName, inspectable_GetTrustLevel,
++    iterator_get_Current, iterator_get_HasCurrent, iterator_MoveNext, iterator_GetMany,
++};
++
++static BOOL add_extension( struct extension_iterator **iter, const WCHAR *package, const WCHAR *classid )
++{
++    struct extension_iterator *new = *iter;
++
++    if (!(new->count & (new->count + 1)))
++    {
++        if (!(new = realloc( new, FIELD_OFFSET( struct extension_iterator, entries[2 * new->count + 1] ) ))) return FALSE;
++        *iter = new;
++    }
++    if (FAILED( WindowsCreateString( package, wcslen( package ), &new->entries[new->count].package ))) return FALSE;
++    if (FAILED( WindowsCreateString( classid, wcslen( classid ), &new->entries[new->count].classid )))
++    {
++        WindowsDeleteString( new->entries[new->count].package );
++        return FALSE;
++    }
++    new->count++;
++    return TRUE;
++}
++
++/* FILTER is a package's name, or its family's */
++static HRESULT find_extensions( HSTRING contract, HSTRING filter, void **out )
++{
++    static const HKEY hives[] = { HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE };
++    const WCHAR *wanted = filter ? WindowsGetStringRawBuffer( filter, NULL ) : NULL;
++    WCHAR path[MAX_PATH + 64], package[MAX_PATH], classid[MAX_PATH], family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
++    struct extension_iterator *iter;
++    unsigned int hive, i, j, k, known = 0;
++    HKEY root, key;
++    BOOL ret = TRUE;
++    DWORD size;
++
++    *out = NULL;
++    if (!contract || WindowsGetStringLen( contract ) >= MAX_PATH) return E_INVALIDARG;
++    if (!(iter = calloc( 1, sizeof(*iter) ))) return E_OUTOFMEMORY;
++    iter->vtbl = iterator_vtbl;
++    iter->refs = 1;
++    WindowsDuplicateString( contract, &iter->contract );
++    for (hive = 0; hive < ARRAY_SIZE(hives) && ret; hive++, known = iter->count)
++    {
++        swprintf( path, ARRAY_SIZE(path), L"Software\\Classes\\Extensions\\ContractId\\%s\\PackageId",
++                  WindowsGetStringRawBuffer( contract, NULL ) );
++        if (RegOpenKeyExW( hives[hive], path, 0, KEY_READ, &root )) continue;
++        for (i = 0; ret; i++)
++        {
++            size = ARRAY_SIZE(package);
++            if (RegEnumKeyExW( root, i, package, &size, NULL, NULL, NULL, NULL )) break;
++            if (wanted && wcsicmp( package, wanted ) && (!get_family( package, family ) || wcsicmp( family, wanted ))) continue;
++            /* the user's own entries for a package hide the machine's */
++            for (k = 0; k < known; k++) if (!wcsicmp( WindowsGetStringRawBuffer( iter->entries[k].package, NULL ), package )) break;
++            if (k < known) continue;
++            swprintf( path, ARRAY_SIZE(path), L"%s\\ActivatableClassId", package );
++            if (RegOpenKeyExW( root, path, 0, KEY_READ, &key )) continue;
++            for (j = 0; ret; j++)
++            {
++                size = ARRAY_SIZE(classid);
++                if (RegEnumKeyExW( key, j, classid, &size, NULL, NULL, NULL, NULL )) break;
++                ret = add_extension( &iter, package, classid );
++            }
++            RegCloseKey( key );
++        }
++        RegCloseKey( root );
++    }
++    if (!ret)
++    {
++        iterator_Release( iter );
++        return E_OUTOFMEMORY;
++    }
++    TRACE( "%s %s: %u\n", debugstr_hstring(contract), debugstr_w(wanted), iter->count );
++    *out = iter;
++    return S_OK;
++}
++
++static HRESULT WINAPI catalog_QueryInterface( void *iface, REFIID iid, void **out )
++{
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IExtensionCatalog ))
++    {
++        *out = iface;
++        return S_OK;
++    }
++    WARN( "%s not supported\n", debugstr_guid(iid) );
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++/* the catalogue and its factory have no state */
++static ULONG WINAPI static_AddRef( void *iface )
++{
++    return 2;
++}
++
++static ULONG WINAPI static_Release( void *iface )
++{
++    return 1;
++}
++
++static HRESULT WINAPI catalog_GetExtensions( void *iface, HSTRING contract, void **out )
++{
++    return find_extensions( contract, NULL, out );
++}
++
++static HRESULT WINAPI catalog_GetExtensionsForPackage( void *iface, HSTRING contract, HSTRING package, void **out )
++{
++    if (package) return find_extensions( contract, package, out );
++    *out = NULL;
++    return E_INVALIDARG;
++}
++
++static const void *const catalog_vtbl[] =
++{
++    catalog_QueryInterface, static_AddRef, static_Release,
++    inspectable_GetIids, inspectable_GetRuntimeClassName, inspectable_GetTrustLevel,
++    catalog_GetExtensions, catalog_GetExtensionsForPackage,
++};
++
++static const void *const *const catalog = catalog_vtbl;
++
++static HRESULT WINAPI factory_QueryInterface( void *iface, REFIID iid, void **out )
++{
++    if (IsEqualGUID( iid, &IID_IUnknown ) || IsEqualGUID( iid, &IID_IInspectable ) || IsEqualGUID( iid, &IID_IAgileObject ) ||
++        IsEqualGUID( iid, &IID_IActivationFactory ))
++    {
++        *out = iface;
++        return S_OK;
++    }
++    *out = NULL;
++    return E_NOINTERFACE;
++}
++
++static HRESULT WINAPI factory_ActivateInstance( void *iface, IInspectable **out )
++{
++    *out = (IInspectable *)&catalog;
++    return S_OK;
++}
++
++static const void *const factory_vtbl[] =
++{
++    factory_QueryInterface, static_AddRef, static_Release,
++    inspectable_GetIids, inspectable_GetRuntimeClassName, inspectable_GetTrustLevel,
++    factory_ActivateInstance,
++};
++
++static const void *const *const catalog_factory = factory_vtbl;
++
++/***********************************************************************
++ *      DllGetActivationFactory (combase.@)
++ */
++HRESULT WINAPI DllGetActivationFactory( HSTRING classid, IActivationFactory **factory )
++{
++    TRACE( "%s %p\n", debugstr_hstring(classid), factory );
++    *factory = NULL;
++    if (wcscmp( WindowsGetStringRawBuffer( classid, NULL ), L"Windows.Foundation.ExtensionCatalog" )) return REGDB_E_CLASSNOTREG;
++    *factory = (IActivationFactory *)&catalog_factory;
++    return S_OK;
++}
++
++/***********************************************************************
++ *           (combase.69)
++ *
++ * EVENT is to be set when nobody used this server for MSEC. An application that
++ * runs has its view's window, and ends when that does.
++ */
++HRESULT WINAPI CoSetServerIdleEvent( HANDLE event, DWORD msec )
++{
++    TRACE( "%p %lu\n", event, msec );
++    return !event == !msec ? S_OK : E_INVALIDARG;
++}
++
++/***********************************************************************
++ *           (combase.86)
++ *
++ * CoreDispatcher waits for messages with these three; what its apartment is
++ * called with comes as messages, too.
++ */
++void WINAPI CoBeginMessageWait( void *context, DWORD flags )
++{
++    memset( context, 0, sizeof(void *) == 8 ? 0x60 : 0x34 );
++}
++
++/***********************************************************************
++ *           (combase.87)
++ */
++DWORD WINAPI CoMessageWait( void *context, DWORD count, HANDLE *handles, DWORD msec, DWORD mask, DWORD flags )
++{
++    return MsgWaitForMultipleObjectsEx( count, handles, msec, mask, flags );
++}
++
++/***********************************************************************
++ *           (combase.88)
++ */
++void WINAPI CoEndMessageWait( void *context, DWORD flags )
++{
++}
++
++/***********************************************************************
++ *           (combase.95)
++ */
++void WINAPI CoWakeApartments(void)
++{
++    TRACE( "\n" );
++}
++
++/***********************************************************************
++ *           (combase.110)
++ *
++ * The object that gets the calls that arrive while the apartment waits
++ */
++void WINAPI CoSetApartmentDispatcher( IUnknown *dispatcher )
++{
++    TRACE( "%p\n", dispatcher );
++}
++
++/***********************************************************************
++ *           (combase.111)
++ */
++void WINAPI CoHandleApartmentCalls( DWORD flags )
++{
++}
+diff --git a/dlls/combase/apartment.c b/dlls/combase/apartment.c
+index 85e06a6..0fb7f48 100644
+--- a/dlls/combase/apartment.c
++++ b/dlls/combase/apartment.c
+@@ -371,6 +371,7 @@ static struct apartment *apartment_construct(DWORD model)
+     list_init(&apt->proxies);
+     list_init(&apt->stubmgrs);
+     list_init(&apt->loaded_dlls);
++    list_init(&apt->shutdown_callbacks);
+     list_init(&apt->usage_cookies);
+     apt->ipidc = 0;
+     apt->refs = 1;
+@@ -441,6 +442,58 @@ void apartment_freeunusedlibraries(struct apartment *apt, DWORD delay)
+     LeaveCriticalSection(&apt->cs);
+ }
+ 
++struct shutdown_callback
++{
++    struct list entry;
++    IApartmentShutdown *callback;
++};
++
++HRESULT apartment_add_shutdown_callback(IApartmentShutdown *callback, void **cookie)
++{
++    struct shutdown_callback *entry;
++    struct apartment *apt;
++
++    if (!(apt = apartment_get_current_or_mta())) return CO_E_NOTINITIALIZED;
++    if (!(entry = malloc(sizeof(*entry))))
++    {
++        apartment_release(apt);
++        return E_OUTOFMEMORY;
++    }
++    entry->callback = callback;
++    IApartmentShutdown_AddRef(callback);
++    EnterCriticalSection(&apt_cs);
++    list_add_tail(&apt->shutdown_callbacks, &entry->entry);
++    LeaveCriticalSection(&apt_cs);
++    apartment_release(apt);
++    *cookie = entry;
++    return S_OK;
++}
++
++HRESULT apartment_remove_shutdown_callback(void *cookie)
++{
++    struct shutdown_callback *entry;
++    struct apartment *apt;
++    HRESULT hr = E_INVALIDARG;
++
++    if (!(apt = apartment_get_current_or_mta())) return CO_E_NOTINITIALIZED;
++    EnterCriticalSection(&apt_cs);
++    LIST_FOR_EACH_ENTRY(entry, &apt->shutdown_callbacks, struct shutdown_callback, entry)
++    {
++        if (entry != cookie) continue;
++        list_remove(&entry->entry);
++        hr = S_OK;
++        break;
++    }
++    LeaveCriticalSection(&apt_cs);
++    apartment_release(apt);
++    if (SUCCEEDED(hr))
++    {
++        IApartmentShutdown_Release(entry->callback);
++        free(entry);
++    }
++    return hr;
++}
++
+ void apartment_release(struct apartment *apt)
+ {
+     DWORD refcount;
+@@ -489,6 +542,15 @@ void apartment_release(struct apartment *apt)
+             IServiceProvider_Release(&local_server->IServiceProvider_iface);
+         }
+ 
++        while ((cursor = list_head(&apt->shutdown_callbacks)))
++        {
++            struct shutdown_callback *callback = LIST_ENTRY(cursor, struct shutdown_callback, entry);
++            list_remove(&callback->entry);
++            IApartmentShutdown_OnUninitialize(callback->callback, apt->oxid);
++            IApartmentShutdown_Release(callback->callback);
++            free(callback);
++        }
++
+         /* Release the references to the registered class objects */
+         apartment_revoke_all_classes(apt);
+ 
+diff --git a/dlls/combase/classes.idl b/dlls/combase/classes.idl
+new file mode 100644
+index 0000000..0aa3c07
+--- /dev/null
++++ b/dlls/combase/classes.idl
+@@ -0,0 +1,45 @@
++/*
++ * Runtime Classes for combase.dll
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep register
++#pragma winrt ns_prefix
++
++import "windows.foundation.idl";
++
++namespace Windows.Foundation {
++    /* Windows has it, but its headers don't */
++    [
++        uuid(07cee0d8-d555-4d61-9c37-01c194b0f208)
++    ]
++    interface IExtensionCatalog : IInspectable
++    {
++        HRESULT GetExtensions([in] HSTRING contract, [out, retval] IInspectable **extensions);
++        HRESULT GetExtensionsForPackage([in] HSTRING contract, [in] HSTRING package, [out, retval] IInspectable **extensions);
++    }
++
++    [
++        activatable(Windows.Foundation.UniversalApiContract, 1.0),
++        contract(Windows.Foundation.UniversalApiContract, 1.0),
++        marshaling_behavior(agile),
++        threading(both)
++    ]
++    runtimeclass ExtensionCatalog
++    {
++        [default] interface Windows.Foundation.IExtensionCatalog;
++    }
++}
+diff --git a/dlls/combase/combase.c b/dlls/combase/combase.c
+index 8ea04bd..5296b7e 100644
+--- a/dlls/combase/combase.c
++++ b/dlls/combase/combase.c
+@@ -404,6 +404,7 @@ static void com_cleanup_tlsdata(void)
+     if (!tlsdata)
+         return;
+ 
++    tlsdata->detaching = TRUE;
+     if (tlsdata->apt)
+         apartment_release(tlsdata->apt);
+     if (tlsdata->implicit_mta_cookie)
+diff --git a/dlls/combase/combase.spec b/dlls/combase/combase.spec
+index ea557e1..a95d442 100644
+--- a/dlls/combase/combase.spec
++++ b/dlls/combase/combase.spec
+@@ -1,13 +1,18 @@
+ # Windows 8's twinui and twinapi take these by number
+-65 stdcall -noname -arch=win64 CombasePackage65(ptr ptr ptr ptr) combase_not_implemented
+-69 stdcall -noname -arch=win64 CombasePackage69(ptr ptr ptr ptr) combase_not_implemented
++65 stdcall -noname RoGetExtensionRegistration(ptr ptr ptr ptr)
++69 stdcall -noname CoSetServerIdleEvent(ptr long)
+ 79 stdcall -noname -arch=win64 CombasePackage79(ptr ptr ptr) combase_not_implemented
+ 80 stdcall -noname -arch=win64 CombasePackage80(ptr ptr ptr) combase_not_implemented
+ 81 stdcall -noname -arch=win64 CombasePackage81(ptr) combase_not_implemented
++86 stdcall -noname CoBeginMessageWait(ptr long)
++87 stdcall -noname CoMessageWait(ptr long ptr long long long)
++88 stdcall -noname CoEndMessageWait(ptr long)
+ 90 stdcall -noname CombaseContext90(ptr)
+-95 stdcall -noname -arch=win64 CombasePackage95(ptr ptr ptr ptr) combase_not_implemented
+-120 stdcall -noname -arch=win64 CombasePackage120(ptr ptr ptr ptr) combase_not_implemented
+-122 stdcall -noname -arch=win64 CombasePackage122(ptr ptr ptr ptr) combase_not_implemented
++95 stdcall -noname CoWakeApartments()
++110 stdcall -noname CoSetApartmentDispatcher(ptr)
++111 stdcall -noname CoHandleApartmentCalls(long)
++120 stdcall -noname CombaseShutdown120(ptr ptr ptr) RoRegisterForApartmentShutdown
++122 stdcall -noname CombaseApartment122(ptr) RoGetApartmentIdentifier
+ 
+ 2 cdecl ObjectStublessClient3() rpcrt4.ObjectStublessClient3
+ 3 cdecl ObjectStublessClient4() rpcrt4.ObjectStublessClient4
+@@ -267,6 +272,14 @@
+ @ stub -arch=win64 HSTRING_UserSize64
+ @ stdcall HSTRING_UserUnmarshal(ptr ptr ptr)
+ @ stub -arch=win64 HSTRING_UserUnmarshal64
++@ stdcall HMONITOR_UserFree(ptr ptr)
++@ stdcall HMONITOR_UserMarshal(ptr ptr ptr)
++@ stdcall HMONITOR_UserSize(ptr long ptr)
++@ stdcall HMONITOR_UserUnmarshal(ptr ptr ptr)
++@ stdcall -arch=win64 HMONITOR_UserFree64(ptr ptr) HMONITOR_UserFree
++@ stdcall -arch=win64 HMONITOR_UserMarshal64(ptr ptr ptr) HMONITOR_UserMarshal
++@ stdcall -arch=win64 HMONITOR_UserSize64(ptr long ptr) HMONITOR_UserSize
++@ stdcall -arch=win64 HMONITOR_UserUnmarshal64(ptr ptr ptr) HMONITOR_UserUnmarshal
+ @ stdcall HWND_UserFree(ptr ptr)
+ @ stdcall HWND_UserMarshal(ptr ptr ptr)
+ @ stdcall HWND_UserSize(ptr long ptr)
+@@ -363,7 +376,7 @@
+ @ stdcall RoTransformError(long long ptr)
+ @ stdcall RoTransformErrorW(long long long wstr)
+ @ stdcall RoUninitialize()
+-@ stub RoUnregisterForApartmentShutdown
++@ stdcall RoUnregisterForApartmentShutdown(ptr)
+ @ stub SetCleanupFlag
+ @ stdcall SetErrorInfo(long ptr)
+ @ stdcall SetRestrictedErrorInfo(ptr)
+diff --git a/dlls/combase/combase_private.h b/dlls/combase/combase_private.h
+index 9a8ae1a..21f14b9 100644
+--- a/dlls/combase/combase_private.h
++++ b/dlls/combase/combase_private.h
+@@ -36,6 +36,7 @@ struct apartment
+     BOOL remunk_exported;    /* has the IRemUnknown interface for this apartment been created yet? (CS cs) */
+     LONG remoting_started;   /* has the RPC system been started for this apartment? (LOCK) */
+     struct list loaded_dlls; /* list of dlls loaded by this apartment (CS cs) */
++    struct list shutdown_callbacks; /* who wants to know of this apartment's end (LOCK) */
+     DWORD host_apt_tid;      /* thread ID of apartment hosting objects of differing threading model (CS cs) */
+     HWND host_apt_hwnd;      /* handle to apartment window of host apartment (CS cs) */
+     struct local_server *local_server; /* A marshallable object exposing local servers (CS cs) */
+@@ -101,8 +102,14 @@ struct tlsdata
+     DWORD             spies_lock;
+     DWORD             cancelcount;
+     CO_MTA_USAGE_COOKIE implicit_mta_cookie; /* mta referenced by roapi from sta thread */
+-    BOOL              remote_call;   /* the call being executed came from another process */
++    enum
++    {
++        CALL_NONE,                   /* no call is being executed */
++        CALL_INPROC,                 /* it came from another apartment of this process */
++        CALL_REMOTE,                 /* it came from another process */
++    } incoming_call;
+     struct server_start *server_start; /* the classes whose servers this thread is starting */
++    BOOL              detaching;     /* the thread ends without CoUninitialize, inside of DllMain */
+ };
+ 
+ extern HRESULT WINAPI InternalTlsAllocData(struct tlsdata **data);
+@@ -271,3 +278,10 @@ HRESULT ipid_get_dispatch_params(const IPID *ipid, struct apartment **stub_apt,
+         IID *iid, IUnknown **iface);
+ HRESULT ipid_get_dest_context(const IPID *ipid, MSHCTX *dest_context, void **dest_context_data);
+ HRESULT start_apartment_remote_unknown(struct apartment *apt);
++
++HRESULT apartment_add_shutdown_callback(IApartmentShutdown *callback, void **cookie);
++HRESULT apartment_remove_shutdown_callback(void *cookie);
++
++/* activation.c */
++HRESULT winrt_get_class_location(const WCHAR *classid, WCHAR **dll, CLSID *clsid);
++HRESULT winrt_create_server(REFCLSID clsid, HANDLE *process);
+diff --git a/dlls/combase/marshal.c b/dlls/combase/marshal.c
+index ea2365d..f981440 100644
+--- a/dlls/combase/marshal.c
++++ b/dlls/combase/marshal.c
+@@ -1487,9 +1487,28 @@ static HRESULT ifproxy_get_public_ref(struct ifproxy * This)
+ 
+ static HRESULT ifproxy_release_public_refs(struct ifproxy * This)
+ {
++    struct tlsdata *tlsdata = NtCurrentTeb()->ReservedForOle;
+     HRESULT hr = S_OK;
+     LONG public_refs;
+ 
++    /* The thread holds the loader's lock. The object's thread may wait for it, a new one of the
++     * multi-threaded apartment or one that ends as well (as in Windows 8's shell when the user shuts
++     * down), and the call would never return. */
++    if (tlsdata && tlsdata->detaching && (This->parent->oxid >> 32) == GetCurrentProcessId())
++    {
++        struct apartment *apt = apartment_findfromoxid(This->parent->oxid);
++        DWORD_PTR res;
++        BOOL answers = apt && !apt->multi_threaded && apt->win &&
++                       SendMessageTimeoutW(apt->win, WM_NULL, 0, 0, SMTO_NORMAL, 300, &res);
++
++        if (apt) apartment_release(apt);
++        if (!answers)
++        {
++            WARN("thread ends without CoUninitialize, %ld refs of %s stay\n", This->refs, debugstr_guid(&This->stdobjref.ipid));
++            return S_OK;
++        }
++    }
++
+     if (WAIT_OBJECT_0 != WaitForSingleObject(This->parent->remoting_mutex, INFINITE))
+     {
+         ERR("Wait failed for ifproxy %p\n", This);
+diff --git a/dlls/combase/roapi.c b/dlls/combase/roapi.c
+index f4d3795..aff0204 100644
+--- a/dlls/combase/roapi.c
++++ b/dlls/combase/roapi.c
+@@ -40,13 +40,10 @@ struct activatable_class_data
+     DWORD threading_model;
+ };
+ 
+-static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out)
++/* The library of a class, or the CLSID of one that is in another program */
++static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out, CLSID *clsid)
+ {
+     ACTCTX_SECTION_KEYED_DATA data;
+-    HKEY hkey_root, hkey_class;
+-    DWORD type, size;
+-    HRESULT hr;
+-    WCHAR *buf = NULL;
+ 
+     *out = NULL;
+ 
+@@ -61,60 +58,7 @@ static HRESULT get_library_for_classid(const WCHAR *classid, WCHAR **out)
+         return S_OK;
+     }
+ 
+-    /* load class registry key */
+-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\WindowsRuntime\\ActivatableClassId",
+-                      0, KEY_READ, &hkey_root))
+-        return REGDB_E_READREGDB;
+-    if (RegOpenKeyExW(hkey_root, classid, 0, KEY_READ, &hkey_class))
+-    {
+-        WARN("Class %s not found in registry\n", debugstr_w(classid));
+-        RegCloseKey(hkey_root);
+-        return REGDB_E_CLASSNOTREG;
+-    }
+-    RegCloseKey(hkey_root);
+-
+-    /* load (and expand) DllPath registry value */
+-    if (RegQueryValueExW(hkey_class, L"DllPath", NULL, &type, NULL, &size))
+-    {
+-        hr = REGDB_E_READREGDB;
+-        goto done;
+-    }
+-    if (type != REG_SZ && type != REG_EXPAND_SZ)
+-    {
+-        hr = REGDB_E_READREGDB;
+-        goto done;
+-    }
+-    if (!(buf = malloc(size)))
+-    {
+-        hr = E_OUTOFMEMORY;
+-        goto done;
+-    }
+-    if (RegQueryValueExW(hkey_class, L"DllPath", NULL, NULL, (BYTE *)buf, &size))
+-    {
+-        hr = REGDB_E_READREGDB;
+-        goto done;
+-    }
+-    if (type == REG_EXPAND_SZ)
+-    {
+-        WCHAR *expanded;
+-        DWORD len = ExpandEnvironmentStringsW(buf, NULL, 0);
+-        if (!(expanded = malloc(len * sizeof(WCHAR))))
+-        {
+-            hr = E_OUTOFMEMORY;
+-            goto done;
+-        }
+-        ExpandEnvironmentStringsW(buf, expanded, len);
+-        free(buf);
+-        buf = expanded;
+-    }
+-
+-    *out = buf;
+-    return S_OK;
+-
+-done:
+-    free(buf);
+-    RegCloseKey(hkey_class);
+-    return hr;
++    return winrt_get_class_location(classid, out, clsid);
+ }
+ 
+ 
+@@ -150,9 +94,10 @@ HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID
+     IActivationFactory *factory;
+     WCHAR *library;
+     HMODULE module;
++    CLSID clsid;
+     HRESULT hr;
+ 
+-    FIXME("(%s, %s, %p): semi-stub\n", debugstr_hstring(classid), debugstr_guid(iid), class_factory);
++    TRACE("(%s, %s, %p)\n", debugstr_hstring(classid), debugstr_guid(iid), class_factory);
+ 
+     if (!iid || !class_factory)
+         return E_INVALIDARG;
+@@ -160,12 +105,13 @@ HRESULT WINAPI DECLSPEC_HOTPATCH RoGetActivationFactory(HSTRING classid, REFIID
+     if (FAILED(hr = ensure_mta()))
+         return hr;
+ 
+-    hr = get_library_for_classid(WindowsGetStringRawBuffer(classid, NULL), &library);
++    hr = get_library_for_classid(WindowsGetStringRawBuffer(classid, NULL), &library, &clsid);
+     if (FAILED(hr))
+     {
+         ERR("Failed to find library for %s\n", debugstr_hstring(classid));
+         return hr;
+     }
++    if (!library) return CoGetClassObject(&clsid, CLSCTX_LOCAL_SERVER, NULL, iid, class_factory);
+ 
+     if (!(module = LoadLibraryW(library)))
+     {
+@@ -226,7 +172,7 @@ HRESULT WINAPI RoActivateInstance(HSTRING classid, IInspectable **instance)
+     IActivationFactory *factory;
+     HRESULT hr;
+ 
+-    FIXME("(%p, %p): semi-stub\n", classid, instance);
++    TRACE("(%s, %p)\n", debugstr_hstring(classid), instance);
+ 
+     hr = RoGetActivationFactory(classid, &IID_IActivationFactory, (void **)&factory);
+     if (SUCCEEDED(hr))
+@@ -448,12 +394,18 @@ void WINAPI RoFailFastWithErrorContextInternal2(HRESULT error, ULONG exception_c
+  */
+ HRESULT WINAPI RoGetApartmentIdentifier(UINT64 *identifier)
+ {
+-    FIXME("(%p): stub\n", identifier);
++    struct apartment *apt;
++
++    TRACE("(%p)\n", identifier);
+ 
+     if (!identifier)
+         return E_INVALIDARG;
+ 
+-    *identifier = 0xdeadbeef;
++    *identifier = 0;
++    if (!(apt = apartment_get_current_or_mta()))
++        return CO_E_NOTINITIALIZED;
++    *identifier = apt->oxid;
++    apartment_release(apt);
+     return S_OK;
+ }
+ 
+@@ -465,38 +417,24 @@ HRESULT WINAPI RoRegisterForApartmentShutdown(IApartmentShutdown *callback,
+ {
+     HRESULT hr;
+ 
+-    FIXME("(%p, %p, %p): stub\n", callback, identifier, cookie);
++    TRACE("(%p, %p, %p)\n", callback, identifier, cookie);
+ 
+-    hr = RoGetApartmentIdentifier(identifier);
+-    if (FAILED(hr))
++    if (!callback || !identifier || !cookie)
++        return E_INVALIDARG;
++    *cookie = NULL;
++    if (FAILED(hr = RoGetApartmentIdentifier(identifier)))
+         return hr;
+-
+-    if (cookie)
+-        *cookie = (void *)0xcafecafe;
+-    return S_OK;
+-}
+-
+-/***********************************************************************
+- *      RoGetServerActivatableClasses (combase.@)
+- */
+-HRESULT WINAPI RoGetServerActivatableClasses(HSTRING name, HSTRING **classes, DWORD *count)
+-{
+-    FIXME("(%p, %p, %p): stub\n", name, classes, count);
+-
+-    if (count)
+-        *count = 0;
+-    return S_OK;
++    return apartment_add_shutdown_callback(callback, (void **)cookie);
+ }
+ 
+ /***********************************************************************
+- *      RoRegisterActivationFactories (combase.@)
++ *      RoUnregisterForApartmentShutdown (combase.@)
+  */
+-HRESULT WINAPI RoRegisterActivationFactories(HSTRING *classes, PFNGETACTIVATIONFACTORY *callbacks,
+-                                             UINT32 count, RO_REGISTRATION_COOKIE *cookie)
++HRESULT WINAPI RoUnregisterForApartmentShutdown(APARTMENT_SHUTDOWN_REGISTRATION_COOKIE cookie)
+ {
+-    FIXME("(%p, %p, %d, %p): stub\n", classes, callbacks, count, cookie);
++    TRACE("(%p)\n", cookie);
+ 
+-    return S_OK;
++    return cookie ? apartment_remove_shutdown_callback(cookie) : E_INVALIDARG;
+ }
+ 
+ /***********************************************************************
+@@ -585,16 +523,6 @@ void WINAPI CleanupTlsOleState(void *unknown)
+     FIXME("(%p): stub\n", unknown);
+ }
+ 
+-/***********************************************************************
+- *      DllGetActivationFactory (combase.@)
+- */
+-HRESULT WINAPI DllGetActivationFactory(HSTRING classid, IActivationFactory **factory)
+-{
+-    FIXME("(%s, %p): stub\n", debugstr_hstring(classid), factory);
+-
+-    return REGDB_E_CLASSNOTREG;
+-}
+-
+ /***********************************************************************
+  *      RoTransformError (combase.@)
+  */
+@@ -622,24 +550,6 @@ HRESULT WINAPI RoReportCapabilityCheckFailure(DWORD unk1, DWORD unk2, void *unk3
+     return S_OK;
+ }
+ 
+-/***********************************************************************
+- *      RoGetActivatableClassRegistration (combase.@)
+- */
+-HRESULT WINAPI RoGetActivatableClassRegistration(HSTRING classid, void **registration)
+-{
+-    FIXME("%s, %p: stub.\n", debugstr_hstring(classid), registration);
+-    if (registration) *registration = NULL;
+-    return REGDB_E_CLASSNOTREG;
+-}
+-
+-/***********************************************************************
+- *      RoRevokeActivationFactories (combase.@)
+- */
+-void WINAPI RoRevokeActivationFactories(RO_REGISTRATION_COOKIE cookie)
+-{
+-    FIXME("%p: stub.\n", cookie);
+-}
+-
+ /***********************************************************************
+  *      IsErrorPropagationEnabled (combase.@)
+  */
+diff --git a/dlls/combase/rpc.c b/dlls/combase/rpc.c
+index 60a2adb..4d28207 100644
+--- a/dlls/combase/rpc.c
++++ b/dlls/combase/rpc.c
+@@ -499,6 +499,8 @@ static HRESULT create_server(REFCLSID rclsid, HANDLE *process)
+     }
+     if (FAILED(hr))
+     {
++        /* a packaged application's */
++        if (SUCCEEDED(winrt_create_server(rclsid, process))) return S_OK;
+         ERR("class %s not registered\n", debugstr_guid(rclsid));
+         return hr;
+     }
+@@ -730,13 +732,18 @@ HRESULT rpc_get_local_class_object(REFCLSID rclsid, DWORD clscontext, REFIID rii
+         {
+             if (SUCCEEDED(CoWaitForMultipleHandles(0, 1000, (process != 0), &process, &index)) && process && !index)
+             {
+-                WARN("Server for %s failed to start.\n", debugstr_guid(rclsid));
+                 CloseHandle(process);
++                process = 0;
++                /* the program may have asked another one for the class and be done: Windows 8's Share and
++                 * Devices panes, which rundll32.exe has Explorer provide */
++                if (SUCCEEDED(rpcss_get_class_object(rclsid, &objref))) break;
++                WARN("Server for %s failed to start.\n", debugstr_guid(rclsid));
+                 end_server_start(&start);
+                 return E_NOINTERFACE;
+             }
+         } while (GetTickCount() - start_ticks < 1000);
+ 
++        if (objref) break;
+         if (process) CloseHandle(process);
+     }
+ 
+@@ -1677,12 +1684,15 @@ static HRESULT WINAPI ServerRpcChannelBuffer_GetDestCtx(LPRPCCHANNELBUFFER iface
+     TRACE("(%p,%p)\n", dest_context, dest_context_data);
+ 
+     *dest_context = This->dest_context;
+-    /* The stub's channel keeps the context of the object's first marshaling,
+-     * but a reference to it passed on by another apartment of the process
+-     * reaches it from other processes too: what is returned to them, such as
+-     * a bitmap, has to be marshaled for another process. */
+-    if (*dest_context == MSHCTX_INPROC && SUCCEEDED(com_get_tlsdata(&tlsdata)) && tlsdata->remote_call)
+-        *dest_context = MSHCTX_LOCAL;
++    /* The stub's channel keeps the context of the object's first marshaling, but the caller can be
++     * another one: what is returned to another process, such as a bitmap, has to be marshaled for it,
++     * and a free-threaded object that is returned to a thread of this process is itself passed on,
++     * which its proxy may be no replacement for. */
++    if ((*dest_context == MSHCTX_INPROC || *dest_context == MSHCTX_LOCAL) && SUCCEEDED(com_get_tlsdata(&tlsdata)))
++    {
++        if (tlsdata->incoming_call == CALL_REMOTE) *dest_context = MSHCTX_LOCAL;
++        else if (tlsdata->incoming_call == CALL_INPROC) *dest_context = MSHCTX_INPROC;
++    }
+     *dest_context_data = This->dest_context_data;
+     return S_OK;
+ }
+@@ -1773,6 +1783,8 @@ HRESULT rpc_create_clientchannel(const OXID *oxid, const IPID *ipid,
+ 
+     This->super.IRpcChannelBuffer_iface.lpVtbl = &ClientRpcChannelBufferVtbl;
+     This->super.refs = 1;
++    /* an object of this process was marshaled for another one, and the reference came back */
++    if (dest_context == MSHCTX_LOCAL && oxid_info->dwPid == GetCurrentProcessId()) dest_context = MSHCTX_INPROC;
+     This->super.dest_context = dest_context;
+     This->super.dest_context_data = dest_context_data;
+     This->bind = bind;
+@@ -1960,7 +1972,7 @@ void rpc_execute_call(struct dispatch_params *params)
+     ORPC_EXTENT_ARRAY orpc_ext_array;
+     WIRE_ORPC_EXTENT *first_wire_orpc_extent;
+     GUID old_causality_id;
+-    BOOL old_remote_call;
++    int old_incoming_call;
+     struct tlsdata *tlsdata;
+     struct apartment *apt;
+ 
+@@ -2056,10 +2068,10 @@ void rpc_execute_call(struct dispatch_params *params)
+     old_causality_id = tlsdata->causality_id;
+     tlsdata->causality_id = orpcthis.cid;
+     tlsdata->pending_call_count_server++;
+-    old_remote_call = tlsdata->remote_call;
+-    tlsdata->remote_call = params->remote;
++    old_incoming_call = tlsdata->incoming_call;
++    tlsdata->incoming_call = params->remote ? CALL_REMOTE : CALL_INPROC;
+     params->hr = IRpcStubBuffer_Invoke(params->stub, params->msg, params->chan);
+-    tlsdata->remote_call = old_remote_call;
++    tlsdata->incoming_call = old_incoming_call;
+     tlsdata->pending_call_count_server--;
+     tlsdata->causality_id = old_causality_id;
+ 
+@@ -2112,11 +2124,9 @@ static void __RPC_STUB dispatch_rpc(RPC_MESSAGE *msg)
+     params->hr = S_OK;
+     params->handle = NULL;
+     params->bypass_rpcrt = FALSE;
+-    params->remote = FALSE;
+     {
+         ULONG pid;
+-        if (I_RpcBindingInqLocalClientPID(msg->Handle, &pid) == RPC_S_OK && pid != GetCurrentProcessId())
+-            params->remote = TRUE;
++        params->remote = I_RpcBindingInqLocalClientPID(msg->Handle, &pid) != RPC_S_OK || pid != GetCurrentProcessId();
+     }
+ 
+     /* Note: this is the important difference between STAs and MTAs - we
+diff --git a/dlls/combase/usrmarshal.c b/dlls/combase/usrmarshal.c
+index 7b81356..0af0470 100644
+--- a/dlls/combase/usrmarshal.c
++++ b/dlls/combase/usrmarshal.c
+@@ -140,6 +140,8 @@ IMPL_WIREM_HANDLE(HICON)
+ IMPL_WIREM_HANDLE(HMENU)
+ IMPL_WIREM_HANDLE(HWND)
+ 
++IMPL_WIREM_HANDLE(HMONITOR)
++
+ /******************************************************************************
+  *           CLIPFORMAT_UserSize (combase.@)
+  *

@@ -1,0 +1,344 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ole32: interfaces of the Windows Runtime, and the interface table
+
+Purpose: calls between the shell's threads and processes.
+Windows behavior: the basic interfaces of the Windows Runtime have proxies. The global
+interface table takes any interface, and marshals only for another apartment.
+Wine before: no proxies for IInspectable, IActivationFactory, IAsyncInfo and
+IWeakReference. The table refused an interface that cannot be marshalled.
+Change: the proxies, and the table keeps the object itself for its own apartment.
+Evidence: the search box of the Start screen, whose interfaces have no proxy.
+Scope: all processes.
+---
+ dlls/ole32/Makefile.in             |  9 ++++--
+ dlls/ole32/git.c                   | 59 ++++++++++++++++++++++++++++++++------
+ dlls/ole32/ole32.spec              |  8 ++++++
+ dlls/ole32/ole32_activation.idl    | 24 ++++++++++++++++
+ dlls/ole32/ole32_asyncinfo.idl     | 24 ++++++++++++++++
+ dlls/ole32/ole32_inspectable.idl   | 24 ++++++++++++++++
+ dlls/ole32/ole32_weakreference.idl | 24 ++++++++++++++++
+ dlls/ole32/winrt.c                 | 31 ++++++++++++++++++++
+ 8 files changed, 193 insertions(+), 10 deletions(-)
+
+diff --git a/dlls/ole32/Makefile.in b/dlls/ole32/Makefile.in
+index ee0fcc4..691ff56 100644
+--- a/dlls/ole32/Makefile.in
++++ b/dlls/ole32/Makefile.in
+@@ -31,9 +31,13 @@ SOURCES = \
+ 	ole2.c \
+ 	ole2stubs.c \
+ 	ole32_main.c \
++	ole32_activation.idl \
++	ole32_asyncinfo.idl \
++	ole32_inspectable.idl \
+ 	ole32_objidl.idl \
+ 	ole32_oleidl.idl \
+ 	ole32_unknwn.idl \
++	ole32_weakreference.idl \
+ 	ole32res.rc \
+ 	oleobj.c \
+ 	oleproxy.c \
+@@ -41,6 +45,7 @@ SOURCES = \
+ 	stg_prop.c \
+ 	stg_stream.c \
+ 	storage32.c \
+-	usrmarshal.c
++	usrmarshal.c \
++	winrt.c
+ 
+-dlldata_EXTRADEFS = -DENTRY_PREFIX=OLE32_ -DPROXY_CLSID=CLSID_PSFactoryBuffer -DWINE_REGISTER_DLL
++dlldata_EXTRADEFS = -DENTRY_PREFIX=OLE32_ -DPROXY_DELEGATION -DPROXY_CLSID=CLSID_PSFactoryBuffer -DWINE_REGISTER_DLL
+diff --git a/dlls/ole32/git.c b/dlls/ole32/git.c
+index 4e43272..93d4a59 100644
+--- a/dlls/ole32/git.c
++++ b/dlls/ole32/git.c
+@@ -55,6 +55,8 @@ typedef struct StdGITEntry
+   DWORD cookie;
+   IID iid;         /* IID of the interface */
+   IStream* stream; /* Holds the marshalled interface */
++  IUnknown *unk;   /* or the object, if its interface cannot be marshalled */
++  ULONG_PTR context; /* and the context it belongs to */
+ 
+   struct list entry;
+ } StdGITEntry;
+@@ -162,6 +164,7 @@ StdGlobalInterfaceTable_RegisterInterfaceInGlobal(
+   HRESULT hres;
+   StdGITEntry* entry;
+   LARGE_INTEGER zero;
++  ULONG_PTR context = 0;
+ 
+   TRACE("iface=%p, pUnk=%p, riid=%s, pdwCookie=0x%p\n", iface, pUnk, debugstr_guid(riid), pdwCookie);
+ 
+@@ -175,18 +178,27 @@ StdGlobalInterfaceTable_RegisterInterfaceInGlobal(
+   hres = CoMarshalInterface(stream, riid, pUnk, MSHCTX_INPROC, NULL, MSHLFLAGS_TABLESTRONG);
+   if (hres != S_OK)
+   {
++    /* Windows marshals only when another apartment asks for the interface: it accepts any
++     * interface here, and hands the object itself out in its own apartment. */
+     IStream_Release(stream);
+-    return hres;
++    stream = NULL;
++    if (FAILED(CoGetContextToken(&context))) return hres;
++    TRACE("%s cannot be marshalled, hr %#lx.\n", debugstr_guid(riid), hres);
++  }
++  else
++  {
++    zero.QuadPart = 0;
++    IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL);
+   }
+-
+-  zero.QuadPart = 0;
+-  IStream_Seek(stream, zero, STREAM_SEEK_SET, NULL);
+ 
+   entry = malloc(sizeof(*entry));
+   if (!entry)
+   {
+-      CoReleaseMarshalData(stream);
+-      IStream_Release(stream);
++      if (stream)
++      {
++          CoReleaseMarshalData(stream);
++          IStream_Release(stream);
++      }
+       return E_OUTOFMEMORY;
+   }
+ 
+@@ -194,6 +206,9 @@ StdGlobalInterfaceTable_RegisterInterfaceInGlobal(
+   
+   entry->iid = *riid;
+   entry->stream = stream;
++  entry->unk = stream ? NULL : pUnk;
++  entry->context = context;
++  if (entry->unk) IUnknown_AddRef(entry->unk);
+   entry->cookie = This->nextCookie;
+   This->nextCookie++; /* inc the cookie count */
+ 
+@@ -232,6 +247,13 @@ StdGlobalInterfaceTable_RevokeInterfaceFromGlobal(
+ 
+   LeaveCriticalSection(&git_section);
+   
++  if (entry->unk)
++  {
++    IUnknown_Release(entry->unk);
++    free(entry);
++    return S_OK;
++  }
++
+   /* Free the stream */
+   hr = CoReleaseMarshalData(entry->stream);
+   if (hr != S_OK)
+@@ -268,6 +290,24 @@ StdGlobalInterfaceTable_GetInterfaceFromGlobal(
+ 
+   TRACE("entry=%p\n", entry);
+ 
++  if (entry->unk)
++  {
++    IUnknown *unk = entry->unk;
++    ULONG_PTR context;
++
++    if (FAILED(CoGetContextToken(&context)) || context != entry->context)
++    {
++      LeaveCriticalSection(&git_section);
++      WARN("The interface %s cannot be marshalled.\n", debugstr_guid(&entry->iid));
++      return E_UNEXPECTED;
++    }
++    IUnknown_AddRef(unk);
++    LeaveCriticalSection(&git_section);
++    hres = IUnknown_QueryInterface(unk, riid, ppv);
++    IUnknown_Release(unk);
++    return hres;
++  }
++
+   hres = IStream_Clone(entry->stream, &stream);
+ 
+   LeaveCriticalSection(&git_section);
+@@ -336,8 +376,11 @@ void release_std_git(void)
+     {
+         list_remove(&entry->entry);
+ 
+-        CoReleaseMarshalData(entry->stream);
+-        IStream_Release(entry->stream);
++        if (entry->stream)
++        {
++            CoReleaseMarshalData(entry->stream);
++            IStream_Release(entry->stream);
++        }
+         free(entry);
+     }
+ 
+diff --git a/dlls/ole32/ole32.spec b/dlls/ole32/ole32.spec
+index fbfcf11..3c94b42 100644
+--- a/dlls/ole32/ole32.spec
++++ b/dlls/ole32/ole32.spec
+@@ -192,6 +192,14 @@
+ @ stdcall HPALETTE_UserMarshal(ptr ptr ptr) combase.HPALETTE_UserMarshal
+ @ stdcall HPALETTE_UserSize(ptr long ptr) combase.HPALETTE_UserSize
+ @ stdcall HPALETTE_UserUnmarshal(ptr ptr ptr) combase.HPALETTE_UserUnmarshal
++@ stdcall HMONITOR_UserFree(ptr ptr) combase.HMONITOR_UserFree
++@ stdcall -arch=win64 HMONITOR_UserFree64(ptr ptr) combase.HMONITOR_UserFree
++@ stdcall HMONITOR_UserMarshal(ptr ptr ptr) combase.HMONITOR_UserMarshal
++@ stdcall -arch=win64 HMONITOR_UserMarshal64(ptr ptr ptr) combase.HMONITOR_UserMarshal
++@ stdcall HMONITOR_UserSize(ptr long ptr) combase.HMONITOR_UserSize
++@ stdcall -arch=win64 HMONITOR_UserSize64(ptr long ptr) combase.HMONITOR_UserSize
++@ stdcall HMONITOR_UserUnmarshal(ptr ptr ptr) combase.HMONITOR_UserUnmarshal
++@ stdcall -arch=win64 HMONITOR_UserUnmarshal64(ptr ptr ptr) combase.HMONITOR_UserUnmarshal
+ @ stdcall HWND_UserFree(ptr ptr) combase.HWND_UserFree
+ @ stdcall -arch=win64 HWND_UserFree64(ptr ptr) combase.HWND_UserFree
+ @ stdcall HWND_UserMarshal(ptr ptr ptr) combase.HWND_UserMarshal
+diff --git a/dlls/ole32/ole32_activation.idl b/dlls/ole32/ole32_activation.idl
+new file mode 100644
+index 0000000..e41c5dd
+--- /dev/null
++++ b/dlls/ole32/ole32_activation.idl
+@@ -0,0 +1,24 @@
++/*
++ * Proxies of the interfaces that the Windows Runtime is based on
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep proxy
++#pragma makedep register
++
++#include "activation.idl"
+diff --git a/dlls/ole32/ole32_asyncinfo.idl b/dlls/ole32/ole32_asyncinfo.idl
+new file mode 100644
+index 0000000..d8b0d68
+--- /dev/null
++++ b/dlls/ole32/ole32_asyncinfo.idl
+@@ -0,0 +1,24 @@
++/*
++ * Proxies of the interfaces that the Windows Runtime is based on
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep proxy
++#pragma makedep register
++
++#include "asyncinfo.idl"
+diff --git a/dlls/ole32/ole32_inspectable.idl b/dlls/ole32/ole32_inspectable.idl
+new file mode 100644
+index 0000000..7a7f14f
+--- /dev/null
++++ b/dlls/ole32/ole32_inspectable.idl
+@@ -0,0 +1,24 @@
++/*
++ * Proxies of the interfaces that the Windows Runtime is based on
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep proxy
++#pragma makedep register
++
++#include "inspectable.idl"
+diff --git a/dlls/ole32/ole32_weakreference.idl b/dlls/ole32/ole32_weakreference.idl
+new file mode 100644
+index 0000000..82b2a67
+--- /dev/null
++++ b/dlls/ole32/ole32_weakreference.idl
+@@ -0,0 +1,24 @@
++/*
++ * Proxies of the interfaces that the Windows Runtime is based on
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#pragma makedep proxy
++#pragma makedep register
++
++#include "weakreference.idl"
+diff --git a/dlls/ole32/winrt.c b/dlls/ole32/winrt.c
+new file mode 100644
+index 0000000..49b7560
+--- /dev/null
++++ b/dlls/ole32/winrt.c
+@@ -0,0 +1,31 @@
++/*
++ * The names of the interfaces that the Windows Runtime is based on
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "objbase.h"
++
++#include "initguid.h"
++#include "inspectable.h"
++#include "activation.h"
++#include "asyncinfo.h"
++#include "weakreference.h"

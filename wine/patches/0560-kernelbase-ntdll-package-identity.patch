@@ -1,0 +1,963 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase, ntdll: the package that a program belongs to
+
+Purpose: the shell and the Windows Runtime ask for the package and the application id of
+programs.
+Windows behavior: both are in the token of a packaged application's processes.
+Wine before: stubs that said that no program has a package.
+Change: who starts such a program puts them into two variables of its environment,
+WINE_PACKAGE_FULL_NAME and WINE_APP_USER_MODEL_ID. The functions for the package's name,
+family, path and application id read them, as does the token's security attribute
+WIN://SYSAPPID.
+Evidence: the immersive shell's own questions about Explorer's windows, which have none.
+Nothing starts programs with the variables yet.
+Scope: programs without the variables have no package, as before.
+---
+ dlls/kernel32/kernel32.spec     |   1 +
+ dlls/kernelbase/Makefile.in     |   1 +
+ dlls/kernelbase/appcontainer.c  |  32 ---
+ dlls/kernelbase/kernelbase.spec |   2 +-
+ dlls/kernelbase/package.c       | 468 ++++++++++++++++++++++++++++++++++++++++
+ dlls/kernelbase/version.c       | 115 ----------
+ dlls/ntdll/unix/security.c      | 157 ++++++++++++++
+ include/appmodel.h              |  24 +++
+ 8 files changed, 652 insertions(+), 148 deletions(-)
+
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index 4666ac0..df43ec1 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -638,6 +638,7 @@
+ @ stdcall -import GetCurrentConsoleFontEx(long long ptr)
+ @ stdcall -import GetCurrentDirectoryA(long ptr)
+ @ stdcall -import GetCurrentDirectoryW(long ptr)
++@ stdcall -import GetApplicationUserModelId(ptr ptr ptr)
+ @ stdcall GetCurrentApplicationUserModelId(ptr ptr) kernelbase.GetCurrentApplicationUserModelId
+ @ stdcall GetCurrentPackageFamilyName(ptr ptr) kernelbase.GetCurrentPackageFamilyName
+ @ stdcall GetCurrentPackageFullName(ptr ptr) kernelbase.GetCurrentPackageFullName
+diff --git a/dlls/kernelbase/Makefile.in b/dlls/kernelbase/Makefile.in
+index 09eb8f2..18099c8 100644
+--- a/dlls/kernelbase/Makefile.in
++++ b/dlls/kernelbase/Makefile.in
+@@ -18,6 +18,7 @@ SOURCES = \
+ 	locale.c \
+ 	main.c \
+ 	memory.c \
++	package.c \
+ 	path.c \
+ 	process.c \
+ 	registry.c \
+diff --git a/dlls/kernelbase/appcontainer.c b/dlls/kernelbase/appcontainer.c
+index 2b47fa3..27eb78b 100644
+--- a/dlls/kernelbase/appcontainer.c
++++ b/dlls/kernelbase/appcontainer.c
+@@ -78,28 +78,6 @@ HRESULT WINAPI AppXGetPackageState( const WCHAR *package, void *user, ULONG *sta
+     return HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
+ }
+ 
+-LONG WINAPI OpenPackageInfoByFullName( const WCHAR *name, UINT32 reserved, void **info )
+-{
+-    TRACE( "%s\n", debugstr_w(name) );
+-    *info = NULL;
+-    return ERROR_NOT_FOUND;
+-}
+-
+-LONG WINAPI ClosePackageInfo( void *info )
+-{
+-    return ERROR_INVALID_PARAMETER;
+-}
+-
+-LONG WINAPI GetPackageInfo( void *info, UINT32 flags, UINT32 *size, BYTE *buffer, UINT32 *count )
+-{
+-    return ERROR_INVALID_PARAMETER;
+-}
+-
+-LONG WINAPI GetPackageId( HANDLE process, UINT32 *size, BYTE *buffer )
+-{
+-    return APPMODEL_ERROR_NO_PACKAGE;
+-}
+-
+ /* NAME_VERSION_ARCHITECTURE_RESOURCE_PUBLISHER -> NAME_PUBLISHER */
+ LONG WINAPI PackageFamilyNameFromFullName( const WCHAR *full, UINT32 *length, WCHAR *family )
+ {
+@@ -181,21 +159,11 @@ BOOL WINAPI IsDeveloperModeEnabled(void)
+     return FALSE;
+ }
+ 
+-LONG WINAPI GetPackagePath( const void *id, UINT32 reserved, UINT32 *length, WCHAR *path )
+-{
+-    return ERROR_NOT_FOUND;
+-}
+-
+ LONG WINAPI GetStagedPackageOrigin( const WCHAR *name, UINT32 *origin )
+ {
+     return ERROR_NOT_FOUND;
+ }
+ 
+-LONG WINAPI GetStagedPackagePathByFullName( const WCHAR *name, UINT32 *length, WCHAR *path )
+-{
+-    return ERROR_NOT_FOUND;
+-}
+-
+ HRESULT WINAPI GetSystemAppDataKey( const WCHAR *package, REGSAM access, void *user, HKEY *key )
+ {
+     *key = NULL;
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 5e41a7e..8736be1 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -430,7 +430,7 @@
+ # @ stub GetAppModelVersion
+ # @ stub GetApplicationRecoveryCallback
+ @ stdcall GetApplicationRestartSettings(long ptr ptr ptr)
+-# @ stub GetApplicationUserModelId
++@ stdcall GetApplicationUserModelId(ptr ptr ptr)
+ # @ stub GetApplicationUserModelIdFromToken
+ # @ stub GetAppliedGPOListInternalA
+ # @ stub GetAppliedGPOListInternalW
+diff --git a/dlls/kernelbase/package.c b/dlls/kernelbase/package.c
+new file mode 100644
+index 0000000..7a1c1df
+--- /dev/null
++++ b/dlls/kernelbase/package.c
+@@ -0,0 +1,468 @@
++/*
++ * Packaged applications
++ *
++ * Copyright 2026 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* Windows keeps the package that a program belongs to in the program's token.
++ * Here whoever starts the program puts it into two environment variables, and
++ * other programs read them from there. */
++
++#include <stdarg.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winreg.h"
++#include "winnls.h"
++#include "winternl.h"
++#include "appmodel.h"
++
++#include "kernelbase.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(kernelbase);
++
++#define PACKAGES_KEY L"Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Packages\\"
++#define FAMILIES_KEY L"Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion\\AppModel\\Repository\\Families\\"
++
++static const WCHAR package_var[] = L"WINE_PACKAGE_FULL_NAME";
++static const WCHAR app_var[] = L"WINE_APP_USER_MODEL_ID";
++
++#define PACKAGE_INFO_MAGIC 0x6b637077
++struct open_info
++{
++    DWORD magic;
++    WCHAR name[MAX_PATH];
++};
++
++/* A variable of PROCESS's environment; the length without the end, or 0 */
++static DWORD get_process_variable( HANDLE process, const WCHAR *name, WCHAR *value, DWORD size )
++{
++    PROCESS_BASIC_INFORMATION basic;
++    RTL_USER_PROCESS_PARAMETERS params, *address;
++    DWORD len = lstrlenW( name ), ret = 0;
++    WCHAR *env, *ptr, *end;
++    SIZE_T env_size;
++
++    if (process == GetCurrentProcess() || GetProcessId( process ) == GetCurrentProcessId())
++    {
++        ret = GetEnvironmentVariableW( name, value, size );
++        return ret < size ? ret : 0;
++    }
++    if (NtQueryInformationProcess( process, ProcessBasicInformation, &basic, sizeof(basic), NULL )) return 0;
++    if (!basic.PebBaseAddress) return 0;
++    if (!ReadProcessMemory( process, &basic.PebBaseAddress->ProcessParameters, &address, sizeof(address), NULL )) return 0;
++    if (!ReadProcessMemory( process, address, &params, sizeof(params), NULL )) return 0;
++    env_size = params.EnvironmentSize;
++    if (!params.Environment || env_size < 2 * sizeof(WCHAR) || env_size > 0x1000000) return 0;
++    if (!(env = HeapAlloc( GetProcessHeap(), 0, env_size + 2 * sizeof(WCHAR) ))) return 0;
++    if (ReadProcessMemory( process, params.Environment, env, env_size, NULL ))
++    {
++        end = env + env_size / sizeof(WCHAR);
++        end[0] = end[1] = 0;
++        for (ptr = env; ptr < end && *ptr; ptr += lstrlenW( ptr ) + 1)
++        {
++            if (wcsnicmp( ptr, name, len ) || ptr[len] != '=') continue;
++            ptr += len + 1;
++            if (lstrlenW( ptr ) < size) lstrcpyW( value, ptr );
++            else break;
++            ret = lstrlenW( value );
++            break;
++        }
++    }
++    HeapFree( GetProcessHeap(), 0, env );
++    return ret;
++}
++
++static BOOL get_process_package( HANDLE process, WCHAR name[MAX_PATH] )
++{
++    return get_process_variable( process, package_var, name, MAX_PATH ) != 0;
++}
++
++static LONG return_string( const WCHAR *str, UINT32 *length, WCHAR *buffer )
++{
++    UINT32 needed = lstrlenW( str ) + 1, size = *length;
++
++    *length = needed;
++    if (size < needed || !buffer) return ERROR_INSUFFICIENT_BUFFER;
++    lstrcpyW( buffer, str );
++    return ERROR_SUCCESS;
++}
++
++/* What a user added comes before what all have */
++static HKEY open_package_key( const WCHAR *root, const WCHAR *name )
++{
++    WCHAR path[MAX_PATH + 160];
++    HKEY key;
++
++    if (lstrlenW( name ) >= MAX_PATH || wcschr( name, '\\' )) return NULL;
++    swprintf( path, ARRAY_SIZE(path), L"Software\\Classes\\%s%s", root, name );
++    if (!RegOpenKeyExW( HKEY_CURRENT_USER, path, 0, KEY_READ | KEY_WOW64_64KEY, &key )) return key;
++    if (!RegOpenKeyExW( HKEY_LOCAL_MACHINE, path, 0, KEY_READ | KEY_WOW64_64KEY, &key )) return key;
++    return NULL;
++}
++
++static BOOL get_package_value( const WCHAR *name, const WCHAR *value, DWORD flags, WCHAR *buffer, DWORD size )
++{
++    HKEY key = open_package_key( PACKAGES_KEY, name );
++    BOOL ret;
++
++    if (!key) return FALSE;
++    size *= sizeof(WCHAR);
++    ret = !RegGetValueW( key, NULL, value, flags, NULL, buffer, &size );
++    RegCloseKey( key );
++    return ret;
++}
++
++static BOOL get_package_path( const WCHAR *name, WCHAR *path )
++{
++    return get_package_value( name, L"PackageRootFolder", RRF_RT_REG_SZ, path, MAX_PATH );
++}
++
++/* The package and those that it needs, each ending with 0, and another 0 */
++static BOOL get_package_graph( const WCHAR *name, UINT32 flags, WCHAR *list, DWORD size )
++{
++    DWORD len = 0;
++
++    if (!flags) flags = 0x30; /* PACKAGE_FILTER_HEAD | PACKAGE_FILTER_DIRECT */
++    if (flags & 0x10)
++    {
++        lstrcpynW( list, name, size );
++        len = lstrlenW( list ) + 1;
++    }
++    if (!(flags & 0x20) || !get_package_value( name, L"PackageDependencies", RRF_RT_REG_MULTI_SZ, list + len, size - len ))
++        list[len] = 0;
++    return list[0] != 0;
++}
++
++static BYTE *add_string( BYTE **ptr, const WCHAR *str )
++{
++    BYTE *ret = *ptr;
++    DWORD size = (lstrlenW( str ) + 1) * sizeof(WCHAR);
++
++    memcpy( ret, str, size );
++    *ptr += size;
++    return ret;
++}
++
++static LONG fill_package_info( const WCHAR *list, UINT32 *size, BYTE *buffer, UINT32 *count )
++{
++    UINT32 needed = 0, number = 0, len;
++    WCHAR path[MAX_PATH], family[MAX_PATH];
++    PACKAGE_INFO *info;
++    const WCHAR *name;
++    BYTE id[1024], *ptr;
++    LONG ret;
++
++    for (name = list; *name; name += lstrlenW( name ) + 1)
++    {
++        len = sizeof(id);
++        if ((ret = PackageIdFromFullName( name, 0, &len, id ))) return ret;
++        needed += sizeof(*info) + len - sizeof(PACKAGE_ID);
++        if (!get_package_path( name, path )) path[0] = 0;
++        needed += (lstrlenW( path ) + 1 + lstrlenW( name ) + 1) * sizeof(WCHAR);
++        len = ARRAY_SIZE(family);
++        if ((ret = PackageFamilyNameFromFullName( name, &len, family ))) return ret;
++        needed += len * sizeof(WCHAR);
++        number++;
++    }
++    if (count) *count = number;
++    len = *size;
++    *size = needed;
++    if (len < needed || !buffer) return ERROR_INSUFFICIENT_BUFFER;
++
++    memset( buffer, 0, needed );
++    info = (PACKAGE_INFO *)buffer;
++    ptr = buffer + number * sizeof(*info);
++    for (name = list; *name; name += lstrlenW( name ) + 1, info++)
++    {
++        PACKAGE_ID *package = (PACKAGE_ID *)id;
++
++        len = sizeof(id);
++        PackageIdFromFullName( name, 0, &len, id );
++        info->flags = name == list ? 0x10 : 0x20;
++        if (!get_package_path( name, path )) path[0] = 0;
++        info->path = (WCHAR *)add_string( &ptr, path );
++        info->packageFullName = (WCHAR *)add_string( &ptr, name );
++        len = ARRAY_SIZE(family);
++        PackageFamilyNameFromFullName( name, &len, family );
++        info->packageFamilyName = (WCHAR *)add_string( &ptr, family );
++        info->packageId.processorArchitecture = package->processorArchitecture;
++        info->packageId.version = package->version;
++        info->packageId.name = (WCHAR *)add_string( &ptr, package->name );
++        if (package->resourceId && *package->resourceId) info->packageId.resourceId = (WCHAR *)add_string( &ptr, package->resourceId );
++        info->packageId.publisherId = (WCHAR *)add_string( &ptr, package->publisherId );
++    }
++    return ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ *         GetPackageFullName   (kernelbase.@)
++ */
++LONG WINAPI /* DECLSPEC_HOTPATCH */ GetPackageFullName( HANDLE process, UINT32 *length, WCHAR *name )
++{
++    WCHAR full[MAX_PATH];
++
++    TRACE( "%p %p %p\n", process, length, name );
++    if (!length || (*length && !name)) return ERROR_INVALID_PARAMETER;
++    if (!get_process_package( process, full )) return APPMODEL_ERROR_NO_PACKAGE;
++    return return_string( full, length, name );
++}
++
++/***********************************************************************
++ *         GetPackageFamilyName   (kernelbase.@)
++ */
++LONG WINAPI /* DECLSPEC_HOTPATCH */ GetPackageFamilyName( HANDLE process, UINT32 *length, WCHAR *name )
++{
++    WCHAR full[MAX_PATH];
++
++    TRACE( "%p %p %p\n", process, length, name );
++    if (!length || (*length && !name)) return ERROR_INVALID_PARAMETER;
++    if (!get_process_package( process, full )) return APPMODEL_ERROR_NO_PACKAGE;
++    return PackageFamilyNameFromFullName( full, length, name );
++}
++
++/***********************************************************************
++ *         GetPackageId   (kernelbase.@)
++ */
++LONG WINAPI GetPackageId( HANDLE process, UINT32 *size, BYTE *buffer )
++{
++    WCHAR full[MAX_PATH];
++
++    TRACE( "%p %p %p\n", process, size, buffer );
++    if (!size || (*size && !buffer)) return ERROR_INVALID_PARAMETER;
++    if (!get_process_package( process, full )) return APPMODEL_ERROR_NO_PACKAGE;
++    return PackageIdFromFullName( full, 0, size, buffer );
++}
++
++/***********************************************************************
++ *         GetApplicationUserModelId   (kernelbase.@)
++ */
++LONG WINAPI GetApplicationUserModelId( HANDLE process, UINT32 *length, WCHAR *id )
++{
++    WCHAR app[MAX_PATH];
++
++    TRACE( "%p %p %p\n", process, length, id );
++    if (!length || (*length && !id)) return ERROR_INVALID_PARAMETER;
++    if (!get_process_variable( process, app_var, app, ARRAY_SIZE(app) )) return APPMODEL_ERROR_NO_APPLICATION;
++    return return_string( app, length, id );
++}
++
++/***********************************************************************
++ *         GetCurrentApplicationUserModelId   (kernelbase.@)
++ */
++LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentApplicationUserModelId( UINT32 *length, WCHAR *id )
++{
++    return GetApplicationUserModelId( GetCurrentProcess(), length, id );
++}
++
++/***********************************************************************
++ *         GetCurrentPackageFamilyName   (kernelbase.@)
++ */
++LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackageFamilyName( UINT32 *length, WCHAR *name )
++{
++    return GetPackageFamilyName( GetCurrentProcess(), length, name );
++}
++
++/***********************************************************************
++ *         GetCurrentPackageFullName   (kernelbase.@)
++ */
++LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackageFullName( UINT32 *length, WCHAR *name )
++{
++    return GetPackageFullName( GetCurrentProcess(), length, name );
++}
++
++/***********************************************************************
++ *         GetCurrentPackageId   (kernelbase.@)
++ */
++LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackageId( UINT32 *len, BYTE *buffer )
++{
++    return GetPackageId( GetCurrentProcess(), len, buffer );
++}
++
++/***********************************************************************
++ *         GetCurrentPackageInfo   (kernelbase.@)
++ */
++LONG WINAPI GetCurrentPackageInfo( const UINT32 flags, UINT32 *size, BYTE *buffer, UINT32 *count )
++{
++    WCHAR full[MAX_PATH], list[4096];
++
++    TRACE( "%#x %p %p %p\n", flags, size, buffer, count );
++    if (!size || (*size && !buffer)) return ERROR_INVALID_PARAMETER;
++    if (!get_process_package( GetCurrentProcess(), full )) return APPMODEL_ERROR_NO_PACKAGE;
++    if (!get_package_graph( full, flags, list, ARRAY_SIZE(list) ))
++    {
++        *size = 0;
++        if (count) *count = 0;
++        return ERROR_SUCCESS;
++    }
++    return fill_package_info( list, size, buffer, count );
++}
++
++/***********************************************************************
++ *         GetPackagePathByFullName   (kernelbase.@)
++ */
++LONG WINAPI GetPackagePathByFullName( const WCHAR *name, UINT32 *length, WCHAR *path )
++{
++    WCHAR folder[MAX_PATH];
++
++    TRACE( "%s %p %p\n", debugstr_w(name), length, path );
++    if (!length || !name) return ERROR_INVALID_PARAMETER;
++    if (!get_package_path( name, folder )) return APPMODEL_ERROR_NO_PACKAGE;
++    return return_string( folder, length, path );
++}
++
++/***********************************************************************
++ *         GetStagedPackagePathByFullName   (kernelbase.@)
++ */
++LONG WINAPI GetStagedPackagePathByFullName( const WCHAR *name, UINT32 *length, WCHAR *path )
++{
++    LONG ret = GetPackagePathByFullName( name, length, path );
++    return ret == APPMODEL_ERROR_NO_PACKAGE ? ERROR_NOT_FOUND : ret;
++}
++
++/***********************************************************************
++ *         GetPackagePath   (kernelbase.@)
++ */
++LONG WINAPI GetPackagePath( const PACKAGE_ID *id, UINT32 reserved, UINT32 *length, WCHAR *path )
++{
++    static const struct { UINT32 code; const WCHAR *name; } archs[] =
++    {
++        { PROCESSOR_ARCHITECTURE_INTEL, L"x86" }, { PROCESSOR_ARCHITECTURE_ARM, L"arm" },
++        { PROCESSOR_ARCHITECTURE_AMD64, L"x64" }, { PROCESSOR_ARCHITECTURE_NEUTRAL, L"neutral" },
++        { PROCESSOR_ARCHITECTURE_ARM64, L"arm64" },
++    };
++    WCHAR full[MAX_PATH];
++    unsigned int i;
++
++    if (!id || !id->name || !id->publisherId || !length || reserved) return ERROR_INVALID_PARAMETER;
++    for (i = 0; i < ARRAY_SIZE(archs) - 1; i++) if (archs[i].code == id->processorArchitecture) break;
++    swprintf( full, ARRAY_SIZE(full), L"%s_%u.%u.%u.%u_%s_%s_%s", id->name, id->version.Major, id->version.Minor,
++              id->version.Build, id->version.Revision, archs[i].name, id->resourceId ? id->resourceId : L"",
++              id->publisherId );
++    return GetStagedPackagePathByFullName( full, length, path );
++}
++
++/***********************************************************************
++ *         GetCurrentPackagePath   (kernelbase.@)
++ */
++LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackagePath( UINT32 *length, WCHAR *path )
++{
++    WCHAR full[MAX_PATH];
++
++    TRACE( "%p %p\n", length, path );
++    if (!length || (*length && !path)) return ERROR_INVALID_PARAMETER;
++    if (!get_process_package( GetCurrentProcess(), full )) return APPMODEL_ERROR_NO_PACKAGE;
++    return GetPackagePathByFullName( full, length, path );
++}
++
++/***********************************************************************
++ *         FindPackagesByPackageFamily   (kernelbase.@)
++ */
++LONG WINAPI FindPackagesByPackageFamily( const WCHAR *family, UINT32 filters, UINT32 *count, WCHAR **names,
++                                         UINT32 *length, WCHAR *buffer, UINT32 *properties )
++{
++    UINT32 number = 0, len = 0, max_number, max_len;
++    WCHAR name[MAX_PATH];
++    DWORD i, size;
++    HKEY key;
++
++    TRACE( "%s %#x %p %p %p %p %p\n", debugstr_w(family), filters, count, names, length, buffer, properties );
++    if (!family || !count || !length) return ERROR_INVALID_PARAMETER;
++    max_number = *count;
++    max_len = *length;
++    if ((key = open_package_key( FAMILIES_KEY, family )))
++    {
++        for (i = 0; size = ARRAY_SIZE(name), !RegEnumKeyExW( key, i, name, &size, NULL, NULL, NULL, NULL ); i++)
++        {
++            if (names && buffer && number < max_number && len + size + 1 <= max_len)
++            {
++                names[number] = buffer + len;
++                lstrcpyW( names[number], name );
++                if (properties) properties[number] = 0;
++            }
++            number++;
++            len += size + 1;
++        }
++        RegCloseKey( key );
++    }
++    *count = number;
++    *length = len;
++    return number > max_number || len > max_len ? ERROR_INSUFFICIENT_BUFFER : ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ *         GetPackagesByPackageFamily   (kernelbase.@)
++ */
++LONG WINAPI DECLSPEC_HOTPATCH GetPackagesByPackageFamily( const WCHAR *family, UINT32 *count, WCHAR **names,
++                                                          UINT32 *length, WCHAR *buffer )
++{
++    return FindPackagesByPackageFamily( family, 0x10, count, names, length, buffer, NULL );
++}
++
++/***********************************************************************
++ *         OpenPackageInfoByFullName   (kernelbase.@)
++ */
++LONG WINAPI OpenPackageInfoByFullName( const WCHAR *name, UINT32 reserved, void **ret )
++{
++    struct open_info *info;
++    WCHAR path[MAX_PATH];
++
++    TRACE( "%s\n", debugstr_w(name) );
++    if (!name || !ret || reserved) return ERROR_INVALID_PARAMETER;
++    *ret = NULL;
++    if (!get_package_path( name, path )) return ERROR_NOT_FOUND;
++    if (!(info = HeapAlloc( GetProcessHeap(), 0, sizeof(*info) ))) return ERROR_OUTOFMEMORY;
++    info->magic = PACKAGE_INFO_MAGIC;
++    lstrcpynW( info->name, name, ARRAY_SIZE(info->name) );
++    *ret = info;
++    return ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ *         ClosePackageInfo   (kernelbase.@)
++ */
++LONG WINAPI ClosePackageInfo( void *ptr )
++{
++    struct open_info *info = ptr;
++
++    if (!info || info->magic != PACKAGE_INFO_MAGIC) return ERROR_INVALID_PARAMETER;
++    info->magic = 0;
++    HeapFree( GetProcessHeap(), 0, info );
++    return ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ *         GetPackageInfo   (kernelbase.@)
++ */
++LONG WINAPI GetPackageInfo( void *ptr, UINT32 flags, UINT32 *size, BYTE *buffer, UINT32 *count )
++{
++    struct open_info *info = ptr;
++    WCHAR list[4096];
++
++    TRACE( "%p %#x %p %p %p\n", ptr, flags, size, buffer, count );
++    if (!info || info->magic != PACKAGE_INFO_MAGIC || !size || (*size && !buffer)) return ERROR_INVALID_PARAMETER;
++    if (!get_package_graph( info->name, flags, list, ARRAY_SIZE(list) ))
++    {
++        *size = 0;
++        if (count) *count = 0;
++        return ERROR_SUCCESS;
++    }
++    return fill_package_info( list, size, buffer, count );
++}
+diff --git a/dlls/kernelbase/version.c b/dlls/kernelbase/version.c
+index d99e52f..bc5e719 100644
+--- a/dlls/kernelbase/version.c
++++ b/dlls/kernelbase/version.c
+@@ -1548,111 +1548,9 @@ BOOL WINAPI GetVersionExW( OSVERSIONINFOW *info )
+     return TRUE;
+ }
+ 
+-/***********************************************************************
+- *         GetCurrentApplicationUserModelId   (kernelbase.@)
+- */
+-LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentApplicationUserModelId( UINT32 *length, WCHAR *id )
+-{
+-    FIXME( "(%p %p): stub\n", length, id );
+-    return APPMODEL_ERROR_NO_APPLICATION;
+-}
+-
+-/***********************************************************************
+- *         GetCurrentPackageFamilyName   (kernelbase.@)
+- */
+-LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackageFamilyName( UINT32 *length, WCHAR *name )
+-{
+-    FIXME( "(%p %p): stub\n", length, name );
+-    return APPMODEL_ERROR_NO_PACKAGE;
+-}
+-
+-
+-/***********************************************************************
+- *         GetCurrentPackageFullName   (kernelbase.@)
+- */
+-LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackageFullName( UINT32 *length, WCHAR *name )
+-{
+-    FIXME( "(%p %p): stub\n", length, name );
+-    return APPMODEL_ERROR_NO_PACKAGE;
+-}
+-
+-
+-/***********************************************************************
+- *         GetCurrentPackageId   (kernelbase.@)
+- */
+-LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackageId( UINT32 *len, BYTE *buffer )
+-{
+-    FIXME( "(%p %p): stub\n", len, buffer );
+-    return APPMODEL_ERROR_NO_PACKAGE;
+-}
+-
+-/***********************************************************************
+- *         GetCurrentPackageInfo   (kernelbase.@)
+- */
+-LONG WINAPI GetCurrentPackageInfo( const UINT32 flags, UINT32 *buffer_size, BYTE *buffer, UINT32 *count )
+-{
+-    FIXME( "(%#x %p %p %p): stub\n", flags, buffer_size, buffer, count );
+-    return APPMODEL_ERROR_NO_PACKAGE;
+-}
+-
+-/***********************************************************************
+- *         GetCurrentPackagePath   (kernelbase.@)
+- */
+-LONG WINAPI /* DECLSPEC_HOTPATCH */ GetCurrentPackagePath( UINT32 *length, WCHAR *path )
+-{
+-    FIXME( "(%p %p): stub\n", length, path );
+-    return APPMODEL_ERROR_NO_PACKAGE;
+-}
+-
+ 
+-/***********************************************************************
+- *         GetPackageFullName   (kernelbase.@)
+- */
+-LONG WINAPI /* DECLSPEC_HOTPATCH */ GetPackageFullName( HANDLE process, UINT32 *length, WCHAR *name )
+-{
+-    FIXME( "(%p %p %p): stub\n", process, length, name );
+-    return APPMODEL_ERROR_NO_PACKAGE;
+-}
+-
+-
+-/***********************************************************************
+- *         GetPackageFamilyName   (kernelbase.@)
+- */
+-LONG WINAPI /* DECLSPEC_HOTPATCH */ GetPackageFamilyName( HANDLE process, UINT32 *length, WCHAR *name )
+-{
+-    FIXME( "(%p %p %p): stub\n", process, length, name );
+-    return APPMODEL_ERROR_NO_PACKAGE;
+-}
+-
+-/***********************************************************************
+- *         GetPackagesByPackageFamily   (kernelbase.@)
+- */
+-LONG WINAPI DECLSPEC_HOTPATCH GetPackagesByPackageFamily(const WCHAR *family_name, UINT32 *count,
+-                                                         WCHAR *full_names, UINT32 *buffer_len, WCHAR *buffer)
+-{
+-    FIXME( "(%s %p %p %p %p): stub\n", debugstr_w(family_name), count, full_names, buffer_len, buffer );
+-
+-    if (!count || !buffer_len)
+-        return ERROR_INVALID_PARAMETER;
+ 
+-    *count = 0;
+-    *buffer_len = 0;
+-    return ERROR_SUCCESS;
+-}
+-
+-/***********************************************************************
+- *         FindPackagesByPackageFamily   (kernelbase.@)
+- */
+-LONG WINAPI FindPackagesByPackageFamily( const WCHAR *family_name, UINT32 filters, UINT32 *count, WCHAR **full_names,
+-                                         UINT32 *buffer_len, WCHAR *buffer, UINT32 *properties )
+-{
+-    TRACE( "%s %#x\n", debugstr_w(family_name), filters );
+ 
+-    if (!count || !buffer_len) return ERROR_INVALID_PARAMETER;
+-    *count = 0;
+-    *buffer_len = 0;
+-    return ERROR_SUCCESS;
+-}
+ 
+ /***********************************************************************
+  *         IsSideloadingEnabled   (kernelbase.@)
+@@ -1662,19 +1560,6 @@ BOOL WINAPI IsSideloadingEnabled(void)
+     return FALSE;
+ }
+ 
+-/***********************************************************************
+- *         GetPackagePathByFullName   (kernelbase.@)
+- */
+-LONG WINAPI GetPackagePathByFullName(const WCHAR *name, UINT32 *len, WCHAR *path)
+-{
+-    if (!len || !name)
+-        return ERROR_INVALID_PARAMETER;
+-
+-    FIXME( "(%s %p %p): stub\n", debugstr_w(name), len, path );
+-
+-    return APPMODEL_ERROR_NO_PACKAGE;
+-}
+-
+ static const struct
+ {
+     UINT32 code;
+diff --git a/dlls/ntdll/unix/security.c b/dlls/ntdll/unix/security.c
+index f48d8a0..8f4e7c9 100644
+--- a/dlls/ntdll/unix/security.c
++++ b/dlls/ntdll/unix/security.c
+@@ -24,6 +24,7 @@
+ #endif
+ 
+ #include <stdarg.h>
++#include <pthread.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+@@ -156,6 +157,160 @@ NTSTATUS WINAPI NtOpenProcessToken( HANDLE process, DWORD access, HANDLE *handle
+ }
+ 
+ 
++/* The processes of the tokens that this one opened last. A packaged application's
++ * name is in its environment (see kernelbase's package.c), Windows has it in the token. */
++static struct { HANDLE token; DWORD pid; } token_owners[32];
++static unsigned int next_token_owner;
++static pthread_mutex_t token_owners_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static void set_token_owner( HANDLE token, HANDLE process )
++{
++    PROCESS_BASIC_INFORMATION basic;
++    unsigned int i;
++
++    if (process == GetCurrentProcess()) basic.UniqueProcessId = GetCurrentProcessId();
++    else if (NtQueryInformationProcess( process, ProcessBasicInformation, &basic, sizeof(basic), NULL )) return;
++    pthread_mutex_lock( &token_owners_mutex );
++    for (i = 0; i < ARRAY_SIZE(token_owners); i++) if (token_owners[i].token == token) break;
++    if (i == ARRAY_SIZE(token_owners)) i = next_token_owner++ % ARRAY_SIZE(token_owners);
++    token_owners[i].token = token;
++    token_owners[i].pid = basic.UniqueProcessId;
++    pthread_mutex_unlock( &token_owners_mutex );
++}
++
++static DWORD get_token_owner( HANDLE token )
++{
++    DWORD pid = 0;
++    unsigned int i;
++
++    /* the current process's, thread's and effective one */
++    if (HandleToLong( token ) <= -4 && HandleToLong( token ) >= -6) return GetCurrentProcessId();
++    pthread_mutex_lock( &token_owners_mutex );
++    for (i = 0; i < ARRAY_SIZE(token_owners); i++) if (token_owners[i].token == token) pid = token_owners[i].pid;
++    pthread_mutex_unlock( &token_owners_mutex );
++    return pid;
++}
++
++/* a variable of a process's environment, with memory of its own */
++static WCHAR *get_process_variable( const WCHAR *env, SIZE_T size, const char *name )
++{
++    const WCHAR *ptr = env, *end = env + size / sizeof(WCHAR), *str;
++    WCHAR *ret;
++    size_t i;
++
++    while (ptr < end && *ptr)
++    {
++        for (str = ptr; str < end && *str; str++) ;
++        for (i = 0; name[i] && ptr + i < str && ptr[i] == name[i]; i++) ;
++        if (!name[i] && ptr + i < str && ptr[i] == '=')
++        {
++            ptr += i + 1;
++            if (!(ret = calloc( str - ptr + 1, sizeof(WCHAR) ))) return NULL;
++            memcpy( ret, ptr, (str - ptr) * sizeof(WCHAR) );
++            return ret;
++        }
++        ptr = str + 1;
++    }
++    return NULL;
++}
++
++static void get_token_package( HANDLE token, WCHAR **package, WCHAR **app )
++{
++    RTL_USER_PROCESS_PARAMETERS params, *ptr;
++    PROCESS_BASIC_INFORMATION basic;
++    OBJECT_ATTRIBUTES attr = { sizeof(attr) };
++    DWORD pid = get_token_owner( token );
++    CLIENT_ID id = { ULongToHandle( pid ) };
++    HANDLE process = GetCurrentProcess();
++    WCHAR *env;
++    SIZE_T size;
++
++    *package = *app = NULL;
++    if (!pid) return;
++    if (pid != GetCurrentProcessId() &&
++        NtOpenProcess( &process, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ, &attr, &id )) return;
++    if (!NtQueryInformationProcess( process, ProcessBasicInformation, &basic, sizeof(basic), NULL ) && basic.PebBaseAddress &&
++        !NtReadVirtualMemory( process, &basic.PebBaseAddress->ProcessParameters, &ptr, sizeof(ptr), NULL ) &&
++        !NtReadVirtualMemory( process, ptr, &params, sizeof(params), NULL ) &&
++        (size = params.EnvironmentSize) && size < 0x1000000 && (env = malloc( size )))
++    {
++        if (!NtReadVirtualMemory( process, params.Environment, env, size, NULL ))
++        {
++            *package = get_process_variable( env, size, "WINE_PACKAGE_FULL_NAME" );
++            *app = get_process_variable( env, size, "WINE_APP_USER_MODEL_ID" );
++        }
++        free( env );
++    }
++    if (process != GetCurrentProcess()) NtClose( process );
++}
++
++struct security_attribute
++{
++    UNICODE_STRING name;
++    USHORT type;
++    USHORT reserved;
++    ULONG flags;
++    ULONG count;
++    void *values;
++};
++
++struct security_attributes
++{
++    USHORT version;
++    USHORT reserved;
++    ULONG count;
++    struct security_attribute *attribute;
++};
++
++static NTSTATUS get_token_security_attributes( HANDLE token, struct security_attributes *info, ULONG length, ULONG *retlen )
++{
++    static const WCHAR nameW[] = {'W','I','N',':','/','/','S','Y','S','A','P','P','I','D'};
++    ULONG needed = sizeof(*info), package_len, app_len;
++    struct security_attribute *attribute;
++    WCHAR *package, *app, *relative = NULL, *ptr;
++    UNICODE_STRING *strings;
++
++    get_token_package( token, &package, &app );
++    if (app) for (relative = app; *relative && *relative != '!'; relative++) ;
++    if (package && relative && *relative++)
++    {
++        for (package_len = 0; package[package_len]; package_len++) ;
++        for (app_len = 0; relative[app_len]; app_len++) ;
++        needed += sizeof(*attribute) + 2 * sizeof(*strings) + sizeof(nameW) + (package_len + app_len) * sizeof(WCHAR);
++    }
++    if (retlen) *retlen = needed;
++    if (length >= needed)
++    {
++        memset( info, 0, needed );
++        info->version = 1;
++        if (needed > sizeof(*info))
++        {
++            info->count = 1;
++            info->attribute = attribute = (struct security_attribute *)(info + 1);
++            strings = (UNICODE_STRING *)(attribute + 1);
++            ptr = (WCHAR *)(strings + 2);
++            attribute->name.Buffer = ptr;
++            attribute->name.Length = attribute->name.MaximumLength = sizeof(nameW);
++            memcpy( ptr, nameW, sizeof(nameW) );
++            ptr += ARRAY_SIZE( nameW );
++            attribute->type = 3; /* TOKEN_SECURITY_ATTRIBUTE_TYPE_STRING */
++            attribute->count = 2;
++            attribute->values = strings;
++            strings[0].Buffer = ptr;
++            strings[0].Length = strings[0].MaximumLength = package_len * sizeof(WCHAR);
++            memcpy( ptr, package, package_len * sizeof(WCHAR) );
++            ptr += package_len;
++            strings[1].Buffer = ptr;
++            strings[1].Length = strings[1].MaximumLength = app_len * sizeof(WCHAR);
++            memcpy( ptr, relative, app_len * sizeof(WCHAR) );
++        }
++    }
++    free( package );
++    free( app );
++    return length < needed ? STATUS_BUFFER_TOO_SMALL : STATUS_SUCCESS;
++}
++
++
+ /***********************************************************************
+  *             NtOpenProcessTokenEx  (NTDLL.@)
+  */
+@@ -178,6 +333,7 @@ NTSTATUS WINAPI NtOpenProcessTokenEx( HANDLE process, DWORD access, DWORD attrib
+         if (!ret) *handle = wine_server_ptr_handle( reply->token );
+     }
+     SERVER_END_REQ;
++    if (!ret) set_token_owner( *handle, process );
+     return ret;
+ }
+ 
+@@ -376,6 +532,7 @@ NTSTATUS WINAPI NtQueryInformationToken( HANDLE token, TOKEN_INFORMATION_CLASS c
+ 
+     TRACE( "(%p,%s,%p,%d,%p)\n", token, debugstr_TokenInformationClass(class), info, length, retlen );
+ 
++    if (class == TokenSecurityAttributes) return get_token_security_attributes( token, info, length, retlen );
+     if (class < MaxTokenInfoClass) len = info_len[class];
+     if (retlen) *retlen = len;
+     if (length < len) return STATUS_BUFFER_TOO_SMALL;
+diff --git a/include/appmodel.h b/include/appmodel.h
+index 8c219e8..6861150 100644
+--- a/include/appmodel.h
++++ b/include/appmodel.h
+@@ -54,6 +54,9 @@ typedef enum AppPolicyWindowingModel
+     AppPolicyWindowingModel_ClassicPhone   = 3
+ } AppPolicyWindowingModel;
+ 
++#define PACKAGE_FAMILY_NAME_MAX_LENGTH    64
++#define PACKAGE_FULL_NAME_MAX_LENGTH      127
++
+ typedef struct PACKAGE_VERSION
+ {
+     union
+@@ -84,11 +87,32 @@ typedef struct PACKAGE_ID
+ }
+ PACKAGE_ID;
+ 
++typedef struct PACKAGE_INFO
++{
++    UINT32 reserved;
++    UINT32 flags;
++    WCHAR *path;
++    WCHAR *packageFullName;
++    WCHAR *packageFamilyName;
++    PACKAGE_ID packageId;
++}
++PACKAGE_INFO;
++
+ LONG WINAPI AppPolicyGetMediaFoundationCodecLoading(HANDLE token, AppPolicyMediaFoundationCodecLoading *policy);
+ LONG WINAPI AppPolicyGetProcessTerminationMethod(HANDLE token, AppPolicyProcessTerminationMethod *policy);
+ LONG WINAPI AppPolicyGetShowDeveloperDiagnostic(HANDLE token, AppPolicyShowDeveloperDiagnostic *policy);
+ LONG WINAPI AppPolicyGetThreadInitializationType(HANDLE token, AppPolicyThreadInitializationType *policy);
+ LONG WINAPI AppPolicyGetWindowingModel(HANDLE processToken, AppPolicyWindowingModel *policy);
++LONG WINAPI GetApplicationUserModelId(HANDLE process, UINT32 *length, WCHAR *id);
++LONG WINAPI GetCurrentApplicationUserModelId(UINT32 *length, WCHAR *id);
++LONG WINAPI GetCurrentPackageFamilyName(UINT32 *length, WCHAR *name);
++LONG WINAPI GetCurrentPackageFullName(UINT32 *length, WCHAR *name);
++LONG WINAPI GetCurrentPackageInfo(const UINT32 flags, UINT32 *buffer_length, BYTE *buffer, UINT32 *count);
++LONG WINAPI GetCurrentPackagePath(UINT32 *length, WCHAR *path);
++LONG WINAPI GetPackageFamilyName(HANDLE process, UINT32 *length, WCHAR *name);
++LONG WINAPI GetPackageFullName(HANDLE process, UINT32 *length, WCHAR *name);
++LONG WINAPI GetPackagePathByFullName(const WCHAR *full_name, UINT32 *length, WCHAR *path);
++LONG WINAPI PackageFamilyNameFromFullName(const WCHAR *full_name, UINT32 *length, WCHAR *family_name);
+ LONG WINAPI PackageIdFromFullName(const WCHAR *full_name, UINT32 flags, UINT32 *buffer_length, BYTE *buffer);
+ 
+ #if defined(__cplusplus)

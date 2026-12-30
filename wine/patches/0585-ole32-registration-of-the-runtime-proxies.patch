@@ -1,0 +1,99 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ole32: the proxies of the Windows Runtime's interfaces are registered
+
+Purpose: IActivationFactory, IInspectable, IAsyncInfo and IWeakReference between threads
+and processes.
+Wine before: 0563 made their proxies, which nothing registered.
+Evidence: apps of Windows 8 start.
+Scope: every program.
+---
+ dlls/ole32/ole32_activation.idl    |  6 ++++++
+ dlls/ole32/ole32_asyncinfo.idl     |  1 -
+ dlls/ole32/ole32_asyncinfo.rgs     | 11 +++++++++++
+ dlls/ole32/ole32_inspectable.idl   |  6 ++++++
+ dlls/ole32/ole32_weakreference.idl |  6 ++++++
+ dlls/ole32/ole32res.rc             |  4 ++++
+ 6 files changed, 33 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ole32/ole32_activation.idl b/dlls/ole32/ole32_activation.idl
+index e41c5dd..75f34e2 100644
+--- a/dlls/ole32/ole32_activation.idl
++++ b/dlls/ole32/ole32_activation.idl
+@@ -22,3 +22,9 @@
+ #pragma makedep register
+ 
+ #include "activation.idl"
++
++[
++    threading(both),
++    uuid(00000320-0000-0000-c000-000000000046)
++]
++coclass PSFactoryBuffer { interface IPSFactoryBuffer; }
+diff --git a/dlls/ole32/ole32_asyncinfo.idl b/dlls/ole32/ole32_asyncinfo.idl
+index d8b0d68..164caca 100644
+--- a/dlls/ole32/ole32_asyncinfo.idl
++++ b/dlls/ole32/ole32_asyncinfo.idl
+@@ -19,6 +19,5 @@
+  */
+ 
+ #pragma makedep proxy
+-#pragma makedep register
+ 
+ #include "asyncinfo.idl"
+diff --git a/dlls/ole32/ole32_asyncinfo.rgs b/dlls/ole32/ole32_asyncinfo.rgs
+new file mode 100644
+index 0000000..81ca643
+--- /dev/null
++++ b/dlls/ole32/ole32_asyncinfo.rgs
+@@ -0,0 +1,11 @@
++HKCR
++{
++    NoRemove Interface
++    {
++        '{00000036-0000-0000-C000-000000000046}' = s 'IAsyncInfo'
++        {
++            NumMethods = s 11
++            ProxyStubClsid32 = s '{00000320-0000-0000-C000-000000000046}'
++        }
++    }
++}
+diff --git a/dlls/ole32/ole32_inspectable.idl b/dlls/ole32/ole32_inspectable.idl
+index 7a7f14f..e626ac6 100644
+--- a/dlls/ole32/ole32_inspectable.idl
++++ b/dlls/ole32/ole32_inspectable.idl
+@@ -22,3 +22,9 @@
+ #pragma makedep register
+ 
+ #include "inspectable.idl"
++
++[
++    threading(both),
++    uuid(00000320-0000-0000-c000-000000000046)
++]
++coclass PSFactoryBuffer { interface IPSFactoryBuffer; }
+diff --git a/dlls/ole32/ole32_weakreference.idl b/dlls/ole32/ole32_weakreference.idl
+index 82b2a67..df9c8ff 100644
+--- a/dlls/ole32/ole32_weakreference.idl
++++ b/dlls/ole32/ole32_weakreference.idl
+@@ -22,3 +22,9 @@
+ #pragma makedep register
+ 
+ #include "weakreference.idl"
++
++[
++    threading(both),
++    uuid(00000320-0000-0000-c000-000000000046)
++]
++coclass PSFactoryBuffer { interface IPSFactoryBuffer; }
+diff --git a/dlls/ole32/ole32res.rc b/dlls/ole32/ole32res.rc
+index 5190ba6..2c51615 100644
+--- a/dlls/ole32/ole32res.rc
++++ b/dlls/ole32/ole32res.rc
+@@ -49,3 +49,7 @@ CURSOR_COPY CURSOR drag_copy.cur
+ 
+ /* @makedep: drag_link.cur */
+ CURSOR_LINK CURSOR drag_link.cur
++
++/* widl registers the runtime classes of such a file only, not its interfaces */
++/* @makedep: ole32_asyncinfo.rgs */
++1 WINE_REGISTRY ole32_asyncinfo.rgs

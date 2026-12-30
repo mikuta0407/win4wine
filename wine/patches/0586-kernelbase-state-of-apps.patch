@@ -1,0 +1,1430 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase, kernel32: the settings and folders of apps
+
+Purpose: Windows.Storage.ApplicationData of Windows 8's shell32 and what lies below it.
+Change: the state functions of kernelbase, with the values in the registry and the files
+in the package's folder. SHCoCreateInstance() leaves the work to shell32 where that can
+do it.
+Evidence: Reader of Windows 8 keeps its settings and its list of recent files.
+Scope: programs that call them.
+---
+ dlls/kernel32/kernel32.spec     |  59 ++-
+ dlls/kernelbase/Makefile.in     |   1 +
+ dlls/kernelbase/appcontainer.c  |  41 +-
+ dlls/kernelbase/appstate.c      | 969 ++++++++++++++++++++++++++++++++++++++++
+ dlls/kernelbase/kernelbase.spec |  84 ++--
+ dlls/kernelbase/package.c       |  17 +
+ dlls/shlwapi/assoc.c            |   2 +-
+ 7 files changed, 1092 insertions(+), 81 deletions(-)
+
+diff --git a/dlls/kernel32/kernel32.spec b/dlls/kernel32/kernel32.spec
+index df43ec1..0454524 100644
+--- a/dlls/kernel32/kernel32.spec
++++ b/dlls/kernel32/kernel32.spec
+@@ -1744,9 +1744,62 @@
+ @ stdcall GetPackageId(long ptr ptr) kernelbase.GetPackageId
+ @ stdcall PackageFamilyNameFromFullName(wstr ptr ptr) kernelbase.PackageFamilyNameFromFullName
+ @ stdcall PackageNameAndPublisherIdFromFamilyName(wstr ptr ptr ptr ptr) kernelbase.PackageNameAndPublisherIdFromFamilyName
+-@ stdcall OpenState(ptr) kernelbase.OpenState
+-@ stdcall OpenStateExplicit(wstr ptr) kernelbase.OpenStateExplicit
++@ stdcall AppContainerDeriveSidFromMoniker(wstr ptr) kernelbase.AppContainerDeriveSidFromMoniker
++@ stdcall AppContainerFreeMemory(ptr) kernelbase.AppContainerFreeMemory
++@ stdcall AppContainerLookupMoniker(ptr ptr) kernelbase.AppContainerLookupMoniker
++@ stdcall AppXFreeMemory(ptr) kernelbase.AppXFreeMemory
++@ stdcall AppXGetDevelopmentMode(ptr) kernelbase.AppXGetDevelopmentMode
++@ stdcall AppXGetPackageCapabilities(wstr long ptr ptr) kernelbase.AppXGetPackageCapabilities
++@ stdcall AppXGetPackageSid(wstr ptr) kernelbase.AppXGetPackageSid
++@ stdcall AppXGetPackageState(wstr ptr ptr) kernelbase.AppXGetPackageState
++@ stdcall CheckTokenCapability(long ptr ptr) kernelbase.CheckTokenCapability
++@ stdcall DnsHostnameToComputerNameExW(wstr ptr ptr) kernelbase.DnsHostnameToComputerNameExW
++@ stdcall GetAppContainerNamedObjectPath(long ptr long ptr ptr) kernelbase.GetAppContainerNamedObjectPath
++@ stdcall GetPackageApplicationIds(ptr ptr ptr ptr) kernelbase.GetPackageApplicationIds
++@ stdcall GetPackagePath(ptr long ptr ptr) kernelbase.GetPackagePath
++@ stdcall GetStagedPackagePathByFullName(wstr ptr ptr) kernelbase.GetStagedPackagePathByFullName
++@ stdcall GetStateSettingsFolder(ptr ptr ptr) kernelbase.GetStateSettingsFolder
++@ stdcall RegCopyTreeW(long wstr long) kernelbase.RegCopyTreeW
++@ stdcall OpenState() kernelbase.OpenState
++@ stdcall OpenStateExplicit(ptr wstr) kernelbase.OpenStateExplicit
+ @ stdcall CloseState(ptr) kernelbase.CloseState
++@ stdcall GetStateRootFolder(ptr ptr ptr) kernelbase.GetStateRootFolder
++@ stdcall GetStateVersion(ptr ptr ptr) kernelbase.GetStateVersion
++@ stdcall SetStateVersion(ptr long) kernelbase.SetStateVersion
++@ stdcall ResetState(ptr) kernelbase.ResetState
++@ stdcall CreateStateContainer(ptr long wstr long) kernelbase.CreateStateContainer
++@ stdcall CreateStateSubcontainer(ptr wstr long) kernelbase.CreateStateSubcontainer
++@ stdcall DuplicateStateContainerHandle(ptr) kernelbase.DuplicateStateContainerHandle
++@ stdcall CloseStateContainer(ptr) kernelbase.CloseStateContainer
++@ stdcall GetStateContainerDepth(ptr ptr) kernelbase.GetStateContainerDepth
++@ stdcall DeleteStateContainer(ptr wstr) kernelbase.DeleteStateContainer
++@ stdcall ReadStateContainerValue(ptr wstr ptr ptr ptr) kernelbase.ReadStateContainerValue
++@ stdcall WriteStateContainerValue(ptr wstr long ptr long ptr) kernelbase.WriteStateContainerValue
++@ stdcall DeleteStateContainerValue(ptr wstr) kernelbase.DeleteStateContainerValue
++@ stdcall QueryStateContainerItemInfo(ptr wstr ptr) kernelbase.QueryStateContainerItemInfo
++@ stdcall EnumerateStateContainerItems(ptr long ptr ptr) kernelbase.EnumerateStateContainerItems
++@ stdcall CreateStateAtom() kernelbase.CreateStateAtom
++@ stdcall CloseStateAtom(ptr) kernelbase.CloseStateAtom
++@ stdcall OpenStateAtom(ptr wstr) kernelbase.OpenStateAtom
++@ stdcall CommitStateAtom(ptr wstr ptr) kernelbase.CommitStateAtom
++@ stdcall ReadStateAtomValue(ptr wstr ptr ptr ptr) kernelbase.ReadStateAtomValue
++@ stdcall WriteStateAtomValue(ptr wstr long ptr long) kernelbase.WriteStateAtomValue
++@ stdcall DeleteStateAtomValue(ptr wstr) kernelbase.DeleteStateAtomValue
++@ stdcall QueryStateAtomValueInfo(ptr wstr ptr) kernelbase.QueryStateAtomValueInfo
++@ stdcall EnumerateStateAtomValues(ptr ptr ptr) kernelbase.EnumerateStateAtomValues
++@ stdcall CreateStateLock(ptr) kernelbase.CreateStateLock
++@ stdcall RegisterStateLock(ptr) kernelbase.RegisterStateLock
++@ stdcall UnregisterStateLock(ptr) kernelbase.UnregisterStateLock
++@ stdcall AcquireStateLock(ptr) kernelbase.AcquireStateLock
++@ stdcall ReleaseStateLock(ptr) kernelbase.ReleaseStateLock
++@ stdcall CloseStateLock(ptr) kernelbase.CloseStateLock
++@ stdcall CreateStateChangeNotification(ptr) kernelbase.CreateStateChangeNotification
++@ stdcall CloseStateChangeNotification(ptr) kernelbase.CloseStateChangeNotification
++@ stdcall RegisterStateChangeNotification(ptr ptr) kernelbase.RegisterStateChangeNotification
++@ stdcall UnregisterStateChangeNotification(ptr) kernelbase.UnregisterStateChangeNotification
++@ stdcall SubscribeStateChangeNotification(ptr ptr ptr) kernelbase.SubscribeStateChangeNotification
++@ stdcall UnsubscribeStateChangeNotification(ptr) kernelbase.UnsubscribeStateChangeNotification
++@ stdcall PublishStateChangeNotification(ptr) kernelbase.PublishStateChangeNotification
+ @ stdcall GetStateFolder(ptr long ptr ptr) kernelbase.GetStateFolder
+-@ stdcall GetSystemAppDataKey(wstr long ptr ptr) kernelbase.GetSystemAppDataKey
++@ stdcall GetSystemAppDataKey(ptr ptr ptr ptr) kernelbase.GetSystemAppDataKey
+ @ stdcall CheckAllowDecryptedRemoteDestinationPolicy() kernelbase.CheckAllowDecryptedRemoteDestinationPolicy
+diff --git a/dlls/kernelbase/Makefile.in b/dlls/kernelbase/Makefile.in
+index 18099c8..d69750a 100644
+--- a/dlls/kernelbase/Makefile.in
++++ b/dlls/kernelbase/Makefile.in
+@@ -9,6 +9,7 @@ x86_64_EXTRADLLFLAGS = -Wl,--image-base,0x174000000
+ 
+ SOURCES = \
+ 	appcontainer.c \
++	appstate.c \
+ 	console.c \
+ 	debug.c \
+ 	delayload.c \
+diff --git a/dlls/kernelbase/appcontainer.c b/dlls/kernelbase/appcontainer.c
+index 27eb78b..66b12af 100644
+--- a/dlls/kernelbase/appcontainer.c
++++ b/dlls/kernelbase/appcontainer.c
+@@ -117,28 +117,6 @@ LONG WINAPI PackageNameAndPublisherIdFromFamilyName( const WCHAR *family, UINT32
+     return ERROR_SUCCESS;
+ }
+ 
+-HRESULT WINAPI OpenState( void **state )
+-{
+-    *state = NULL;
+-    return HRESULT_FROM_WIN32( APPMODEL_ERROR_NO_PACKAGE );
+-}
+-
+-HRESULT WINAPI OpenStateExplicit( const WCHAR *package, void **state )
+-{
+-    *state = NULL;
+-    return HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
+-}
+-
+-BOOL WINAPI CloseState( void *state )
+-{
+-    return FALSE;
+-}
+-
+-HRESULT WINAPI GetStateFolder( void *state, DWORD folder, WCHAR *path, UINT32 *length )
+-{
+-    return E_INVALIDARG;
+-}
+-
+ HRESULT WINAPI GetPublisherCacheFolder( void *state, const WCHAR *name, WCHAR *path, UINT32 *length )
+ {
+     return E_INVALIDARG;
+@@ -164,12 +142,6 @@ LONG WINAPI GetStagedPackageOrigin( const WCHAR *name, UINT32 *origin )
+     return ERROR_NOT_FOUND;
+ }
+ 
+-HRESULT WINAPI GetSystemAppDataKey( const WCHAR *package, REGSAM access, void *user, HKEY *key )
+-{
+-    *key = NULL;
+-    return HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
+-}
+-
+ BOOL WINAPI GetOsSafeBootMode( BOOL *safe )
+ {
+     *safe = FALSE;
+@@ -249,22 +221,21 @@ LONG WINAPI GetPackageApplicationIds( void *info, UINT32 *length, BYTE *buffer,
+     return ERROR_INVALID_PARAMETER;
+ }
+ 
+-HRESULT WINAPI GetStateSettingsFolder( void *arg1, void *arg2, void *arg3, void *arg4 )
+-{
+-    FIXME( "%p %p %p %p\n", arg1, arg2, arg3, arg4 );
+-    return HRESULT_FROM_WIN32( ERROR_NOT_SUPPORTED );
+-}
+-
+ /* An object of a class in this process; CLASS may be a string instead. Windows
+  * 10's shell has it here (api-ms-win-shell-shellcom). */
+ HRESULT WINAPI SHCoCreateInstance( const WCHAR *str, const CLSID *clsid, void *outer, REFIID iid, void **out )
+ {
++    HRESULT (WINAPI *worker)( const WCHAR *, const CLSID *, void *, REFIID, void ** );
+     HRESULT (WINAPI *create)( REFCLSID, void *, DWORD, REFIID, void ** );
+-    HMODULE ole32 = LoadLibraryW( L"ole32.dll" );
++    HMODULE shell32 = LoadLibraryW( L"shell32.dll" ), ole32;
+     UNICODE_STRING guid;
+     CLSID parsed;
+ 
+     *out = NULL;
++    /* Windows' shell32 makes objects of its own classes in the caller's apartment, whatever that is */
++    if (shell32 && (worker = (void *)GetProcAddress( shell32, "SHCoCreateInstanceWorker" )))
++        return worker( str, clsid, outer, iid, out );
++    ole32 = LoadLibraryW( L"ole32.dll" );
+     if (!ole32 || !(create = (void *)GetProcAddress( ole32, "CoCreateInstance" ))) return E_FAIL;
+     if (str)
+     {
+diff --git a/dlls/kernelbase/appstate.c b/dlls/kernelbase/appstate.c
+new file mode 100644
+index 0000000..a91fcb0
+--- /dev/null
++++ b/dlls/kernelbase/appstate.c
+@@ -0,0 +1,969 @@
++/*
++ * The folders and settings of packaged applications
++ *
++ * Copyright 2026 win4wine
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++/* Windows.Storage.ApplicationData is made of these functions. An application has
++ * its folders in %LOCALAPPDATA%\Packages\FAMILY; its settings are in a registry
++ * hive there on Windows, and in the user's registry here. */
++
++#include <stdarg.h>
++
++#include "ntstatus.h"
++#define WIN32_NO_STATUS
++#include "windef.h"
++#include "winbase.h"
++#include "winternl.h"
++#include "winreg.h"
++#include "winerror.h"
++#include "appmodel.h"
++
++#include "kernelbase.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(model);
++
++#define MAX_DEPTH      32
++#define MAX_NAME       255
++#define MAX_VALUE      0x2000
++#define MAX_COMPOSITE  0x10000
++#define TYPE_COMPOSITE 13
++#define TYPE_LAST      38
++#define REG_TYPE_BASE  100000000  /* a value's type in the registry is this and its own */
++
++enum item_kind { ITEM_CONTAINER = 1, ITEM_VALUE = 2, ITEM_COMPOSITE = 3 };
++
++struct state
++{
++    WCHAR family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
++    WCHAR root[MAX_PATH + PACKAGE_FAMILY_NAME_MAX_LENGTH];
++};
++
++struct state_container
++{
++    HKEY key;
++    DWORD depth;
++};
++
++/* one that EnumerateStateContainerItems() or EnumerateStateAtomValues() found */
++struct state_item
++{
++    DWORD kind;
++    const WCHAR *name;
++    struct state_item *next;
++    WCHAR buffer[1];
++};
++
++struct state_item_info
++{
++    DWORD kind;
++    DWORD type;
++    FILETIME time;
++};
++
++/* A composite value: several with names, read and written as one */
++struct atom_value
++{
++    DWORD size;      /* of all this, a multiple of 8 */
++    DWORD type;
++    DWORD data_size;
++    WCHAR name[1];   /* and the data after it */
++};
++
++struct state_atom
++{
++    CRITICAL_SECTION cs;
++    BYTE *data;
++    DWORD size;
++};
++
++struct state_lock
++{
++    HANDLE file;
++    WCHAR path[1];
++};
++
++static BOOL set_result( DWORD err )
++{
++    SetLastError( err );
++    return !err;
++}
++
++static void *alloc( SIZE_T size )
++{
++    return HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, size );
++}
++
++static void release( void *ptr )
++{
++    HeapFree( GetProcessHeap(), 0, ptr );
++}
++
++static DWORD return_string( const WCHAR *first, const WCHAR *second, WCHAR *buffer, UINT32 *length )
++{
++    UINT32 needed = lstrlenW( first ) + lstrlenW( second ) + 1, size = *length;
++
++    *length = needed;
++    if (!buffer || size < needed) return ERROR_INSUFFICIENT_BUFFER;
++    lstrcpyW( buffer, first );
++    lstrcatW( buffer, second );
++    return ERROR_SUCCESS;
++}
++
++/***********************************************************************
++ * The state of an application
++ */
++
++HANDLE WINAPI OpenStateExplicit( HANDLE user, const WCHAR *family )
++{
++    static const WCHAR *const folders[] = { L"", L"\\LocalState", L"\\RoamingState", L"\\TempState", L"\\Settings",
++                                            L"\\AC", L"\\AC\\Temp" };
++    WCHAR path[MAX_PATH + PACKAGE_FAMILY_NAME_MAX_LENGTH + 16];
++    struct state *state;
++    unsigned int i;
++    DWORD len;
++
++    TRACE( "%p %s\n", user, debugstr_w(family) );
++    if (!family || !*family || lstrlenW( family ) > PACKAGE_FAMILY_NAME_MAX_LENGTH || wcspbrk( family, L"\\/:" ))
++    {
++        SetLastError( ERROR_INVALID_PARAMETER );
++        return NULL;
++    }
++    if (!(state = alloc( sizeof(*state) )))
++    {
++        SetLastError( ERROR_OUTOFMEMORY );
++        return NULL;
++    }
++    lstrcpyW( state->family, family );
++    len = GetEnvironmentVariableW( L"LOCALAPPDATA", state->root, MAX_PATH - 10 );
++    if (!len || len >= MAX_PATH - 10)
++    {
++        release( state );
++        SetLastError( ERROR_PATH_NOT_FOUND );
++        return NULL;
++    }
++    lstrcatW( state->root, L"\\Packages" );
++    CreateDirectoryW( state->root, NULL );
++    lstrcatW( state->root, L"\\" );
++    lstrcatW( state->root, family );
++    for (i = 0; i < ARRAY_SIZE(folders); i++)
++    {
++        lstrcpyW( path, state->root );
++        lstrcatW( path, folders[i] );
++        CreateDirectoryW( path, NULL );
++    }
++    SetLastError( ERROR_SUCCESS );
++    return state;
++}
++
++HANDLE WINAPI OpenState(void)
++{
++    WCHAR family[PACKAGE_FAMILY_NAME_MAX_LENGTH + 1];
++    UINT32 len = ARRAY_SIZE(family);
++    LONG ret;
++
++    if ((ret = GetCurrentPackageFamilyName( &len, family )))
++    {
++        SetLastError( ret );
++        return NULL;
++    }
++    return OpenStateExplicit( NULL, family );
++}
++
++BOOL WINAPI CloseState( struct state *state )
++{
++    if (!state) return set_result( ERROR_INVALID_HANDLE );
++    release( state );
++    return set_result( ERROR_SUCCESS );
++}
++
++BOOL WINAPI GetStateRootFolder( struct state *state, WCHAR *path, UINT32 *length )
++{
++    if (!state) return set_result( ERROR_INVALID_HANDLE );
++    if (!length || (*length && !path)) return set_result( ERROR_INVALID_PARAMETER );
++    return set_result( return_string( state->root, L"", path, length ));
++}
++
++BOOL WINAPI GetStateFolder( struct state *state, DWORD folder, WCHAR *path, UINT32 *length )
++{
++    static const WCHAR *const names[] = { NULL, L"\\LocalState", L"\\RoamingState", L"\\TempState" };
++
++    TRACE( "%p %lu %p %p\n", state, folder, path, length );
++    if (!state) return set_result( ERROR_INVALID_HANDLE );
++    if (!folder || folder >= ARRAY_SIZE(names) || !length || (*length && !path)) return set_result( ERROR_INVALID_PARAMETER );
++    return set_result( return_string( state->root, names[folder], path, length ));
++}
++
++BOOL WINAPI GetStateSettingsFolder( struct state *state, WCHAR *path, UINT32 *length )
++{
++    if (!state) return set_result( ERROR_INVALID_HANDLE );
++    if (!length || (*length && !path)) return set_result( ERROR_INVALID_PARAMETER );
++    return set_result( return_string( state->root, L"\\Settings", path, length ));
++}
++
++static DWORD open_state_key( const struct state *state, const WCHAR *name, HKEY *key )
++{
++    WCHAR path[256 + PACKAGE_FAMILY_NAME_MAX_LENGTH];
++
++    lstrcpyW( path, L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion"
++              "\\AppContainer\\Storage\\" );
++    lstrcatW( path, state->family );
++    lstrcatW( path, L"\\Settings" );
++    lstrcatW( path, name );
++    return RegCreateKeyExW( HKEY_CURRENT_USER, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, key, NULL );
++}
++
++BOOL WINAPI GetStateVersion( struct state *state, DWORD *version, BOOL *set )
++{
++    DWORD size = sizeof(*version), ret;
++    HKEY key;
++
++    if (!state) return set_result( ERROR_INVALID_HANDLE );
++    if (!version) return set_result( ERROR_INVALID_PARAMETER );
++    *version = 0;
++    if ((ret = open_state_key( state, L"", &key ))) return set_result( ret );
++    ret = RegGetValueW( key, NULL, L"Version", RRF_RT_REG_DWORD, NULL, version, &size );
++    RegCloseKey( key );
++    if (set) *set = !ret;
++    return set_result( ret == ERROR_FILE_NOT_FOUND ? ERROR_SUCCESS : ret );
++}
++
++BOOL WINAPI SetStateVersion( struct state *state, DWORD version )
++{
++    DWORD ret;
++    HKEY key;
++
++    if (!state) return set_result( ERROR_INVALID_HANDLE );
++    if ((ret = open_state_key( state, L"", &key ))) return set_result( ret );
++    ret = RegSetValueExW( key, L"Version", 0, REG_DWORD, (BYTE *)&version, sizeof(version) );
++    RegCloseKey( key );
++    return set_result( ret );
++}
++
++static void delete_folder_contents( WCHAR *path, DWORD size )
++{
++    DWORD len = lstrlenW( path );
++    WIN32_FIND_DATAW data;
++    HANDLE find;
++
++    if (len + 3 > size) return;
++    lstrcpyW( path + len, L"\\*" );
++    if ((find = FindFirstFileW( path, &data )) != INVALID_HANDLE_VALUE)
++    {
++        do
++        {
++            if (!wcscmp( data.cFileName, L"." ) || !wcscmp( data.cFileName, L".." )) continue;
++            if (len + lstrlenW( data.cFileName ) + 2 > size) continue;
++            lstrcpyW( path + len + 1, data.cFileName );
++            if (!(data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) DeleteFileW( path );
++            else
++            {
++                /* what a link leads to is not the application's */
++                if (!(data.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) delete_folder_contents( path, size );
++                RemoveDirectoryW( path );
++            }
++        } while (FindNextFileW( find, &data ));
++        FindClose( find );
++    }
++    path[len] = 0;
++}
++
++/* ApplicationData.ClearAsync() */
++BOOL WINAPI ResetState( struct state *state )
++{
++    WCHAR path[1024];
++    UINT32 len;
++    DWORD i, ret;
++    HKEY key;
++
++    TRACE( "%p\n", state );
++    if (!state) return set_result( ERROR_INVALID_HANDLE );
++    for (i = 1; i <= 3; i++)
++    {
++        len = ARRAY_SIZE(path);
++        if (GetStateFolder( state, i, path, &len )) delete_folder_contents( path, ARRAY_SIZE(path) );
++    }
++    if ((ret = open_state_key( state, L"", &key ))) return set_result( ret );
++    ret = RegDeleteTreeW( key, NULL );
++    RegCloseKey( key );
++    return set_result( ret );
++}
++
++/* What the system keeps for an application, such as its lists of files that it may open again:
++ * the key's root, which the caller closes, and its path */
++BOOL WINAPI GetSystemAppDataKey( struct state *state, HKEY *root, WCHAR *path, UINT32 *length )
++{
++    static const WCHAR data[] = L"Software\\Classes\\Local Settings\\Software\\Microsoft\\Windows\\CurrentVersion"
++                                "\\AppModel\\SystemAppData\\";
++    DWORD ret;
++    HKEY key;
++
++    TRACE( "%p %p %p %p\n", state, root, path, length );
++    if (!state) return set_result( ERROR_INVALID_HANDLE );
++    if (!length || (*length && !path)) return set_result( ERROR_INVALID_PARAMETER );
++    if ((ret = return_string( data, state->family, path, length ))) return set_result( ret );
++    if (!root) return set_result( ERROR_INVALID_PARAMETER );
++    if ((ret = RegOpenCurrentUser( KEY_ALL_ACCESS, root ))) return set_result( ret );
++    /* Windows makes it when it installs the application */
++    if (!(ret = RegCreateKeyExW( *root, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL ))) RegCloseKey( key );
++    else
++    {
++        RegCloseKey( *root );
++        *root = NULL;
++    }
++    return set_result( ret );
++}
++
++/***********************************************************************
++ * Containers of settings
++ */
++
++/* The depth at the end of a path of containers below one of that depth */
++static DWORD check_path( DWORD depth, const WCHAR *path, DWORD len, DWORD *ret )
++{
++    DWORD i, start = 0;
++
++    for (i = 0; i < len; i++)
++    {
++        if (path[i] != '\\') continue;
++        if (i == start) return ERROR_BAD_PATHNAME;
++        if (i - start > MAX_NAME) return ERROR_STATE_CONTAINER_NAME_SIZE_LIMIT_EXCEEDED;
++        start = i + 1;
++        depth++;
++    }
++    if (i - start > MAX_NAME) return ERROR_STATE_CONTAINER_NAME_SIZE_LIMIT_EXCEEDED;
++    if (i > start) depth++;
++    if (depth > MAX_DEPTH) return ERROR_BAD_PATHNAME;
++    *ret = depth;
++    return ERROR_SUCCESS;
++}
++
++/* The key and name of a value, whose name may have the names of containers in front */
++static DWORD open_value_key( struct state_container *container, const WCHAR *path, BOOL create, HKEY *key, const WCHAR **name )
++{
++    const WCHAR *split;
++    DWORD ret, depth;
++    WCHAR *folder;
++
++    if (!path || !*path) return path ? ERROR_BAD_PATHNAME : ERROR_INVALID_PARAMETER;
++    split = wcsrchr( path, '\\' );
++    *name = split ? split + 1 : path;
++    if (!**name) return ERROR_BAD_PATHNAME;
++    if (lstrlenW( *name ) >= MAX_NAME) return ERROR_STATE_SETTING_NAME_SIZE_LIMIT_EXCEEDED;
++    if (!split)
++    {
++        *key = container->key;
++        return ERROR_SUCCESS;
++    }
++    if ((ret = check_path( container->depth, path, split - path, &depth ))) return ret;
++    if (!(folder = alloc( (split - path + 1) * sizeof(WCHAR) ))) return ERROR_OUTOFMEMORY;
++    memcpy( folder, path, (split - path) * sizeof(WCHAR) );
++    if (create) ret = RegCreateKeyExW( container->key, folder, 0, NULL, 0, KEY_ALL_ACCESS, NULL, key, NULL );
++    else ret = RegOpenKeyExW( container->key, folder, 0, KEY_ALL_ACCESS, key );
++    release( folder );
++    return ret == ERROR_FILE_NOT_FOUND ? ERROR_OBJECT_NOT_FOUND : ret;
++}
++
++static void close_value_key( struct state_container *container, HKEY key )
++{
++    if (key != container->key) RegCloseKey( key );
++}
++
++static struct state_container *open_container( HKEY parent, DWORD depth, const WCHAR *path, DWORD disposition )
++{
++    struct state_container *container;
++    DWORD ret, end = depth;
++
++    if (path && (ret = check_path( depth, path, lstrlenW( path ), &end ))) goto failed;
++    ret = ERROR_OUTOFMEMORY;
++    if (!(container = alloc( sizeof(*container) ))) goto failed;
++    container->depth = end;
++    if (disposition == 2 && path && *path) ret = RegOpenKeyExW( parent, path, 0, KEY_ALL_ACCESS, &container->key );
++    else ret = RegCreateKeyExW( parent, path ? path : L"", 0, NULL, 0, KEY_ALL_ACCESS, NULL, &container->key, NULL );
++    if (!ret)
++    {
++        SetLastError( ERROR_SUCCESS );
++        return container;
++    }
++    release( container );
++    if (ret == ERROR_FILE_NOT_FOUND) ret = ERROR_OBJECT_NOT_FOUND;
++
++failed:
++    SetLastError( ret );
++    return NULL;
++}
++
++/* locality: 1 local, 2 roaming; disposition: 1 made when missing, 2 only an existing one */
++HANDLE WINAPI CreateStateContainer( struct state *state, DWORD locality, const WCHAR *path, DWORD disposition )
++{
++    struct state_container *container;
++    DWORD ret;
++    HKEY key;
++
++    TRACE( "%p %lu %s %lu\n", state, locality, debugstr_w(path), disposition );
++    if (!state) ret = ERROR_INVALID_HANDLE;
++    else if (locality < 1 || locality > 2 || disposition < 1 || disposition > 2) ret = ERROR_INVALID_PARAMETER;
++    else ret = open_state_key( state, locality == 1 ? L"\\LocalState" : L"\\RoamingState", &key );
++    if (ret)
++    {
++        SetLastError( ret );
++        return NULL;
++    }
++    container = open_container( key, 0, path, disposition );
++    RegCloseKey( key );
++    return container;
++}
++
++HANDLE WINAPI CreateStateSubcontainer( struct state_container *parent, const WCHAR *path, DWORD disposition )
++{
++    TRACE( "%p %s %lu\n", parent, debugstr_w(path), disposition );
++    if (!parent) SetLastError( ERROR_INVALID_HANDLE );
++    else if (!path || disposition < 1 || disposition > 2) SetLastError( ERROR_INVALID_PARAMETER );
++    else if (!*path) SetLastError( ERROR_BAD_PATHNAME );
++    else return open_container( parent->key, parent->depth, path, disposition );
++    return NULL;
++}
++
++HANDLE WINAPI DuplicateStateContainerHandle( struct state_container *container )
++{
++    if (container) return open_container( container->key, container->depth, NULL, 1 );
++    SetLastError( ERROR_INVALID_HANDLE );
++    return NULL;
++}
++
++BOOL WINAPI CloseStateContainer( struct state_container *container )
++{
++    if (!container) return set_result( ERROR_INVALID_HANDLE );
++    RegCloseKey( container->key );
++    release( container );
++    return set_result( ERROR_SUCCESS );
++}
++
++BOOL WINAPI GetStateContainerDepth( struct state_container *container, DWORD *depth )
++{
++    if (!container) return set_result( ERROR_INVALID_HANDLE );
++    if (!depth) return set_result( ERROR_INVALID_PARAMETER );
++    *depth = container->depth;
++    return set_result( ERROR_SUCCESS );
++}
++
++BOOL WINAPI DeleteStateContainer( struct state_container *parent, const WCHAR *path )
++{
++    DWORD ret, depth;
++
++    TRACE( "%p %s\n", parent, debugstr_w(path) );
++    if (!parent) return set_result( ERROR_INVALID_HANDLE );
++    if (!path) return set_result( ERROR_INVALID_PARAMETER );
++    if (!*path) return set_result( ERROR_BAD_PATHNAME );
++    if (!(ret = check_path( parent->depth, path, lstrlenW( path ), &depth ))) ret = RegDeleteTreeW( parent->key, path );
++    return set_result( ret == ERROR_FILE_NOT_FOUND ? ERROR_OBJECT_NOT_FOUND : ret );
++}
++
++/* The values' types are Windows.Foundation.PropertyType's in another order, with none at 32 */
++static BOOL is_value_type( DWORD type )
++{
++    return type >= 1 && type <= TYPE_LAST && type != 32;
++}
++
++static DWORD get_reg_type( DWORD type )
++{
++    return REG_TYPE_BASE + (type > 32 ? type - 1 : type);
++}
++
++static DWORD get_value_type( DWORD reg_type )
++{
++    DWORD type = reg_type - REG_TYPE_BASE;
++
++    if (reg_type <= REG_TYPE_BASE || type >= TYPE_LAST) return 0;
++    return type >= 32 ? type + 1 : type;
++}
++
++/* A value and, in the last 8 bytes, the time when it was written */
++static DWORD read_value( struct state_container *container, const WCHAR *path, DWORD *type, BYTE **data, DWORD *size )
++{
++    DWORD ret, reg_type, count = 0;
++    const WCHAR *name;
++    HKEY key;
++
++    *data = NULL;
++    if ((ret = open_value_key( container, path, FALSE, &key, &name ))) return ret;
++    for (;;)
++    {
++        ret = RegQueryValueExW( key, name, NULL, &reg_type, *data, &count );
++        if (ret && ret != ERROR_MORE_DATA) break;
++        if (!ret && *data) break;
++        release( *data );
++        if (!(*data = alloc( count + 1 )))
++        {
++            ret = ERROR_OUTOFMEMORY;
++            break;
++        }
++    }
++    close_value_key( container, key );
++    if (!ret && (count < sizeof(FILETIME) || !(*type = get_value_type( reg_type )))) ret = ERROR_INVALID_DATA;
++    *size = count - sizeof(FILETIME);
++    if (!ret) return ERROR_SUCCESS;
++    release( *data );
++    *data = NULL;
++    return ret == ERROR_FILE_NOT_FOUND ? ERROR_OBJECT_NOT_FOUND : ret;
++}
++
++static DWORD write_value( struct state_container *container, const WCHAR *path, DWORD type, const void *data,
++                          DWORD size, const FILETIME *time )
++{
++    const WCHAR *name;
++    FILETIME now;
++    BYTE *buffer;
++    DWORD ret;
++    HKEY key;
++
++    if (size > (type == TYPE_COMPOSITE ? MAX_COMPOSITE : MAX_VALUE))
++        return type == TYPE_COMPOSITE ? ERROR_STATE_COMPOSITE_SETTING_VALUE_SIZE_LIMIT_EXCEEDED
++                                      : ERROR_STATE_SETTING_VALUE_SIZE_LIMIT_EXCEEDED;
++    if (!time)
++    {
++        GetSystemTimeAsFileTime( &now );
++        time = &now;
++    }
++    if (!(buffer = alloc( size + sizeof(*time) ))) return ERROR_OUTOFMEMORY;
++    if (size) memcpy( buffer, data, size );
++    memcpy( buffer + size, time, sizeof(*time) );
++    if (!(ret = open_value_key( container, path, TRUE, &key, &name )))
++    {
++        ret = RegSetValueExW( key, name, 0, get_reg_type( type ), buffer, size + sizeof(*time) );
++        close_value_key( container, key );
++    }
++    release( buffer );
++    return ret;
++}
++
++BOOL WINAPI ReadStateContainerValue( struct state_container *container, const WCHAR *path, DWORD *type, void *buffer, DWORD *size )
++{
++    DWORD ret, count, room;
++    BYTE *data;
++
++    TRACE( "%p %s %p %p %p\n", container, debugstr_w(path), type, buffer, size );
++    if (!container) return set_result( ERROR_INVALID_HANDLE );
++    if (!type || !size || (*size && !buffer)) return set_result( ERROR_INVALID_PARAMETER );
++    room = *size;
++    *size = 0;
++    if ((ret = read_value( container, path, type, &data, &count ))) return set_result( ret );
++    *size = count;
++    if (count > room || (count && !buffer)) ret = ERROR_INSUFFICIENT_BUFFER;
++    else if (count) memcpy( buffer, data, count );
++    release( data );
++    return set_result( ret );
++}
++
++BOOL WINAPI WriteStateContainerValue( struct state_container *container, const WCHAR *path, DWORD type, const void *data,
++                                      DWORD size, const FILETIME *time )
++{
++    TRACE( "%p %s %lu %p %lu %p\n", container, debugstr_w(path), type, data, size, time );
++    if (!container) return set_result( ERROR_INVALID_HANDLE );
++    if (!is_value_type( type ) || (!data && (type != TYPE_COMPOSITE || size))) return set_result( ERROR_INVALID_PARAMETER );
++    return set_result( write_value( container, path, type, data, size, time ));
++}
++
++BOOL WINAPI DeleteStateContainerValue( struct state_container *container, const WCHAR *path )
++{
++    const WCHAR *name;
++    DWORD ret;
++    HKEY key;
++
++    TRACE( "%p %s\n", container, debugstr_w(path) );
++    if (!container) return set_result( ERROR_INVALID_HANDLE );
++    if ((ret = open_value_key( container, path, FALSE, &key, &name ))) return set_result( ret );
++    ret = RegDeleteValueW( key, name );
++    close_value_key( container, key );
++    return set_result( ret == ERROR_FILE_NOT_FOUND ? ERROR_OBJECT_NOT_FOUND : ret );
++}
++
++BOOL WINAPI QueryStateContainerItemInfo( struct state_container *container, const WCHAR *path, struct state_item_info *info )
++{
++    DWORD ret, type, size;
++    BYTE *data;
++
++    TRACE( "%p %s %p\n", container, debugstr_w(path), info );
++    if (!container) return set_result( ERROR_INVALID_HANDLE );
++    if (!info) return set_result( ERROR_INVALID_PARAMETER );
++    if ((ret = read_value( container, path, &type, &data, &size ))) return set_result( ret );
++    info->kind = type == TYPE_COMPOSITE ? ITEM_COMPOSITE : ITEM_VALUE;
++    info->type = type;
++    memcpy( &info->time, data + size, sizeof(info->time) );
++    release( data );
++    return set_result( ERROR_SUCCESS );
++}
++
++/* One more item for the caller, or for the size that is needed */
++static void add_item( BYTE *buffer, DWORD room, DWORD *used, struct state_item **last, DWORD kind, const WCHAR *name )
++{
++    DWORD size = (offsetof( struct state_item, buffer[lstrlenW( name ) + 1] ) + 7) & ~7;
++    struct state_item *item = (struct state_item *)(buffer + *used);
++
++    *used += size;
++    if (!buffer || *used > room) return;
++    item->kind = kind;
++    item->name = item->buffer;
++    item->next = NULL;
++    lstrcpyW( item->buffer, name );
++    if (*last) (*last)->next = item;
++    *last = item;
++}
++
++/* which: 1 containers, others values */
++BOOL WINAPI EnumerateStateContainerItems( struct state_container *container, DWORD which, struct state_item *items, DWORD *size )
++{
++    DWORD i, ret, len, type, room, used = 0;
++    struct state_item *last = NULL;
++    WCHAR name[MAX_NAME + 1];
++
++    TRACE( "%p %lu %p %p\n", container, which, items, size );
++    if (!container) return set_result( ERROR_INVALID_HANDLE );
++    if (which > 3 || !size || (*size && !items)) return set_result( ERROR_INVALID_PARAMETER );
++    room = *size;
++    for (i = 0;; i++)
++    {
++        len = ARRAY_SIZE(name);
++        if (which == 1) ret = RegEnumKeyExW( container->key, i, name, &len, NULL, NULL, NULL, NULL );
++        else ret = RegEnumValueW( container->key, i, name, &len, NULL, &type, NULL, NULL );
++        if (ret == ERROR_NO_MORE_ITEMS) break;
++        if (ret) return set_result( ret );
++        if (which == 1) type = ITEM_CONTAINER;
++        else if (!(type = get_value_type( type ))) continue;
++        else type = type == TYPE_COMPOSITE ? ITEM_COMPOSITE : ITEM_VALUE;
++        add_item( (BYTE *)items, room, &used, &last, type, name );
++    }
++    *size = used;
++    if (!used) return set_result( ERROR_NO_MORE_ITEMS );
++    return set_result( used > room ? ERROR_INSUFFICIENT_BUFFER : ERROR_SUCCESS );
++}
++
++/***********************************************************************
++ * Composite values
++ */
++
++HANDLE WINAPI CreateStateAtom(void)
++{
++    struct state_atom *atom = alloc( sizeof(*atom) );
++
++    if (!atom)
++    {
++        SetLastError( ERROR_OUTOFMEMORY );
++        return NULL;
++    }
++    RtlInitializeCriticalSection( &atom->cs );
++    SetLastError( ERROR_SUCCESS );
++    return atom;
++}
++
++BOOL WINAPI CloseStateAtom( struct state_atom *atom )
++{
++    if (!atom) return set_result( ERROR_INVALID_HANDLE );
++    RtlDeleteCriticalSection( &atom->cs );
++    release( atom->data );
++    release( atom );
++    return set_result( ERROR_SUCCESS );
++}
++
++static struct atom_value *next_atom_value( const struct state_atom *atom, const struct atom_value *value )
++{
++    BYTE *ptr = value ? (BYTE *)value + value->size : atom->data;
++    DWORD left = atom->data + atom->size - ptr, len;
++    struct atom_value *next = (struct atom_value *)ptr;
++
++    if (left < offsetof( struct atom_value, name[1] ) || next->size > left || (next->size & 7)) return NULL;
++    if (next->size < offsetof( struct atom_value, name[1] )) return NULL;
++    len = (next->size - offsetof( struct atom_value, name )) / sizeof(WCHAR);
++    len = wcsnlen( next->name, len );
++    if (offsetof( struct atom_value, name[len + 1] ) > next->size) return NULL;
++    if (next->data_size > next->size - offsetof( struct atom_value, name[len + 1] )) return NULL;
++    return next;
++}
++
++static struct atom_value *find_atom_value( const struct state_atom *atom, const WCHAR *name )
++{
++    struct atom_value *value = NULL;
++
++    if (!name) return NULL;
++    while ((value = next_atom_value( atom, value ))) if (!wcscmp( value->name, name )) break;
++    return value;
++}
++
++static void remove_atom_value( struct state_atom *atom, struct atom_value *value )
++{
++    BYTE *end = (BYTE *)value + value->size;
++
++    atom->size -= value->size;
++    memmove( value, end, atom->data + atom->size - (BYTE *)value );
++}
++
++HANDLE WINAPI OpenStateAtom( struct state_container *container, const WCHAR *path )
++{
++    struct state_atom *atom;
++    DWORD ret, type, size;
++    BYTE *data;
++
++    TRACE( "%p %s\n", container, debugstr_w(path) );
++    if (!container) ret = ERROR_INVALID_HANDLE;
++    else ret = read_value( container, path, &type, &data, &size );
++    if (!ret && type != TYPE_COMPOSITE)
++    {
++        release( data );
++        ret = ERROR_DATATYPE_MISMATCH;
++    }
++    if (ret)
++    {
++        SetLastError( ret );
++        return NULL;
++    }
++    if (!(atom = CreateStateAtom()))
++    {
++        release( data );
++        return NULL;
++    }
++    atom->data = data;
++    atom->size = size;
++    return atom;
++}
++
++BOOL WINAPI CommitStateAtom( struct state_container *container, const WCHAR *path, struct state_atom *atom )
++{
++    DWORD ret;
++
++    TRACE( "%p %s %p\n", container, debugstr_w(path), atom );
++    if (!container || !atom) return set_result( ERROR_INVALID_HANDLE );
++    RtlEnterCriticalSection( &atom->cs );
++    ret = write_value( container, path, TYPE_COMPOSITE, atom->data, atom->size, NULL );
++    RtlLeaveCriticalSection( &atom->cs );
++    return set_result( ret );
++}
++
++BOOL WINAPI ReadStateAtomValue( struct state_atom *atom, const WCHAR *name, DWORD *type, void *buffer, DWORD *size )
++{
++    struct atom_value *value;
++    DWORD room, ret = ERROR_SUCCESS;
++
++    if (!atom) return set_result( ERROR_INVALID_HANDLE );
++    if (!name || !type || !size || (*size && !buffer)) return set_result( ERROR_INVALID_PARAMETER );
++    room = *size;
++    RtlEnterCriticalSection( &atom->cs );
++    if (!(value = find_atom_value( atom, name ))) ret = ERROR_OBJECT_NOT_FOUND;
++    else
++    {
++        *type = value->type;
++        *size = value->data_size;
++        if (!buffer || room < value->data_size) ret = ERROR_INSUFFICIENT_BUFFER;
++        else memcpy( buffer, value->name + lstrlenW( value->name ) + 1, value->data_size );
++    }
++    RtlLeaveCriticalSection( &atom->cs );
++    return set_result( ret );
++}
++
++BOOL WINAPI WriteStateAtomValue( struct state_atom *atom, const WCHAR *name, DWORD type, const void *data, DWORD data_size )
++{
++    struct atom_value *value;
++    DWORD size, ret = ERROR_OUTOFMEMORY;
++    BYTE *buffer;
++
++    if (!atom) return set_result( ERROR_INVALID_HANDLE );
++    if (!name || !is_value_type( type ) || !data) return set_result( ERROR_INVALID_PARAMETER );
++    if (!*name) return set_result( ERROR_BAD_PATHNAME );
++    if (lstrlenW( name ) > MAX_NAME) return set_result( ERROR_STATE_SETTING_NAME_SIZE_LIMIT_EXCEEDED );
++    if (data_size > MAX_VALUE) return set_result( ERROR_STATE_SETTING_VALUE_SIZE_LIMIT_EXCEEDED );
++
++    size = (offsetof( struct atom_value, name[lstrlenW( name ) + 1] ) + data_size + 7) & ~7;
++    RtlEnterCriticalSection( &atom->cs );
++    if ((buffer = alloc( atom->size + size )))
++    {
++        if ((value = find_atom_value( atom, name ))) remove_atom_value( atom, value );
++        if (atom->size) memcpy( buffer, atom->data, atom->size );
++        release( atom->data );
++        atom->data = buffer;
++        value = (struct atom_value *)(buffer + atom->size);
++        value->size = size;
++        value->type = type;
++        value->data_size = data_size;
++        lstrcpyW( value->name, name );
++        memcpy( value->name + lstrlenW( name ) + 1, data, data_size );
++        atom->size += size;
++        ret = ERROR_SUCCESS;
++    }
++    RtlLeaveCriticalSection( &atom->cs );
++    return set_result( ret );
++}
++
++BOOL WINAPI DeleteStateAtomValue( struct state_atom *atom, const WCHAR *name )
++{
++    struct atom_value *value;
++
++    if (!atom) return set_result( ERROR_INVALID_HANDLE );
++    RtlEnterCriticalSection( &atom->cs );
++    if ((value = find_atom_value( atom, name ))) remove_atom_value( atom, value );
++    RtlLeaveCriticalSection( &atom->cs );
++    return set_result( value ? ERROR_SUCCESS : ERROR_OBJECT_NOT_FOUND );
++}
++
++BOOL WINAPI QueryStateAtomValueInfo( struct state_atom *atom, const WCHAR *name, DWORD *type )
++{
++    struct atom_value *value;
++
++    if (!atom) return set_result( ERROR_INVALID_HANDLE );
++    if (!type) return set_result( ERROR_INVALID_PARAMETER );
++    RtlEnterCriticalSection( &atom->cs );
++    if ((value = find_atom_value( atom, name ))) *type = value->type;
++    RtlLeaveCriticalSection( &atom->cs );
++    return set_result( value ? ERROR_SUCCESS : ERROR_OBJECT_NOT_FOUND );
++}
++
++BOOL WINAPI EnumerateStateAtomValues( struct state_atom *atom, struct state_item *items, DWORD *size )
++{
++    struct atom_value *value = NULL;
++    struct state_item *last = NULL;
++    DWORD room, used = 0;
++
++    if (!atom) return set_result( ERROR_INVALID_HANDLE );
++    if (!size || (*size && !items)) return set_result( ERROR_INVALID_PARAMETER );
++    room = *size;
++    RtlEnterCriticalSection( &atom->cs );
++    while ((value = next_atom_value( atom, value ))) add_item( (BYTE *)items, room, &used, &last, value->type, value->name );
++    RtlLeaveCriticalSection( &atom->cs );
++    *size = used;
++    if (!used) return set_result( ERROR_NO_MORE_ITEMS );
++    return set_result( used > room ? ERROR_INSUFFICIENT_BUFFER : ERROR_SUCCESS );
++}
++
++/***********************************************************************
++ * The lock that keeps other processes from an application's roaming data
++ */
++
++HANDLE WINAPI CreateStateLock( struct state *state )
++{
++    struct state_lock *lock;
++
++    if (!state)
++    {
++        SetLastError( ERROR_INVALID_HANDLE );
++        return NULL;
++    }
++    if (!(lock = alloc( offsetof( struct state_lock, path[lstrlenW( state->root ) + 32] ))))
++    {
++        SetLastError( ERROR_OUTOFMEMORY );
++        return NULL;
++    }
++    lock->file = INVALID_HANDLE_VALUE;
++    lstrcpyW( lock->path, state->root );
++    lstrcatW( lock->path, L"\\Settings\\roaming.lock" );
++    SetLastError( ERROR_SUCCESS );
++    return lock;
++}
++
++BOOL WINAPI RegisterStateLock( struct state *state )
++{
++    struct state_lock *lock = CreateStateLock( state );
++    HANDLE file;
++    DWORD ret;
++
++    if (!lock) return FALSE;
++    file = CreateFileW( lock->path, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, 0, 0 );
++    ret = file == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
++    if (!ret) CloseHandle( file );
++    release( lock );
++    return set_result( ret );
++}
++
++BOOL WINAPI UnregisterStateLock( struct state *state )
++{
++    struct state_lock *lock = CreateStateLock( state );
++    DWORD ret;
++
++    if (!lock) return FALSE;
++    ret = DeleteFileW( lock->path ) ? ERROR_SUCCESS : GetLastError();
++    release( lock );
++    return set_result( ret );
++}
++
++BOOL WINAPI AcquireStateLock( struct state_lock *lock )
++{
++    if (!lock) return set_result( ERROR_INVALID_HANDLE );
++    if (lock->file != INVALID_HANDLE_VALUE) return set_result( ERROR_SUCCESS );
++    lock->file = CreateFileW( lock->path, GENERIC_WRITE, 0, NULL, OPEN_ALWAYS, 0, 0 );
++    if (lock->file != INVALID_HANDLE_VALUE) SetLastError( ERROR_SUCCESS );
++    return lock->file != INVALID_HANDLE_VALUE;
++}
++
++BOOL WINAPI ReleaseStateLock( struct state_lock *lock )
++{
++    if (!lock) return set_result( ERROR_INVALID_HANDLE );
++    if (lock->file != INVALID_HANDLE_VALUE) CloseHandle( lock->file );
++    lock->file = INVALID_HANDLE_VALUE;
++    return set_result( ERROR_SUCCESS );
++}
++
++BOOL WINAPI CloseStateLock( struct state_lock *lock )
++{
++    if (!ReleaseStateLock( lock )) return FALSE;
++    release( lock );
++    return TRUE;
++}
++
++/***********************************************************************
++ * Word of changed roaming data, which nothing brings here
++ */
++
++HANDLE WINAPI CreateStateChangeNotification( struct state *state )
++{
++    void *notification = NULL;
++
++    if (!state) SetLastError( ERROR_INVALID_HANDLE );
++    else if (!(notification = alloc( 32 ))) SetLastError( ERROR_OUTOFMEMORY );
++    else SetLastError( ERROR_SUCCESS );
++    return notification;
++}
++
++BOOL WINAPI CloseStateChangeNotification( void *notification )
++{
++    if (!notification) return set_result( ERROR_INVALID_HANDLE );
++    release( notification );
++    return set_result( ERROR_SUCCESS );
++}
++
++BOOL WINAPI RegisterStateChangeNotification( struct state *state, void *descriptor )
++{
++    return set_result( state ? ERROR_SUCCESS : ERROR_INVALID_HANDLE );
++}
++
++BOOL WINAPI UnregisterStateChangeNotification( struct state *state )
++{
++    return set_result( state ? ERROR_SUCCESS : ERROR_INVALID_HANDLE );
++}
++
++BOOL WINAPI SubscribeStateChangeNotification( void *notification, void *callback, void *context )
++{
++    if (!notification) return set_result( ERROR_INVALID_HANDLE );
++    return set_result( callback ? ERROR_SUCCESS : ERROR_INVALID_PARAMETER );
++}
++
++BOOL WINAPI UnsubscribeStateChangeNotification( void *notification )
++{
++    return set_result( notification ? ERROR_SUCCESS : ERROR_INVALID_HANDLE );
++}
++
++BOOL WINAPI PublishStateChangeNotification( void *notification )
++{
++    return set_result( notification ? ERROR_SUCCESS : ERROR_INVALID_HANDLE );
++}
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 8736be1..c45d2b7 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -7,7 +7,7 @@
+ @ stub AccessCheckByTypeResultListAndAuditAlarmW
+ @ stdcall AcquireSRWLockExclusive(ptr) ntdll.RtlAcquireSRWLockExclusive
+ @ stdcall AcquireSRWLockShared(ptr) ntdll.RtlAcquireSRWLockShared
+-# @ stub AcquireStateLock
++@ stdcall AcquireStateLock(ptr)
+ @ stdcall ActivateActCtx(ptr ptr)
+ @ stdcall AddAccessAllowedAce(ptr long long ptr)
+ @ stdcall AddAccessAllowedAceEx(ptr long long long ptr)
+@@ -55,7 +55,7 @@
+ @ stdcall AppXGetDevelopmentMode(ptr)
+ # @ stub AppXGetApplicationData
+ # @ stub AppXGetDevelopmentMode
+-# @ stub AppXGetOSMaxVersionTested
++@ stdcall AppXGetOSMaxVersionTested(wstr ptr)
+ # @ stub AppXGetOSMinVersion
+ @ stdcall AppXGetPackageCapabilities(wstr long ptr ptr)
+ @ stdcall AppXGetPackageSid(wstr ptr)
+@@ -144,10 +144,10 @@
+ @ stdcall ClosePrivateNamespace(long long)
+ @ stdcall ClosePseudoConsole(ptr)
+ @ stdcall CloseState(ptr)
+-# @ stub CloseStateAtom
+-# @ stub CloseStateChangeNotification
+-# @ stub CloseStateContainer
+-# @ stub CloseStateLock
++@ stdcall CloseStateAtom(ptr)
++@ stdcall CloseStateChangeNotification(ptr)
++@ stdcall CloseStateContainer(ptr)
++@ stdcall CloseStateLock(ptr)
+ @ stdcall CloseThreadpool(ptr) ntdll.TpReleasePool
+ @ stdcall CloseThreadpoolCleanupGroup(ptr) ntdll.TpReleaseCleanupGroup
+ @ stdcall CloseThreadpoolCleanupGroupMembers(ptr long ptr) ntdll.TpReleaseCleanupGroupMembers
+@@ -155,7 +155,7 @@
+ @ stdcall CloseThreadpoolTimer(ptr) ntdll.TpReleaseTimer
+ @ stdcall CloseThreadpoolWait(ptr) ntdll.TpReleaseWait
+ @ stdcall CloseThreadpoolWork(ptr) ntdll.TpReleaseWork
+-# @ stub CommitStateAtom
++@ stdcall CommitStateAtom(ptr wstr ptr)
+ @ stdcall CompareFileTime(ptr ptr)
+ @ stdcall CompareObjectHandles(ptr ptr)
+ @ stdcall CompareStringA(long long str long str long)
+@@ -228,11 +228,11 @@
+ @ stdcall CreateRestrictedToken(long long long ptr long ptr long ptr ptr)
+ @ stdcall CreateSemaphoreExW(ptr long long wstr long long)
+ @ stdcall CreateSemaphoreW(ptr long long wstr)
+-# @ stub CreateStateAtom
+-# @ stub CreateStateChangeNotification
+-# @ stub CreateStateContainer
+-# @ stub CreateStateLock
+-# @ stub CreateStateSubcontainer
++@ stdcall CreateStateAtom()
++@ stdcall CreateStateChangeNotification(ptr)
++@ stdcall CreateStateContainer(ptr long wstr long)
++@ stdcall CreateStateLock(ptr)
++@ stdcall CreateStateSubcontainer(ptr wstr long)
+ @ stdcall CreateSymbolicLinkW(wstr wstr long)
+ @ stdcall CreateThread(ptr long ptr long long ptr)
+ @ stdcall CreateThreadpool(ptr)
+@@ -266,9 +266,9 @@
+ @ stdcall DeleteFileA(str)
+ @ stdcall DeleteFileW(wstr)
+ @ stdcall DeleteProcThreadAttributeList(ptr)
+-# @ stub DeleteStateAtomValue
+-# @ stub DeleteStateContainer
+-# @ stub DeleteStateContainerValue
++@ stdcall DeleteStateAtomValue(ptr wstr)
++@ stdcall DeleteStateContainer(ptr wstr)
++@ stdcall DeleteStateContainerValue(ptr wstr)
+ @ stdcall DeleteSynchronizationBarrier(ptr)
+ @ stdcall DeleteTimerQueueEx(long long)
+ @ stdcall DeleteTimerQueueTimer(long long long)
+@@ -293,7 +293,7 @@
+ # @ stub DsUnBindW
+ # @ stub DsWriteNgcKeyW
+ @ stdcall DuplicateHandle(long long long ptr long long long)
+-# @ stub DuplicateStateContainerHandle
++@ stdcall DuplicateStateContainerHandle(ptr)
+ @ stdcall DuplicateToken(long long ptr)
+ @ stdcall DuplicateTokenEx(long long ptr long long ptr)
+ @ stdcall EmptyWorkingSet(long)
+@@ -334,8 +334,8 @@
+ @ stdcall EnumTimeFormatsEx(ptr wstr long long)
+ @ stdcall EnumTimeFormatsW(ptr long long)
+ @ stdcall EnumUILanguagesW(ptr long long)
+-# @ stub EnumerateStateAtomValues
+-# @ stub EnumerateStateContainerItems
++@ stdcall EnumerateStateAtomValues(ptr ptr ptr)
++@ stdcall EnumerateStateContainerItems(ptr long ptr ptr)
+ @ stdcall EqualDomainSid(ptr ptr ptr)
+ @ stdcall EqualPrefixSid(ptr ptr)
+ @ stdcall EqualSid(ptr ptr)
+@@ -709,12 +709,12 @@
+ @ stdcall GetSidSubAuthority(ptr long)
+ @ stdcall GetSidSubAuthorityCount(ptr)
+ @ stdcall GetStartupInfoW(ptr)
+-# @ stub GetStateContainerDepth
++@ stdcall GetStateContainerDepth(ptr ptr)
+ @ stdcall GetStateFolder(ptr long ptr ptr)
+-# @ stub GetStateRootFolder
++@ stdcall GetStateRootFolder(ptr ptr ptr)
+ # @ stub GetStateRootFolderBase
+-@ stdcall GetStateSettingsFolder(ptr ptr ptr ptr)
+-# @ stub GetStateVersion
++@ stdcall GetStateSettingsFolder(ptr ptr ptr)
++@ stdcall GetStateVersion(ptr ptr ptr)
+ @ stdcall GetStdHandle(long)
+ # @ stub GetStringScripts
+ @ stub GetStringTableEntry
+@@ -722,7 +722,7 @@
+ @ stdcall GetStringTypeExW(long long wstr long ptr)
+ @ stdcall GetStringTypeW(long wstr long ptr)
+ # @ stub GetSystemAppDataFolder
+-@ stdcall GetSystemAppDataKey(wstr long ptr ptr)
++@ stdcall GetSystemAppDataKey(ptr ptr ptr ptr)
+ @ stdcall GetSystemCpuSetInformation(ptr long ptr ptr long)
+ @ stdcall GetSystemDefaultLCID()
+ @ stdcall GetSystemDefaultLangID()
+@@ -1046,9 +1046,9 @@
+ @ stdcall OpenProcessToken(long long ptr)
+ @ stub OpenRegKey
+ @ stdcall OpenSemaphoreW(long long wstr)
+-@ stdcall OpenState(ptr)
+-# @ stub OpenStateAtom
+-@ stdcall OpenStateExplicit(wstr ptr)
++@ stdcall OpenState()
++@ stdcall OpenStateAtom(ptr wstr)
++@ stdcall OpenStateExplicit(ptr wstr)
+ # @ stub OpenStateExplicitForUserSid
+ # @ stub OpenStateExplicitForUserSidString
+ @ stdcall OpenThread(long long long)
+@@ -1239,7 +1239,7 @@
+ # @ stub PssWalkMarkerSeekToBeginning
+ # @ stub PssWalkMarkerSetPosition
+ # @ stub PssWalkSnapshot
+-# @ stub PublishStateChangeNotification
++@ stdcall PublishStateChangeNotification(ptr)
+ @ stdcall PulseEvent(long)
+ @ stdcall PurgeComm(long long)
+ @ stdcall QISearch(ptr ptr ptr ptr)
+@@ -1262,9 +1262,9 @@
+ @ stdcall QueryProcessCycleTime(long ptr)
+ # @ stub QueryProtectedPolicy
+ @ stdcall QuerySecurityAccessMask(long ptr)
+-# @ stub QueryStateAtomValueInfo
++@ stdcall QueryStateAtomValueInfo(ptr wstr ptr)
+ # @ stub QueryStateContainerCreatedNew
+-# @ stub QueryStateContainerItemInfo
++@ stdcall QueryStateContainerItemInfo(ptr wstr ptr)
+ @ stdcall QueryThreadCycleTime(long ptr)
+ @ stdcall QueryThreadpoolStackInformation(ptr ptr)
+ @ stdcall QueryUnbiasedInterruptTime(ptr) ntdll.RtlQueryUnbiasedInterruptTime
+@@ -1304,8 +1304,8 @@
+ @ stdcall ReadFileEx(long ptr long ptr ptr)
+ @ stdcall ReadFileScatter(long ptr long ptr ptr)
+ @ stdcall ReadProcessMemory(long ptr ptr long ptr)
+-# @ stub ReadStateAtomValue
+-# @ stub ReadStateContainerValue
++@ stdcall ReadStateAtomValue(ptr wstr ptr ptr ptr)
++@ stdcall ReadStateContainerValue(ptr wstr ptr ptr ptr)
+ # @ stub ReclaimVirtualMemory
+ # @ stub RefreshPolicyExInternal
+ # @ stub RefreshPolicyInternal
+@@ -1372,8 +1372,8 @@
+ @ stdcall RegUnLoadKeyW(long wstr)
+ # @ stub RegisterBadMemoryNotification
+ # @ stub RegisterGPNotificationInternal
+-# @ stub RegisterStateChangeNotification
+-# @ stub RegisterStateLock
++@ stdcall RegisterStateChangeNotification(ptr ptr)
++@ stdcall RegisterStateLock(ptr)
+ @ stdcall RegisterTraceGuidsW(ptr ptr ptr long ptr wstr wstr ptr) ntdll.EtwRegisterTraceGuidsW
+ @ stdcall RegisterWaitForSingleObjectEx(long ptr ptr long long)
+ @ stdcall ReleaseActCtx(ptr)
+@@ -1383,7 +1383,7 @@
+ @ stdcall ReleaseSRWLockShared(ptr) ntdll.RtlReleaseSRWLockShared
+ @ stdcall ReleaseSemaphore(long long ptr)
+ @ stdcall ReleaseSemaphoreWhenCallbackReturns(ptr long long) ntdll.TpCallbackReleaseSemaphoreOnCompletion
+-# @ stub ReleaseStateLock
++@ stdcall ReleaseStateLock(ptr)
+ @ stdcall RemapPredefinedHandleInternal(long long)
+ @ stdcall RemoveDirectoryA(str)
+ @ stdcall RemoveDirectoryW(wstr)
+@@ -1395,7 +1395,7 @@
+ # @ stub ReplaceFileExInternal
+ @ stdcall ReplaceFileW(wstr wstr wstr long ptr ptr)
+ @ stdcall ResetEvent(long)
+-# @ stub ResetState
++@ stdcall ResetState(ptr)
+ @ stdcall ResetWriteWatch(ptr long)
+ @ stdcall ResizePseudoConsole(ptr long)
+ @ stdcall -import ResolveDelayLoadedAPI(ptr ptr ptr ptr ptr long) LdrResolveDelayLoadedAPI
+@@ -1529,7 +1529,7 @@
+ @ stdcall SetSecurityDescriptorOwner(ptr ptr long)
+ @ stub SetSecurityDescriptorRMControl
+ @ stdcall SetSecurityDescriptorSacl(ptr long ptr long)
+-# @ stub SetStateVersion
++@ stdcall SetStateVersion(ptr long)
+ @ stdcall SetStdHandle(long long)
+ @ stdcall SetStdHandleEx(long long ptr)
+ @ stdcall SetSystemFileCacheSize(long long long)
+@@ -1644,7 +1644,7 @@
+ @ stdcall StrTrimW(wstr wstr)
+ @ stdcall SubmitThreadpoolWork(ptr) ntdll.TpPostWork
+ # @ stub SubscribeEdpEnabledStateChange
+-# @ stub SubscribeStateChangeNotification
++@ stdcall SubscribeStateChangeNotification(ptr ptr ptr)
+ @ stdcall SuspendThread(long)
+ @ stdcall SwitchToFiber(ptr)
+ @ stdcall SwitchToThread()
+@@ -1677,12 +1677,12 @@
+ @ stdcall UnmapViewOfFileEx(ptr long)
+ # @ stub UnregisterBadMemoryNotification
+ # @ stub UnregisterGPNotificationInternal
+-# @ stub UnregisterStateChangeNotification
+-# @ stub UnregisterStateLock
++@ stdcall UnregisterStateChangeNotification(ptr)
++@ stdcall UnregisterStateLock(ptr)
+ @ stdcall UnregisterTraceGuids(int64) ntdll.EtwUnregisterTraceGuids
+ @ stdcall UnregisterWaitEx(long long)
+ # @ stub UnsubscribeEdpEnabledStateChange
+-# @ stub UnsubscribeStateChangeNotification
++@ stdcall UnsubscribeStateChangeNotification(ptr)
+ @ stdcall UpdateCalendarDayOfWeek(ptr)
+ # @ stub UpdatePackageStatus
+ # @ stub UpdatePackageStatusForUser
+@@ -1797,8 +1797,8 @@
+ @ stdcall WriteFileEx(long ptr long ptr ptr)
+ @ stdcall WriteFileGather(long ptr long ptr ptr)
+ @ stdcall WriteProcessMemory(long ptr ptr long ptr)
+-# @ stub WriteStateAtomValue
+-# @ stub WriteStateContainerValue
++@ stdcall WriteStateAtomValue(ptr wstr long ptr long)
++@ stdcall WriteStateContainerValue(ptr wstr long ptr long ptr)
+ @ stdcall ZombifyActCtx(ptr)
+ # @ stub _AddMUIStringToCache
+ # @ stub _GetMUIStringFromCache
+diff --git a/dlls/kernelbase/package.c b/dlls/kernelbase/package.c
+index 7a1c1df..7b31f35 100644
+--- a/dlls/kernelbase/package.c
++++ b/dlls/kernelbase/package.c
+@@ -466,3 +466,20 @@ LONG WINAPI GetPackageInfo( void *ptr, UINT32 flags, UINT32 *size, BYTE *buffer,
+     }
+     return fill_package_info( list, size, buffer, count );
+ }
++
++/***********************************************************************
++ *         AppXGetOSMaxVersionTested   (kernelbase.@)
++ */
++HRESULT WINAPI AppXGetOSMaxVersionTested( const WCHAR *name, UINT64 *version )
++{
++    DWORD size = sizeof(*version);
++    HKEY key;
++    LONG ret;
++
++    TRACE( "%s %p\n", debugstr_w(name), version );
++    if (!name || !version) return E_INVALIDARG;
++    if (!(key = open_package_key( PACKAGES_KEY, name ))) return HRESULT_FROM_WIN32( ERROR_NOT_FOUND );
++    ret = RegGetValueW( key, NULL, L"OSMaxVersionTested", RRF_RT_REG_QWORD, NULL, version, &size );
++    RegCloseKey( key );
++    return HRESULT_FROM_WIN32( ret );
++}
+diff --git a/dlls/shlwapi/assoc.c b/dlls/shlwapi/assoc.c
+index b2afe52..fc7ddea 100644
+--- a/dlls/shlwapi/assoc.c
++++ b/dlls/shlwapi/assoc.c
+@@ -92,7 +92,7 @@ HRESULT WINAPI AssocCreate(CLSID clsid, REFIID refiid, void **lpInterface)
+   if (!lpInterface)
+     return E_INVALIDARG;
+ 
+-  *(DWORD*)lpInterface = 0;
++  *lpInterface = NULL;
+ 
+   if (!IsEqualGUID(&clsid,  &CLSID_QueryAssociations))
+     return CLASS_E_CLASSNOTAVAILABLE;
