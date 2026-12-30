@@ -764,6 +764,11 @@ static void shell_events(void)
             owner = GetWindow(owner, GW_OWNER);
         foreground = contains(current, current_count, owner) ? owner : NULL;
     }
+    /* A minimized window is not the active task. While Show Desktop minimizes the
+     * windows, the next one gets the foreground and may be minimized before this
+     * looks at it. Told that it was active, Explorer took Show Desktop as ended,
+     * and the second Win+D did not bring the windows back. */
+    if (foreground && IsIconic(foreground)) foreground = NULL;
     if (foreground != last_foreground)
     {
         note_recent(foreground);

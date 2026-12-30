@@ -544,3 +544,4 @@ wine-fixes/wbemprox-service-dependencies.patch
 console/conhost-external-raster-font-width.patch
 network/wlanapi-win7-wireless-networks.patch
 shell-base/win32u-winex11-external-active-window-on-top.patch
+shell-base/win32u-external-foreground-event.patch
