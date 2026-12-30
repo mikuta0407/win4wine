@@ -95,7 +95,7 @@ static char *resource_name(const char *line)
     return colon ? g_strndup(line, colon - line) : g_strdup(line);
 }
 
-void dpi_set_xft(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype)
+void dpi_set_xft(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype, const char *cursor_theme)
 {
     const char *name = "RESOURCE_MANAGER";
     xcb_intern_atom_reply_t *a = xcb_intern_atom_reply(c, xcb_intern_atom(c, 0, strlen(name), name), NULL);
@@ -124,6 +124,13 @@ void dpi_set_xft(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype
         bool drop = !strcmp(n, "Xft.dpi");
         for (int k = 0; k < 3 && (cleartype || marked); k++)
             drop = drop || !strcmp(n, CLEARTYPE[k][0]);
+        /* a cursor theme chosen for this one, or left by an earlier session */
+        const char *value = strchr(lines[i], ':');
+        value = value ? value + 1 + strspn(value + 1, " \t") : "";
+        if (!strcmp(n, "Xcursor.theme"))
+            drop = cursor_theme || g_str_has_prefix(value, "win4wine-");
+        else if (!strcmp(n, "Xcursor.size"))
+            drop = cursor_theme != NULL;
         g_free(n);
         if (!drop)
             g_string_append_printf(out, "%s\n", lines[i]);
@@ -132,6 +139,9 @@ void dpi_set_xft(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype
     g_string_append_printf(out, "Xft.dpi:\t%d\n", dpi);
     for (int k = 0; k < 3 && cleartype; k++)
         g_string_append_printf(out, "%s:\t%s\n", CLEARTYPE[k][0], CLEARTYPE[k][1]);
+    /* Qt 6 takes the theme from here alone: libxcb-cursor knows no XCURSOR_THEME. */
+    if (cursor_theme)
+        g_string_append_printf(out, "Xcursor.theme:\t%s\nXcursor.size:\t%d\n", cursor_theme, dpi_cursor_size(dpi));
     xcb_change_property(c, XCB_PROP_MODE_REPLACE, root, resources, XCB_ATOM_STRING, 8, out->len, out->str);
     xcb_flush(c);
     g_string_free(out, TRUE);

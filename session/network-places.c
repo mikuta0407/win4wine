@@ -1451,10 +1451,12 @@ int main(int argc, char **argv)
     if (status)
         return status < 0 ? 1 : status;
     iexplore = g_build_filename(argv[1], "drive_c/xp/bin/iexplore.exe", NULL);
-    if (!g_file_test(iexplore, G_FILE_TEST_IS_REGULAR)) {
-        /* the Windows 2000 shell's: network-shortcuts places what it needs */
+    /* the shells of Windows 2000 and before: network-shortcuts places what it needs */
+    static const char *const markers[] = {"win2k-shell.json", "nt4-shell.json", "winme-shell.json", "win98-shell.json",
+                                          "win95-shell.json"};
+    for (size_t i = 0; i < G_N_ELEMENTS(markers) && !g_file_test(iexplore, G_FILE_TEST_IS_REGULAR); i++) {
         g_free(iexplore);
-        iexplore = g_build_filename(argv[1], "win2k-shell.json", NULL);
+        iexplore = g_build_filename(argv[1], markers[i], NULL);
     }
     if (!g_file_test(iexplore, G_FILE_TEST_IS_REGULAR)) {
         fprintf(stderr, "XP Explorer's additions are missing (w4w extras)\n");

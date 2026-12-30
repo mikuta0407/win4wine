@@ -1,4 +1,4 @@
-/* "Open in Linux Terminal" and "Mount" on .iso files for the ReactOS, Windows 7 and Windows 2000 shells.
+/* "Open in Linux Terminal", "Mount" on .iso files and "Open" on .desktop files for the ReactOS, Windows 7 and Windows 2000 shells.
  *
  *   shell-verbs PREFIX [--wine WINE] [--remove]
  *
@@ -19,12 +19,18 @@
  *   menu handler instead, linuxcols.dll beside linux-launch.exe, on folders,
  *   drives and backgrounds as in the XP shell (w4w extras);
  * - "Mount" on .iso files: linux-launch.exe --mount-iso, which runs iso-mount
- *   beside it. Wine's mountmgr.sys (patches 0247 to 0249) makes the mounted
+ *   beside it. Wine's mountmgr.sys (patches 0255 to 0257) makes the mounted
  *   image a CD drive, whatever the shell.
+ * - "Open" on .desktop files: linux-launch.exe --desktop, which starts what the
+ *   file names (session/linux-apps.c --open).
+ *
+ * And the hook through which the Run dialog starts Linux commands
+ * (xp-explorer/helpers/linuxrun.c), in the registry view of the shell's explorer:
+ * the 64-bit one for Windows 7's, the 32-bit one for the others.
  *
  * The session (session/supervisor.c) runs it once the shell is up. VERSION in
  * C:\xp\linux-apps\shell-verbs.json says what was registered; nothing is done
- * while it is current. A class that a program gave .iso files stays theirs.
+ * while it is current. A class that a program gave .iso or .desktop files stays theirs.
  * The files come from .local/bridge ($WIN4WINE_BRIDGE for tests).
  *
  * bridge-wm/build.sh builds it into .local/bridge/shell-verbs. */
@@ -38,19 +44,26 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define VERSION 4
+#define VERSION 7
 #define STATE "drive_c/xp/linux-apps"
 #define WINDOWS_STATE "C:\\xp\\linux-apps"
 #define ISO_CLASS "Win4Wine.DiscImage"
+#define DESKTOP_CLASS "Win4Wine.DesktopEntry"
 #define LINUX_TERMINAL "{8524E83F-A4B4-4B25-8120-520029CC6172}"
+#define LINUX_RUN "{3BD1F6A4-52C7-4E0B-8D5E-961A7C40E2B8}"
+#define EXPLORER "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\"
 #define APPROVED "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved"
 
-static const char *const MARKERS[] = { "reactos-shell.json", "win7-shell.json", "win2k-shell.json" };
+static const char *const MARKERS[] = { "reactos-shell.json", "win7-shell.json", "vista-shell.json", "win8-shell.json", "win81-shell.json", "win10-shell.json",
+                                       "win1507-shell.json",
+                                       "win2k-shell.json", "nt4-shell.json", "winme-shell.json", "win98-shell.json", "win95-shell.json" };
 /* From the bridge: the helper of "Mount" and the icon of disc images; for the
  * ReactOS shell also linuxcols.dll (xp-explorer/helpers/linuxcols.c, 32-bit as
  * ReactOS's explorer) and its menu handler, as w4w extras has them. */
 static const char *const FILES[] = { "iso-mount", "iso-disc.ico" };
 static const char *const HANDLER_FILES[] = { "linuxcols.dll" };
+/* The Run dialog's hook, for the 32-bit shells and for Windows 7's. */
+static const char *const RUN_FILES[] = { "linuxrun.dll", "linuxrun64.dll" };
 /* What earlier versions put there. */
 static const char *const OLD_FILES[] = { "iso_mount.py" };
 static const char *const HANDLER_CLASSES[] = { "Directory", "Drive", "Directory\\Background" };
@@ -60,12 +73,13 @@ static const char *const TERMINAL_KEYS[][2] = { { "Directory\\Background", "%V" 
 /* The verbs are win4wine's own words, in the shell's language (its marker's
  * "lang"); English for a language without them. */
 typedef struct {
-    const char *lang, *terminal, *image, *mount;
+    const char *lang, *terminal, *image, *mount, *application;
 } Words;
 
 static const Words WORDS[] = {
-    { "en", "Open in Linux Terminal", "Disc Image File", "&Mount" },
-    { "ja", "Linux の端末で開く", "ディスク イメージ ファイル", "マウント(&M)" },
+    { "en", "Open in Linux Terminal", "Disc Image File", "&Mount", "Linux Application" },
+    { "ja", "Linux の端末で開く", "ディスク イメージ ファイル", "マウント(&M)",
+      "Linux アプリケーション" },
 };
 
 static char *reg_string(const char *value)
@@ -125,6 +139,14 @@ static bool handler_shell(const char *prefix)
     return found;
 }
 
+static bool win7_shell(const char *prefix)
+{
+    char *path = g_build_filename(prefix, "win7-shell.json", NULL);
+    bool found = is_file(path);
+    g_free(path);
+    return found;
+}
+
 static const Words *words_for(const char *lang)
 {
     for (size_t i = 0; i < G_N_ELEMENTS(WORDS); i++)
@@ -150,7 +172,7 @@ static void terminal_removal(GString *out)
 
 /* The .reg text of the verbs. HANDLER: the terminal item from linuxcols.dll
  * (the ReactOS shell) instead of a static verb. */
-static char *registry(bool iso_class_free, const char *lang, bool handler)
+static char *registry(bool iso_class_free, bool desktop_class_free, const char *lang, bool handler)
 {
     const char *launcher = WINDOWS_STATE "\\linux-launch.exe";
     const Words *words = words_for(lang);
@@ -214,6 +236,49 @@ static char *registry(bool iso_class_free, const char *lang, bool handler)
         value_line(out, "@", ISO_CLASS);
         line(out, "");
     }
+    /* .desktop files: linux-launch.exe --desktop, through linux-apps --open. */
+    const char *desktop = "HKEY_CLASSES_ROOT\\" DESKTOP_CLASS;
+    g_string_append_printf(out, "[%s]\r\n", desktop);
+    value_line(out, "@", words->application);
+    line(out, "");
+    g_string_append_printf(out, "[%s\\DefaultIcon]\r\n", desktop);
+    value_line(out, "@", "shell32.dll,2");
+    line(out, "");
+    g_string_append_printf(out, "[%s\\shell\\open\\command]\r\n", desktop);
+    command = g_strdup_printf("\"%s\" --desktop \"%%1\"", launcher);
+    value_line(out, "@", command);
+    g_free(command);
+    line(out, "");
+    if (desktop_class_free) {
+        line(out, "[HKEY_CLASSES_ROOT\\.desktop]");
+        value_line(out, "@", DESKTOP_CLASS);
+        line(out, "");
+    }
+    return g_string_free(out, FALSE);
+}
+
+/* The .reg text of the Run dialog's hook. Windows calls such hooks from Vista on
+ * only with the policy EnableShellExecuteHooks. */
+static char *run_registry(bool win7)
+{
+    GString *out = g_string_new(NULL);
+    line(out, "Windows Registry Editor Version 5.00");
+    line(out, "");
+    line(out, "[HKEY_CLASSES_ROOT\\CLSID\\" LINUX_RUN "]");
+    line(out, "@=\"Linux commands\"");
+    line(out, "");
+    line(out, "[HKEY_CLASSES_ROOT\\CLSID\\" LINUX_RUN "\\InprocServer32]");
+    value_line(out, "@", win7 ? WINDOWS_STATE "\\linuxrun64.dll" : WINDOWS_STATE "\\linuxrun.dll");
+    line(out, "\"ThreadingModel\"=\"Apartment\"");
+    line(out, "");
+    line(out, "[" EXPLORER "Explorer\\ShellExecuteHooks]");
+    line(out, "\"" LINUX_RUN "\"=\"Linux commands\"");
+    line(out, "");
+    if (win7) {
+        line(out, "[" EXPLORER "Policies\\Explorer]");
+        line(out, "\"EnableShellExecuteHooks\"=dword:00000001");
+        line(out, "");
+    }
     return g_string_free(out, FALSE);
 }
 
@@ -224,6 +289,11 @@ static char *removal(void)
     line(out, "");
     terminal_removal(out);
     line(out, "[-HKEY_CLASSES_ROOT\\" ISO_CLASS "]");
+    line(out, "[-HKEY_CLASSES_ROOT\\" DESKTOP_CLASS "]");
+    line(out, "[-HKEY_CLASSES_ROOT\\CLSID\\" LINUX_RUN "]");
+    line(out, "");
+    line(out, "[" EXPLORER "Explorer\\ShellExecuteHooks]");
+    line(out, "\"" LINUX_RUN "\"=-");
     line(out, "");
     return g_string_free(out, FALSE);
 }
@@ -239,11 +309,12 @@ static char **wine_env(const char *prefix)
     return g_environ_unsetenv(env, "WINEARCH");
 }
 
-/* The class .iso files have now, "" for none. */
-static char *iso_class(const char *prefix, const char *wine)
+/* The class files with EXTENSION have now, "" for none. */
+static char *class_of(const char *prefix, const char *wine, const char *extension)
 {
     char **env = wine_env(prefix);
-    char *argv[] = { (char *)wine, "reg", "query", "HKCR\\.iso", "/ve", NULL };
+    char *key = g_strdup_printf("HKCR\\%s", extension);
+    char *argv[] = { (char *)wine, "reg", "query", key, "/ve", NULL };
     char *out = NULL, *result = g_strdup("");
     int status = 0;
     if (g_spawn_sync(NULL, argv, env, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &out, NULL,
@@ -254,8 +325,9 @@ static char *iso_class(const char *prefix, const char *wine)
         GMatchInfo *match;
         if (g_regex_match(value, text, 0, &match)) {
             char *found = g_strstrip(g_match_info_fetch(match, 1));
-            /* "(value not set)": a key without a default value. */
-            if (strcmp(found, "(value not set)")) {
+            /* "(value not set)": a key without a default value. The text is in
+             * the user's language, in parentheses in all. */
+            if (!(g_str_has_prefix(found, "(") && g_str_has_suffix(found, ")"))) {
                 g_free(result);
                 result = g_strdup(found);
             }
@@ -266,13 +338,16 @@ static char *iso_class(const char *prefix, const char *wine)
         g_free(text);
     }
     g_free(out);
+    g_free(key);
     g_strfreev(env);
     return result;
 }
 
+typedef enum { BOTH_VIEWS, NATIVE_VIEW, VIEW_32 } View;
+
 /* Import TEXT into both registry views: the 64-bit one (Windows 7's explorer)
- * and, where there is one, the 32-bit one (ReactOS's). */
-static bool regedit(const char *prefix, const char *wine, const char *text)
+ * and, where there is one, the 32-bit one (ReactOS's); or into one of them. */
+static bool regedit(const char *prefix, const char *wine, const char *text, View view)
 {
     glong length;
     gunichar2 *utf16 = g_utf8_to_utf16(text, -1, NULL, &length, NULL);
@@ -299,6 +374,8 @@ static bool regedit(const char *prefix, const char *wine, const char *text)
     const char *programs[] = { "regedit", is_file(wow) ? "C:\\windows\\syswow64\\regedit.exe" : NULL };
     char **env = wine_env(prefix);
     for (int i = 0; i < 2 && ok && programs[i]; i++) {
+        if (i == 0 ? view == VIEW_32 && programs[1] : view == NATIVE_VIEW)
+            continue;
         char *argv[] = { (char *)wine, (char *)programs[i], "/S", windows, NULL };
         int status = run_command(argv, env, NULL, true, -1);
         if (status) {
@@ -331,6 +408,7 @@ static GPtrArray *files(const char *prefix)
     if (handler_shell(prefix))
         for (size_t i = 0; i < G_N_ELEMENTS(HANDLER_FILES); i++)
             g_ptr_array_add(names, (char *)HANDLER_FILES[i]);
+    g_ptr_array_add(names, (char *)RUN_FILES[win7_shell(prefix)]);
     return names;
 }
 
@@ -422,11 +500,16 @@ static int install(const char *prefix, const char *wine)
             g_free(old);
         }
         if (result > 0) {
-            char *class = iso_class(prefix, wine);
-            char *text = registry(!*class || !strcmp(class, ISO_CLASS), lang, handler_shell(prefix));
-            if (!regedit(prefix, wine, text))
+            char *class = class_of(prefix, wine, ".iso"), *desktop = class_of(prefix, wine, ".desktop");
+            char *text = registry(!*class || !strcmp(class, ISO_CLASS),
+                                  !*desktop || !strcmp(desktop, DESKTOP_CLASS), lang, handler_shell(prefix));
+            char *run = run_registry(win7_shell(prefix));
+            if (!regedit(prefix, wine, text, BOTH_VIEWS) ||
+                !regedit(prefix, wine, run, win7_shell(prefix) ? NATIVE_VIEW : VIEW_32))
                 result = -1;
+            g_free(run);
             g_free(text);
+            g_free(desktop);
             g_free(class);
         }
         if (result > 0) {
@@ -450,7 +533,7 @@ static int install(const char *prefix, const char *wine)
 static bool remove_verbs(const char *prefix, const char *wine)
 {
     char *text = removal();
-    bool ok = regedit(prefix, wine, text);
+    bool ok = regedit(prefix, wine, text, BOTH_VIEWS);
     g_free(text);
     if (!ok)
         return false;
@@ -461,6 +544,8 @@ static bool remove_verbs(const char *prefix, const char *wine)
         g_ptr_array_add(names, (char *)FILES[i]);
     for (size_t i = 0; i < G_N_ELEMENTS(HANDLER_FILES); i++)
         g_ptr_array_add(names, (char *)HANDLER_FILES[i]);
+    for (size_t i = 0; i < G_N_ELEMENTS(RUN_FILES); i++)
+        g_ptr_array_add(names, (char *)RUN_FILES[i]);
     for (size_t i = 0; i < G_N_ELEMENTS(OLD_FILES); i++)
         g_ptr_array_add(names, (char *)OLD_FILES[i]);
     for (guint i = 0; i < names->len; i++) {

@@ -2281,14 +2281,21 @@ int main(int argc, char **argv)
     char *marker = g_build_filename(prefix, "xp-shell.json", NULL);
     if (!is_file(marker)) {
         g_free(marker);
-        marker = g_build_filename(prefix, "win2k-shell.json", NULL);
+        /* Windows NT 4.0's, Me's, 98's and 95's shells have Windows 2000's places. */
+        static const char *const markers[] = {"win2k-shell.json", "nt4-shell.json", "winme-shell.json", "win98-shell.json",
+                                              "win95-shell.json"};
+        marker = g_build_filename(prefix, markers[0], NULL);
+        for (size_t i = 1; i < G_N_ELEMENTS(markers) && !is_file(marker); i++) {
+            g_free(marker);
+            marker = g_build_filename(prefix, markers[i], NULL);
+        }
         WIN2K = true;
         STATE = "drive_c/win2k/network-places";
         WINDOWS_STATE = "C:\\win2k\\network-places";
         BROWSER = "C:\\win2k\\network-places\\iexplore.exe";
     }
     if (!is_file(marker)) {
-        fputs("Expected a dedicated XP or Windows 2000 prefix\n", stderr);
+        fputs("Expected a dedicated prefix of XP, Windows 2000, NT 4.0, Me, 98 or 95\n", stderr);
         return 1;
     }
     Json *shell = json_read_file(marker, NULL);

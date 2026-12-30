@@ -21,6 +21,6 @@ int dpi_cursor_size(int dpi);
  * Wayland, applications take each output's scale from the compositor. */
 char **dpi_environment(char **env, int dpi, bool wayland);
 /* Set Xft.dpi, and Xft.rgba for ClearType, in ROOT's resources (what xrdb -merge does). */
-void dpi_set_xft(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype);
+void dpi_set_xft(xcb_connection_t *c, xcb_window_t root, int dpi, bool cleartype, const char *cursor_theme);
 
 #endif

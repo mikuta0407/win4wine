@@ -7,6 +7,7 @@
  *   settings sleep ACTION        suspend or hibernate the system now
  *   settings display             record the outputs' modes, as Windows keeps them
  *   settings display-restore     probe the outputs, set the recorded modes again (at logon)
+ *   settings display-logoff      record the outputs' rotations (at log off)
  *   settings hostname NAME       rename the computer
  *   settings description TEXT    describe it (its "pretty" host name)
  *   settings ipv4-get UUID       a connection's TCP/IP settings, one KEY=VALUE a line
@@ -17,7 +18,7 @@
  *   settings ntp-sync            synchronize now; exit status 0 when it did
  *   settings zones               the Linux zones of the Windows ones it knows (tests)
  *
- * The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch 0284)
+ * The session's Wine runs it (WIN4WINE_SETTINGS names it; Wine patch 0292)
  * when a program sets the time (SetLocalTime, SetSystemTime) or the time zone
  * (SetTimeZoneInformation, SetDynamicTimeZoneInformation), as Date and Time
  * Properties does. systemd-timedated makes the change; polkit asks for an
@@ -30,7 +31,7 @@
  * service, so Internet Time shows it off), and on again if the time is not set
  * after all.
  *
- * Mouse and Keyboard Properties (Wine patch 0286 passes their values whenever
+ * Mouse and Keyboard Properties (Wine patch 0294 passes their values whenever
  * one changes): speed (pointer speed 1 to 20), accel ("Enhance pointer
  * precision", 0 or 1), swap (the primary and secondary buttons swapped), delay
  * (keyboard repeat delay 0 to 3) and rate (repeat rate 0 to 31). On X they
@@ -40,10 +41,10 @@
  * alike; Wine leaves the buttons to the X server then.
  *
  * Standby and hibernation from Windows (SetSuspendState, as XP's Turn Off
- * Computer calls it; Wine patch 0287) go to logind through systemctl; logind
+ * Computer calls it; Wine patch 0295) go to logind through systemctl; logind
  * has the session lock the screen first (session/logind-watch.c).
  *
- * Display Properties' screen resolution (Wine patch 0289): Wine sets the mode
+ * Display Properties' screen resolution (Wine patch 0297): Wine sets the mode
  * through XRandR itself and runs "display" when the mode is kept in the
  * registry; the outputs' modes, rates and places then go to displays.json in
  * the session's state directory, and the session sets them again at the next
@@ -51,9 +52,12 @@
  * outputs: after its reset at logon an output has no EDID until a probe, and
  * Wine named the monitor without it), as Windows starts with its saved mode.
  * Outputs that are not connected then, or no longer offer the mode, keep
- * theirs.
+ * theirs. The rotation (Windows 7's Orientation, DM_DISPLAYORIENTATION, which
+ * Wine sets as the CRTC's rotation) is recorded with the mode; one made from
+ * Linux is recorded at the log off ("display-logoff"). Monitors plugged in or
+ * out during the session are set as Windows does ("display-hotplug").
  *
- * System Properties' Computer Name (SetComputerNameEx; Wine patch 0290) renames
+ * System Properties' Computer Name (SetComputerNameEx; Wine patch 0298) renames
  * the Linux system through systemd-hostnamed, its static host name, which a
  * host name that DHCP gives does not override. Linux takes letters, digits and
  * hyphens only, where Windows takes more: the others end with exit status 3,
@@ -79,7 +83,7 @@
  *
  * ReactOS's Network Connections (its netshell.dll and netcfgx.dll) list the
  * network adapters that Wine's setupapi.dll makes of the Linux interfaces
- * (Wine patch 0304), from adapters: a block of KEY=VALUE lines for each
+ * (Wine patch 0312), from adapters: a block of KEY=VALUE lines for each
  * Ethernet or wireless interface, the blocks apart by an empty line, with
  * index (the interface's index, which Wine's adapter has too), name, model
  * (the device's, from udev), uuid (the NetworkManager profile that the
@@ -101,7 +105,21 @@
  * (session/network-root.c, installed by session/account-setup.c), which
  * pkexec runs after an administrator's password. Exit status 0 when it was done.
  *
- * Internet Time (Wine's w32time.dll, Wine patch 0293, the Windows Time
+ * XP's Wireless Network Connection window (xp-explorer/helpers/xptray.c, in
+ * the Windows 2000 session too): wifi-connect SSID BSSID activates the saved
+ * NetworkManager profile of the network, or connects to an open network
+ * without one. With METHOD (wpa-psk, sae or none, which is WEP) and KEYFILE
+ * (the key in a line, deleted as soon as it is read) it makes a profile with
+ * that key and activates it; the profile goes again only when NetworkManager
+ * says that the activation failed, not when it is merely slow. Exit status 0
+ * when connected, 4 when NetworkManager was still at it after 60 seconds
+ * (WIN4WINE_WIFI_WAIT), 5 when the access point did not accept the key (known
+ * within seconds; the profile goes), otherwise 1 with error=NetworkManager's words on the
+ * standard output. wifi-disconnect SSID takes down the active connection of
+ * that network, whatever its profile is called. wifi-active prints the SSID
+ * of each activated wireless connection.
+ *
+ * Internet Time (Wine's w32time.dll, Wine patch 0301, the Windows Time
  * service that Date and Time asks): ntp-status writes can (the system has an
  * NTP client that systemd-timedated drives), enabled (it runs), synchronized
  * (the kernel's clock is), server (the server systemd-timesyncd uses, or the
@@ -120,6 +138,7 @@
 #include "w4w.h"
 #include "windows-zones.h"
 
+#include <limits.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -131,6 +150,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static const char USAGE[] =
@@ -142,10 +162,15 @@ static const char USAGE[] =
     "  settings sleep ACTION        suspend or hibernate the system now\n"
     "  settings display             record the outputs' modes, as Windows keeps them\n"
     "  settings display-restore     probe the outputs, set the recorded modes again (at logon)\n"
+    "  settings display-hotplug LAYOUT [OUTPUT...]  light the outputs just connected, leave those gone\n"
+    "  settings display-logoff      record the outputs' rotations (at log off)\n"
     "  settings hostname NAME       rename the computer\n"
     "  settings description TEXT    describe it (its \"pretty\" host name)\n"
     "  settings ipv4-get UUID       a connection's TCP/IP settings, one KEY=VALUE a line\n"
     "  settings ipv4-set UUID KEY=VALUE...  change them (the keys of ipv4-get)\n"
+    "  settings wifi-connect SSID BSSID [METHOD KEYFILE]  connect to a wireless network\n"
+    "  settings wifi-disconnect SSID  disconnect from it\n"
+    "  settings wifi-active         the wireless networks in use, an SSID a line\n"
     "  settings adapters FILE       the network adapters and their TCP/IP settings, into FILE\n"
     "  settings ntp-status FILE     network time synchronization, KEY=VALUE lines into FILE\n"
     "  settings ntp on|off          synchronize with network time servers, or not\n"
@@ -314,7 +339,7 @@ static bool set_ntp(bool on)
 /* Set the clock; the exit status: 0 when set, 2 when set with network
  * time synchronization turned off, 1 when not set. timedated refuses while
  * NTP is on ("Automatic time synchronization is enabled"): a time set by
- * hand turns synchronization off first (Wine patch 0285 then writes the
+ * hand turns synchronization off first (Wine patch 0293 then writes the
  * time service's setting, which Internet Time shows), and on again if the
  * time is not set after all. */
 static int set_time(const char *seconds)
@@ -953,6 +978,7 @@ typedef struct {
     GHashTable *modes;     /* set */
     bool active;
     char *mode, *rate;
+    char *rotation;        /* xrandr's --rotate: normal, left, inverted or right */
 } Output;
 
 static void output_free(Output *o)
@@ -962,6 +988,7 @@ static void output_free(Output *o)
     g_hash_table_destroy(o->modes);
     g_free(o->mode);
     g_free(o->rate);
+    g_free(o->rotation);
     g_free(o);
 }
 
@@ -998,8 +1025,20 @@ static Output *connected(const char *line)
     }
     int w, h, x, y, used = 0;
     if (*p == ' ' && sscanf(p + 1, "%dx%d+%d+%d%n", &w, &h, &x, &y, &used) == 4 && used && w >= 0 && h >= 0 &&
-        g_ascii_isdigit(p[1]))
+        g_ascii_isdigit(p[1])) {
         o->position = g_strdup_printf("%d,%d", x, y);
+        p += 1 + used;
+    }
+    /* The rotation follows the place, when it is not "normal" (a reflection, which Windows does not have, after it). */
+    static const char *const rotations[] = { "left", "inverted", "right" };
+    o->rotation = g_strdup("normal");
+    for (int i = 0; o->position && i < 3; i++) {
+        size_t length = strlen(rotations[i]);
+        if (*p == ' ' && !strncmp(p + 1, rotations[i], length) && (!p[1 + length] || p[1 + length] == ' ')) {
+            g_free(o->rotation);
+            o->rotation = g_strdup(rotations[i]);
+        }
+    }
     return o;
 }
 
@@ -1061,8 +1100,78 @@ static int compare_names(const void *a, const void *b)
     return strcmp((*(Output *const *)a)->name, (*(Output *const *)b)->name);
 }
 
-/* Record the outputs as Wine has just set them, for the next logon. */
-static bool save_display(void)
+static const char *json_string_or(const Json *object, const char *key, const char *fallback)
+{
+    Json *v = object ? json_get(object, key) : NULL;
+    return v && v->type == J_STRING ? v->string : fallback;
+}
+
+static bool rotation_word(const char *word)
+{
+    return !strcmp(word, "normal") || !strcmp(word, "left") || !strcmp(word, "inverted") || !strcmp(word, "right");
+}
+
+/* An output as displays.json keeps it. */
+static Output *recorded(const char *name, const Json *mode)
+{
+    Json *m = json_get(mode, "mode");
+    if (mode->type != J_OBJECT || !m || m->type != J_STRING)
+        return NULL;
+    Output *o = g_new0(Output, 1);
+    o->name = g_strdup(name);
+    o->modes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    o->active = true;
+    o->mode = g_strdup(m->string);
+    o->rate = g_strdup(json_string_or(mode, "rate", ""));
+    o->position = g_strdup(json_string_or(mode, "position", "0,0"));
+    o->primary = json_truthy(mode, "primary", false);
+    const char *rotation = json_string_or(mode, "rotation", "normal");
+    o->rotation = g_strdup(rotation_word(rotation) ? rotation : "normal");
+    return o;
+}
+
+/* Write outputs as recorded() reads them. */
+static bool write_records(const char *path, const GPtrArray *records)
+{
+    GString *text = g_string_new("{\n"), *shown = g_string_new("{");
+    for (guint i = 0; i < records->len; i++) {
+        Output *o = records->pdata[i];
+        g_string_append(text, "  ");
+        json_quote(text, o->name);
+        g_string_append(text, ": {\n    \"mode\": ");
+        json_quote(text, o->mode);
+        g_string_append(text, ",\n    \"position\": ");
+        json_quote(text, o->position);
+        g_string_append_printf(text, ",\n    \"primary\": %s,\n    \"rate\": ", o->primary ? "true" : "false");
+        json_quote(text, o->rate);
+        g_string_append(text, ",\n    \"rotation\": ");
+        json_quote(text, o->rotation);
+        g_string_append_printf(text, "\n  }%s\n", i + 1 < records->len ? "," : "");
+        g_string_append_printf(shown, "%s'%s': {'mode': '%s', 'rate': '%s', 'position': '%s', "
+                               "'primary': %s, 'rotation': '%s'}", i ? ", " : "", o->name, o->mode, o->rate,
+                               o->position, o->primary ? "True" : "False", o->rotation);
+    }
+    g_string_append(text, "}\n");
+    g_string_append_c(shown, '}');
+    char *temporary = g_strconcat(path, ".tmp", NULL);
+    bool ok = write_atomic(path, text->str, temporary);
+    g_free(temporary);
+    if (ok)
+        log_("display: %s", shown->str);
+    g_string_free(text, TRUE);
+    g_string_free(shown, TRUE);
+    return ok;
+}
+
+/* Record the outputs as Wine has just set them, for the next logon; with
+ * LOGOFF, at a log off, only the rotations the outputs have now (from Linux:
+ * XP, Windows 2000 and ReactOS have no setting for it), and the whole mode of
+ * a turned output that was not recorded. A mode that a program set for itself
+ * and did not keep is not recorded then, as Windows starts with the kept one.
+ *
+ * The outputs that are not connected keep their records, as Windows keeps
+ * a monitor's settings until it is there again. */
+static bool save_display(bool logoff)
 {
     if (g_getenv("WIN4WINE_LABWC_RC") && *g_getenv("WIN4WINE_LABWC_RC")) {
         log_("display: not recorded on Wayland");
@@ -1079,39 +1188,78 @@ static bool save_display(void)
     bool ok = false;
     GPtrArray *outputs = x_outputs(false);
     if (outputs) {
-        GPtrArray *active = g_ptr_array_new();
-        for (guint i = 0; i < outputs->len; i++)
-            if (((Output *)outputs->pdata[i])->active)
-                g_ptr_array_add(active, outputs->pdata[i]);
-        qsort(active->pdata, active->len, sizeof(gpointer), compare_names);
-        if (active->len) {
-            GString *text = g_string_new("{\n"), *shown = g_string_new("{");
-            for (guint i = 0; i < active->len; i++) {
-                Output *o = active->pdata[i];
-                g_string_append(text, "  ");
-                json_quote(text, o->name);
-                g_string_append(text, ": {\n    \"mode\": ");
-                json_quote(text, o->mode);
-                g_string_append(text, ",\n    \"position\": ");
-                json_quote(text, o->position);
-                g_string_append_printf(text, ",\n    \"primary\": %s,\n    \"rate\": ", o->primary ? "true" : "false");
-                json_quote(text, o->rate);
-                g_string_append_printf(text, "\n  }%s\n", i + 1 < active->len ? "," : "");
-                g_string_append_printf(shown, "%s'%s': {'mode': '%s', 'rate': '%s', 'position': '%s', "
-                                       "'primary': %s}", i ? ", " : "", o->name, o->mode, o->rate, o->position,
-                                       o->primary ? "True" : "False");
+        GPtrArray *records = g_ptr_array_new_with_free_func((GDestroyNotify)output_free);
+        char *text = read_text(path);
+        Json *saved = text ? json_parse(text, NULL) : NULL;
+        g_free(text);
+        bool changed = !logoff, primary = false;
+        for (guint i = 0; i < outputs->len; i++) {
+            Output *o = outputs->pdata[i];
+            if (!o->active)
+                continue;
+            Json *entry = saved && saved->type == J_OBJECT ? json_get(saved, o->name) : NULL;
+            Output *r = logoff && entry ? recorded(o->name, entry) : NULL;
+            if (r) {
+                if (strcmp(r->rotation, o->rotation)) {
+                    g_free(r->rotation);
+                    r->rotation = g_strdup(o->rotation);
+                    changed = true;
+                }
+            } else if (!logoff || strcmp(o->rotation, "normal")) {
+                r = g_new0(Output, 1);
+                r->name = g_strdup(o->name);
+                r->modes = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+                r->active = true;
+                r->primary = o->primary;
+                r->position = g_strdup(o->position);
+                r->mode = g_strdup(o->mode);
+                r->rate = g_strdup(o->rate);
+                r->rotation = g_strdup(o->rotation);
+                changed = true;
             }
-            g_string_append(text, "}\n");
-            g_string_append_c(shown, '}');
-            char *temporary = g_strconcat(path, ".tmp", NULL);
-            ok = write_atomic(path, text->str, temporary);
-            g_free(temporary);
-            if (ok)
-                log_("display: %s", shown->str);
-            g_string_free(text, TRUE);
-            g_string_free(shown, TRUE);
+            if (r) {
+                primary = primary || r->primary;
+                g_ptr_array_add(records, r);
+            }
         }
-        g_ptr_array_free(active, TRUE);
+        /* A turned output is wider or taller than it was: the places that go with it too. */
+        for (guint i = 0; logoff && changed && i < records->len; i++) {
+            Output *r = records->pdata[i];
+            for (guint k = 0; k < outputs->len; k++) {
+                Output *o = outputs->pdata[k];
+                if (o->active && !strcmp(o->name, r->name) && strcmp(o->position, r->position)) {
+                    g_free(r->position);
+                    r->position = g_strdup(o->position);
+                }
+            }
+        }
+        /* The other recorded outputs as they were: not connected (or, at a log off, not changed). */
+        for (guint i = 0; saved && saved->type == J_OBJECT && i < saved->keys->len; i++) {
+            const char *name = saved->keys->pdata[i];
+            bool kept = false;
+            for (guint k = 0; k < records->len && !kept; k++)
+                kept = !strcmp(((Output *)records->pdata[k])->name, name);
+            for (guint k = 0; k < outputs->len && !kept && !logoff; k++)
+                kept = !strcmp(((Output *)outputs->pdata[k])->name, name);
+            Output *r = kept ? NULL : recorded(name, saved->items->pdata[i]);
+            if (r)
+                g_ptr_array_add(records, r);
+        }
+        for (guint i = 0; i < records->len && primary && !logoff; i++) {
+            Output *r = records->pdata[i];
+            bool connected_now = false;
+            for (guint k = 0; k < outputs->len; k++)
+                connected_now = connected_now || !strcmp(((Output *)outputs->pdata[k])->name, r->name);
+            if (!connected_now)
+                r->primary = false; /* the primary is one of those there now */
+        }
+        json_free(saved);
+        qsort(records->pdata, records->len, sizeof(gpointer), compare_names);
+        if (!changed)
+            ok = true;
+        else if (records->len)
+            ok = write_records(path, records);
+        g_ptr_array_free(records, TRUE);
         g_ptr_array_free(outputs, TRUE);
     }
     if (lock >= 0)
@@ -1126,16 +1274,307 @@ static char *json_text(const Json *v)
     return v->type == J_STRING ? g_strdup(v->string) : json_dump(v);
 }
 
-/* Whether the recorded MODE is what OUTPUT has now (Python's dict equality). */
-static bool same_mode(const Output *o, const Json *mode)
+typedef struct {
+    int x, y, width, height;
+} Place;
+
+/* Where an output of MODE ("WxH") at POSITION ("X,Y"), turned by ROTATION, shows. */
+static bool place_of(const char *mode, const char *position, const char *rotation, Place *place)
 {
-    if (!o->active || mode->keys->len != 4)
+    if (!mode || !position || sscanf(mode, "%dx%d", &place->width, &place->height) != 2 ||
+        sscanf(position, "%d,%d", &place->x, &place->y) != 2)
+        return false;
+    if (rotation && (!strcmp(rotation, "left") || !strcmp(rotation, "right"))) {
+        int width = place->width;
+        place->width = place->height;
+        place->height = width;
+    }
+    return true;
+}
+
+/* Whether the recorded MODE, at PLACE, is what OUTPUT has now. */
+static bool same_mode(const Output *o, const Json *mode, const Place *place)
+{
+    int x, y;
+    if (!o->active || mode->keys->len < 4 || mode->keys->len > 5)
         return false;
     Json *m = json_get(mode, "mode"), *r = json_get(mode, "rate"), *p = json_get(mode, "position"),
          *primary = json_get(mode, "primary");
+    if (mode->keys->len == 5 && !json_get(mode, "rotation"))
+        return false;
+    if (strcmp(json_string_or(mode, "rotation", "normal"), o->rotation))
+        return false;
     return m && m->type == J_STRING && !strcmp(m->string, o->mode) && r && r->type == J_STRING &&
-           !strcmp(r->string, o->rate) && p && p->type == J_STRING && !strcmp(p->string, o->position) && primary &&
+           !strcmp(r->string, o->rate) && p && p->type == J_STRING && sscanf(o->position, "%d,%d", &x, &y) == 2 &&
+           x == place->x && y == place->y && primary &&
            (primary->type == J_BOOL || primary->type == J_NUMBER) && json_is_true(primary) == o->primary;
+}
+
+/* Whether two outputs show parts of each other: not side by side, and not the same (duplicated). */
+static bool partly_over(const Place *a, const Place *b)
+{
+    return memcmp(a, b, sizeof(*a)) && a->x < b->x + b->width && b->x < a->x + a->width &&
+           a->y < b->y + b->height && b->y < a->y + a->height;
+}
+
+static bool named(const char *name, char *const *names)
+{
+    for (; names && *names; names++)
+        if (!strcmp(*names, name))
+            return true;
+    return false;
+}
+
+/* The connected output NAME in OUTPUTS, or -1. */
+static int output_index(const GPtrArray *outputs, const char *name)
+{
+    for (guint i = 0; i < outputs->len; i++)
+        if (!strcmp(((Output *)outputs->pdata[i])->name, name))
+            return i;
+    return -1;
+}
+
+/* Whether the record MODE can be set on OUTPUT. */
+static bool usable(const Output *o, const Json *mode)
+{
+    Json *wanted = mode && mode->type == J_OBJECT ? json_get(mode, "mode") : NULL;
+    return wanted && wanted->type == J_STRING && g_hash_table_contains(o->modes, wanted->string);
+}
+
+/* The xrandr options that set the connected outputs as SAVED (NULL: nothing)
+ * has them. PLUGGED, when not NULL, names the outputs just connected: other
+ * ones that are off stay off, and those without a record are lit as well.
+ *
+ * With one of the recorded outputs missing, the others move to the top left:
+ * X's screen starts there, also where no output shows it.
+ *
+ * An output without a record (a new monitor) goes to the right of the others
+ * when it is off, or where the recorded modes would show only a part of it:
+ * the X server starts with one mode common to all outputs, duplicated. With
+ * the recorded mode on one of them they are no duplicate any more, but lay
+ * over each other at 0,0. Windows only knows duplicated or extended monitors;
+ * a duplicate that still is one stays. */
+static char **arrange(const GPtrArray *outputs, const Json *saved, char *const *plugged)
+{
+    char **command = strv_new("xrandr", NULL);
+    Place *places = g_new0(Place, outputs->len + 1);
+    bool *fixed = g_new0(bool, outputs->len + 1), *moved = g_new0(bool, outputs->len + 1);
+    int left = INT_MAX, top = INT_MAX;
+    for (guint i = 0; i < outputs->len; i++) {
+        Output *o = outputs->pdata[i];
+        Json *mode = saved ? json_get(saved, o->name) : NULL;
+        if (o->active)
+            place_of(o->mode, o->position, o->rotation, &places[i]);
+        if (!usable(o, mode) || (plugged && !o->active && !named(o->name, plugged)))
+            continue;
+        Json *position = json_get(mode, "position");
+        char *place = position ? json_text(position) : g_strdup("0,0");
+        if (place_of(json_get(mode, "mode")->string, place, json_string_or(mode, "rotation", "normal"), &places[i])) {
+            fixed[i] = true;
+            left = MIN(left, places[i].x);
+            top = MIN(top, places[i].y);
+        }
+        g_free(place);
+    }
+    for (guint i = 0; i < outputs->len; i++) {
+        if (fixed[i]) {
+            places[i].x -= left;
+            places[i].y -= top;
+        }
+    }
+    for (guint i = 0; saved && i < saved->keys->len; i++) {
+        const char *name = saved->keys->pdata[i];
+        Json *mode = saved->items->pdata[i];
+        int index = output_index(outputs, name);
+        if (index < 0 || !fixed[index] || same_mode(outputs->pdata[index], mode, &places[index]))
+            continue;
+        char *place = g_strdup_printf("%dx%d", places[index].x, places[index].y);
+        strv_append(&command, "--output");
+        strv_append(&command, name);
+        strv_append(&command, "--mode");
+        strv_append(&command, json_get(mode, "mode")->string);
+        strv_append(&command, "--pos");
+        strv_append(&command, place);
+        g_free(place);
+        Json *rate = json_get(mode, "rate");
+        if (rate && json_is_true(rate)) {
+            char *r = json_text(rate);
+            strv_append(&command, "--rate");
+            strv_append(&command, r);
+            g_free(r);
+        }
+        const char *rotation = json_string_or(mode, "rotation", "normal");
+        if (rotation_word(rotation)) {
+            strv_append(&command, "--rotate");
+            strv_append(&command, rotation);
+        }
+        if (json_truthy(mode, "primary", false))
+            strv_append(&command, "--primary");
+    }
+    int last = -1; /* the output furthest to the right */
+    for (guint i = 0; i < outputs->len; i++) {
+        Output *o = outputs->pdata[i];
+        moved[i] = !fixed[i] && !o->active && named(o->name, plugged);
+        for (guint k = 0; k < outputs->len && !fixed[i] && o->active; k++)
+            moved[i] |= fixed[k] && partly_over(&places[i], &places[k]);
+        if (!moved[i] && (fixed[i] || o->active) &&
+            (last < 0 || places[i].x + places[i].width > places[last].x + places[last].width))
+            last = i;
+    }
+    for (guint i = 0; i < outputs->len; i++) {
+        if (!moved[i])
+            continue;
+        strv_append(&command, "--output");
+        strv_append(&command, ((Output *)outputs->pdata[i])->name);
+        strv_append(&command, "--auto");
+        if (last >= 0) {
+            strv_append(&command, "--right-of");
+            strv_append(&command, ((Output *)outputs->pdata[last])->name);
+        }
+        last = i;
+    }
+    g_free(places);
+    g_free(fixed);
+    g_free(moved);
+    return command;
+}
+
+/* Run COMMAND; its status, with what it said in the log when it failed. */
+static int run_logged(char **command, const char *what)
+{
+    char *err;
+    int status = capture(command, NULL, &err);
+    if (status) {
+        char *joined = g_strjoinv(" ", command);
+        log_("%s: %s: %s", what, joined, err ? g_strstrip(err) : "");
+        g_free(joined);
+    }
+    g_free(err);
+    return status;
+}
+
+/* xorg-server 26.1 refuses many sizes of the screen while an output is lit
+ * elsewhere than at 0,0 (it counts the output's place twice: "BadMatch",
+ * RRSetScreenSize), so that xrandr cannot rearrange the monitors. With all of
+ * them off it takes any: turn OUTPUTS off (at the size the screen has: xrandr
+ * would ask for 0x0), and run COMMAND with the present mode and place of each
+ * output for which it has none. */
+static int run_from_dark(char **command, const GPtrArray *outputs, const char *what)
+{
+    char **dark = strv_new("xrandr", NULL), **full = strv_new("xrandr", NULL), **lit = strv_new("xrandr", NULL);
+    GHashTable *named_there = g_hash_table_new(g_str_hash, g_str_equal);
+    char *screen = NULL;
+    int width, height;
+    if (capture_v(&screen, NULL, "xrandr", "--current", NULL) >= 0 && screen && strstr(screen, "current ") &&
+        sscanf(strstr(screen, "current "), "current %d x %d", &width, &height) == 2) {
+        char *size = g_strdup_printf("%dx%d", width, height);
+        strv_append(&dark, "--fb");
+        strv_append(&dark, size);
+        g_free(size);
+    }
+    g_free(screen);
+    for (char **a = command + 1; *a;) {
+        /* one output's options: "--output", its name, the rest */
+        char **end = a + 1;
+        const char *name = *end ? *end : "";
+        bool mode = false, place = false, turned = false;
+        while (*end && strcmp(*end, "--output")) {
+            mode |= !strcmp(*end, "--mode") || !strcmp(*end, "--auto") || !strcmp(*end, "--off");
+            turned |= !strcmp(*end, "--rotate") || !strcmp(*end, "--off");
+            place |= !strcmp(*end, "--pos") || !strcmp(*end, "--right-of") || !strcmp(*end, "--off");
+            strv_append(&full, end == a + 1 ? "--output" : end[-1]);
+            end++;
+        }
+        strv_append(&full, end[-1]);
+        g_hash_table_add(named_there, (gpointer)name);
+        strv_append(&dark, "--output");
+        strv_append(&dark, name);
+        strv_append(&dark, "--off");
+        int index = output_index(outputs, name);
+        Output *o = index < 0 ? NULL : outputs->pdata[index];
+        if (o && o->active && o->mode && !mode) {
+            strv_append(&full, "--mode");
+            strv_append(&full, o->mode);
+        }
+        if (o && o->active && o->position && !place) {
+            strv_append(&full, "--pos");
+            char *at = g_strdelimit(g_strdup(o->position), ",", 'x');
+            strv_append(&full, at);
+            g_free(at);
+        }
+        if (o && o->active && o->rotation && !turned) {
+            strv_append(&full, "--rotate");
+            strv_append(&full, o->rotation);
+        }
+        a = end;
+    }
+    for (guint i = 0; i < outputs->len; i++) {
+        Output *o = outputs->pdata[i];
+        if (!o->active || !o->mode || !o->position)
+            continue;
+        strv_append(&lit, "--output");
+        strv_append(&lit, o->name);
+        strv_append(&lit, "--auto");
+        if (g_hash_table_contains(named_there, o->name))
+            continue;
+        char *at = g_strdelimit(g_strdup(o->position), ",", 'x');
+        strv_append(&dark, "--output");
+        strv_append(&dark, o->name);
+        strv_append(&dark, "--off");
+        strv_append(&full, "--output");
+        strv_append(&full, o->name);
+        strv_append(&full, "--mode");
+        strv_append(&full, o->mode);
+        strv_append(&full, "--pos");
+        strv_append(&full, at);
+        g_free(at);
+        if (o->rotation) {
+            strv_append(&full, "--rotate");
+            strv_append(&full, o->rotation);
+        }
+    }
+    run_logged(dark, what);
+    int status = run_logged(full, what);
+    if (status)
+        run_logged(lit, what); /* rather all at one place than none */
+    g_hash_table_destroy(named_there);
+    g_strfreev(dark);
+    g_strfreev(full);
+    g_strfreev(lit);
+    return status;
+}
+
+/* Run COMMAND, unless it is xrandr without options, and free it. OUTPUTS: as
+ * they were found before. */
+static bool run_xrandr(char **command, const GPtrArray *outputs, const char *what)
+{
+    int status = 0;
+    if (g_strv_length(command) > 1 && (status = run_logged(command, what)) && outputs)
+        status = run_from_dark(command, outputs, what);
+    g_strfreev(command);
+    return status == 0;
+}
+
+/* The records in the file at PATH; NULL with *MISSING when there is none. */
+static Json *read_records(const char *path, const char *what, bool *missing)
+{
+    char *text = read_text(path);
+    *missing = !text && errno == ENOENT;
+    if (!text) {
+        if (!*missing)
+            log_("%s: %s", what, strerror(errno));
+        return NULL;
+    }
+    char *problem = NULL;
+    Json *saved = json_parse(text, &problem);
+    g_free(text);
+    if (!saved || saved->type != J_OBJECT) {
+        log_("%s: %s", what, problem ? problem : "not an object");
+        json_free(saved);
+        saved = NULL;
+    }
+    g_free(problem);
+    return saved;
 }
 
 /* Set the recorded outputs' modes again (X); true when nothing was to be done.
@@ -1150,77 +1589,155 @@ static bool restore_display(void)
     if (!outputs)
         return false;
     char *path = displays_file();
-    char *text = read_text(path);
+    bool missing;
+    Json *saved = read_records(path, "display-restore", &missing);
     g_free(path);
-    if (!text) {
-        bool missing = errno == ENOENT;
-        if (!missing)
-            log_("display-restore: %s", strerror(errno));
-        g_ptr_array_free(outputs, TRUE);
-        return missing;
-    }
-    char *problem = NULL;
-    Json *saved = json_parse(text, &problem);
-    g_free(text);
-    if (!saved || saved->type != J_OBJECT) {
-        log_("display-restore: %s", problem ? problem : "not an object");
-        g_free(problem);
-        json_free(saved);
-        g_ptr_array_free(outputs, TRUE);
-        return false;
-    }
-    char **command = strv_new("xrandr", NULL);
-    for (guint i = 0; i < saved->keys->len; i++) {
-        const char *name = saved->keys->pdata[i];
-        Json *mode = saved->items->pdata[i];
-        Output *o = NULL;
-        for (guint k = 0; k < outputs->len && !o; k++)
-            if (!strcmp(((Output *)outputs->pdata[k])->name, name))
-                o = outputs->pdata[k];
-        Json *wanted = json_get(mode, "mode");
-        if (!mode || mode->type != J_OBJECT || !o || !wanted || wanted->type != J_STRING ||
-            !g_hash_table_contains(o->modes, wanted->string))
-            continue;
-        if (same_mode(o, mode))
-            continue;
-        Json *position = json_get(mode, "position");
-        char *place = position ? json_text(position) : g_strdup("0,0");
-        for (char *c = place; *c; c++)
-            if (*c == ',')
-                *c = 'x';
-        strv_append(&command, "--output");
-        strv_append(&command, name);
-        strv_append(&command, "--mode");
-        strv_append(&command, wanted->string);
-        strv_append(&command, "--pos");
-        strv_append(&command, place);
-        g_free(place);
-        Json *rate = json_get(mode, "rate");
-        if (rate && json_is_true(rate)) {
-            char *r = json_text(rate);
-            strv_append(&command, "--rate");
-            strv_append(&command, r);
-            g_free(r);
-        }
-        if (json_truthy(mode, "primary", false))
-            strv_append(&command, "--primary");
-    }
+    bool ok = missing;
+    if (saved)
+        ok = run_xrandr(arrange(outputs, saved, NULL), outputs, "display-restore");
     json_free(saved);
     g_ptr_array_free(outputs, TRUE);
-    if (g_strv_length(command) == 1) {
-        g_strfreev(command);
-        return true;
+    return ok;
+}
+
+/* The outputs that are not connected any more but still have their part of the screen. */
+static GPtrArray *unplugged_outputs(void)
+{
+    GPtrArray *gone = g_ptr_array_new_with_free_func((GDestroyNotify)output_free);
+    char *out = NULL;
+    if (capture_v(&out, NULL, "xrandr", "--current", NULL) < 0)
+        return gone;
+    char **lines = g_strsplit(out ? out : "", "\n", -1);
+    g_free(out);
+    for (char **l = lines; *l; l++) {
+        size_t n = strcspn(*l, " \t");
+        if (!n || strncmp(*l + n, " disconnected", 13))
+            continue;
+        char *line = g_strdup_printf("%.*s connected%s", (int)n, *l, *l + n + 13);
+        Output *o = connected(line);
+        g_free(line);
+        int width, height;
+        const char *size = strstr(*l + n + 13, o->primary ? " primary " : " ");
+        size = size ? size + (o->primary ? 9 : 1) : "";
+        if (!o->position || sscanf(size, "%dx%d", &width, &height) != 2) {
+            output_free(o);
+            continue;
+        }
+        bool turned = !strcmp(o->rotation, "left") || !strcmp(o->rotation, "right");
+        o->active = true;
+        o->mode = g_strdup_printf("%dx%d", turned ? height : width, turned ? width : height);
+        o->rate = g_strdup(""); /* the server has forgotten its modes */
+        g_ptr_array_add(gone, o);
     }
-    char *err;
-    int status = capture(command, NULL, &err);
-    if (status) {
-        char *joined = g_strjoinv(" ", command);
-        log_("display-restore: %s: %s", joined, err ? g_strstrip(err) : "");
-        g_free(joined);
+    g_strfreev(lines);
+    return gone;
+}
+
+/* A monitor was plugged in or out (X; the supervisor names the outputs just
+ * connected). X only notes it: a new monitor stayed dark, and one that is
+ * gone kept its part of the desktop, with the windows on it. As on Windows, a
+ * new one is lit: where it was before it was pulled out (LAYOUT, a file of
+ * this session), as recorded, or to the right of the others. One that is gone
+ * leaves the desktop, unless it is the last: a monitor may disconnect only
+ * because it is switched off. */
+static bool hotplug_display(const char *layout, char *const *plugged)
+{
+    char *path = displays_file();
+    char *directory = g_path_get_dirname(path);
+    g_mkdir_with_parents(directory, 0755);
+    char *lock_path = g_build_filename(directory, "displays.lock", NULL);
+    int lock = open(lock_path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0644);
+    g_free(lock_path);
+    g_free(directory);
+    if (lock >= 0)
+        flock(lock, LOCK_EX);
+    bool ok = true, missing;
+    GPtrArray *outputs = x_outputs(false);
+    Json *before = read_records(layout, "display-hotplug", &missing);
+    bool dark = false; /* one of the plugged outputs is off (another program may have lit it) */
+    for (guint i = 0; outputs && i < outputs->len; i++) {
+        Output *o = outputs->pdata[i];
+        dark |= !o->active && named(o->name, plugged);
     }
-    g_free(err);
-    g_strfreev(command);
-    return status == 0;
+    if (dark) {
+        Json *recorded_modes = read_records(path, "display-hotplug", &missing), *saved = NULL;
+        for (guint i = 0; i < outputs->len; i++) {
+            Output *o = outputs->pdata[i];
+            if (o->active || !named(o->name, plugged))
+                continue;
+            if (before && usable(o, json_get(before, o->name)))
+                saved = before;
+            else if (!saved && recorded_modes && usable(o, json_get(recorded_modes, o->name)))
+                saved = recorded_modes;
+        }
+        ok = run_xrandr(arrange(outputs, saved, plugged), outputs, "display-hotplug");
+        json_free(recorded_modes);
+        bool complete = before != NULL;
+        for (guint i = 0; before && i < before->keys->len; i++)
+            complete = complete && output_index(outputs, before->keys->pdata[i]) >= 0;
+        if (complete)
+            unlink(layout);
+        g_ptr_array_free(outputs, TRUE);
+        outputs = x_outputs(false);
+    }
+    GPtrArray *gone = unplugged_outputs(), *shown = g_ptr_array_new();
+    bool primary = false, known = before != NULL;
+    int left = INT_MAX, top = INT_MAX;
+    Output *first = NULL;
+    for (guint i = 0; outputs && i < outputs->len; i++) {
+        Output *o = outputs->pdata[i];
+        int x, y;
+        if (!o->active || sscanf(o->position, "%d,%d", &x, &y) != 2)
+            continue;
+        g_ptr_array_add(shown, o);
+        if (x < left)
+            first = o;
+        left = MIN(left, x);
+        top = MIN(top, y);
+        primary |= o->primary;
+        known = known && json_get(before, o->name);
+    }
+    for (guint i = 0; i < gone->len; i++)
+        known = known && json_get(before, ((Output *)gone->pdata[i])->name);
+    if (gone->len && shown->len) {
+        char **command = strv_new("xrandr", NULL);
+        for (guint i = 0; i < gone->len; i++) {
+            strv_append(&command, "--output");
+            strv_append(&command, ((Output *)gone->pdata[i])->name);
+            strv_append(&command, "--off");
+        }
+        for (guint i = 0; i < shown->len; i++) {
+            Output *o = shown->pdata[i];
+            int x = 0, y = 0;
+            sscanf(o->position, "%d,%d", &x, &y);
+            bool leads = !primary && o == first;
+            if (!left && !top && !leads)
+                continue;
+            char *place = g_strdup_printf("%dx%d", x - left, y - top);
+            strv_append(&command, "--output");
+            strv_append(&command, o->name);
+            strv_append(&command, "--pos");
+            strv_append(&command, place);
+            if (leads)
+                strv_append(&command, "--primary");
+            g_free(place);
+        }
+        if (!known) {
+            for (guint i = 0; i < gone->len; i++)
+                g_ptr_array_add(shown, gone->pdata[i]);
+            write_records(layout, shown);
+        }
+        ok = run_xrandr(command, outputs, "display-hotplug") && ok;
+    }
+    g_ptr_array_free(shown, TRUE);
+    g_ptr_array_free(gone, TRUE);
+    if (outputs)
+        g_ptr_array_free(outputs, TRUE);
+    json_free(before);
+    g_free(path);
+    if (lock >= 0)
+        close(lock);
+    return ok;
 }
 
 /* Host name --------------------------------------------------------------------- */
@@ -1343,25 +1860,9 @@ static int nmcli(char **out, char **err, ...)
     return status;
 }
 
-/* The profile's ipv4-get lines, or NULL. */
-static GPtrArray *ipv4_lines(const char *uuid)
+/* The ipv4-get lines of what nmcli printed for IPV4_FIELDS, a line for each. */
+static GPtrArray *ipv4_answer(char **parts, guint have)
 {
-    GString *fields = g_string_new(NULL);
-    for (size_t i = 0; i < FIELD_COUNT; i++)
-        g_string_append_printf(fields, "%s%s", i ? "," : "", IPV4_FIELDS[i]);
-    char *out, *err;
-    int status = nmcli(&out, &err, "-t", "-g", fields->str, "connection", "show", "uuid", uuid, NULL);
-    g_string_free(fields, TRUE);
-    if (status) {
-        log_("ipv4-get: %s", err ? g_strstrip(err) : "");
-        g_free(out);
-        g_free(err);
-        return NULL;
-    }
-    g_free(err);
-    char **parts = g_strsplit(out ? out : "", "\n", -1);
-    g_free(out);
-    guint have = g_strv_length(parts);
     const char *values[FIELD_COUNT];
     for (size_t i = 0; i < FIELD_COUNT; i++)
         values[i] = i < have ? parts[i] : NULL;
@@ -1402,6 +1903,28 @@ static GPtrArray *ipv4_lines(const char *uuid)
     g_ptr_array_add(lines, g_strdup_printf("active=%d", !strcmp(state, "activated")));
     g_free(state);
 #undef VALUE
+    return lines;
+}
+
+/* The profile's ipv4-get lines, or NULL. */
+static GPtrArray *ipv4_lines(const char *uuid)
+{
+    GString *fields = g_string_new(NULL);
+    for (size_t i = 0; i < FIELD_COUNT; i++)
+        g_string_append_printf(fields, "%s%s", i ? "," : "", IPV4_FIELDS[i]);
+    char *out, *err;
+    int status = nmcli(&out, &err, "-t", "-g", fields->str, "connection", "show", "uuid", uuid, NULL);
+    g_string_free(fields, TRUE);
+    if (status) {
+        log_("ipv4-get: %s", err ? g_strstrip(err) : "");
+        g_free(out);
+        g_free(err);
+        return NULL;
+    }
+    g_free(err);
+    char **parts = g_strsplit(out ? out : "", "\n", -1);
+    g_free(out);
+    GPtrArray *lines = ipv4_answer(parts, g_strv_length(parts));
     g_strfreev(parts);
     return lines;
 }
@@ -1418,41 +1941,63 @@ static int ipv4_get(const char *uuid)
 }
 
 /* Interface name -> the UUID of the NetworkManager profile it uses: the
- * active one, or else one made for it (the first that names it). */
-static GHashTable *interface_profiles(void)
+ * active one, or else one made for it (the first that names it). LINES gets
+ * the profiles' ipv4-get lines by UUID. Two nmcli for all of it: each start
+ * takes 0.1 s on a slow machine, and Wine's start waits for this. */
+static GHashTable *interface_profiles(GHashTable *lines)
 {
     GHashTable *profiles = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-    char *out;
-    if (!nmcli(&out, NULL, "-t", "-f", "UUID,DEVICE", "connection", "show", "--active", NULL)) {
-        char **lines = g_strsplit(out ? out : "", "\n", -1);
-        for (char **l = lines; *l; l++) {
-            char *colon = strchr(*l, ':');
-            if (!colon || !colon[1])
-                continue;
-            if (!g_hash_table_contains(profiles, colon + 1))
-                g_hash_table_insert(profiles, g_strdup(colon + 1), g_strndup(*l, colon - *l));
-        }
-        g_strfreev(lines);
+    char *out, **argv, **rows, **row;
+    if (nmcli(&out, NULL, "-t", "-f", "UUID,DEVICE", "connection", "show", NULL)) {
+        g_free(out);
+        return profiles;
     }
+    GString *fields = g_string_new("connection.uuid,connection.interface-name");
+    for (size_t i = 0; i < FIELD_COUNT; i++)
+        g_string_append_printf(fields, ",%s", IPV4_FIELDS[i]);
+    argv = strv_new("nmcli", "-t", "-g", fields->str, "connection", "show", NULL);
+    g_string_free(fields, TRUE);
+    GHashTable *uuids = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    rows = g_strsplit(out ? out : "", "\n", -1);
     g_free(out);
-    if (!nmcli(&out, NULL, "-t", "-g", "UUID", "connection", "show", NULL)) {
-        char **uuids = g_strsplit_set(out ? out : "", " \t\n", -1);
-        for (char **u = uuids; *u; u++) {
-            if (!**u)
-                continue;
-            char *named;
-            int status = nmcli(&named, NULL, "-t", "-g", "connection.interface-name", "connection", "show", "uuid",
-                               *u, NULL);
-            char *device = status ? g_strdup("") : g_strstrip(g_strdup(named ? named : ""));
-            if (*device && !g_hash_table_contains(profiles, device))
-                g_hash_table_insert(profiles, g_strdup(device), g_strdup(*u));
-            g_free(device);
-            g_free(named);
-        }
-        g_strfreev(uuids);
+    for (row = rows; *row; row++) {
+        char *device = strchr(*row, ':'); /* only an active profile has one */
+        if (!device || device == *row)
+            continue;
+        *device++ = 0;
+        if (*device && !g_hash_table_contains(profiles, device))
+            g_hash_table_insert(profiles, g_strdup(device), g_strdup(*row));
+        g_hash_table_add(uuids, g_strdup(*row));
+        strv_append(&argv, "uuid");
+        strv_append(&argv, *row);
     }
-    g_free(out);
+    g_strfreev(rows);
+    if (g_hash_table_size(uuids) && !capture(argv, &out, NULL)) {
+        /* A line for each field and an empty one between two profiles; an
+         * inactive one has no GENERAL.STATE, so that the next UUID tells. */
+        rows = g_strsplit(out ? out : "", "\n", -1);
+        for (row = rows; *row;) {
+            char **next = row + 1;
+            while (*next && !g_hash_table_contains(uuids, *next))
+                next++;
+            if (g_hash_table_contains(uuids, *row) && next - row >= 2) {
+                if (*row[1] && !g_hash_table_contains(profiles, row[1]))
+                    g_hash_table_insert(profiles, g_strdup(row[1]), g_strdup(*row));
+                g_hash_table_insert(lines, g_strdup(*row), ipv4_answer(row + 2, next - row - 2));
+            }
+            row = next;
+        }
+        g_strfreev(rows);
+        g_free(out);
+    }
+    g_strfreev(argv);
+    g_hash_table_destroy(uuids);
     return profiles;
+}
+
+static void free_lines(gpointer lines)
+{
+    g_ptr_array_free(lines, TRUE);
 }
 
 typedef struct {
@@ -1489,7 +2034,8 @@ static bool exists(const char *directory, const char *name)
 static bool adapters(const char *target)
 {
     char *nm = which("nmcli");
-    GHashTable *profiles = nm ? interface_profiles() : g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    GHashTable *ipv4 = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_lines);
+    GHashTable *profiles = nm ? interface_profiles(ipv4) : g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     g_free(nm);
     const char *net = g_getenv("WIN4WINE_SYS_NET");
     if (!net || !*net)
@@ -1535,12 +2081,10 @@ static bool adapters(const char *target)
             g_string_append_c(out, '\n');
         g_string_append_printf(out, "index=%ld\nname=%s\nmodel=%s\nuuid=%s\nwireless=%d\n", i->index, i->name, shown,
                                uuid ? uuid : "", exists(i->path, "wireless"));
-        GPtrArray *settings = uuid && *uuid ? ipv4_lines(uuid) : NULL;
+        GPtrArray *settings = uuid ? g_hash_table_lookup(ipv4, uuid) : NULL;
         for (guint s = 0; settings && s < settings->len; s++)
             if (!g_str_has_prefix(settings->pdata[s], "device="))
                 g_string_append_printf(out, "%s\n", (char *)settings->pdata[s]);
-        if (settings)
-            g_ptr_array_free(settings, TRUE);
         g_free(shown);
         g_strfreev(lines);
         g_free(props);
@@ -1549,6 +2093,7 @@ static bool adapters(const char *target)
     }
     g_array_free(interfaces, TRUE);
     g_hash_table_destroy(profiles);
+    g_hash_table_destroy(ipv4);
     GError *error = NULL;
     bool ok = g_file_set_contents(target, out->str, -1, &error);
     if (!ok) {
@@ -1781,6 +2326,313 @@ static bool neigh_flush(const char *name)
     return status == 0;
 }
 
+/* ---- Wireless networks --------------------------------------------------- */
+
+/* The last line of what nmcli said, without its "Error: ". */
+static char *nm_words(const char *err)
+{
+    char **lines = g_strsplit(err ? err : "", "\n", -1), *words = NULL;
+    /* Its "Error:" line, which a "Hint:" may follow; else the last line. */
+    for (guint i = 0; lines[i] && !words; i++)
+        if (g_str_has_prefix(g_strstrip(lines[i]), "Error: "))
+            words = g_strdup(lines[i] + 7);
+    for (guint i = g_strv_length(lines); i-- > 0 && !words;)
+        if (*g_strstrip(lines[i]))
+            words = g_strdup(lines[i]);
+    g_strfreev(lines);
+    return words ? words : g_strdup("");
+}
+
+/* What xptray shows when the connection fails. */
+static int wifi_failed(const char *what, const char *err)
+{
+    char *words = nm_words(err);
+    log_("%s: %s", what, words);
+    printf("error=%s\n", words);
+    g_free(words);
+    return 1;
+}
+
+static char *wifi_ssid(const char *uuid)
+{
+    char *out = NULL;
+    if (nmcli(&out, NULL, "--escape", "no", "-g", "802-11-wireless.ssid", "connection", "show", "uuid", uuid, NULL)) {
+        g_free(out);
+        return NULL;
+    }
+    char *end = strpbrk(out, "\r\n");
+    if (end)
+        *end = 0;
+    return out;
+}
+
+/* The UUIDs of the wireless profiles for SSID: the saved ones, or the active
+ * ones (ACTIVATED_ONLY: only those that NetworkManager has finished activating). */
+static char **wifi_profiles(const char *ssid, bool active, bool activated_only)
+{
+    char **found = strv_new(NULL, NULL), *out = NULL;
+    int status = active ? nmcli(&out, NULL, "-t", "-f", "UUID,TYPE,STATE", "connection", "show", "--active", NULL)
+                        : nmcli(&out, NULL, "-t", "-f", "UUID,TYPE", "connection", "show", NULL);
+    if (status) {
+        g_free(out);
+        return found;
+    }
+    char **lines = g_strsplit(out, "\n", -1);
+    for (char **line = lines; *line; line++) {
+        char **parts = g_strsplit(g_strstrip(*line), ":", 3);
+        if (g_strv_length(parts) >= 2 && uuid_word(parts[0]) && !strcmp(parts[1], "802-11-wireless") &&
+            (!activated_only || (parts[2] && !strcmp(parts[2], "activated")))) {
+            char *name = wifi_ssid(parts[0]);
+            if (name && (!ssid ? *name != 0 : !strcmp(name, ssid)))
+                strv_append(&found, ssid ? parts[0] : name);
+            g_free(name);
+        }
+        g_strfreev(parts);
+    }
+    g_strfreev(lines);
+    g_free(out);
+    return found;
+}
+
+/* NetworkManager's state of the device that has the connection UUID (50
+ * configuring, which is where it associates; 70 getting its addresses; 100
+ * connected), or -1 when no device has it. */
+static int wifi_device_state(const char *uuid)
+{
+    char *out = NULL, *device = NULL;
+    int state = -1;
+    if (!nmcli(&out, NULL, "-t", "-f", "CON-UUID,DEVICE", "device", "status", NULL)) {
+        char **lines = g_strsplit(out, "\n", -1);
+        for (char **line = lines; *line && !device; line++)
+            if (g_str_has_prefix(*line, uuid) && (*line)[strlen(uuid)] == ':')
+                device = g_strdup(g_strstrip(*line + strlen(uuid) + 1));
+        g_strfreev(lines);
+    }
+    g_free(out);
+    out = NULL;
+    if (device && !nmcli(&out, NULL, "-t", "-f", "GENERAL.STATE", "device", "show", device, NULL) &&
+        g_str_has_prefix(out, "GENERAL.STATE:"))
+        state = atoi(out + strlen("GENERAL.STATE:"));
+    g_free(out);
+    g_free(device);
+    return state;
+}
+
+/* "nmcli connection up uuid UUID passwd-file /dev/stdin" (ARGV) with the key
+ * (INPUT): 0 connected, 3 still at it after WAIT seconds, WIFI_KEY_REFUSED,
+ * or nmcli's own failure with its words in ERR.
+ *
+ * nmcli is NetworkManager's source of the key for this activation. When the
+ * access point refuses the key, NetworkManager asks for it again, nmcli
+ * gives the same one, and that goes round until nmcli's time is up: a wrong
+ * key looked like a slow network, for a minute. So nmcli goes once the device
+ * has the key (it is configuring): a refused key then ends the activation by
+ * itself, in a few seconds, and the device's state tells the rest. */
+#define WIFI_KEY_REFUSED 1000
+static int wifi_up_with_key(char **argv, const char *input, const char *uuid, int wait, char **err)
+{
+    GPid pid;
+    int in = -1, error_fd = -1, status = 0, result = 3, gone = 0, configuring = 0;
+    bool running = true, dismissed = false, addresses = false;
+    *err = NULL;
+    if (!g_spawn_async_with_pipes(NULL, argv, NULL,
+                                  G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_STDOUT_TO_DEV_NULL, NULL,
+                                  NULL, &pid, &in, NULL, &error_fd, NULL))
+        return -1;
+    signal(SIGPIPE, SIG_IGN);
+    for (size_t left = strlen(input); left;) {
+        ssize_t n = write(in, input + strlen(input) - left, left);
+        if (n <= 0)
+            break;
+        left -= (size_t)n;
+    }
+    close(in);
+    gint64 end = g_get_monotonic_time() + (gint64)wait * G_USEC_PER_SEC;
+    while (g_get_monotonic_time() < end) {
+        if (running && waitpid(pid, &status, WNOHANG) == pid) {
+            running = false;
+            if (!dismissed) {
+                /* nmcli's own end: connected, or what it says */
+                result = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+                break;
+            }
+        }
+        int state = wifi_device_state(uuid);
+        if (state >= 100) {
+            result = 0;
+            break;
+        }
+        addresses = addresses || state >= 70;
+        configuring = state >= 50 ? configuring + 1 : 0;
+        if (running && !dismissed && configuring >= 2) {
+            kill(pid, SIGTERM);
+            dismissed = true;
+        }
+        gone = dismissed && state < 0 ? gone + 1 : 0;
+        if (gone >= 2) {
+            /* The activation ended without getting there: before any address,
+             * it is the key (or the access point would not have us). */
+            result = addresses ? 1 : WIFI_KEY_REFUSED;
+            break;
+        }
+        g_usleep(300000);
+    }
+    if (running) {
+        kill(pid, SIGTERM);
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR)
+            ;
+    }
+    GString *text = g_string_new(NULL);
+    char buffer[512];
+    ssize_t n;
+    while ((n = read(error_fd, buffer, sizeof(buffer))) > 0)
+        g_string_append_len(text, buffer, n);
+    close(error_fd);
+    g_spawn_close_pid(pid);
+    *err = g_string_free(text, FALSE);
+    if (result == 1 && dismissed) {
+        g_free(*err);
+        *err = g_strdup("Error: the network did not give an address");
+    }
+    return result;
+}
+
+/* How long nmcli waits for an activation, in seconds. A slow machine or a
+ * slow DHCP server takes more than the 20 that this once was. */
+static const char *wifi_wait(void)
+{
+    const char *wait = g_getenv("WIN4WINE_WIFI_WAIT");
+    return wait && digits(wait) ? wait : "60";
+}
+
+/* nmcli's exit status for an activation: 0 connected, 4 still going on when
+ * nmcli stopped waiting (its 3), 1 failed. */
+static int wifi_result(int status, const char *err)
+{
+    if (!status)
+        return 0;
+    if (status == 3) {
+        log_("wifi-connect: not connected after %s seconds, NetworkManager goes on", wifi_wait());
+        return 4;
+    }
+    return wifi_failed("wifi-connect", err);
+}
+
+static int wifi_connect(const char *ssid, const char *bssid, const char *method, const char *key_file)
+{
+    char *err = NULL, *key = NULL;
+    int status, result;
+    if (key_file) {
+        /* The key leaves the disk before anything else can fail. */
+        bool read = g_file_get_contents(key_file, &key, NULL, NULL);
+        unlink(key_file);
+        if (!read)
+            return wifi_failed("wifi-connect", "the key could not be read");
+        key[strcspn(key, "\r\n")] = 0;
+    }
+    if (!key) {
+        /* A saved profile by its UUID, which leaves nmcli nothing to choose:
+         * "device wifi connect" with a BSSID may make a new profile, without
+         * the key, beside one that is not bound to that access point. */
+        char **saved = wifi_profiles(ssid, false, false);
+        /* Of several, the one that was connected last. */
+        const char *best = saved[0];
+        gint64 newest = -1;
+        for (char **uuid = saved; *uuid && saved[1]; uuid++) {
+            char *out = NULL;
+            if (!nmcli(&out, NULL, "-g", "connection.timestamp", "connection", "show", "uuid", *uuid, NULL) &&
+                g_ascii_strtoll(out, NULL, 10) > newest) {
+                newest = g_ascii_strtoll(out, NULL, 10);
+                best = *uuid;
+            }
+            g_free(out);
+        }
+        if (best)
+            status = nmcli(NULL, &err, "--wait", wifi_wait(), "connection", "up", "uuid", best, NULL);
+        else if (*bssid)
+            status = nmcli(NULL, &err, "--wait", wifi_wait(), "device", "wifi", "connect", ssid, "bssid", bssid, NULL);
+        else
+            status = nmcli(NULL, &err, "--wait", wifi_wait(), "device", "wifi", "connect", ssid, NULL);
+        g_strfreev(saved);
+        result = wifi_result(status, err);
+        g_free(err);
+        return result;
+    }
+    /* A new protected network: a profile of its own, which NetworkManager
+     * connects to by itself only once the key has worked. The key goes to
+     * nmcli's standard input, never on a command line. */
+    bool wep = !strcmp(method, "none");
+    char *uuid = g_uuid_string_random();
+    char **add = strv_new("nmcli", "connection", "add", "type", "wifi", "con-name", ssid, "ssid", ssid,
+                          "connection.uuid", uuid, "connection.autoconnect", "no", "wifi-sec.key-mgmt", method, NULL);
+    if (wep) {
+        strv_append(&add, "wifi-sec.wep-key-type");
+        strv_append(&add, "1");
+    }
+    status = capture(add, NULL, &err);
+    g_strfreev(add);
+    if (status) {
+        result = wifi_failed("wifi-connect", status < 0 ? "nmcli could not be run" : err);
+    } else {
+        g_free(err);
+        char *secret = g_strdup_printf("802-11-wireless-security.%s:%s\n", wep ? "wep-key0" : "psk", key);
+        char **up = strv_new("nmcli", "--wait", wifi_wait(), "connection", "up", "uuid", uuid, "passwd-file",
+                             "/dev/stdin", NULL);
+        status = wifi_up_with_key(up, secret, uuid, atoi(wifi_wait()), &err);
+        g_strfreev(up);
+        memset(secret, 0, strlen(secret));
+        g_free(secret);
+        if (status == WIFI_KEY_REFUSED) {
+            /* 5: the key was not accepted; the profile with it goes (below). */
+            log_("wifi-connect: the access point did not accept the key");
+            nmcli(NULL, NULL, "connection", "down", "uuid", uuid, NULL);
+            result = 5;
+        } else
+            result = wifi_result(status, err);
+        if (!result)
+            nmcli(NULL, NULL, "connection", "modify", "uuid", uuid, "connection.autoconnect", "yes", NULL);
+        else if (result != 4)
+            /* Only what this attempt made, and only when it failed for certain. */
+            nmcli(NULL, NULL, "connection", "delete", "uuid", uuid, NULL);
+    }
+    memset(key, 0, strlen(key));
+    g_free(key);
+    g_free(uuid);
+    g_free(err);
+    return result;
+}
+
+/* The active connection of the network goes down by its UUID: its profile
+ * need not have the SSID as its name. */
+static int wifi_disconnect(const char *ssid)
+{
+    char **active = wifi_profiles(ssid, true, false), *err = NULL;
+    int result = 0;
+    if (!active[0])
+        result = wifi_failed("wifi-disconnect", "no active connection of this network");
+    for (char **uuid = active; *uuid; uuid++) {
+        if (nmcli(NULL, &err, "connection", "down", "uuid", *uuid, NULL))
+            result = wifi_failed("wifi-disconnect", err);
+        g_free(err);
+    }
+    g_strfreev(active);
+    return result;
+}
+
+static int wifi_active(void)
+{
+    char **active = wifi_profiles(NULL, true, true);
+    for (char **ssid = active; *ssid; ssid++)
+        printf("%s\n", *ssid);
+    g_strfreev(active);
+    return 0;
+}
+
+static bool bssid_word(const char *text)
+{
+    return strlen(text) <= 17 && strspn(text, "0123456789abcdefABCDEF:") == strlen(text);
+}
+
 static bool sleep_(const char *action)
 {
     char *err;
@@ -1824,6 +2676,13 @@ int main(int argc, char **argv)
         return set_device(a[1], strcmp(a[2], "down")) ? 0 : 1;
     if (n == 2 && !strcmp(a[0], "neigh-flush") && interface_word(a[1]))
         return neigh_flush(a[1]) ? 0 : 1;
+    if ((n == 3 || n == 5) && !strcmp(a[0], "wifi-connect") && *a[1] && bssid_word(a[2]) &&
+        (n == 3 || !strcmp(a[3], "wpa-psk") || !strcmp(a[3], "sae") || !strcmp(a[3], "none")))
+        return wifi_connect(a[1], a[2], n == 5 ? a[3] : NULL, n == 5 ? a[4] : NULL);
+    if (n == 2 && !strcmp(a[0], "wifi-disconnect") && *a[1])
+        return wifi_disconnect(a[1]);
+    if (n == 1 && !strcmp(a[0], "wifi-active"))
+        return wifi_active();
     if (n == 2 && !strcmp(a[0], "adapters"))
         return adapters(a[1]) ? 0 : 1;
     if (n == 2 && !strcmp(a[0], "ntp-status"))
@@ -1833,7 +2692,11 @@ int main(int argc, char **argv)
     if (n == 1 && !strcmp(a[0], "ntp-sync"))
         return ntp_sync() ? 0 : 1;
     if (n == 1 && !strcmp(a[0], "display"))
-        return save_display() ? 0 : 1;
+        return save_display(false) ? 0 : 1;
+    if (n == 1 && !strcmp(a[0], "display-logoff"))
+        return save_display(true) ? 0 : 1;
+    if (n >= 2 && !strcmp(a[0], "display-hotplug"))
+        return hotplug_display(a[1], a + 2) ? 0 : 1;
     if (n == 1 && !strcmp(a[0], "display-restore"))
         return restore_display() ? 0 : 1;
     if (n == 2 && !strcmp(a[0], "input-prefix")) {

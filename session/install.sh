@@ -1,33 +1,43 @@
 #!/bin/bash
-# install.sh [--reactos | --win7 | --win2k] [--wayland LABWC] : the XP shell's X11 session, and
-# with a labwc built by wayland/build.sh also its Wayland session. With --reactos,
-# instead the "ReactOS Shell" session, which reads ~/.config/win4wine/reactos-session.json
-# (with --wayland also its Wayland session). With --win7, instead the "Windows 7 Shell"
-# session, which reads ~/.config/win4wine/win7-session.json (with --wayland
-# also its Wayland session). With --win2k, instead the "Windows 2000 Shell" session,
-# which reads ~/.config/win4wine/win2k-session.json (with --wayland also its
-# Wayland session). The sessions of shells set up earlier stay; those
+# install.sh [--KEY] [--wayland LABWC] : the X11 session of a shell, and with a
+# labwc built by wayland/build.sh also its Wayland session (where it has one).
+#
+# Without --KEY, the XP shell's session, which reads ~/.config/win4wine/session.json.
+# KEY is reactos, win7, vista, win8, win81, win10, win1507, win2k, nt4, winme, win98, win95,
+# nt351, wfw311, win211 or win101 (session/shells.c): instead that shell's session,
+# which reads KEY-session.json. The sessions of shells set up earlier stay; those
 # that ran the Python supervisor of this checkout (before 0.18) run the C one.
 # Also, per user, ~/.local/bin/win4wine-wine (session/wine.c).
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 [[ $root != *$'\n'* ]] || exit 1
 labwc=
-reactos=no
-win7=no
-win2k=no
-if [[ ${1:-} == --reactos ]]; then
-    reactos=yes
-    shift
-elif [[ ${1:-} == --win7 ]]; then
-    win7=yes
-    shift
-elif [[ ${1:-} == --win2k ]]; then
-    win2k=yes
+# NAME: the session's file in session/ and in /usr/share/xsessions; PRODUCT: its shell
+key=xp
+case ${1:-} in
+    --reactos) name=reactos-shell product=ReactOS ;;
+    --win7) name=windows7-shell product='Windows 7' ;;
+    --vista) name=windowsvista-shell product='Windows Vista' ;;
+    --win8) name=windows8-shell product='Windows 8' ;;
+    --win81) name=windows81-shell product='Windows 8.1' ;;
+    --win10) name=windows10-shell product='Windows 10' ;;
+    --win1507) name=windows1507-shell product='Windows 10 1507' ;;
+    --win2k) name=win2k-shell product='Windows 2000' ;;
+    --nt4) name=windowsnt4-shell product='Windows NT 4.0' ;;
+    --winme) name=windowsme-shell product='Windows Me' ;;
+    --win98) name=windows98-shell product='Windows 98' ;;
+    --win95) name=windows95-shell product='Windows 95' ;;
+    --nt351) name=windowsnt351-shell product='Windows NT 3.51' ;;
+    --wfw311) name=windows311-shell product='Windows for Workgroups 3.11' ;;
+    --win211) name=windows211-shell product='Windows 2.11' ;;
+    --win101) name=windows101-shell product='Windows 1.01' ;;
+    ''|--wayland) name=xp-shell product=XP ;;
+    *) printf 'Unknown option %s\n' "$1" >&2; exit 2 ;;
+esac
+if [[ $name != xp-shell ]]; then
+    key=${1#--}
     shift
 fi
-other=no
-[[ $reactos == no && $win7 == no && $win2k == no ]] || other=yes
 if [[ ${1:-} == --wayland ]]; then
     labwc=$(realpath -e -- "${2:?--wayland needs the labwc binary}")
     [[ $labwc != *$'\n'* ]] || exit 1
@@ -47,66 +57,30 @@ x11_session() {
     fi
     as_root install -Dm755 "$wrapper" "/usr/local/bin/$name-session"
 }
-# The XP shell's session only when that is the shell being set up: with
-# --reactos, --win7 or --win2k alone there is no session.json, and the login
-# screen would list an "XP Shell" session that ends at once.
-if [[ $other == no ]]; then
-    x11_session xp-shell
-    as_root install -Dm644 "$root/session/xp-shell.desktop" /usr/share/xsessions/xp-shell.desktop
-    printf 'Installed Xsession. Configuration: ~/.config/win4wine/session.json\n'
-fi
 # win4wine-wine: "wine" as the session runs it, for terminals outside the
 # session. Per user, as it runs this user's checkout and session.json.
 printf '#!/bin/bash\nexec %q "$@"\n' "$root/.local/bridge/win4wine-wine" > "$wrapper"
 install -Dm755 "$wrapper" "$HOME/.local/bin/win4wine-wine"
 printf 'Installed ~/.local/bin/win4wine-wine\n'
-if [[ $reactos == yes ]]; then
-    x11_session reactos-shell reactos-session.json
-    as_root install -Dm644 "$root/session/reactos-shell.desktop" /usr/share/xsessions/reactos-shell.desktop
-    printf 'Installed the ReactOS shell Xsession. Configuration: ~/.config/win4wine/reactos-session.json\n'
-fi
-if [[ $win7 == yes ]]; then
-    x11_session windows7-shell win7-session.json
-    as_root install -Dm644 "$root/session/windows7-shell.desktop" /usr/share/xsessions/windows7-shell.desktop
-    printf 'Installed the Windows 7 shell Xsession. Configuration: ~/.config/win4wine/win7-session.json\n'
-fi
-if [[ $win2k == yes ]]; then
-    x11_session win2k-shell win2k-session.json
-    as_root install -Dm644 "$root/session/win2k-shell.desktop" /usr/share/xsessions/win2k-shell.desktop
-    printf 'Installed the Windows 2000 shell Xsession. Configuration: ~/.config/win4wine/win2k-session.json\n'
-fi
-if [[ -n $labwc ]]; then
-    if [[ $other == no ]]; then
+# Only the session of the shell being set up: another one has no session.json
+# yet, and the login screen would list a session that ends at once.
+config=
+[[ $key == xp ]] || config=$key-session.json
+x11_session "$name" "$config"
+as_root install -Dm644 "$root/session/$name.desktop" "/usr/share/xsessions/$name.desktop"
+printf 'Installed the %s shell Xsession. Configuration: ~/.config/win4wine/%s\n' "$product" "${config:-session.json}"
+if [[ -n $labwc && ! -f $root/session/$name-wayland.desktop ]]; then
+    printf 'The %s shell has no Wayland session\n' "$product" >&2
+elif [[ -n $labwc ]]; then
+    if [[ -n $config ]]; then
+        printf '#!/bin/bash\nexec %q %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/%s" "$@"\n' \
+            "$root/wayland/session.sh" "$labwc" "$config" > "$wrapper"
+    else
         printf '#!/bin/bash\nexec %q %q\n' "$root/wayland/session.sh" "$labwc" > "$wrapper"
-        as_root install -Dm755 "$wrapper" /usr/local/bin/xp-shell-wayland-session
-        as_root install -Dm644 "$root/session/xp-shell-wayland.desktop" \
-            /usr/share/wayland-sessions/xp-shell-wayland.desktop
-        printf 'Installed the Wayland session (%s)\n' "$labwc"
     fi
-    if [[ $reactos == yes ]]; then
-        printf '#!/bin/bash\nexec %q %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/reactos-session.json" "$@"\n' \
-            "$root/wayland/session.sh" "$labwc" > "$wrapper"
-        as_root install -Dm755 "$wrapper" /usr/local/bin/reactos-shell-wayland-session
-        as_root install -Dm644 "$root/session/reactos-shell-wayland.desktop" \
-            /usr/share/wayland-sessions/reactos-shell-wayland.desktop
-        printf 'Installed the ReactOS shell Wayland session\n'
-    fi
-    if [[ $win7 == yes ]]; then
-        printf '#!/bin/bash\nexec %q %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/win7-session.json" "$@"\n' \
-            "$root/wayland/session.sh" "$labwc" > "$wrapper"
-        as_root install -Dm755 "$wrapper" /usr/local/bin/windows7-shell-wayland-session
-        as_root install -Dm644 "$root/session/windows7-shell-wayland.desktop" \
-            /usr/share/wayland-sessions/windows7-shell-wayland.desktop
-        printf 'Installed the Windows 7 shell Wayland session\n'
-    fi
-    if [[ $win2k == yes ]]; then
-        printf '#!/bin/bash\nexec %q %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/win2k-session.json" "$@"\n' \
-            "$root/wayland/session.sh" "$labwc" > "$wrapper"
-        as_root install -Dm755 "$wrapper" /usr/local/bin/win2k-shell-wayland-session
-        as_root install -Dm644 "$root/session/win2k-shell-wayland.desktop" \
-            /usr/share/wayland-sessions/win2k-shell-wayland.desktop
-        printf 'Installed the Windows 2000 shell Wayland session\n'
-    fi
+    as_root install -Dm755 "$wrapper" "/usr/local/bin/$name-wayland-session"
+    as_root install -Dm644 "$root/session/$name-wayland.desktop" "/usr/share/wayland-sessions/$name-wayland.desktop"
+    printf 'Installed the %s shell Wayland session (%s)\n' "$product" "$labwc"
 fi
 # Sessions of the other shells, set up earlier from this checkout with the
 # Python supervisor (session/supervisor.py, gone in 0.18): the login screen

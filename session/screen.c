@@ -11,13 +11,13 @@
  *    watched with inotify; the wineserver writes it within half a minute of a
  *    change).
  *  - The screen saver is the .scr the user chose, run with /s as Windows runs it.
- *  - Power Options' scheme (HKCU\Control Panel\PowerCfg, Wine patch 0287)
+ *  - Power Options' scheme (HKCU\Control Panel\PowerCfg, Wine patch 0295)
  *    says when the monitor goes off (DPMS, which the X server then does) and
  *    when the system goes to standby or hibernates (systemd, through logind,
  *    which locks the screen first as for any suspend). Without a scheme the
  *    session's "dpms" setting holds and the system does not sleep. In the
  *    Windows 7 session it is the active power plan instead (HKLM's
- *    Control\Power in system.reg, Wine patch 0344).
+ *    Control\Power in system.reg, Wine patch 0352).
  *  - One lock screen waits, ready but not shown (--standby), so that locking
  *    does not wait for a program to start; the next one is started when the
  *    screen is unlocked.
@@ -27,7 +27,7 @@
  *    the hidden prompt. A problem with the agent never keeps the screen from
  *    locking. An agent that ends is started again.
  *  - The lock screen (greeter/xp-lock.c) comes up when it is asked for: by
- *    LockWorkStation (Wine patch 0233 writes IPC/lock-request), by logind (lid
+ *    LockWorkStation (Wine patch 0239 writes IPC/lock-request), by logind (lid
  *    and suspend, session/logind-watch.c) or with "On resume, password
  *    protect" behind a starting screen saver. IPC/lock exists while the screen
  *    is locked; a lock screen that dies without unlocking is started again.
@@ -310,9 +310,22 @@ char **screen_agent_command(const char *agent, const char *helper, const char *a
         g_ptr_array_add(needed, g_strdup(helper));
     char *manifest = g_build_filename(assets, "manifest.json", NULL);
     if (shell && !strcmp(shell, "win2k")) {
-        /* Windows 2000's look (greeter/permission-w2k.c): msgina's banner, its fonts. */
-        g_ptr_array_add(needed, g_build_filename(assets, "system32/msgina.dll", NULL));
-        g_ptr_array_add(needed, g_build_filename(assets, "fonts/tahoma.ttf", NULL));
+        /* Windows 2000's look (greeter/permission-w2k.c): msgina's banner, its fonts. Windows
+         * Me's files and those of all before but NT have no msgina: the prompt needs none of them. */
+        char *old[] = {g_build_filename(assets, "drive_c/win2k/res/user32-win2k.dll", NULL),
+                       g_build_filename(assets, "resources/user32-win2k.dll", NULL)};
+        if (!is_file(old[0]) && !is_file(old[1])) {
+            g_ptr_array_add(needed, g_build_filename(assets, "system32/msgina.dll", NULL));
+            /* Windows NT 4.0's files (w4w extract-nt4) and 3.51's have no Tahoma. */
+            char *tahoma = g_build_filename(assets, "fonts/tahoma.ttf", NULL);
+            char *schemes = g_build_filename(assets, "schemes.reg", NULL);
+            bool nt4 = !is_file(tahoma) && is_file(schemes);
+            g_ptr_array_add(needed, nt4 ? g_build_filename(assets, "fonts/arial.ttf", NULL) : g_strdup(tahoma));
+            g_free(schemes);
+            g_free(tahoma);
+        }
+        g_free(old[0]);
+        g_free(old[1]);
     } else if (is_file(manifest) && shell && !strcmp(shell, "reactos")) {
         /* ReactOS's classic look (greeter/permission-classic.c). */
         g_ptr_array_add(needed, g_build_filename(assets, "resources/credui.dll", NULL));

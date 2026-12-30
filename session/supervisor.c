@@ -18,6 +18,7 @@
 #include "screen.h"
 #include "shells.h"
 #include "w4w.h"
+#include "bitmap-fonts.h"
 #include "xsettings.h"
 
 #include <dirent.h>
@@ -38,6 +39,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#include <xcb/randr.h>
 #include <xcb/xcb.h>
 
 #ifndef PR_SET_THP_DISABLE
@@ -72,9 +74,12 @@ static struct {
     const Shell *shell;
     char *root;
     char *wine, *prefix, *state, *ipc, *request, *proxy;
+    char *config_path;
+    char *language_notice; /* why the shell will not start in this locale, for the recovery terminal */
     bool compositor, xp, win7, win2k, guarded;
+    bool wine_waits; /* an update's Wine stays beside the one in use */
     char **env;
-    GPtrArray *wine_envs;          /* char ** each */
+    GPtrArray *wine_envs;          /* char ** each: the other prefixes' */
     const char *input_method;
     int dpi;
     bool cleartype;
@@ -84,9 +89,12 @@ static struct {
     char *linux_font;
     bool linux_menu;
     Json *network_places, *removable;
-    Proc *network, *menu, *pinned, *mounter, *drive_watch, *shares, *welcome, *wm;
+    Proc *network, *menu, *mounter, *drive_watch, *shares, *welcome, *wm;
     GArray *due;
-    bool composite;
+    bool composite, aero, glass_ran;
+    int glass_starts;
+    Proc *glass;     /* the Aero session's compositor (bridge-wm/glass.c) */
+    bool tear_free;
     GArray *wm_starts;
     char **shutdown_command, **reboot_command;
     Screen *guard;
@@ -99,6 +107,10 @@ static struct {
     double readiness_timeout;
     int failures;
     xcb_connection_t *x;
+    uint8_t randr_event;      /* RandR's first event; 0: monitors are not watched */
+    GHashTable *monitors;     /* the outputs that are connected (their ids) */
+    GPtrArray *plugged;       /* the names of those connected since hotplug() last ran */
+    double hotplug_at;        /* when it runs; 0: not now */
     xcb_window_t root_window;
     int screen_number;
     xcb_atom_t class_atom;
@@ -450,7 +462,7 @@ static char *shell_assets(void)
         if (assets && assets->type == J_STRING)
             result = g_strdup(assets->string);
         else {
-            char *name = g_strdup_printf(".local/assets-%s", S.shell->name);
+            char *name = g_strdup_printf(".local/assets-%s", S.shell->key);
             result = path(S.root, name, NULL);
             g_free(name);
         }
@@ -491,6 +503,137 @@ static char *xml_escape(const char *text)
     return g_string_free(out, FALSE);
 }
 
+/* Qt applications in the shell's look (qt/, docs/qt.md), classic or with its
+ * theme; "qt_style": false leaves them as they are.
+ * A platform theme chosen for the login (qt5ct, qt6ct, ...) would bring its
+ * own style and colors, and is left out. */
+static char **qt_environment(char **env)
+{
+    if (!json_truthy(S.config, "qt_style", true))
+        return env;
+    GString *plugins = g_string_new(NULL);
+    const char *versions[] = { "qt6", "qt5" };
+    for (int i = 0; i < 2; i++) {
+        char *directory = bridge(versions[i]);
+        char *style = path(directory, "styles/libwin4wine-style.so", NULL);
+        if (access(style, R_OK) == 0)
+            g_string_append_printf(plugins, "%s%s", plugins->len ? ":" : "", directory);
+        g_free(style);
+        g_free(directory);
+    }
+    if (plugins->len) {
+        const char *old = g_environ_getenv(env, "QT_PLUGIN_PATH");
+        if (old && *old)
+            g_string_append_printf(plugins, ":%s", old);
+        env = env_set(env, "QT_PLUGIN_PATH", plugins->str);
+        env = env_set(env, "QT_STYLE_OVERRIDE", "win4wine");
+        env = g_environ_unsetenv(env, "QT_QPA_PLATFORMTHEME");
+    } else {
+        say("The Qt style is not built (qt/build.sh): Qt applications keep their own look");
+    }
+    g_string_free(plugins, TRUE);
+    return env;
+}
+
+/* 100 * minor + micro of a GTK 3 library, from its file's name: libgtk-3.so.0.2420.32 is 3.24.52. */
+static int gtk3_version(const char *library)
+{
+    char *file = realpath(library, NULL);
+    int current = 0, age = 0;
+    const char *name = file ? strrchr(file, '/') : NULL;
+    if (!name || sscanf(name, "/libgtk-3.so.0.%d.%d", &current, &age) != 2)
+        current = age = 0;
+    free(file);
+    return current + age;
+}
+
+/* GTK 2 and 3 applications in the shell's look too (gtk/, docs/gtk.md);
+ * "gtk_style": false leaves them as they are. GTK 3 needs a library of our own
+ * for it, which is not used once the system has a newer one: programs may
+ * need what that one adds. */
+static char **gtk_environment(char **env)
+{
+    if (!json_truthy(S.config, "gtk_style", true))
+        return env;
+    char *gtk2 = bridge("gtk2"), *gtk3 = bridge("gtk3");
+    char *engine2 = path(gtk2, "2.10.0/engines/libwin4wine.so", NULL), *engine3 = path(gtk3, "libwin4wine-gtk3.so", NULL);
+    if (access(engine2, R_OK) == 0) {
+        const char *old = g_environ_getenv(env, "GTK_PATH");
+        char *paths = old && *old ? g_strconcat(gtk2, ":", old, NULL) : g_strdup(gtk2), *rc = path(gtk2, "gtkrc", NULL);
+        env = env_set(env, "GTK_PATH", paths);
+        env = env_set(env, "GTK2_RC_FILES", rc);
+        /* The library with the shell's file dialogs, if it was built */
+        char *library2 = path(gtk2, "libgtk-x11-2.0.so.0", NULL);
+        if (access(library2, R_OK) == 0) {
+            const char *old2 = g_environ_getenv(env, "LD_LIBRARY_PATH");
+            char *libraries = old2 && *old2 ? g_strconcat(gtk2, ":", old2, NULL) : g_strdup(gtk2);
+            env = env_set(env, "LD_LIBRARY_PATH", libraries);
+            g_free(libraries);
+        }
+        g_free(library2);
+        g_free(rc);
+        g_free(paths);
+    }
+    if (access(engine3, R_OK) == 0) {
+        char *library = path(gtk3, "libgtk-3.so.0", NULL), *note = path(gtk3, "system", NULL), *system = NULL;
+        const int own = gtk3_version(library);
+        g_file_get_contents(note, &system, NULL, NULL);
+        const int theirs = system ? gtk3_version(g_strstrip(system)) : 0;
+        if (own && theirs && own >= theirs) {
+            const char *old = g_environ_getenv(env, "LD_LIBRARY_PATH");
+            char *libraries = old && *old ? g_strconcat(gtk3, ":", old, NULL) : g_strdup(gtk3);
+            env = env_set(env, "LD_LIBRARY_PATH", libraries);
+            env = env_set(env, "GTK3_THEME_ENGINE", engine3);
+            env = g_environ_unsetenv(env, "GTK_THEME"); /* It would turn the engine off. */
+            g_free(libraries);
+        } else {
+            say("The system's GTK 3 (3.%d.%d) is newer than the style's (3.%d.%d): run gtk/build.sh again. "
+                "GTK 3 applications keep their own look", theirs / 100, theirs % 100, own / 100, own % 100);
+        }
+        g_free(system);
+        g_free(note);
+        g_free(library);
+    }
+    if (access(engine2, R_OK) != 0 || access(engine3, R_OK) != 0)
+        say("The GTK style is not built for %s (gtk/build.sh)", access(engine2, R_OK) == 0 ? "GTK 3" : access(engine3, R_OK) == 0 ? "GTK 2" : "GTK 2 and 3");
+    g_free(engine2);
+    g_free(engine3);
+    g_free(gtk2);
+    g_free(gtk3);
+    return env;
+}
+
+/* The shell's own file dialogs in Qt and GTK applications (session/file-dialog.c):
+ * Qt takes them from a platform theme (qt/platform.cpp), GTK from the patches of
+ * gtk/build.sh. "file_dialogs": false leaves the applications their own. */
+static char **file_dialog_environment(char **env)
+{
+    char *program = bridge("file-dialog"), *dialog = bridge("file-dialog.exe");
+    if (json_truthy(S.config, "file_dialogs", true) && access(program, X_OK) == 0 && access(dialog, R_OK) == 0) {
+        const char *versions[] = { "qt6", "qt5" };
+        env = env_set(env, "WIN4WINE_FILE_DIALOG", program);
+        env = env_set(env, "GTK_QT_FILE_DIALOG", "1");
+        env = env_set(env, "GTK_QT_FILE_DIALOG_PROGRAM", program);
+        for (int i = 0; i < 2; i++) {
+            char *directory = bridge(versions[i]), *theme = path(directory, "platformthemes/libwin4wine-platform.so", NULL);
+            const char *old = g_environ_getenv(env, "QT_PLUGIN_PATH");
+            if (access(theme, R_OK) == 0) {
+                if (!old || !strstr(old, directory)) {
+                    char *plugins = old && *old ? g_strconcat(directory, ":", old, NULL) : g_strdup(directory);
+                    env = env_set(env, "QT_PLUGIN_PATH", plugins);
+                    g_free(plugins);
+                }
+                env = env_set(env, "QT_QPA_PLATFORMTHEME", "win4wine");
+            }
+            g_free(theme);
+            g_free(directory);
+        }
+    }
+    g_free(dialog);
+    g_free(program);
+    return env;
+}
+
 /* Prefer one family for Linux applications' sans-serif text.
  *
  * The prefix's Fonts directory is added so that the XP shell's own fonts,
@@ -508,6 +651,21 @@ static char *font_config(void)
                                  "<fontconfig>\n"
                                  "  <include ignore_missing=\"yes\">/etc/fonts/fonts.conf</include>\n");
     g_string_append_printf(text, "  <dir>%s</dir>\n", fonts_escaped);
+    /* The bitmap fonts among them in a form that has Unicode's characters */
+    char *bitmaps = path(directory, "bitmap", NULL), *bitmaps_escaped = xml_escape(bitmaps);
+    char **replaced = bitmap_fonts(fonts, bitmaps, S.dpi);
+    if (*replaced)
+        g_string_append_printf(text, "  <dir>%s</dir>\n  <selectfont><rejectfont>", bitmaps_escaped);
+    for (char **file = replaced; *file; file++) {
+        char *escaped = xml_escape(*file);
+        g_string_append_printf(text, "<glob>%s</glob>", escaped);
+        g_free(escaped);
+    }
+    if (*replaced)
+        g_string_append(text, "</rejectfont></selectfont>\n");
+    g_strfreev(replaced);
+    g_free(bitmaps);
+    g_free(bitmaps_escaped);
     const char *generics[] = { "sans-serif", "Sans", "system-ui" };
     for (int i = 0; i < 3; i++)
         g_string_append_printf(text, "  <alias binding=\"strong\"><family>%s</family>"
@@ -666,6 +824,46 @@ static GPtrArray *missing_frontends(void)
     return missing;
 }
 
+/* Ubuntu's login (im-config) has started IBus on this display, unless the user
+ * chose otherwise. fcitx5 ends it when it is ready; until then IBus starts up
+ * on a processor that the shell needs. The daemon comes first (the lowest
+ * number), then its panel and helpers, which would wait for another daemon. */
+static void end_ibus(void)
+{
+    const char *display = g_getenv("DISPLAY");
+    if (!display)
+        return;
+    char *ours = g_strconcat("DISPLAY=", display, NULL);
+    DIR *d = opendir("/proc");
+    struct dirent *e;
+    while (d && (e = readdir(d))) {
+        int pid = atoi(e->d_name);
+        char *folder = pid > 0 ? g_strdup_printf("/proc/%d", pid) : NULL, *name = NULL, *environment = NULL;
+        struct stat st;
+        gsize size = 0;
+        if (folder && !stat(folder, &st) && st.st_uid == getuid()) {
+            char *comm = g_build_filename(folder, "comm", NULL), *env = g_build_filename(folder, "environ", NULL);
+            if (g_file_get_contents(comm, &name, NULL, NULL) && g_str_has_prefix(name, "ibus-") &&
+                strcmp(name, "ibus-portal\n") &&
+                g_file_get_contents(env, &environment, &size, NULL)) {
+                for (char *v = environment; v < environment + size; v += strlen(v) + 1)
+                    if (!strcmp(v, ours)) {
+                        kill(pid, SIGTERM);
+                        break;
+                    }
+            }
+            g_free(comm);
+            g_free(env);
+        }
+        g_free(folder);
+        g_free(name);
+        g_free(environment);
+    }
+    if (d)
+        closedir(d);
+    g_free(ours);
+}
+
 static Proc *start_input_method(void)
 {
     if (!S.input_method || xim_server("fcitx"))
@@ -683,6 +881,7 @@ static Proc *start_input_method(void)
     }
     g_ptr_array_free(missing, TRUE);
     fcitx_defaults();
+    end_ibus();
     char **command = strv_new("fcitx5", NULL);
     Proc *p = spawn(command, "fcitx5");
     g_strfreev(command);
@@ -728,9 +927,17 @@ static void start_linux_menu(void)
 
 /* Once the shell is up: it starts Wine, whose desktop process the shell must
  * be the first to start. Switched off, it removes its shortcuts. */
+/* Windows NT 3.51's session: Program Manager and File Manager show no
+ * Network Neighborhood, no shell menus and no AutoRun. */
+static bool nt351(void)
+{
+    static const char *const versions[] = {"nt351", "wfw311", "win211", "win101", NULL};
+    return S.shell->version && g_strv_contains(versions, S.shell->version);
+}
+
 static void start_network_places(void)
 {
-    if (S.network || (!S.xp && !S.win2k))
+    if (S.network || nt351() || (!S.xp && !S.win2k))
         return;
     char *links = bridge("linux-links.exe");
     bool have = is_file(links);
@@ -792,13 +999,82 @@ static void start_removable(void)
 static void start_shell_verbs(void)
 {
     char *launch = bridge("linux-launch.exe"), *verbs = bridge("shell-verbs");
-    if (!S.xp && is_file(launch) && is_executable(verbs)) {
+    if (!S.xp && !nt351() && is_file(launch) && is_executable(verbs)) {
         char **command = strv_new(verbs, S.prefix, "--wine", S.wine, NULL);
         spawn(command, "shell-verbs");
         g_strfreev(command);
     }
     g_free(verbs);
     g_free(launch);
+}
+
+/* Whether Windows 8's or 8.1's Explorer runs its own immersive shell, which w4w
+ * has set up (w4w/internal/win7/immersive.go) */
+static bool own_immersive(void)
+{
+    char *immersive = path(S.prefix, ".w7-immersive", NULL);
+    const bool own = is_file(immersive);
+    g_free(immersive);
+    return own;
+}
+
+/* Windows 10's immersive shell looks for what sihost.exe offers as it starts, and
+ * Explorer ends without it (xp-explorer/helpers/w10-host.c). */
+static void shell_host(void)
+{
+    char *program = path(S.prefix, "drive_c/w7/w10-host.exe", NULL);
+    if (own_immersive() && is_file(program)) {
+        char **command = strv_new(S.wine, "C:\\w7\\w10-host.exe", NULL);
+        Proc *host = spawn(command, "w10-host");
+        g_strfreev(command);
+        proc_wait(host, 25);
+    }
+    g_free(program);
+}
+
+/* The Start screen (Windows 10's Start menu) is not Microsoft's where its
+ * immersive shell does not run, but win4wine's (xp-explorer/helpers/startscreen.c).
+ * With Windows 10's own, the network icon's panel still is. */
+static void start_screen(void)
+{
+    if (!S.shell->version || strcmp(S.shell->version, "8"))
+        return;
+    bool panels = own_immersive();
+    if (panels && strcmp(S.shell->key, "win10") && strcmp(S.shell->key, "win1507"))
+        return;
+    char *program = bridge("startscreen.exe");
+    if (is_file(program)) {
+        char **command = strv_new(S.wine, program, panels ? "/panels" : NULL, NULL);
+        spawn(command, "startscreen");
+        g_strfreev(command);
+    } else
+        say("startscreen.exe is not built (bridge-wm/build.sh): no Start screen");
+    g_free(program);
+}
+
+/* At the first login Windows 8's Explorer makes its copy of the wallpaper
+ * before it has the picture, and keeps the black copy: whether there is none
+ * yet, before Explorer starts, and then the wallpaper once again. */
+static bool no_wallpaper_copy(void)
+{
+    if (!own_immersive())
+        return false;
+    char *users = path(S.prefix, "drive_c/users", g_get_user_name(), NULL);
+    char *themes = path(users, "AppData/Roaming/Microsoft/Windows/Themes", NULL), *copies = path(themes, "CachedFiles", NULL);
+    bool none = g_file_test(themes, G_FILE_TEST_IS_DIR) && !g_file_test(copies, G_FILE_TEST_IS_DIR);
+    g_free(copies);
+    g_free(themes);
+    g_free(users);
+    return none;
+}
+
+static void wallpaper_again(void)
+{
+    char *program = bridge("theme-settings.exe");
+    char **command = strv_new(S.wine, program, "wallpaper", NULL);
+    spawn(command, "wallpaper");
+    g_strfreev(command);
+    g_free(program);
 }
 
 /* Once the shell is up: the network drives to be reconnected at logon, as
@@ -820,7 +1096,7 @@ static void reconnect_drives(void)
 static void start_autorun(void)
 {
     char *program = path(S.prefix, "drive_c/win2k/bin/autoplay.exe", NULL);
-    if (S.win2k && is_file(program)) {
+    if (S.win2k && !nt351() && is_file(program)) {
         char **command = strv_new(S.wine, "C:\\win2k\\bin\\autoplay.exe", "--watch", NULL);
         spawn(command, "autorun");
         g_strfreev(command);
@@ -909,21 +1185,39 @@ static Proc *keyboard(void)
     return p;
 }
 
-/* Pin the most used programs in the Start menu's left column.
- *
- * XP's own list of them stays empty under Wine; XP Explorer's startmenu.exe
- * (w4w extras) counts them from XP's usage data. It runs in the
- * shell's Wine, a while after the shell is up: before the shell it had to
- * start Wine and stop it again, which took 10 s of each login on an Atom N550. */
-static void pin_recent(void)
+/* The shells of Windows 2000 and XP mark the Documents folder, which all the desktops share, as "My Documents"
+ * in its desktop.ini. Windows Vista and later write no such line, and with it they show that class's small old
+ * icon in place of the folder's own. */
+static void documents_class(void)
 {
-    char *helper = path(S.prefix, "drive_c/xp/bin/startmenu.exe", NULL);
-    if (!S.pinned && S.xp && is_file(helper)) {
-        char **command = strv_new(S.wine, "C:\\xp\\bin\\startmenu.exe", "recent", NULL);
-        S.pinned = spawn(command, "startmenu");
-        g_strfreev(command);
+    static const char line[] = "CLSID2={450d8fba-ad25-11d0-98a8-0800361b1103}\r\n";
+    char *ini, *text = NULL;
+    gsize size = 0, length = 2 * strlen(line);
+
+    if (!S.win7)
+        return;
+    ini = path(S.prefix, "drive_c/users", g_get_user_name(), "Documents/desktop.ini", NULL);
+    if (g_file_get_contents(ini, &text, &size, NULL) && size > 2 && size < 65536 && !memcmp(text, "\xff\xfe", 2)) {
+        for (gsize at = 2; at + length <= size; at += 2) {
+            gsize i = 0;
+            while (i < length && (i & 1 ? !text[at + i] : g_ascii_tolower(text[at + i]) == g_ascii_tolower(line[i / 2])))
+                i++;
+            if (i < length)
+                continue;
+            /* in place: the file keeps its attributes */
+            FILE *file = fopen(ini, "r+b");
+            if (file) {
+                memmove(text + at, text + at + length, size - at - length);
+                if (fwrite(text, 1, size - length, file) == size - length && !fflush(file) &&
+                    ftruncate(fileno(file), size - length))
+                    fprintf(stderr, "%s: %s\n", ini, g_strerror(errno));
+                fclose(file);
+            }
+            break;
+        }
     }
-    g_free(helper);
+    g_free(text);
+    g_free(ini);
 }
 
 /* Welcome screen -------------------------------------------------------------- */
@@ -948,8 +1242,11 @@ static void show_welcome(const char *mode)
     char *script = bridge(S.welcome_screen);
     char *dpi = g_strdup_printf("%d", S.dpi);
     char **command = strv_new(script, mode, "--dpi", dpi, NULL);
-    if (!strcmp(S.welcome_screen, "xp-splash")) {
-        char *assets = xp_assets();
+    /* (Vista's from its own files: the greeter's may be Windows 7's, or, as for
+     * Windows 7 itself, not set up.) */
+    if (!strcmp(S.welcome_screen, "xp-splash") || S.shell->version ||
+        (!strcmp(S.welcome_screen, "w7-splash") && !is_file("/etc/win4wine/win7-greeter.json"))) {
+        char *assets = shell_assets();
         strv_append(&command, "--assets");
         strv_append(&command, assets);
         g_free(assets);
@@ -963,6 +1260,26 @@ static void show_welcome(const char *mode)
     g_free(dpi);
     g_free(script);
     g_free(log);
+}
+
+/* Run COMMAND, the prefix's stage. It is a moment's work, except at the first
+ * logon after Wine or win4wine was updated, when it takes minutes. */
+static int prepare_prefix(char *const command[])
+{
+    SpawnOptions o = { 0 };
+    /* Not Wine's box about it, over the Welcome screen. */
+    g_setenv("WIN4WINE_HIDE_UPDATE", "1", TRUE);
+    Proc *stage = proc_spawn(command, &o);
+    g_unsetenv("WIN4WINE_HIDE_UPDATE");
+    if (!stage)
+        return -1000;
+    if (!proc_wait(stage, 3)) {
+        say("Preparing the prefix (the first logon after an update)");
+        proc_wait(stage, -1);
+    }
+    int status = stage->status;
+    proc_free(stage);
+    return status;
 }
 
 static void sleep_seconds(double seconds)
@@ -1021,6 +1338,73 @@ static void start_wm(void)
     g_free(wm);
 }
 
+/* Whether a graphics card draws the screen, not a virtual machine's card or a
+ * plain framebuffer: one with a render node and none of these drivers. */
+static bool real_gpu(void)
+{
+    static const char *const virtual[] = { "virtio_gpu", "virtio-pci", "vmwgfx", "vboxvideo", "qxl", "bochs-drm", "cirrus",
+                                           "cirrus-qemu", "hyperv_drm", "simple-framebuffer", "vkms", "vgem", NULL };
+    bool found = false;
+    glob_t g;
+    if (glob("/sys/class/drm/renderD*/device/driver", 0, NULL, &g) != 0)
+        return false;
+    for (size_t i = 0; i < g.gl_pathc && !found; i++) {
+        char *driver = realpath(g.gl_pathv[i], NULL);
+        if (driver) {
+            char *name = g_path_get_basename(driver);
+            found = !g_strv_contains(virtual, name);
+            g_free(name);
+        }
+        free(driver);
+    }
+    globfree(&g);
+    return found;
+}
+
+/* session.json "tear_free": true, where a graphics card does the work. */
+static bool tear_free(Json *config)
+{
+    return json_truthy(config, "tear_free", false) && real_gpu();
+}
+
+/* X draws straight into the picture that the monitor is showing, so a moving
+ * window's edges are out of line between two parts of the screen (tearing).
+ * bridge-wm/frames.c shows whole pictures in step with the monitor. */
+static Proc *start_frames(void)
+{
+    if (!S.tear_free || S.compositor || S.aero) /* the Aero look has a compositor of its own */
+        return NULL;
+    char *program = bridge("frames");
+    Proc *p = NULL;
+    if (is_executable(program)) {
+        char **command = strv_new(program, NULL);
+        p = spawn(command, "frames");
+        g_strfreev(command);
+    } else
+        say("No %s: run bridge-wm/build.sh (scripts/setup.sh does)", program);
+    g_free(program);
+    return p;
+}
+
+/* Again when it ended, at most three times in two minutes; X then draws by
+ * itself. Not when it cannot work here (3), as with a compositing manager. */
+static Proc *restart_frames(Proc *ended, GArray *restarts)
+{
+    if (ended->status == 3) {
+        say("whole pictures are not available here; see frames.log");
+        return NULL;
+    }
+    double now = monotonic();
+    g_array_append_val(restarts, now);
+    while (restarts->len && now - g_array_index(restarts, double, 0) > 120)
+        g_array_remove_index(restarts, 0);
+    if (restarts->len > 3) {
+        say("frames keeps exiting; see frames.log");
+        return NULL;
+    }
+    return start_frames();
+}
+
 /* Wait until the WM manages the screen (_NET_SUPPORTING_WM_CHECK), or has
  * ended (check_wm then decides). */
 static void wait_wm(double timeout)
@@ -1038,9 +1422,54 @@ static void wait_wm(double timeout)
     }
 }
 
+/* The compositor of the Aero sessions. Wine's programs draw glass when it runs
+ * at their start (WIN4WINE_COMPOSITION); without it the session has the Basic look. */
+static void start_glass(void)
+{
+    char *program = bridge("glass");
+    if (!is_executable(program)) {
+        say("No compositor at %s: run bridge-wm/build.sh (scripts/setup.sh does); no glass", program);
+        g_free(program);
+        return;
+    }
+    /* its pictures of glass: the prefix's own theme, the user's Windows' */
+    char *theme = path(S.prefix, "drive_c/windows/resources/themes/Aero/aero.msstyles", NULL);
+    char **command = strv_new(program, "--theme", theme, NULL);
+    g_free(theme);
+    S.glass = spawn(command, "glass");
+    S.glass_starts++;
+    g_strfreev(command);
+    g_free(program);
+    char *name = g_strdup_printf("_NET_WM_CM_S%d", S.screen_number);
+    xcb_atom_t selection = atom(name);
+    g_free(name);
+    double end = monotonic() + 3;
+    while (monotonic() < end && !proc_poll(S.glass)) {
+        xcb_get_selection_owner_reply_t *r =
+            xcb_get_selection_owner_reply(S.x, xcb_get_selection_owner(S.x, selection), NULL);
+        bool owned = r && r->owner;
+        free(r);
+        if (owned) {
+            S.env = env_set(S.env, "WIN4WINE_COMPOSITION", "1");
+            S.glass_ran = true;
+            return;
+        }
+        sleep_seconds(0.02);
+    }
+    say("The compositor does not run (glass.log); no glass");
+}
+
+/* The windows keep drawing for glass: start it again when it has ended. */
+static void check_glass(void)
+{
+    if (S.glass && proc_poll(S.glass) && !S.stopping && S.glass_starts < 4 && S.glass_ran)
+        start_glass();
+}
+
 /* Start the WM again when it has ended; fatal when it ends too often. */
 static void check_wm(const char *when)
 {
+    check_glass();
     if (!S.wm || !proc_poll(S.wm) || S.stopping)
         return;
     double now = monotonic();
@@ -1205,11 +1634,14 @@ static bool tray(void)
         if (p) {
             int length = xcb_get_property_value_length(p);
             char *value = g_strndup(xcb_get_property_value(p), length);
-            match = !g_ascii_strcasecmp(value, "shell_traywnd");
+            /* Windows NT 3.51 has no taskbar: its desktop window (nt351-shell.exe) */
+            match = !g_ascii_strcasecmp(value, nt351() ? "win4winedesktop" : "shell_traywnd");
             g_free(value);
             free(p);
         }
-        if (!match || !viewable(w))
+        /* Windows 8.1 hides its taskbar while Start or an app covers the screen */
+        const bool hidden = match && !viewable(w);
+        if (!match || (hidden && (w != S.tray_window || !own_immersive())))
             continue;
         if (S.tray_window != w)
             watch(w);
@@ -1232,6 +1664,83 @@ static bool tray(void)
         return tray();
     }
     return false;
+}
+
+/* Monitors plugged in or out on X (session/settings.c, "display-hotplug"). */
+
+/* Note whether OUTPUT is connected; its name when it just was, for the caller to free. */
+static char *note_monitor(xcb_randr_output_t output, bool *changed)
+{
+    char *name = NULL;
+    xcb_randr_get_output_info_reply_t *info = xcb_randr_get_output_info_reply(
+        S.x, xcb_randr_get_output_info(S.x, output, XCB_CURRENT_TIME), NULL);
+    if (!info)
+        return NULL;
+    bool known = g_hash_table_contains(S.monitors, GUINT_TO_POINTER(output));
+    bool connected = info->connection == XCB_RANDR_CONNECTION_CONNECTED;
+    if (connected && !known) {
+        g_hash_table_add(S.monitors, GUINT_TO_POINTER(output));
+        name = g_strndup((const char *)xcb_randr_get_output_info_name(info),
+                         xcb_randr_get_output_info_name_length(info));
+    } else if (!connected && known) {
+        g_hash_table_remove(S.monitors, GUINT_TO_POINTER(output));
+    }
+    *changed = connected != known;
+    free(info);
+    return name;
+}
+
+/* After the recorded modes are set: those outputs are there from the start. */
+static void watch_monitors(void)
+{
+    const xcb_query_extension_reply_t *randr = xcb_get_extension_data(S.x, &xcb_randr_id);
+    if (!randr || !randr->present)
+        return;
+    /* (RandR's requests need the client's version first.) */
+    free(xcb_randr_query_version_reply(S.x, xcb_randr_query_version(S.x, 1, 3), NULL));
+    S.monitors = g_hash_table_new(NULL, NULL);
+    S.plugged = g_ptr_array_new_with_free_func(g_free);
+    xcb_randr_select_input(S.x, S.root_window, XCB_RANDR_NOTIFY_MASK_OUTPUT_CHANGE);
+    xcb_randr_get_screen_resources_current_reply_t *r = xcb_randr_get_screen_resources_current_reply(
+        S.x, xcb_randr_get_screen_resources_current(S.x, S.root_window), NULL);
+    if (!r)
+        return;
+    xcb_randr_output_t *outputs = xcb_randr_get_screen_resources_current_outputs(r);
+    bool changed;
+    for (int i = 0; i < xcb_randr_get_screen_resources_current_outputs_length(r); i++)
+        g_free(note_monitor(outputs[i], &changed));
+    free(r);
+    S.randr_event = randr->first_event;
+}
+
+/* An event of the X connection: a monitor's waits for the others of a docking
+ * station, and for a program of the user's that sets the outputs itself. */
+static void monitor_event(const xcb_generic_event_t *e)
+{
+    const xcb_randr_notify_event_t *notify = (const void *)e;
+    if (!S.randr_event || (e->response_type & 0x7f) != S.randr_event + XCB_RANDR_NOTIFY ||
+        notify->subCode != XCB_RANDR_NOTIFY_OUTPUT_CHANGE)
+        return;
+    bool changed = false;
+    char *name = note_monitor(notify->u.oc.output, &changed);
+    if (name)
+        g_ptr_array_add(S.plugged, name);
+    if (changed)
+        S.hotplug_at = monotonic() + 1;
+}
+
+static void hotplug(void)
+{
+    S.hotplug_at = 0;
+    char *helper = bridge("settings"), *layout = path(S.ipc, "displays-before.json", NULL);
+    char **command = strv_new(helper, "display-hotplug", layout, NULL);
+    for (guint i = 0; i < S.plugged->len; i++)
+        strv_append(&command, S.plugged->pdata[i]);
+    g_ptr_array_set_size(S.plugged, 0);
+    spawn(command, "settings");
+    g_strfreev(command);
+    g_free(layout);
+    g_free(helper);
 }
 
 static void check_x(void)
@@ -1281,7 +1790,12 @@ static void wait_for(Proc **procs, int count, double timeout)
         if (!queued && !S.stopping) {
             for (guint i = 0; i < fds->len; i++)
                 pfds[i].revents = 0;
-            int r = poll(pfds, fds->len, timeout < 0 ? -1 : (int)ceil(timeout * 1000));
+            double sleep = timeout;
+            if (S.hotplug_at) {
+                double left = fmax(0, S.hotplug_at - monotonic());
+                sleep = timeout < 0 ? left : fmin(timeout, left);
+            }
+            int r = poll(pfds, fds->len, sleep < 0 ? -1 : (int)ceil(sleep * 1000));
             if (r > 0)
                 for (guint i = 1; i < fds->len; i++)
                     other = other || pfds[i].revents;
@@ -1292,9 +1806,12 @@ static void wait_for(Proc **procs, int count, double timeout)
         bool moves = true;
         for (xcb_generic_event_t *e = queued ? queued : xcb_poll_for_event(S.x); e; e = xcb_poll_for_event(S.x)) {
             moves = (e->response_type & 0x7f) == XCB_CONFIGURE_NOTIFY && moves;
+            monitor_event(e);
             free(e);
         }
         check_x();
+        if (S.hotplug_at && monotonic() >= S.hotplug_at && !S.stopping)
+            hotplug();
         /* Without a timeout the taskbar is up: windows that only move or
          * change size (each step of a drag) need no check. */
         if (timeout >= 0 || !moves || S.stopping || other) {
@@ -1313,8 +1830,8 @@ static void stop_wine(void)
 {
     char *directory = g_path_get_dirname(S.wine);
     char *server = path(directory, "wineserver", NULL);
-    for (guint i = 0; i < S.wine_envs->len; i++) {
-        char **env = S.wine_envs->pdata[i];
+    for (guint i = 0; i <= S.wine_envs->len; i++) {
+        char **env = i ? S.wine_envs->pdata[i - 1] : S.env;
         char **kill_command = strv_new(server, "-k", NULL), **wait_command = strv_new(server, "-w", NULL);
         run_command(kill_command, env, NULL, false, 10);
         run_command(wait_command, env, NULL, false, 10);
@@ -1323,6 +1840,31 @@ static void stop_wine(void)
     }
     g_free(server);
     g_free(directory);
+}
+
+/* XP Explorer's additions that an update during a session could not make
+ * (scripts/setup.sh leaves the file); the Welcome screen covers it. Once: a
+ * failure must not slow down every login. */
+static void add_additions(void)
+{
+    char *pending = path(S.prefix, ".additions-pending", NULL);
+    if (S.xp && !S.wine_waits && is_file(pending)) {
+        char *script = path(S.root, "scripts/xp-additions.sh", NULL);
+        char *log = path(S.state, "additions.log", NULL);
+        /* Its whole process group, if it hangs: the login must go on. */
+        char **command = strv_new("timeout", "-k", "10", "1200", script, S.prefix, S.wine, NULL);
+        double started = monotonic();
+        int result = run_command(command, NULL, log, false, -1);
+        if (result)
+            say("The XP Explorer additions failed (%d): see %s and run scripts/setup.sh again", result, log);
+        else
+            say("Added the XP Explorer additions in %.0f s", monotonic() - started);
+        unlink(pending);
+        g_strfreev(command);
+        g_free(log);
+        g_free(script);
+    }
+    g_free(pending);
 }
 
 /* Wayland: the outputs' scale and place (wlr-randr), and Win32's primary monitor.
@@ -1376,8 +1918,9 @@ static void configure_outputs(void)
         strv_append(&command, "--output");
         strv_append(&command, name);
         const char *options[][2] = { { "mode", "--mode" }, { "custom_mode", "--custom-mode" },
-                                     { "position", "--pos" }, { "scale", "--scale" } };
-        for (int k = 0; k < 4; k++) {
+                                     { "position", "--pos" }, { "scale", "--scale" },
+                                     { "transform", "--transform" } };
+        for (int k = 0; k < 5; k++) {
             Json *v = json_get(settings, options[k][0]);
             if (!v)
                 continue;
@@ -1452,6 +1995,14 @@ static bool end_requested(Proc *shell)
     status_write("ending", extra);
     g_free(extra);
     tell_welcome("saving");
+    if (!S.compositor) {
+        /* A rotation made from Linux, for the next logon (session/settings.c). */
+        char *helper = bridge("settings");
+        char **record = strv_new(helper, "display-logoff", NULL);
+        run_command(record, S.env, NULL, false, 10);
+        g_strfreev(record);
+        g_free(helper);
+    }
     S.stopping = true;
     char **command = !strcmp(request, "shutdown") ? S.shutdown_command
                    : !strcmp(request, "reboot")   ? S.reboot_command : NULL;
@@ -1465,6 +2016,68 @@ static bool end_requested(Proc *shell)
     }
     g_free(text);
     return true;
+}
+
+/* The files of Windows 7 and its relatives have their texts in MUI files, of which the prefix holds
+ * the installation medium's language only (C:\w7\ja-JP), and Wine looks for
+ * the session's language and for en-US (patch 0102). Without either the shell
+ * has no menus or strings and ends at once: say so in the log, and in the
+ * recovery terminal when it comes to that. LOCALE is the session's. */
+static void check_language(const char *locale)
+{
+    if (!S.win7)
+        return;
+    /* ja_JP.UTF-8@x is ja-JP; C and POSIX are en-US */
+    char *wanted = g_strdup(locale ? locale : "");
+    wanted[strcspn(wanted, ".@")] = 0;
+    g_strdelimit(wanted, "_", '-');
+    if (!*wanted || !g_ascii_strcasecmp(wanted, "C") || !g_ascii_strcasecmp(wanted, "POSIX")) {
+        g_free(wanted);
+        wanted = g_strdup("en-US");
+    }
+    char *folder = path(S.prefix, "drive_c/w7", NULL), *held = NULL;
+    bool found = false;
+    GDir *dir = g_dir_open(folder, 0, NULL);
+    const char *name;
+    while (dir && (name = g_dir_read_name(dir))) {
+        char *mui = path(folder, name, "w7-explorer.exe.mui", NULL);
+        if (is_file(mui)) {
+            /* A locale without a country ("ja") is its language's default one. */
+            size_t n = strlen(wanted);
+            if (!g_ascii_strcasecmp(name, "en-US") || !g_ascii_strcasecmp(name, wanted) ||
+                (!strchr(wanted, '-') && !g_ascii_strncasecmp(name, wanted, n) && name[n] == '-'))
+                found = true;
+            else if (!held)
+                held = g_strdup(name);
+        }
+        g_free(mui);
+    }
+    if (dir)
+        g_dir_close(dir);
+    if (!found && held) {
+        char *works = g_strdup(held);
+        g_strdelimit(works, "-", '_');
+        say("The session's locale is %s, but the prefix holds the shell's texts in %s only (the installation "
+            "medium's language): the shell is not expected to start. Set \"locale\" in %s to %s.UTF-8",
+            locale && *locale ? locale : "unset", held, S.config_path, works);
+        bool japanese = g_str_has_prefix(json_str(S.config, "locale", ""), "ja");
+        S.language_notice = g_strdup_printf(
+            japanese ? "シェルを起動できませんでした。\n\n"
+                       " セッションのロケールは %s ですが、この prefix にある表示言語は\n"
+                       " %s だけです（インストール メディアの言語）。\n\n"
+                       " %s の\n"
+                       " \"locale\" を %s.UTF-8 にして、ログインし直してください。"
+                     : "The shell could not be started.\n\n"
+                       " The session's locale is %s, but this prefix holds the display\n"
+                       " language %s only (the installation medium's language).\n\n"
+                       " Set \"locale\" in %s\n"
+                       " to %s.UTF-8 and log in again.",
+            locale && *locale ? locale : "-", held, S.config_path, works);
+        g_free(works);
+    }
+    g_free(held);
+    g_free(folder);
+    g_free(wanted);
 }
 
 static void fallback(void)
@@ -1488,8 +2101,18 @@ static void fallback(void)
     char *home = windows_path(g_get_home_dir());
     char **explorer = strv_new(S.wine, "explorer", home, NULL);
     char **xterm = strv_new("xterm", "-title", "win4wine shell recovery", NULL);
+    if (S.language_notice) {
+        /* The reason first, then the shell as without one. */
+        const char *more[] = { "-u8", "-fa", "Monospace", "-fs", "10", "-e", "sh", "-c",
+                               "printf '\\n %s\\n\\n' \"$WIN4WINE_NOTICE\"; unset WIN4WINE_NOTICE; "
+                               "exec \"${SHELL:-/bin/sh}\"", NULL };
+        for (int i = 0; more[i]; i++)
+            strv_append(&xterm, more[i]);
+    }
     Proc *browser = spawn_env(explorer, "fallback", env);
-    Proc *terminal = spawn_env(xterm, "recovery-terminal", env);
+    char **terminal_env = S.language_notice ? env_set(g_strdupv(env), "WIN4WINE_NOTICE", S.language_notice) : NULL;
+    Proc *terminal = spawn_env(xterm, "recovery-terminal", terminal_env ? terminal_env : env);
+    g_strfreev(terminal_env);
     g_strfreev(explorer);
     g_strfreev(xterm);
     g_free(home);
@@ -1515,13 +2138,18 @@ static void run(void)
             say("display-restore did not finish");
         g_strfreev(command);
         g_free(helper);
+        watch_monitors();
     }
+    Proc *frames = start_frames();
     show_welcome("logon");
     if (!S.compositor) {
         start_wm();
         wait_wm(3);
         check_wm("at its start");
+        if (S.aero)
+            start_glass();
     }
+    GArray *frames_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     if (S.cursor_theme && !S.compositor) {
         char *xsetroot = which("xsetroot");
         if (xsetroot) {
@@ -1545,6 +2173,7 @@ static void run(void)
     Proc *im = start_input_method();
     GArray *im_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     /* The keyboard layout is set meanwhile; Wine reads it when it starts. */
+    documents_class();
     Proc *layout = keyboard();
     /* The mouse and keyboard settings of Mouse and Keyboard Properties, which
      * Wine passes on as they change (session/settings.c). */
@@ -1561,11 +2190,21 @@ static void run(void)
     strv_append(&command, S.prefix);
     strv_append(&command, "--wine");
     strv_append(&command, S.wine);
-    int staged = run_command(command, NULL, NULL, false, -1);
+    add_additions();
+    /* The locale the shell will run in, which need not be the prefix's. */
+    const char *locale = json_str(S.config, "locale", NULL);
+    if (!locale || !*locale)
+        locale = getenv("LC_ALL");
+    if (!locale || !*locale)
+        locale = getenv("LANG");
+    g_setenv("WIN4WINE_LOCALE", locale ? locale : "", TRUE);
+    int staged = prepare_prefix(command);
+    g_unsetenv("WIN4WINE_LOCALE");
     g_strfreev(command);
     g_free(w4w);
     if (staged != 0)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
+    check_language(locale);
     if (layout && !proc_wait(layout, 30))
         halt1(layout);
     /* Wine's desktop process keeps the environment of the program that started
@@ -1590,6 +2229,8 @@ static void run(void)
         Proc *proxy = spawn(proxy_command, "proxy");
         g_strfreev(proxy_command);
         g_free(ipc_win);
+        const bool first_wallpaper = no_wallpaper_copy();
+        shell_host();
         char **shell_command = strv_new(S.wine, S.shell->command, NULL);
         Proc *shell = spawn(shell_command, "xp-shell");
         g_strfreev(shell_command);
@@ -1600,6 +2241,8 @@ static void run(void)
             check_wm("during the session");
             if (im && proc_poll(im))
                 im = restart_input_method(im_restarts);
+            if (frames && proc_poll(frames))
+                frames = restart_frames(frames, frames_restarts);
             bool has_tray = tray();
             if (has_tray && !ready) {
                 ready = true;
@@ -1611,11 +2254,16 @@ static void run(void)
                     play_logon_sound();
                 start_guard();
                 start_removable();
+                start_screen();
                 /* One at a time, while the desktop is already usable */
                 Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 9, reconnect_drives },
                                 { 10, start_drive_watch }, { 11, start_autorun },
-                                { 12, start_shares }, { 15, start_network_places }, { 30, pin_recent } };
+                                { 12, start_shares }, { 15, start_network_places } };
                 later(tasks, G_N_ELEMENTS(tasks));
+                if (first_wallpaper) {
+                    Due again = { monotonic() + 3, wallpaper_again };
+                    g_array_append_val(S.due, again);
+                }
             }
             if (ready && has_tray)
                 missing = -1;
@@ -1632,8 +2280,8 @@ static void run(void)
             /* While the shell starts, its taskbar may get its class or size
              * without an event this client sees; check every second. */
             double next_due = run_due();
-            Proc *procs[] = { S.wm, im, proxy, shell };
-            wait_for(procs, 4, ready && missing < 0 ? next_due : 1);
+            Proc *procs[] = { S.wm, im, frames, proxy, shell };
+            wait_for(procs, 5, ready && missing < 0 ? next_due : 1);
         }
         if (S.stopping)
             break;
@@ -1659,6 +2307,7 @@ static void run(void)
     }
     g_array_free(crashes, TRUE);
     g_array_free(im_restarts, TRUE);
+    g_array_free(frames_restarts, TRUE);
 }
 
 static void close_session(void)
@@ -1734,10 +2383,28 @@ static char *resolve(const char *name, const char *value)
     return result;
 }
 
-/* session.json "window_snap", true by default in every shell's session. */
+/* An update made during a session leaves its Wine beside the one in use
+ * (scripts/setup.sh); it takes its place now, unless another session still
+ * runs from that one. */
+static void take_wine(void)
+{
+    char *w4w = path(S.root, W4W, NULL), *install = path(S.root, ".local/wine-install", NULL);
+    char *next = g_strconcat(install, ".next", NULL);
+    if (g_file_test(next, G_FILE_TEST_IS_DIR)) {
+        char **command = strv_new(w4w, "wine-install", "--take", install, NULL);
+        S.wine_waits = run_command(command, NULL, NULL, false, -1) != 0;
+        say(S.wine_waits ? "the new Wine waits: programs still run from the present one" : "took the new Wine");
+        g_strfreev(command);
+    }
+    g_free(next);
+    g_free(install);
+    g_free(w4w);
+}
+
+/* session.json "window_snap": by default true, but for Windows Vista, which has nothing of the kind. */
 static bool window_snap(Json *config)
 {
-    return json_truthy(config, "window_snap", true);
+    return json_truthy(config, "window_snap", strcmp(json_str(config, "shell", "xp"), "vista") != 0);
 }
 
 static void setup(const char *config_path)
@@ -1746,8 +2413,10 @@ static void setup(const char *config_path)
     S.config = json_read_file(config_path, &error);
     if (!S.config || S.config->type != J_OBJECT)
         fatal("%s: %s", config_path, error ? error : "not an object");
+    S.config_path = g_strdup(config_path);
     huge_pages();
     S.root = g_strdup(checkout_root());
+    take_wine();
     S.wine = resolve("wine", json_str(S.config, "wine", NULL));
     S.prefix = resolve("prefix", json_str(S.config, "prefix", NULL));
     /* The shell: XP's explorer from the user's media, or ReactOS's or Windows 7's explorer in a prefix made for it. */
@@ -1806,9 +2475,10 @@ static void setup(const char *config_path)
     if (S.compositor)
         S.env = env_set(S.env, "WIN4WINE_COMPOSITED", "1");
     /* The proxy snaps windows to half of the screen (Win+arrows, dragging to an
-     * edge), as Windows 7 does: on by default in every shell, "window_snap": false turns it off. */
+     * edge), as Windows 7 does: by default in every shell but Vista's, "window_snap" says otherwise. */
     if (window_snap(S.config))
         S.env = env_set(S.env, "WIN4WINE_WINDOW_SNAP", "1");
+    S.tear_free = tear_free(S.config);
     Json *im = json_get(S.config, "input_method");
     if (im && im->type != J_NULL && !(im->type == J_STRING && !strcmp(im->string, "fcitx5")))
         fatal("Unsupported input_method");
@@ -1830,9 +2500,12 @@ static void setup(const char *config_path)
         }
     }
     /* Linux applications take the XP shell's DPI (LogPixels) and ClearType too. */
-    S.dpi = dpi_prefix(S.prefix, !strcmp(S.shell->key, "xp") || !strcmp(S.shell->key, "win2k"));
+    S.dpi = dpi_prefix(S.prefix, !S.shell->name || !strcmp(S.shell->name, "win2k"));
     S.cleartype = dpi_prefix_cleartype(S.prefix);
     S.env = dpi_environment(S.env, S.dpi, S.compositor);
+    S.env = qt_environment(S.env);
+    S.env = gtk_environment(S.env);
+    S.env = file_dialog_environment(S.env);
     /* Wayland: each output's scale, and the one Win32 takes as its primary monitor. */
     S.outputs = json_get(S.config, "outputs");
     Json *primary = json_get(S.config, "primary");
@@ -1875,6 +2548,9 @@ static void setup(const char *config_path)
     if (S.removable->type == J_OBJECT && json_truthy(S.removable, "forget_autoplay", false))
         S.env = env_set(S.env, "WIN4WINE_AUTOPLAY_FORGET", "1");
     S.composite = json_truthy(S.config, "composite", true);
+    /* The compositor: whether there is glass is then up to the user's theme
+     * (Personalization); Windows 8 has no look without it */
+    S.aero = S.shell->name && !strcmp(S.shell->name, "win7") && json_truthy(S.config, "aero", true);
     S.wm_starts = g_array_new(FALSE, FALSE, sizeof(double));
     S.due = g_array_new(FALSE, FALSE, sizeof(Due));
     /* Wine's ExitWindowsEx records log off / shut down / restart here, so that
@@ -1924,7 +2600,6 @@ static void setup(const char *config_path)
     /* XP's Welcome screen covers the shell's start and the session's end (greeter/xp-splash.c). */
     S.welcome_screen = json_truthy(S.config, "welcome_screen", true) ? S.shell->welcome : NULL;
     S.wine_envs = g_ptr_array_new();
-    g_ptr_array_add(S.wine_envs, S.env);
     S.readiness_timeout = json_number(S.config, "readiness_timeout", 30, &valid);
     if (!valid)
         fatal("Invalid readiness_timeout");
@@ -1938,7 +2613,7 @@ static void setup(const char *config_path)
     for (int i = 0; i < S.screen_number; i++)
         xcb_screen_next(&it);
     S.root_window = it.data->root;
-    dpi_set_xft(S.x, S.root_window, S.dpi, S.cleartype);
+    dpi_set_xft(S.x, S.root_window, S.dpi, S.cleartype, S.cursor_theme);
     /* GTK would take a cursor theme of the user's settings.ini over XCURSOR_THEME. */
     if (S.cursor_theme) {
         const char *size_text = g_environ_getenv(S.env, "XCURSOR_SIZE");
@@ -1958,9 +2633,9 @@ static void setup(const char *config_path)
     if (S.linux_font) {
         char *fonts = font_config();
         S.env = env_set(S.env, "FONTCONFIG_FILE", fonts);
-        S.wine_envs->pdata[0] = S.env;
         g_free(fonts);
     }
+    S.env = session_variables(S.env);
     status("starting");
 }
 
