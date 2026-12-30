@@ -1,5 +1,7 @@
 /* Print AlphaBlend's result for one premultiplied source pixel over one
- * destination pixel, over a grid of alpha, source and destination values.
+ * destination pixel, over a grid of alpha, source and destination values; then
+ * for sources brighter than their alpha, as icons in XP's image lists have
+ * (wine/patches/wine-fixes/win32u-alpha-blend-saturate.patch).
  * Usage: alpha-blend [COM1|FILE]. Self-authored 1x1 bitmaps only. */
 #include <windows.h>
 #include "probe-output.h"
@@ -35,6 +37,24 @@ int wmain(int argc, WCHAR **argv)
             for (int d = 0; d < 256; d += 15)
             {
                 *src_bits = (a << 24) | ((s / 2) << 8) | s;
+                *dst_bits = (d << 16) | (d << 8) | d;
+                GdiAlphaBlend(dst, 0, 0, 1, 1, src, 0, 0, 1, 1, blend);
+                GdiFlush();
+                n += sprintf(line + n, " %06lx", *dst_bits & 0xffffff);
+            }
+            sprintf(line + n, "\r\n");
+            emit(line);
+        }
+    }
+    for (int a = 0; a < 255; a += 15)
+    {
+        static const int above[] = {1, 2, 8, 64};
+        for (unsigned i = 0; i < ARRAYSIZE(above) && a + above[i] < 256; i++)
+        {
+            int s = a + above[i], n = sprintf(line, "a%d s%d:", a, s);
+            for (int d = 0; d < 256; d += 15)
+            {
+                *src_bits = (a << 24) | (s << 16) | ((s / 2) << 8) | s;
                 *dst_bits = (d << 16) | (d << 8) | d;
                 GdiAlphaBlend(dst, 0, 0, 1, 1, src, 0, 0, 1, 1, blend);
                 GdiFlush();

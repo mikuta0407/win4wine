@@ -1,0 +1,293 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: a drop shadow follows what is drawn under it in the external shell
+
+Purpose: a light green stripe stayed at the top of the Start button while the
+Start menu was open.
+XP behavior: the shadow is composited, so it always darkens what is there now.
+Before: patch winex11-external-drop-shadow darkens a copy of the screen from
+when the window is shown. XP's Start button is drawn pressed after that, and
+the shadow over it kept showing the button as it was under the pointer.
+Change: the shadows of a process are listed with their place and how much of
+each pixel they keep. When a window of the same process draws under one of
+them, and no other window lies between, that part of the shadow is made again
+from the new pixels.
+Limits: drawing by another process (or a window with a shape) under an open
+menu's shadow still shows only when the menu opens again. Translucent
+shadows (Xwayland) are composited and need none of this.
+Evidence: with the Start menu open, the button's top is dark like the rest of it.
+Scope: only with WIN4WINE_EXTERNAL_SHELL.
+---
+ dlls/winex11.drv/bitblt.c |   4 ++
+ dlls/winex11.drv/window.c | 165 ++++++++++++++++++++++++++++++++++++++++++----
+ dlls/winex11.drv/x11drv.h |   1 +
+ 3 files changed, 159 insertions(+), 11 deletions(-)
+
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index 72070c3..02fbbc5 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -2036,6 +2036,10 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+     if (grabbed) XUngrabServer( gdi_display );
+     XFlush( gdi_display );
+ 
++    /* win4wine: a drop shadow over the window shows a copy of what was there before */
++    if (win4wine_external_shell() && !shape_bits)
++        refresh_drop_shadows( window_surface->hwnd, surface->window, ximage, dirty, *(const POINT *)rect );
++
+     return TRUE;
+ }
+ 
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 0a580af..c9a157f 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -1581,6 +1581,114 @@ static BYTE *get_window_mask( struct x11drv_win_data *data, int width, int heigh
+     return mask;
+ }
+ 
++/* The shadows of this process that show a darkened copy of the screen. What lies
++ * under one may be drawn after the copy was made, as XP's Start button is drawn
++ * pressed when its menu is already up; refresh_drop_shadows then copies it again. */
++struct shadow_copy
++{
++    struct list entry;
++    HWND        hwnd;     /* the window that casts the shadow */
++    Window      window;   /* the shadow */
++    Pixmap      pixmap;   /* its background */
++    RECT        rect;     /* its place in the root window */
++    double      bias;     /* for rounding the colors */
++    double     *keep;     /* how much of each pixel remains */
++};
++
++static struct list shadow_copies = LIST_INIT( shadow_copies );
++static pthread_mutex_t shadow_mutex = PTHREAD_MUTEX_INITIALIZER;
++
++static unsigned long darken_pixel( unsigned long pixel, double keep, double bias )
++{
++    unsigned int r = ((pixel >> 16) & 0xff) * keep + bias, g = ((pixel >> 8) & 0xff) * keep + bias;
++    unsigned int b = (pixel & 0xff) * keep + bias;
++    return (pixel & ~0xffffffUL) | (r << 16) | (g << 8) | b;
++}
++
++/* whether 'under' is the window that shows directly below 'hwnd' in 'rect' of the root window */
++static BOOL is_next_window_below( HWND hwnd, HWND under, const RECT *rect )
++{
++    RECT other;
++    POINT pos;
++
++    while ((hwnd = NtUserGetWindowRelative( hwnd, GW_HWNDNEXT )))
++    {
++        if (hwnd == under) return TRUE;
++        if (!(NtUserGetWindowLongW( hwnd, GWL_STYLE ) & WS_VISIBLE)) continue;
++        if (!NtUserGetWindowRect( hwnd, &other, NtUserGetWinMonitorDpi( hwnd, MDT_RAW_DPI ) )) continue;
++        pos = virtual_screen_to_root( other.left, other.top );
++        OffsetRect( &other, pos.x - other.left, pos.y - other.top );
++        if (intersect_rect( &other, &other, rect )) return FALSE;
++    }
++    return FALSE;
++}
++
++/* 'rect' of 'image' has just been drawn to the window, whose picture starts at 'origin' */
++void refresh_drop_shadows( HWND hwnd, Window window, XImage *image, const RECT *rect, POINT origin )
++{
++    struct { HWND hwnd; Window window; RECT rect; } found[8];
++    struct shadow_copy *shadow;
++    unsigned int count = 0;
++    Window child;
++    RECT drawn = *rect;
++    BOOL empty;
++    int x, y;
++
++    pthread_mutex_lock( &shadow_mutex );
++    empty = list_empty( &shadow_copies );
++    pthread_mutex_unlock( &shadow_mutex );
++    if (empty || image->bits_per_pixel != 32 || image->red_mask != 0xff0000 || image->green_mask != 0xff00 ||
++        image->blue_mask != 0xff)
++        return;
++
++    if (!XTranslateCoordinates( gdi_display, window, DefaultRootWindow( gdi_display ), origin.x, origin.y,
++                                &x, &y, &child ))
++        return;
++    OffsetRect( &drawn, x, y );
++
++    pthread_mutex_lock( &shadow_mutex );
++    LIST_FOR_EACH_ENTRY( shadow, &shadow_copies, struct shadow_copy, entry )
++    {
++        if (count == ARRAY_SIZE(found)) break;
++        if (shadow->hwnd == hwnd || !intersect_rect( &found[count].rect, &shadow->rect, &drawn )) continue;
++        found[count].hwnd = shadow->hwnd;
++        found[count++].window = shadow->window;
++    }
++    pthread_mutex_unlock( &shadow_mutex );
++
++    while (count--)
++    {
++        const RECT *area = &found[count].rect;
++        int cx = area->right - area->left, cy = area->bottom - area->top;
++        XImage *part;
++        GC gc;
++
++        if (!is_next_window_below( found[count].hwnd, hwnd, area )) continue;
++        if (!(part = XSubImage( image, area->left - x, area->top - y, cx, cy ))) continue;
++
++        pthread_mutex_lock( &shadow_mutex );
++        LIST_FOR_EACH_ENTRY( shadow, &shadow_copies, struct shadow_copy, entry )
++        {
++            int left = area->left - shadow->rect.left, top = area->top - shadow->rect.top;
++            const double *keep = shadow->keep + top * (shadow->rect.right - shadow->rect.left) + left;
++
++            if (shadow->window != found[count].window) continue;
++            for (int k = 0; k < cy; k++, keep += shadow->rect.right - shadow->rect.left)
++                for (int i = 0; i < cx; i++)
++                    XPutPixel( part, i, k, darken_pixel( XGetPixel( part, i, k ), keep[i], shadow->bias ));
++            gc = XCreateGC( gdi_display, shadow->pixmap, 0, NULL );
++            XPutImage( gdi_display, shadow->pixmap, gc, part, 0, 0, left, top, cx, cy );
++            XFreeGC( gdi_display, gc );
++            XSetWindowBackgroundPixmap( gdi_display, shadow->window, shadow->pixmap );
++            XClearArea( gdi_display, shadow->window, left, top, cx, cy, False );
++            XFlush( gdi_display );
++            break;
++        }
++        pthread_mutex_unlock( &shadow_mutex );
++        XDestroyImage( part );
++    }
++}
++
+ static int shadow_image_error( Display *display, XErrorEvent *event, void *arg )
+ {
+     return 1;
+@@ -1651,11 +1759,12 @@ static Window create_alpha_shadow( Display *display, Window above, int part, con
+     return window;
+ }
+ 
+-static Window create_shadow( Display *display, Window above, int part, const struct shadow_shape *shape,
+-                             int x, int y, int width, int height )
++static Window create_shadow( Display *display, HWND hwnd, Window above, int part,
++                             const struct shadow_shape *shape, int x, int y, int width, int height )
+ {
+     Window root = DefaultRootWindow( display ), window;
+     int screen = DefaultScreen( display ), cx, cy, left = x, top = y;
++    struct shadow_copy *shadow;
+     XSetWindowAttributes attr;
+     XImage *image;
+     Pixmap pixmap;
+@@ -1672,29 +1781,42 @@ static Window create_shadow( Display *display, Window above, int part, const str
+      * on the reference machine is otherwise the same) */
+     bias = win4wine_shell() == WIN4WINE_SHELL_WIN7 ? 0.5 : 0.0;
+ 
++    if (!(shadow = malloc( sizeof(*shadow) ))) return 0;
++    if (!(shadow->keep = malloc( cx * cy * sizeof(*shadow->keep) )))
++    {
++        free( shadow );
++        return 0;
++    }
++
++    /* held until the shadow is in the list: what is drawn meanwhile refreshes it then */
++    pthread_mutex_lock( &shadow_mutex );
+     X11DRV_expect_error( display, shadow_image_error, NULL );
+     image = XGetImage( display, root, x, y, cx, cy, AllPlanes, ZPixmap );
+     if (X11DRV_check_error() || !image)
+     {
++        pthread_mutex_unlock( &shadow_mutex );
++        free( shadow->keep );
++        free( shadow );
+         if (image) XDestroyImage( image );
+         return create_alpha_shadow( display, above, part, shape, left, top, width, height );
+     }
+     if (image->bits_per_pixel != 32 || image->red_mask != 0xff0000 || image->green_mask != 0xff00 ||
+         image->blue_mask != 0xff)
+     {
++        pthread_mutex_unlock( &shadow_mutex );
++        free( shadow->keep );
++        free( shadow );
+         XDestroyImage( image );
+         return 0;
+     }
+     for (int k = 0; k < cy; k++)
+         for (int i = 0; i < cx; i++)
+         {
+-            unsigned long pixel = XGetPixel( image, i, k );
+             /* in double: 32-bit (x87) and 64-bit builds then round alike */
+             double keep = 1.0 - (shape ? shape->darkness[(k + y - top) * width + i + x - left]
+                                        : shadow_darkness( part, i + x - left, k + y - top, part ? width : height ));
+-            unsigned int r = ((pixel >> 16) & 0xff) * keep + bias, g = ((pixel >> 8) & 0xff) * keep + bias;
+-            unsigned int b = (pixel & 0xff) * keep + bias;
+-            XPutPixel( image, i, k, (pixel & ~0xffffffUL) | (r << 16) | (g << 8) | b );
++            XPutPixel( image, i, k, darken_pixel( XGetPixel( image, i, k ), keep, bias ));
++            shadow->keep[k * cx + i] = keep;
+         }
+     pixmap = XCreatePixmap( display, root, cx, cy, image->depth );
+     gc = XCreateGC( display, pixmap, 0, NULL );
+@@ -1705,16 +1827,37 @@ static Window create_shadow( Display *display, Window above, int part, const str
+     attr.background_pixmap = pixmap;
+     window = XCreateWindow( display, root, x, y, cx, cy, 0, DefaultDepth( display, screen ), InputOutput,
+                             DefaultVisual( display, screen ), CWOverrideRedirect | CWBackPixmap, &attr );
+-    XFreePixmap( display, pixmap );
+     stack_and_map_shadow( display, window, above, shape, left - x, top - y );
++    XSync( display, False ); /* refresh_drop_shadows uses another connection */
++    shadow->hwnd = hwnd;
++    shadow->window = window;
++    shadow->pixmap = pixmap;
++    SetRect( &shadow->rect, x, y, x + cx, y + cy );
++    shadow->bias = bias;
++    list_add_tail( &shadow_copies, &shadow->entry );
++    pthread_mutex_unlock( &shadow_mutex );
+     return window;
+ }
+ 
+ static void destroy_drop_shadow( struct x11drv_win_data *data )
+ {
++    struct shadow_copy *shadow;
++
+     for (int i = 0; i < 2; i++)
+     {
+-        if (data->shadows[i]) XDestroyWindow( data->display, data->shadows[i] );
++        if (!data->shadows[i]) continue;
++        pthread_mutex_lock( &shadow_mutex );
++        LIST_FOR_EACH_ENTRY( shadow, &shadow_copies, struct shadow_copy, entry )
++        {
++            if (shadow->window != data->shadows[i]) continue;
++            list_remove( &shadow->entry );
++            XFreePixmap( data->display, shadow->pixmap );
++            free( shadow->keep );
++            free( shadow );
++            break;
++        }
++        pthread_mutex_unlock( &shadow_mutex );
++        XDestroyWindow( data->display, data->shadows[i] );
+         data->shadows[i] = 0;
+     }
+     data->shadow_pending = FALSE;
+@@ -1746,7 +1889,7 @@ static void create_drop_shadow( struct x11drv_win_data *data, Window above )
+         if (get_shadow_shape( mask, rect.right - rect.left, rect.bottom - rect.top, &shape ))
+         {
+             if (shape.count)
+-                data->shadows[0] = create_shadow( data->display, above, 0, &shape, rect.left, rect.top,
++                data->shadows[0] = create_shadow( data->display, data->hwnd, above, 0, &shape, rect.left, rect.top,
+                                                   rect.right - rect.left + 5, rect.bottom - rect.top + 5 );
+             free_shadow_shape( &shape );
+         }
+@@ -1754,9 +1897,9 @@ static void create_drop_shadow( struct x11drv_win_data *data, Window above )
+         free( mask );
+         return;
+     }
+-    data->shadows[0] = create_shadow( data->display, above, 0, NULL, rect.right, rect.top + 5,
++    data->shadows[0] = create_shadow( data->display, data->hwnd, above, 0, NULL, rect.right, rect.top + 5,
+                                       5, rect.bottom - rect.top );
+-    data->shadows[1] = create_shadow( data->display, above, 1, NULL, rect.left + 5, rect.bottom,
++    data->shadows[1] = create_shadow( data->display, data->hwnd, above, 1, NULL, rect.left + 5, rect.bottom,
+                                       rect.right - rect.left - 5, 5 );
+ }
+ 
+diff --git a/dlls/winex11.drv/x11drv.h b/dlls/winex11.drv/x11drv.h
+index fd4da1f..1be95ff 100644
+--- a/dlls/winex11.drv/x11drv.h
++++ b/dlls/winex11.drv/x11drv.h
+@@ -250,6 +250,7 @@ extern void X11DRV_UpdateLayeredWindow( HWND hwnd, BYTE alpha, UINT flags );
+ extern LRESULT X11DRV_WindowMessage( HWND hwnd, UINT msg, WPARAM wp, LPARAM lp );
+ extern BOOL X11DRV_WindowPosChanging( HWND hwnd, UINT swp_flags, BOOL shaped, const struct window_rects *rects );
+ extern BOOL X11DRV_GetWindowStyleMasks( HWND hwnd, UINT style, UINT ex_style, UINT *style_mask, UINT *ex_style_mask );
++extern void refresh_drop_shadows( HWND hwnd, Window window, XImage *image, const RECT *rect, POINT origin );
+ extern BOOL X11DRV_GetWindowStateUpdates( HWND hwnd, UINT *state_cmd, UINT *swp_flags, RECT *rect, HWND *foreground );
+ extern BOOL X11DRV_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surface_rect, struct window_surface **surface );
+ extern void X11DRV_MoveWindowBits( HWND hwnd, const struct window_rects *old_rects,

@@ -559,3 +559,6 @@ display/winex11-win32u-flush-direct-drawing.patch
 window/winex11-external-own-move-loop.patch
 wine-fixes/ntdll-battery-energy-units.patch
 xp-reactos/shell32-reactos-applets-com.patch
+wine-fixes/win32u-popup-menu-position.patch
+wine-fixes/win32u-alpha-blend-saturate.patch
+display/winex11-external-drop-shadow-refresh.patch

@@ -132,8 +132,9 @@ var files = concat(
 	// Wine's printui.dll does not have (`w4w extras`).
 	fromKeys(keys("printui.dll", "compstui.dll"), "print"),
 	// XP's registry defaults (sounds, Explorer settings, file types and their
-	// icons), read by `w4w extras`.
-	fromKeys(keys("hivedef.inf", "hivesft.inf", "hivecls.inf"), "inf"),
+	// icons), read by `w4w extras`. And the options of Customize Start Menu,
+	// which XP's setup adds from shell.inf.
+	fromKeys(keys("hivedef.inf", "hivesft.inf", "hivecls.inf", "shell.inf"), "inf"),
 	// Display Properties' DPI setting (Settings, Advanced) installs FONT.INF's
 	// section for the size (Font.CP932.120 and the like), which copies the
 	// bitmap fonts of that size from LAYOUT.INF's disks (`w4w extras`).
@@ -354,7 +355,7 @@ func missingGroups(output string) []string {
 	checks := map[string][]string{
 		"cpl":  {"cpl/desk.cpl"},
 		"tray": {"tray/hotplug.dll", "tray/winsrv.dll", "tray/win32k.sys", "tray/netcfgx.dll", "tray/nettcpip.inf"},
-		"ie":   {"ie/iexplore.exe"}, "wmp": {"wmp/wmplayer.exe"}, "inf": {"inf/hivecls.inf", "inf/font.inf"},
+		"ie":   {"ie/iexplore.exe"}, "wmp": {"wmp/wmplayer.exe"}, "inf": {"inf/hivecls.inf", "inf/font.inf", "inf/shell.inf"},
 		"shell": {"shell/shimgvw.dll", "shell/photowiz.dll"},
 		"media": {"media"}, "duser": {"system32/duser.dll"}, "intl": {"intl/input.dll"},
 		"themes": {"themes/Windows Classic.theme"}, "screensavers": {"screensavers/ssstars.scr"},

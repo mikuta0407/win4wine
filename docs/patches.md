@@ -162,6 +162,8 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `server-dump-deleted-keys` | server: SIGHUP で書き出すオブジェクトの一覧に、開いたまま削除されたレジストリのキーがあっても落ちない。セッションを強制終了したとき（`loginctl terminate-session` など）に wineserver が落ちていた | なし |
 | `comdlg32-documents-folder` | comdlg32: ファイルのダイアログは、作業フォルダーに選んだ種類のファイルが無ければ「マイ ドキュメント」で開く。前はどの種類でも（「すべてのファイル」でも）見ていたので、メモ帳の最初の「名前を付けて保存」がホームで開いた（LunaticOS L0052） | なし |
 | `ntdll-battery-energy-units` | ntdll: 容量を Wh で報告する電池（sysfs の `energy_full`、`energy_now`、`power_now`。ThinkPad やレッツノートなど）の残量を読む。前は `charge_*` だけを読み、こうした電池は `GetSystemPowerStatus` でいつも 100 % だった | すべて |
+| `win32u-popup-menu-position` | win32u: 作業領域の外（タスクバーの上など）で開くメニューは、作業領域ではなくモニターの中に収める（TPM_WORKAREA の文書どおり）。下に収まらないメニューは、下端をその位置に合わせて上に開く。Wine は収まるまで上へずらしていた | なし |
+| `win32u-alpha-blend-saturate` | win32u: AlphaBlend の各色を 255 で止める。アルファより明るい色（XP のイメージ リストのアイコンにある）を白の上に重ねると、桁があふれて隣の色に入り、黒い点になっていた | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -246,6 +248,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-external-maximized-on-one-monitor` | win32u: 最大化した窓の枠の外側を、その窓のあるモニターの端で切る（Vista 以降の Windows と同じ。本物の XP と 2000 では隣に見えていた）。前はモニターが 2 台のとき、隣のモニターに 8 ピクセルほど見えていた（Linux の窓の枠も） | 外部シェル、モニター 2 台以上 |
 | `win32u-external-host-modes-saved` | win32u: Linux 側（`xrandr`、Linux の画面の設定、モニターの抜き差し）で変わったモードを、レジストリの保存された設定にも書く。Windows 2000 のタスクバーは保存されたモードへの変更にだけついていく（本物も同じ。ゲームなどの一時的な変更では動かない）ので、前は Linux 側で解像度を変えると元の位置に残った。画面を元に戻すゲーム（`ChangeDisplaySettings(NULL)`）も、前はセッションの始めの解像度に戻していた。プログラム自身の変更から 3 秒以内の知らせは数えない | 外部シェル |
 | `winex11-win32u-flush-direct-drawing` | win32u, winex11: 窓のサーフェスを持たない窓（Direct3D、OpenGL、WPF など）に GDI で描いたものを、プログラムが待ちに入るときに X サーバーへ送る。送る前の描画が残り、タイトル バーが描きかけになっていた。`tests/direct-drawing.c` で確かめた（LunaticOS L0013） | なし |
+| `winex11-external-drop-shadow-refresh` | winex11: 影の下の窓が描き直されたら、影のその部分も作り直す（同じプロセスの窓だけ）。スタート ボタンはメニューが開いた後に押された形で描かれるので、影の中に前の明るい緑が残っていた | あり |
 
 ### `window`: ウィンドウの配置と動き
 
