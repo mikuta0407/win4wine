@@ -1,0 +1,88 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: GetWindowPlacement of another process's minimized window
+
+Purpose: the taskbar's preview of a minimized window.
+Windows behavior: GetWindowPlacement returns the restored rectangle of a
+minimized or maximized window of any process.
+Wine before: for another process it returned the current rectangle, at
+-32000, -32000 for a minimized window.
+Change: the owner keeps the restored rectangle in window properties while the
+window is minimized or maximized; other processes read them.
+Evidence: placements of a restored, minimized and maximized window read from
+another process, before and after.
+Scope: all processes.
+---
+ dlls/win32u/window.c | 39 +++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 39 insertions(+)
+
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 9df4433..f50d908 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -3434,6 +3434,33 @@
+     return pt.x == -1 && pt.y == -1;
+ }
+ 
++/* win4wine: another process sees a minimized or maximized window's restored
++ * rectangle in a property of it: XP's and Windows 7's taskbars and Show Desktop
++ * ask for the placement of all windows. */
++static const WCHAR placementW[] = {'W','i','n','4','W','i','n','e','P','l','a','c','e','m','e','n','t',0};
++static const WCHAR restore_maxW[] = {'W','i','n','4','W','i','n','e','R','e','s','t','o','r','e','M','a','x',0};
++
++static void share_window_placement( HWND hwnd )
++{
++    BOOL restore_max;
++    ULONG64 packed;
++    RECT rect;
++    WND *win;
++
++    if (sizeof(void *) != sizeof(packed) || !win4wine_external_shell()) return;
++    if (!(win = get_win_ptr( hwnd )) || win == WND_OTHER_PROCESS || win == WND_DESKTOP) return;
++    rect = win->normal_rect;
++    restore_max = (win->dwStyle & WS_MINIMIZE) && (win->flags & WIN_RESTORE_MAX);
++    if (win->dwStyle & WS_CHILD) SetRectEmpty( &rect );
++    release_win_ptr( win );
++    if (IsRectEmpty( &rect )) return;
++    packed = (ULONG64)(USHORT)rect.left | (ULONG64)(USHORT)rect.top << 16 |
++             (ULONG64)(USHORT)rect.right << 32 | (ULONG64)(USHORT)rect.bottom << 48;
++    NtUserSetProp( hwnd, placementW, (HANDLE)(ULONG_PTR)packed );
++    if (restore_max) NtUserSetProp( hwnd, restore_maxW, (HANDLE)1 );
++    else NtUserRemoveProp( hwnd, restore_maxW );
++}
++
+ /***********************************************************************
+  *           NtUserGetWindowPlacement (win32u.@)
+  */
+@@ -3479,6 +3506,16 @@
+         placement->ptMaxPosition.x = -1;
+         placement->ptMaxPosition.y = -1;
+         placement->rcNormalPosition = normal_position;
++        if ((style & (WS_MINIMIZE | WS_MAXIMIZE)) && win4wine_external_shell())
++        {
++            ULONG64 packed = (ULONG_PTR)NtUserGetProp( hwnd, placementW );
++
++            SetRect( &normal_position, (SHORT)packed, (SHORT)(packed >> 16), (SHORT)(packed >> 32), (SHORT)(packed >> 48) );
++            if (packed) placement->rcNormalPosition = map_dpi_rect( normal_position, get_dpi_for_window( hwnd ),
++                                                                    get_thread_dpi() );
++            if ((style & WS_MINIMIZE) && NtUserGetProp( hwnd, restore_maxW ))
++                placement->flags = WPF_RESTORETOMAXIMIZED;
++        }
+         return TRUE;
+     }
+ 
+@@ -3635,6 +3672,7 @@
+     style = win->dwStyle;
+ 
+     release_win_ptr( win );
++    if ((flags & PLACE_RECT) && (style & (WS_MINIMIZE | WS_MAXIMIZE))) share_window_placement( hwnd );
+ 
+     if (style & WS_MINIMIZE)
+     {
+@@ -5283,6 +5321,7 @@
+         *rect = wpl.rcNormalPosition;
+         break;
+     }
++    share_window_placement( hwnd );
+ 
+     return swp_flags;
+ }

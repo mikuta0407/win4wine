@@ -1,0 +1,143 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, comctl32_v6: WM_MEASUREITEM of combo and list boxes
+
+Purpose: owner-drawn boxes with lines of the right height.
+Windows behavior: WM_MEASUREITEM has the item -1 for a combo box's field and 0
+for its list, and the box asks once for each; CB_SETITEMHEIGHT answers 0.
+Wine before: -1 for list boxes, which programs answer with the field's height,
+a second question for the list of a simple box, and the height as the answer.
+Change: the measured messages and answers.
+Evidence: tests/combo-heights.c on Windows 7 and 10 and here.
+Scope: all processes.
+---
+ dlls/comctl32_v6/combo.c   | 15 +++++++--------
+ dlls/comctl32_v6/listbox.c |  2 +-
+ dlls/user32/combo.c        | 11 ++++++-----
+ dlls/user32/listbox.c      |  2 +-
+ 4 files changed, 15 insertions(+), 15 deletions(-)
+
+diff --git a/dlls/comctl32_v6/combo.c b/dlls/comctl32_v6/combo.c
+index 39490b7..d5105d0 100644
+--- a/dlls/comctl32_v6/combo.c
++++ b/dlls/comctl32_v6/combo.c
+@@ -301,14 +301,15 @@
+     /*
+      * Send a second one in the case of a fixed ownerdraw list to calculate the
+      * size of the list items. (we basically do this on behalf of the listbox)
++     * The list of a simple box asks for itself.
+      */
+-    if (lphc->dwStyle & CBS_OWNERDRAWFIXED)
++    if ((lphc->dwStyle & CBS_OWNERDRAWFIXED) && CB_GETTYPE(lphc) != CBS_SIMPLE)
+     {
+       measureItem.CtlType    = ODT_COMBOBOX;
+       measureItem.CtlID      = id;
+       measureItem.itemID     = 0;
+       measureItem.itemWidth  = clientRect.right;
+-      measureItem.itemHeight = originalItemHeight;
++      measureItem.itemHeight = originalItemHeight - 4;
+       measureItem.itemData   = 0;
+       SendMessageW(lphc->owner, WM_MEASUREITEM, id, (LPARAM)&measureItem);
+       lphc->fixedOwnerDrawHeight = measureItem.itemHeight;
+@@ -1711,7 +1712,6 @@
+        if( height < 32768 )
+        {
+            lphc->item_height = height + 2;  /* Is the 2 for 2*EDIT_CONTROL_PADDING? */
+-           lphc->text_height_set = is_external_alias();
+ 
+ 	 /*
+ 	  * Redo the layout of the control.
+@@ -1727,10 +1727,10 @@
+ 	   CBForceDummyResize(lphc);
+ 	 }
+ 
+-	   lRet = height;
++	   lRet = CB_OKAY;
+        }
+    }
+-   else if ( CB_OWNERDRAWN(lphc) )	/* set listbox item height */
++   else	/* set listbox item height */
+        lRet = SendMessageW(lphc->hWndLBox, LB_SETITEMHEIGHT, index, height);
+    return lRet;
+ }
+@@ -2235,9 +2235,8 @@
+     case CB_GETITEMHEIGHT:
+         if ((INT)wParam >= 0) /* listbox item */
+             return SendMessageW(lphc->hWndLBox, LB_GETITEMHEIGHT, wParam, 0);
+-        /* Windows returns the height that was set; ComboBoxEx sizes itself from it. */
+-        if (lphc->text_height_set) return CBGetTextAreaHeight(lphc, FALSE) - 2;
+-        return CBGetTextAreaHeight(lphc, FALSE);
++        /* the height that was set, asked for with WM_MEASUREITEM or of the font and its border */
++        return CBGetTextAreaHeight(lphc, FALSE) - 2;
+ 
+     case CB_RESETCONTENT:
+         SendMessageW(lphc->hWndLBox, LB_RESETCONTENT, 0, 0);
+diff --git a/dlls/comctl32_v6/listbox.c b/dlls/comctl32_v6/listbox.c
+index 1be5e4d..464eb5a 100644
+--- a/dlls/comctl32_v6/listbox.c
++++ b/dlls/comctl32_v6/listbox.c
+@@ -2617,7 +2617,7 @@
+             UINT id = (UINT)GetWindowLongPtrW( descr->self, GWLP_ID );
+             mis.CtlType    = ODT_LISTBOX;
+             mis.CtlID      = id;
+-            mis.itemID     = -1;
++            mis.itemID     = 0; /* -1 stands for the text field of a combo box */
+             mis.itemWidth  =  0;
+             mis.itemData   =  0;
+             mis.itemHeight = descr->item_height;
+diff --git a/dlls/user32/combo.c b/dlls/user32/combo.c
+index d0837ae..c234fa8 100644
+--- a/dlls/user32/combo.c
++++ b/dlls/user32/combo.c
+@@ -239,14 +239,15 @@
+     /*
+      * Send a second one in the case of a fixed ownerdraw list to calculate the
+      * size of the list items. (we basically do this on behalf of the listbox)
++     * The list of a simple box asks for itself.
+      */
+-    if (lphc->dwStyle & CBS_OWNERDRAWFIXED)
++    if ((lphc->dwStyle & CBS_OWNERDRAWFIXED) && CB_GETTYPE(lphc) != CBS_SIMPLE)
+     {
+       measureItem.CtlType    = ODT_COMBOBOX;
+       measureItem.CtlID      = id;
+       measureItem.itemID     = 0;
+       measureItem.itemWidth  = clientRect.right;
+-      measureItem.itemHeight = originalItemHeight;
++      measureItem.itemHeight = originalItemHeight - 4;
+       measureItem.itemData   = 0;
+       SendMessageW(lphc->owner, WM_MEASUREITEM, id, (LPARAM)&measureItem);
+       lphc->fixedOwnerDrawHeight = measureItem.itemHeight;
+@@ -1553,10 +1554,10 @@
+ 	   CBForceDummyResize(lphc);
+ 	 }
+ 
+-	   lRet = height;
++	   lRet = CB_OKAY;
+        }
+    }
+-   else if ( CB_OWNERDRAWN(lphc) )	/* set listbox item height */
++   else	/* set listbox item height */
+        lRet = SendMessageW(lphc->hWndLBox, LB_SETITEMHEIGHT, index, height);
+    return lRet;
+ }
+@@ -1997,7 +1998,7 @@
+ 	case CB_GETITEMHEIGHT:
+ 		if( (INT)wParam >= 0 )	/* listbox item */
+                     return SendMessageW(lphc->hWndLBox, LB_GETITEMHEIGHT, wParam, 0);
+-                return CBGetTextAreaHeight(lphc, FALSE);
++                return CBGetTextAreaHeight(lphc, FALSE) - 2;
+ 	case CB_RESETCONTENT:
+ 		SendMessageW(lphc->hWndLBox, LB_RESETCONTENT, 0, 0);
+                 if( (lphc->wState & CBF_EDIT) && CB_HASSTRINGS(lphc) )
+diff --git a/dlls/user32/listbox.c b/dlls/user32/listbox.c
+index 2dbe4f6..401c9dc 100644
+--- a/dlls/user32/listbox.c
++++ b/dlls/user32/listbox.c
+@@ -2633,7 +2633,7 @@
+             UINT id = (UINT)GetWindowLongPtrW( descr->self, GWLP_ID );
+             mis.CtlType    = ODT_LISTBOX;
+             mis.CtlID      = id;
+-            mis.itemID     = -1;
++            mis.itemID     = 0; /* -1 stands for the text field of a combo box */
+             mis.itemWidth  =  0;
+             mis.itemData   =  0;
+             mis.itemHeight = descr->item_height;

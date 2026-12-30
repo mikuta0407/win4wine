@@ -1,0 +1,622 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, comctl32: hidden access keys and focus rectangles
+
+Purpose: dialogs without underlined letters and dotted frames until the
+keyboard is used.
+Windows behavior: a dialog opened with the mouse hides both; Alt shows the
+letters, and Tab or an arrow key the focus frames, by WM_UPDATEUISTATE through
+all its controls.
+Wine before: both were always shown.
+Change: the controls ask for WM_QUERYUISTATE when they paint, and
+IsDialogMessage changes the state.
+Evidence: tests/dialog-cues.c and the dialogs on Windows Vista to 10.
+Scope: win4wine's sessions; other programs of Wine are as before.
+---
+ dlls/comctl32/comctl32.h   |  9 +++++++++
+ dlls/comctl32/listview.c   |  1 +
+ dlls/comctl32/treeview.c   |  3 ++-
+ dlls/comctl32_v6/button.c  | 40 ++++++++++++++++++++++++++++++----------
+ dlls/comctl32_v6/combo.c   |  4 +++-
+ dlls/comctl32_v6/listbox.c | 17 ++++++++++++++---
+ dlls/comctl32_v6/static.c  |  8 ++++++++
+ dlls/user32/button.c       | 27 ++++++++++++++++++++++++---
+ dlls/user32/combo.c        |  4 +++-
+ dlls/user32/controls.h     |  5 +++++
+ dlls/user32/dialog.c       | 17 +++++++++++++++++
+ dlls/user32/listbox.c      | 19 ++++++++++++++++---
+ dlls/user32/static.c       |  9 +++++++++
+ 13 files changed, 141 insertions(+), 22 deletions(-)
+
+diff --git a/dlls/comctl32/comctl32.h b/dlls/comctl32/comctl32.h
+index e41d6d2..1db5b13 100644
+--- a/dlls/comctl32/comctl32.h
++++ b/dlls/comctl32/comctl32.h
+@@ -263,6 +263,15 @@
+ #endif
+ extern BOOL COMCTL32_IsWin7Shell(void);
+ extern BOOL COMCTL32_IsXPShell(void);
++
++/* The keyboard cues a window hides, UISF_HIDEFOCUS and UISF_HIDEACCEL: a
++ * dialog opened with the mouse shows no focus rectangles and access keys
++ * until it is used with the keyboard. */
++static inline UINT COMCTL32_HiddenCues(HWND hwnd)
++{
++    if (!COMCTL32_IsWin7Shell() && !COMCTL32_IsXPShell()) return 0;
++    return SendMessageW(hwnd, WM_QUERYUISTATE, 0, 0);
++}
+ extern void ANIMATE_Register(void);
+ extern void COMBOEX_Register(void);
+ extern void DATETIME_Register(void);
+diff --git a/dlls/comctl32/listview.c b/dlls/comctl32/listview.c
+index b0c6825..879b617 100644
+--- a/dlls/comctl32/listview.c
++++ b/dlls/comctl32/listview.c
+@@ -1817,6 +1817,7 @@
+ /* used to handle collapse main item column case */
+ static inline BOOL LISTVIEW_DrawFocusRect(const LISTVIEW_INFO *infoPtr, HDC hdc)
+ {
++    if (COMCTL32_HiddenCues(infoPtr->hwndSelf) & UISF_HIDEFOCUS) return FALSE;
+     return (infoPtr->rcFocus.left < infoPtr->rcFocus.right) ?
+             DrawFocusRect(hdc, &infoPtr->rcFocus) : FALSE;
+ }
+diff --git a/dlls/comctl32/treeview.c b/dlls/comctl32/treeview.c
+index c4b9aea..df5b1ea 100644
+--- a/dlls/comctl32/treeview.c
++++ b/dlls/comctl32/treeview.c
+@@ -2729,7 +2729,8 @@
+ 	    SetTextAlign(hdc, align);
+ 
+ 	    /* Draw focus box around the selected item */
+-	    if ((item == infoPtr->selectedItem) && inFocus)
++	    if ((item == infoPtr->selectedItem) && inFocus &&
++	        !(COMCTL32_HiddenCues(infoPtr->hwnd) & UISF_HIDEFOCUS))
+ 	    {
+ 		DrawFocusRect(hdc,&rcText);
+ 	    }
+diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
+index 40256bd..acc6d0a 100644
+--- a/dlls/comctl32_v6/button.c
++++ b/dlls/comctl32_v6/button.c
+@@ -355,6 +355,16 @@
+     return dst;
+ }
+ 
++static UINT accel_format(HWND hwnd)
++{
++    return COMCTL32_HiddenCues(hwnd) & UISF_HIDEACCEL ? DT_HIDEPREFIX : 0;
++}
++
++static void draw_button_focus(const BUTTON_INFO *infoPtr, HDC hdc, const RECT *rect)
++{
++    if (!(COMCTL32_HiddenCues(infoPtr->hwnd) & UISF_HIDEFOCUS)) DrawFocusRect(hdc, rect);
++}
++
+ /**********************************************************************
+  * Convert button styles to flags used by DrawText.
+  */
+@@ -507,6 +517,11 @@
+         default:                 return DLGC_BUTTON;
+         }
+ 
++    case WM_UPDATEUISTATE:
++        DefWindowProcW( hWnd, uMsg, wParam, lParam );
++        InvalidateRect( hWnd, NULL, FALSE );
++        break;
++
+     case WM_ENABLE:
+         theme = GetWindowTheme( hWnd );
+         if (theme)
+@@ -626,7 +641,7 @@
+         if (is_themed_paint_supported(theme, btn_type))
+         {
+             int drawState = get_draw_state(infoPtr);
+-            UINT dtflags = BUTTON_BStoDT(style, GetWindowLongW(hWnd, GWL_EXSTYLE));
++            UINT dtflags = BUTTON_BStoDT(style, GetWindowLongW(hWnd, GWL_EXSTYLE)) | accel_format(hWnd);
+ 
+             if (!infoPtr->pulse_start && (btn_type == BS_PUSHBUTTON || btn_type == BS_DEFPUSHBUTTON) &&
+                 win7_pulse(infoPtr, drawState))
+@@ -1774,7 +1789,7 @@
+    if (ex_style & WS_EX_RIGHT)
+        style |= BS_RIGHT;
+    split_style = infoPtr->imagelist.himl ? BUTTON_ILStoBS(infoPtr->imagelist.uAlign) : style;
+-   dtStyle = BUTTON_BStoDT(style, ex_style);
++   dtStyle = BUTTON_BStoDT(style, ex_style) | accel_format(infoPtr->hwnd);
+ 
+    /* Group boxes are top aligned unless BS_PUSHLIKE is set and it's not themed */
+    if (get_button_type(style) == BS_GROUPBOX
+@@ -2467,7 +2482,7 @@
+         }
+ 
+         if (!(cdrf & CDRF_SKIPPOSTPAINT))
+-            DrawFocusRect( hDC, &rc );
++            draw_button_focus(infoPtr, hDC, &rc );
+     }
+ 
+ notify:
+@@ -2499,6 +2514,7 @@
+     HWND parent;
+     HFONT hFont;
+     HRGN hrgn;
++    UINT cues;
+ 
+     dis.CtlType    = ODT_BUTTON;
+     dis.CtlID      = id;
+@@ -2507,6 +2523,9 @@
+     dis.itemState  = ((state & BST_FOCUS) ? ODS_FOCUS : 0) |
+                      ((state & BST_PUSHED) ? ODS_SELECTED : 0) |
+                      (IsWindowEnabled(infoPtr->hwnd) ? 0: ODS_DISABLED);
++    cues = COMCTL32_HiddenCues(infoPtr->hwnd);
++    if (cues & UISF_HIDEFOCUS) dis.itemState |= ODS_NOFOCUSRECT;
++    if (cues & UISF_HIDEACCEL) dis.itemState |= ODS_NOACCEL;
+     dis.hwndItem   = infoPtr->hwnd;
+     dis.hDC        = hDC;
+     dis.itemData   = 0;
+@@ -2653,7 +2672,7 @@
+     if ((cdrf & CDRF_SKIPPOSTPAINT) || dtFlags == (UINT)-1L) goto cleanup;
+ 
+     if (action == ODA_FOCUS || (state & BST_FOCUS))
+-        DrawFocusRect(hDC, &push_rect);
++        draw_button_focus(infoPtr, hDC, &push_rect);
+ 
+ cleanup:
+     SelectObject(hDC, old_pen);
+@@ -2885,7 +2904,8 @@
+                 {
+                     SelectObject(hDC, font);
+                     txt_h = DrawTextW(hDC, text, -1, &r,
+-                                      DT_TOP | DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS);
++                                      DT_TOP | DT_LEFT | DT_WORDBREAK | DT_END_ELLIPSIS |
++                                      accel_format(infoPtr->hwnd));
+                     Free(text);
+                 }
+                 DeleteObject(font);
+@@ -2935,7 +2955,7 @@
+     if (action == ODA_FOCUS || (state & BST_FOCUS))
+     {
+         InflateRect(&rc, -2, -2);
+-        DrawFocusRect(hDC, &rc);
++        draw_button_focus(infoPtr, hDC, &rc);
+     }
+ 
+ cleanup:
+@@ -3050,7 +3070,7 @@
+     }
+     if (cdrf & CDRF_SKIPPOSTPAINT) return;
+ 
+-    if (focused) DrawFocusRect(hDC, &focusRect);
++    if (focused) draw_button_focus(infoPtr, hDC, &focusRect);
+ }
+ 
+ static void CB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, int state, UINT dtFlags, BOOL focused)
+@@ -3364,7 +3384,7 @@
+     }
+     if (cdrf & CDRF_SKIPPOSTPAINT) return;
+ 
+-    if (focused) DrawFocusRect(hDC, &focus_rect);
++    if (focused) draw_button_focus(infoPtr, hDC, &focus_rect);
+ }
+ 
+ static void CL_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, int state, UINT dtFlags, BOOL focused)
+@@ -3413,7 +3433,7 @@
+         GetThemeBackgroundContentRect(theme, hDC, part, state, &rc, &r);
+ 
+         /* The text alignment and styles are fixed and don't depend on button styles */
+-        dtFlags = DT_TOP | DT_LEFT | DT_WORDBREAK;
++        dtFlags = DT_TOP | DT_LEFT | DT_WORDBREAK | accel_format(infoPtr->hwnd);
+ 
+         /* Command Links ignore the margins of the image list or its alignment */
+         if (infoPtr->u.image || infoPtr->imagelist.himl)
+@@ -3484,7 +3504,7 @@
+         rc.top += margins.cyTopHeight;
+         rc.right -= margins.cxRightWidth;
+         rc.bottom -= margins.cyBottomHeight;
+-        DrawFocusRect(hDC, &rc);
++        draw_button_focus(infoPtr, hDC, &rc);
+     }
+ }
+ 
+diff --git a/dlls/comctl32_v6/combo.c b/dlls/comctl32_v6/combo.c
+index 80de241..4677287 100644
+--- a/dlls/comctl32_v6/combo.c
++++ b/dlls/comctl32_v6/combo.c
+@@ -717,6 +717,7 @@
+ 	   itemState |= ODS_SELECTED | ODS_FOCUS;
+ 
+        if (!IsWindowEnabled(lphc->self)) itemState |= ODS_DISABLED;
++       if (COMCTL32_HiddenCues( lphc->self ) & UISF_HIDEFOCUS) itemState |= ODS_NOFOCUSRECT;
+ 
+        dis.CtlType	= ODT_COMBOBOX;
+        dis.CtlID	= ctlid;
+@@ -756,7 +757,8 @@
+ 		    &rectEdit,
+ 		    pText ? pText : L"" , size, NULL );
+ 
+-       if(lphc->wState & CBF_FOCUSED && !(lphc->wState & CBF_DROPPED))
++       if(lphc->wState & CBF_FOCUSED && !(lphc->wState & CBF_DROPPED) &&
++          !(COMCTL32_HiddenCues( lphc->self ) & UISF_HIDEFOCUS))
+ 	 DrawFocusRect( hdc, &rectEdit );
+      }
+ 
+diff --git a/dlls/comctl32_v6/listbox.c b/dlls/comctl32_v6/listbox.c
+index 1c57f1d..8beb40d 100644
+--- a/dlls/comctl32_v6/listbox.c
++++ b/dlls/comctl32_v6/listbox.c
+@@ -607,6 +607,11 @@
+ }
+ 
+ 
++static void draw_item_focus( LB_DESCR *descr, HDC hdc, const RECT *rect )
++{
++    if (!(COMCTL32_HiddenCues( descr->self ) & UISF_HIDEFOCUS)) DrawFocusRect( hdc, rect );
++}
++
+ /***********************************************************************
+  *           LISTBOX_PaintItem
+  *
+@@ -635,7 +640,7 @@
+ 	if (index >= descr->nb_items)
+ 	{
+ 	    if (action == ODA_FOCUS)
+-		DrawFocusRect( hdc, rect );
++		draw_item_focus( descr, hdc, rect );
+ 	    else
+ 	        ERR("called with an out of bounds index %d(%d) in owner draw, Not good.\n",index,descr->nb_items);
+ 	    return;
+@@ -660,6 +665,7 @@
+         if (focused)
+             dis.itemState |= ODS_FOCUS;
+         if (!IsWindowEnabled(descr->self)) dis.itemState |= ODS_DISABLED;
++        if (COMCTL32_HiddenCues( descr->self ) & UISF_HIDEFOCUS) dis.itemState |= ODS_NOFOCUSRECT;
+         dis.itemData     = get_item_data(descr, index);
+         dis.rcItem       = *rect;
+         TRACE("[%p]: drawitem %d (%s) action=%02x state=%02x rect=%s\n",
+@@ -676,7 +682,7 @@
+ 
+         if (action == ODA_FOCUS)
+         {
+-            DrawFocusRect( hdc, rect );
++            draw_item_focus( descr, hdc, rect );
+             return;
+         }
+         if (selected)
+@@ -712,7 +718,7 @@
+             SetTextColor( hdc, oldText );
+         }
+         if (focused)
+-            DrawFocusRect( hdc, rect );
++            draw_item_focus( descr, hdc, rect );
+     }
+ }
+ 
+@@ -2946,6 +2952,11 @@
+         InvalidateRect( descr->self, NULL, TRUE );
+         return 0;
+ 
++    case WM_UPDATEUISTATE:
++        ret = DefWindowProcW( hwnd, msg, wParam, lParam );
++        if ((HIWORD(wParam) & UISF_HIDEFOCUS) && descr->in_focus) InvalidateRect( descr->self, NULL, TRUE );
++        return ret;
++
+     case WM_SETREDRAW:
+         LISTBOX_SetRedraw( descr, wParam != 0 );
+         return 0;
+diff --git a/dlls/comctl32_v6/static.c b/dlls/comctl32_v6/static.c
+index d91aa06..e1729ac 100644
+--- a/dlls/comctl32_v6/static.c
++++ b/dlls/comctl32_v6/static.c
+@@ -508,6 +508,11 @@
+         }
+         break;
+ 
++    case WM_UPDATEUISTATE:
++        lResult = DefWindowProcW( hwnd, uMsg, wParam, lParam );
++        if (HIWORD(wParam) & UISF_HIDEACCEL) InvalidateRect( hwnd, NULL, TRUE );
++        break;
++
+     case WM_ENABLE:
+         STATIC_TryPaintFcn( hwnd, full_style );
+         if (full_style & SS_NOTIFY)
+@@ -677,6 +682,7 @@
+     dis.itemID     = 0;
+     dis.itemAction = ODA_DRAWENTIRE;
+     dis.itemState  = IsWindowEnabled(hwnd) ? 0 : ODS_DISABLED;
++    if (COMCTL32_HiddenCues( hwnd ) & UISF_HIDEACCEL) dis.itemState |= ODS_NOACCEL;
+     dis.hwndItem   = hwnd;
+     dis.hDC        = hdc;
+     dis.itemData   = 0;
+@@ -729,6 +735,8 @@
+ 
+     if (style & SS_NOPREFIX)
+         format |= DT_NOPREFIX;
++    else if (COMCTL32_HiddenCues( hwnd ) & UISF_HIDEACCEL)
++        format |= DT_HIDEPREFIX;
+ 
+     if ((style & SS_TYPEMASK) != SS_SIMPLE)
+     {
+diff --git a/dlls/user32/button.c b/dlls/user32/button.c
+index 2be51c7..9e23724 100644
+--- a/dlls/user32/button.c
++++ b/dlls/user32/button.c
+@@ -216,6 +216,11 @@
+         default:                 return DLGC_BUTTON;
+         }
+ 
++    case WM_UPDATEUISTATE:
++        DefWindowProcW( hWnd, uMsg, wParam, lParam );
++        if (win4wine_external_shell()) NtUserInvalidateRect( hWnd, NULL, FALSE );
++        break;
++
+     case WM_ENABLE:
+         paint_button( hWnd, btn_type, ODA_DRAWENTIRE );
+         break;
+@@ -514,6 +519,16 @@
+     return 0;
+ }
+ 
++UINT hidden_cues( HWND hwnd )
++{
++    return win4wine_external_shell() ? SendMessageW( hwnd, WM_QUERYUISTATE, 0, 0 ) : 0;
++}
++
++static void draw_button_focus( HWND hwnd, HDC hdc, const RECT *rect )
++{
++    if (!(hidden_cues( hwnd ) & UISF_HIDEFOCUS)) DrawFocusRect( hdc, rect );
++}
++
+ /**********************************************************************
+  * Convert button styles to flags used by DrawText.
+  */
+@@ -584,6 +599,8 @@
+    RECT        r = *rc;
+    INT         n;
+ 
++   if (hidden_cues( hwnd ) & UISF_HIDEACCEL) dtStyle |= DT_HIDEPREFIX;
++
+    /* Calculate label rectangle according to label type */
+    switch (style & (BS_ICON|BS_BITMAP))
+    {
+@@ -837,7 +854,7 @@
+             else InflateRect( &rc, -4, -4 );
+         }
+         else InflateRect( &rc, -2, -2 );
+-        DrawFocusRect( hDC, &rc );
++        draw_button_focus( hwnd, hDC, &rc );
+     }
+ 
+  cleanup:
+@@ -975,7 +992,7 @@
+ 	rtext.left--;
+ 	rtext.right++;
+ 	IntersectRect(&rtext, &rtext, &client);
+-	DrawFocusRect( hDC, &rtext );
++	draw_button_focus( hwnd, hDC, &rtext );
+     }
+     SelectClipRgn( hDC, hrgn );
+     if (hrgn) DeleteObject( hrgn );
+@@ -1084,7 +1101,7 @@
+ 
+     FillRect( hDC, &rc, hBrush );
+     if (action == ODA_FOCUS || (state & BST_FOCUS))
+-        DrawFocusRect( hDC, &rc );
++        draw_button_focus( hwnd, hDC, &rc );
+ 
+     switch (action)
+     {
+@@ -1115,6 +1132,7 @@
+     HWND parent;
+     HFONT hFont;
+     HRGN hrgn;
++    UINT cues;
+ 
+     dis.CtlType    = ODT_BUTTON;
+     dis.CtlID      = id;
+@@ -1123,6 +1141,9 @@
+     dis.itemState  = ((state & BST_FOCUS) ? ODS_FOCUS : 0) |
+                      ((state & BST_PUSHED) ? ODS_SELECTED : 0) |
+                      (IsWindowEnabled(hwnd) ? 0: ODS_DISABLED);
++    cues = hidden_cues( hwnd );
++    if (cues & UISF_HIDEFOCUS) dis.itemState |= ODS_NOFOCUSRECT;
++    if (cues & UISF_HIDEACCEL) dis.itemState |= ODS_NOACCEL;
+     dis.hwndItem   = hwnd;
+     dis.hDC        = hDC;
+     dis.itemData   = 0;
+diff --git a/dlls/user32/combo.c b/dlls/user32/combo.c
+index 82691ec..d0837ae 100644
+--- a/dlls/user32/combo.c
++++ b/dlls/user32/combo.c
+@@ -696,6 +696,7 @@
+ 	   itemState |= ODS_SELECTED | ODS_FOCUS;
+ 
+        if (!IsWindowEnabled(lphc->self)) itemState |= ODS_DISABLED;
++       if (hidden_cues( lphc->self ) & UISF_HIDEFOCUS) itemState |= ODS_NOFOCUSRECT;
+ 
+        dis.CtlType	= ODT_COMBOBOX;
+        dis.CtlID	= ctlid;
+@@ -735,7 +736,8 @@
+ 		    &rectEdit,
+ 		    pText ? pText : L"" , size, NULL );
+ 
+-       if(lphc->wState & CBF_FOCUSED && !(lphc->wState & CBF_DROPPED))
++       if(lphc->wState & CBF_FOCUSED && !(lphc->wState & CBF_DROPPED) &&
++          !(hidden_cues( lphc->self ) & UISF_HIDEFOCUS))
+ 	 DrawFocusRect( hdc, &rectEdit );
+      }
+ 
+diff --git a/dlls/user32/controls.h b/dlls/user32/controls.h
+index 0e66b42..9ced488 100644
+--- a/dlls/user32/controls.h
++++ b/dlls/user32/controls.h
+@@ -157,6 +157,11 @@
+ 
+ extern const WCHAR *external_shell_control_class( const WCHAR *name );
+ 
++/* The keyboard cues a window hides, UISF_HIDEFOCUS and UISF_HIDEACCEL: a
++ * dialog opened with the mouse shows no focus rectangles and access keys
++ * until it is used with the keyboard. */
++extern UINT hidden_cues( HWND hwnd );
++
+ /* Windows NT 3.51's look (uitools.c, include/wine/nt351.h) */
+ extern void nt351_draw_button( HDC dc, const RECT *rect, BOOL pressed, BOOL corners );
+ extern void nt351_draw_arrow( HDC dc, const RECT *rect, UINT flags );
+diff --git a/dlls/user32/dialog.c b/dlls/user32/dialog.c
+index 5e66295..44c8ab3 100644
+--- a/dlls/user32/dialog.c
++++ b/dlls/user32/dialog.c
+@@ -1162,6 +1162,14 @@
+     return ret;
+ }
+ 
++/* Moving the focus with the keyboard shows a dialog's hidden focus
++ * rectangles, Alt also its access keys (measured on Windows 7) */
++static void show_dialog_cues( HWND dialog, UINT cues )
++{
++    if (hidden_cues( dialog ) & cues)
++        SendMessageW( dialog, WM_CHANGEUISTATE, MAKEWPARAM( UIS_CLEAR, cues ), 0 );
++}
++
+ /***********************************************************************
+  *		IsDialogMessageW (USER32.@)
+  */
+@@ -1182,6 +1190,11 @@
+ 
+     switch(msg->message)
+     {
++    case WM_SYSKEYDOWN:
++        if (msg->wParam == VK_MENU && !(HIWORD( msg->lParam ) & KF_REPEAT))
++            show_dialog_cues( hwndDlg, UISF_HIDEFOCUS | UISF_HIDEACCEL );
++        break;
++
+     case WM_KEYDOWN:
+         dlgCode = SendMessageW( msg->hwnd, WM_GETDLGCODE, msg->wParam, (LPARAM)msg );
+         if (dlgCode & (DLGC_WANTMESSAGE)) break;
+@@ -1194,6 +1207,8 @@
+                 BOOL fIsDialog = !WIN_IsCurrentProcess( hwndDlg ) ||
+                     NtUserGetDialogInfo( hwndDlg ) != NULL;
+ 
++                show_dialog_cues( hwndDlg, UISF_HIDEFOCUS );
++
+                 /* I am not sure under which circumstances the TAB is handled
+                  * each way.  All I do know is that it does not always simply
+                  * send WM_NEXTDLGCTL.  (Personally I have never yet seen it
+@@ -1246,6 +1261,8 @@
+             {
+                 BOOL fPrevious = (msg->wParam == VK_LEFT || msg->wParam == VK_UP);
+                 HWND hwndNext = GetNextDlgGroupItem( hwndDlg, msg->hwnd, fPrevious );
++
++                show_dialog_cues( hwndDlg, UISF_HIDEFOCUS );
+                 if (hwndNext && SendMessageW( hwndNext, WM_GETDLGCODE, msg->wParam, (LPARAM)msg ) == (DLGC_BUTTON | DLGC_RADIOBUTTON))
+                 {
+                     NtUserSetFocus( hwndNext );
+diff --git a/dlls/user32/listbox.c b/dlls/user32/listbox.c
+index ebaa4f1..2dbe4f6 100644
+--- a/dlls/user32/listbox.c
++++ b/dlls/user32/listbox.c
+@@ -31,6 +31,7 @@
+ #include "controls.h"
+ #include "wine/exception.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(listbox);
+ 
+@@ -606,6 +607,11 @@
+ }
+ 
+ 
++static void draw_item_focus( LB_DESCR *descr, HDC hdc, const RECT *rect )
++{
++    if (!(hidden_cues( descr->self ) & UISF_HIDEFOCUS)) DrawFocusRect( hdc, rect );
++}
++
+ /***********************************************************************
+  *           LISTBOX_PaintItem
+  *
+@@ -634,7 +640,7 @@
+ 	if (index >= descr->nb_items)
+ 	{
+ 	    if (action == ODA_FOCUS)
+-		DrawFocusRect( hdc, rect );
++		draw_item_focus( descr, hdc, rect );
+ 	    else
+ 	        ERR("called with an out of bounds index %d(%d) in owner draw, Not good.\n",index,descr->nb_items);
+ 	    return;
+@@ -659,6 +665,7 @@
+         if (focused)
+             dis.itemState |= ODS_FOCUS;
+         if (!IsWindowEnabled(descr->self)) dis.itemState |= ODS_DISABLED;
++        if (hidden_cues( descr->self ) & UISF_HIDEFOCUS) dis.itemState |= ODS_NOFOCUSRECT;
+         dis.itemData     = get_item_data(descr, index);
+         dis.rcItem       = *rect;
+         TRACE("[%p]: drawitem %d (%s) action=%02x state=%02x rect=%s\n",
+@@ -674,7 +681,7 @@
+ 
+         if (action == ODA_FOCUS)
+         {
+-            DrawFocusRect( hdc, rect );
++            draw_item_focus( descr, hdc, rect );
+             return;
+         }
+         if (selected)
+@@ -708,7 +715,7 @@
+             SetTextColor( hdc, oldText );
+         }
+         if (focused)
+-            DrawFocusRect( hdc, rect );
++            draw_item_focus( descr, hdc, rect );
+     }
+ }
+ 
+@@ -3075,6 +3082,12 @@
+         NtUserInvalidateRect( descr->self, NULL, TRUE );
+         return 0;
+ 
++    case WM_UPDATEUISTATE:
++        ret = unicode ? DefWindowProcW( hwnd, msg, wParam, lParam ) : DefWindowProcA( hwnd, msg, wParam, lParam );
++        if ((HIWORD(wParam) & UISF_HIDEFOCUS) && descr->in_focus && win4wine_external_shell())
++            NtUserInvalidateRect( descr->self, NULL, TRUE );
++        return ret;
++
+     case WM_SETREDRAW:
+         LISTBOX_SetRedraw( descr, wParam != 0 );
+         return 0;
+diff --git a/dlls/user32/static.c b/dlls/user32/static.c
+index f3953f7..faedad8 100644
+--- a/dlls/user32/static.c
++++ b/dlls/user32/static.c
+@@ -36,6 +36,7 @@
+ #include "controls.h"
+ #include "user_private.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(static);
+ 
+@@ -375,6 +376,11 @@
+         }
+         break;
+ 
++    case WM_UPDATEUISTATE:
++        lResult = DefWindowProcW( hwnd, uMsg, wParam, lParam );
++        if ((HIWORD(wParam) & UISF_HIDEACCEL) && win4wine_external_shell()) NtUserInvalidateRect( hwnd, NULL, TRUE );
++        break;
++
+     case WM_ENABLE:
+         STATIC_TryPaintFcn( hwnd, full_style );
+         if (full_style & SS_NOTIFY) {
+@@ -569,6 +575,7 @@
+   dis.itemID     = 0;
+   dis.itemAction = ODA_DRAWENTIRE;
+   dis.itemState  = IsWindowEnabled(hwnd) ? 0 : ODS_DISABLED;
++  if (hidden_cues( hwnd ) & UISF_HIDEACCEL) dis.itemState |= ODS_NOACCEL;
+   dis.hwndItem   = hwnd;
+   dis.hDC        = hdc;
+   dis.itemData   = 0;
+@@ -621,6 +628,8 @@
+ 
+     if (style & SS_NOPREFIX)
+         format |= DT_NOPREFIX;
++    else if (hidden_cues( hwnd ) & UISF_HIDEACCEL)
++        format |= DT_HIDEPREFIX;
+ 
+     if ((style & SS_TYPEMASK) != SS_SIMPLE)
+     {

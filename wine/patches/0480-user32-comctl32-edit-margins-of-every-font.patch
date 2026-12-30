@@ -1,0 +1,95 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, comctl32_v6, win32u: edit control margins from the font
+
+Purpose: text that begins at the same pixel in all input fields.
+Windows behavior: the margins for EC_USEFONTINFO come from the font's smallest
+side bearings (GetCharWidthInfo) for every font; Microsoft Sans Serif has
+none.
+Wine before: only for East Asian fonts, others had fixed parts of the width;
+and GetCharWidthInfo gave Microsoft Sans Serif bearings of its few glyphs that
+reach out.
+Change: the rule for all fonts, and Windows' values for that font.
+Evidence: EM_GETMARGINS with twelve fonts on Windows 7, 8.1 and 10 and here.
+Scope: all processes.
+---
+ dlls/comctl32_v6/edit.c | 10 ++++++----
+ dlls/user32/edit.c      | 11 ++++++-----
+ dlls/win32u/font.c      |  6 ++++++
+ 3 files changed, 18 insertions(+), 9 deletions(-)
+
+diff --git a/dlls/comctl32_v6/edit.c b/dlls/comctl32_v6/edit.c
+index 9adaddf..63c0e80 100644
+--- a/dlls/comctl32_v6/edit.c
++++ b/dlls/comctl32_v6/edit.c
+@@ -2716,7 +2716,7 @@
+     }
+ }
+ 
+-static int get_cjk_fontinfo_margin(int width, int side_bearing)
++static int get_fontinfo_margin(int width, int side_bearing)
+ {
+     int margin;
+     if (side_bearing < 0)
+@@ -2763,10 +2763,12 @@
+             if (tm.tmPitchAndFamily & ( TMPF_VECTOR | TMPF_TRUETYPE )) {
+                 struct char_width_info width_info;
+ 
+-                if (is_cjk(dc) && GetCharWidthInfo(dc, &width_info))
++                /* win4wine: Windows does so with every font, not only with CJK ones:
++                 * Microsoft Sans Serif, which has no side bearings, gets no margins */
++                if (GetCharWidthInfo(dc, &width_info))
+                 {
+-                    default_left_margin = get_cjk_fontinfo_margin(width, width_info.min_lsb);
+-                    default_right_margin = get_cjk_fontinfo_margin(width, width_info.min_rsb);
++                    default_left_margin = get_fontinfo_margin(width, width_info.min_lsb);
++                    default_right_margin = get_fontinfo_margin(width, width_info.min_rsb);
+                 }
+                 else
+                 {
+diff --git a/dlls/user32/edit.c b/dlls/user32/edit.c
+index cad1480..58ca136 100644
+--- a/dlls/user32/edit.c
++++ b/dlls/user32/edit.c
+@@ -2865,7 +2865,7 @@
+             (fs.fsCsb[0] & FS_DBCS_MASK));
+ }
+ 
+-static int get_cjk_fontinfo_margin(int width, int side_bearing)
++static int get_fontinfo_margin(int width, int side_bearing)
+ {
+     int margin;
+     if (side_bearing < 0)
+@@ -2912,11 +2912,12 @@
+             if (tm.tmPitchAndFamily & ( TMPF_VECTOR | TMPF_TRUETYPE )) {
+                 struct char_width_info width_info;
+ 
+-                if ((is_cjk_charset(dc) || is_cjk_font(dc)) &&
+-                    GetCharWidthInfo(dc, &width_info))
++                /* win4wine: Windows does so with every font, not only with CJK ones:
++                 * Microsoft Sans Serif, which has no side bearings, gets no margins */
++                if (GetCharWidthInfo(dc, &width_info))
+                 {
+-                    default_left_margin = get_cjk_fontinfo_margin(width, width_info.min_lsb);
+-                    default_right_margin = get_cjk_fontinfo_margin(width, width_info.min_rsb);
++                    default_left_margin = get_fontinfo_margin(width, width_info.min_lsb);
++                    default_right_margin = get_fontinfo_margin(width, width_info.min_rsb);
+                 }
+                 else
+                 {
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 413a596..f2d98a3 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -4134,6 +4134,12 @@
+     info->unk = 0;
+     if (!physdev->font->scalable || !font_funcs->get_char_width_info( physdev->font, info ))
+         info->lsb = info->rsb = 0;
++    /* win4wine: Windows 2000 and later give Microsoft Sans Serif, whose glyphs
++     * reach out of their cells, no side bearings, like the bitmap font that it
++     * replaces: edit controls have no margins with it */
++    else if (physdev->font->otm.otmpFamilyName &&
++             !facename_compare( (const WCHAR *)physdev->font->otm.otmpFamilyName, microsoft_sans_serifW, -1 ))
++        info->lsb = info->rsb = 0;
+ 
+     return TRUE;
+ }

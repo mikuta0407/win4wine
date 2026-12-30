@@ -1,0 +1,76 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] conhost: Raster Fonts on Windows 7, and the program's icon
+
+Purpose: the command prompt as on Windows 7 and Windows Vista.
+Windows behavior: the console starts with the 8x12 Raster Font (dosapp.fon),
+and its window has the icon of the program that it was opened for.
+Wine before: a TrueType font (0445 offers the bitmap fonts on Windows 2000
+only), and a general icon.
+Change: 0445's Raster Fonts also in the Windows 7 shell and those that run as
+it, and the icon of the process that started conhost.exe.
+Evidence: cmd.exe on Windows 7 SP1 x64 and here; FontSize and FaceName are
+empty in a new user's registry there.
+Scope: the fonts: code pages with one byte for a character; the icon: win4wine's
+shells.
+---
+ programs/conhost/window.c | 33 ++++++++++++++++++++++++++++++++-
+ 1 file changed, 32 insertions(+), 1 deletion(-)
+
+diff --git a/programs/conhost/window.c b/programs/conhost/window.c
+index 704f0f8..a2768a3 100644
+--- a/programs/conhost/window.c
++++ b/programs/conhost/window.c
+@@ -897,7 +897,8 @@
+ {
+     CPINFO cpinfo;
+ 
+-    return win4wine_shell() == WIN4WINE_SHELL_WIN2K &&
++    /* Windows 7 (and Vista, which runs as it) has them too */
++    return (win4wine_shell() == WIN4WINE_SHELL_WIN2K || win4wine_shell() == WIN4WINE_SHELL_WIN7) &&
+            GetCPInfo( console->output_cp, &cpinfo ) && cpinfo.MaxCharSize == 1;
+ }
+ 
+@@ -2521,6 +2522,34 @@
+     update_window_config( console, TRUE );
+ }
+ 
++/* win4wine: Windows' console window has the icon of the program that it was
++ * opened for, here the process that started this one. */
++static void set_program_icon( struct console *console )
++{
++    static const struct { int type, metric; } icons[] = {{ICON_BIG, SM_CXICON}, {ICON_SMALL, SM_CXSMICON}};
++    PROCESS_BASIC_INFORMATION info;
++    WCHAR path[MAX_PATH];
++    DWORD len = ARRAY_SIZE(path);
++    HANDLE process;
++    HICON icon;
++    BOOL ret;
++    int i;
++
++    if (NtQueryInformationProcess( GetCurrentProcess(), ProcessBasicInformation, &info, sizeof(info), NULL )) return;
++    if (!(process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, info.InheritedFromUniqueProcessId ))) return;
++    ret = QueryFullProcessImageNameW( process, 0, path, &len );
++    CloseHandle( process );
++    if (!ret) return;
++
++    for (i = 0; i < ARRAY_SIZE(icons); i++)
++    {
++        int size = GetSystemMetrics( icons[i].metric );
++        icon = NULL;
++        if (PrivateExtractIconsW( path, 0, size, size, &icon, NULL, 1, 0 ) == 1 && icon)
++            SendMessageW( console->win, WM_SETICON, icons[i].type, (LPARAM)icon );
++    }
++}
++
+ BOOL init_window( struct console *console )
+ {
+     struct console_config config;
+@@ -2574,6 +2603,8 @@
+                         0, 0, 0, 0, wndclass.hInstance, console ))
+         return FALSE;
+ 
++    if (win4wine_external_shell()) set_program_icon( console );
++
+     if (!config.face_name[0])
+         set_first_font( console, &config );
+ 

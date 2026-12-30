@@ -1,0 +1,456 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32_v6, user32, uxtheme: buttons' ideal size and the place of their text
+
+Purpose: buttons with the same text lines and sizes, and check boxes at the
+same pixel.
+Windows behavior: the text keeps the theme's margins, or fixed ones without a
+theme; a box stands by the height of the font's lines; words wider than the
+button are broken; BCM_GETIDEALSIZE adds the theme's margins; a split button's
+part with the arrow is a pixel wider than the glyph.
+Wine before: other margins, one to three pixels off, and other line breaks.
+Change: the measured distances.
+Evidence: tests/button-ideal-size.c and tests/button-text.c on Windows 7, 8.1
+and 10 and here.
+Scope: the Windows 7 shell and those that run as it.
+---
+ dlls/comctl32_v6/button.c | 120 +++++++++++++++++++++++++++++++++++++++++-------
+ dlls/user32/button.c      |  46 +++++++++++++++---
+ dlls/uxtheme/draw.c       |  19 ++++++--
+ 3 files changed, 155 insertions(+), 30 deletions(-)
+
+diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
+index 4482a3b..55e75a0 100644
+--- a/dlls/comctl32_v6/button.c
++++ b/dlls/comctl32_v6/button.c
+@@ -380,6 +380,9 @@
+         dtStyle |= DT_SINGLELINE;
+     else
+         dtStyle |= DT_WORDBREAK;
++    /* Windows 7 also breaks words that are wider than the button (tests/button-ideal-size.c) */
++    if ((style & BS_MULTILINE) && COMCTL32_IsWin7Shell())
++        dtStyle |= DT_EDITCONTROL;
+ 
+     switch (style & BS_CENTER)
+     {
+@@ -545,7 +548,7 @@
+             WCHAR name[64];
+             infoPtr->start_button = win4wine_external_shell() &&
+                 GetClassNameW(hWnd, name, ARRAY_SIZE(name)) && !wcscmp(name, L"Win4WineStartButton");
+-            if (infoPtr->start_button) SetRect(&infoPtr->text_margin, 1, 1, 1, 1);
++            if (infoPtr->start_button || COMCTL32_IsWin7Shell()) SetRect(&infoPtr->text_margin, 1, 1, 1, 1);
+         }
+         infoPtr->split_style = BCSS_STRETCH;
+         infoPtr->glyph = (HIMAGELIST)0x36;  /* Marlett down arrow char code */
+@@ -1212,6 +1215,14 @@
+     HTHEME theme = start_button_theme(infoPtr);
+     RECT rect = {0};
+ 
++    /* Windows 7 counts the line breaks of a text that it draws in one line, and
++     * wraps only for a given width */
++    if (COMCTL32_IsWin7Shell())
++    {
++        dtStyle &= ~DT_SINGLELINE;
++        if (!maxWidth) dtStyle &= ~(DT_WORDBREAK | DT_EDITCONTROL);
++    }
++
+     rect.right = maxWidth;
+     hPrevFont = SelectObject(hdc, infoPtr->font);
+     /* Calculate height without DT_VCENTER and DT_BOTTOM to get the correct height */
+@@ -1417,6 +1428,22 @@
+         return &oneMargin;
+ }
+ 
++/* Windows 7 draws a text without an image right at the edges of the theme's content,
++ * and has its own distances without a theme (tests/button-text.c) */
++static const RECT *get_draw_margin(const BUTTON_INFO *infoPtr, LONG style)
++{
++    static const RECT themed = {0, 0, 0, 0}, classic = {2, 1, 2, 2}, classic_split = {1, 0, 1, 1};
++    UINT type = get_button_type(style);
++
++    if (!COMCTL32_IsWin7Shell() || show_image_and_text(infoPtr) || type == BS_GROUPBOX)
++        return BUTTON_GetTextMargin(infoPtr);
++    if (GetWindowTheme(infoPtr->hwnd)) return &themed;
++    if (infoPtr->start_button) return BUTTON_GetTextMargin(infoPtr);
++    if (type == BS_SPLITBUTTON || type == BS_DEFSPLITBUTTON) return &classic_split;
++    if (type > BS_DEFSPLITBUTTON) return BUTTON_GetTextMargin(infoPtr);
++    return &classic;
++}
++
+ static void BUTTON_GetClientRectSize(BUTTON_INFO *infoPtr, SIZE *size)
+ {
+     RECT rect;
+@@ -1556,8 +1583,28 @@
+     return win4wine_shell() == WIN4WINE_SHELL_WIN7 && !GetWindowTheme(infoPtr->hwnd);
+ }
+ 
++/* and the themed ones for the theme's content margins (tests/button-ideal-size.c) */
++static SIZE win7_theme_margins(const BUTTON_INFO *infoPtr)
++{
++    HTHEME theme = GetWindowTheme(infoPtr->hwnd);
++    RECT rect = {0, 0, 1000, 1000}, content;
++    SIZE size = {0, 0};
++    HDC hdc;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !theme) return size;
++    hdc = GetDC(infoPtr->hwnd);
++    if (SUCCEEDED(GetThemeBackgroundContentRect(theme, hdc, BP_PUSHBUTTON, PBS_NORMAL, &rect, &content)))
++    {
++        size.cx = 1000 - (content.right - content.left);
++        size.cy = 1000 - (content.bottom - content.top);
++    }
++    ReleaseDC(infoPtr->hwnd, hdc);
++    return size;
++}
++
+ static BOOL PB_GetIdealSize(BUTTON_INFO *infoPtr, SIZE *size)
+ {
++    SIZE margins = win7_theme_margins(infoPtr);
+     SIZE labelSize;
+ 
+     if (SendMessageW(infoPtr->hwnd, WM_GETTEXTLENGTH, 0, 0) == 0)
+@@ -1565,10 +1612,10 @@
+     else
+     {
+         /* Ideal size include text size even if image only flags(BS_ICON, BS_BITMAP) are specified */
+-        BUTTON_GetLabelIdealSize(infoPtr, size->cx, &labelSize);
++        BUTTON_GetLabelIdealSize(infoPtr, size->cx ? max(size->cx - margins.cx, 1) : 0, &labelSize);
+ 
+-        size->cx = labelSize.cx;
+-        size->cy = labelSize.cy;
++        size->cx = labelSize.cx + margins.cx;
++        size->cy = labelSize.cy + margins.cy;
+         if (!IsThemeActive() && external_start_button(infoPtr))
+         {
+             SIZE textSize;
+@@ -1592,6 +1639,7 @@
+ static BOOL SB_GetIdealSize(BUTTON_INFO *infoPtr, SIZE *size)
+ {
+     LONG extra_width = infoPtr->glyph_size.cx * 2 + GetSystemMetrics(SM_CXEDGE);
++    SIZE margins = win7_theme_margins(infoPtr);
+     SIZE label_size;
+ 
+     if (SendMessageW(infoPtr->hwnd, WM_GETTEXTLENGTH, 0, 0) == 0)
+@@ -1602,6 +1650,12 @@
+     else
+     {
+         BUTTON_GetLabelIdealSize(infoPtr, size->cx, &label_size);
++        if (margins.cx)
++        {
++            size->cx = label_size.cx + margins.cx + extra_width;
++            size->cy = label_size.cy + margins.cy;
++            return TRUE;
++        }
+         if (win7_classic_button(infoPtr))
+         {
+             LONG frame = get_button_type(GetWindowLongW(infoPtr->hwnd, GWL_STYLE)) == BS_DEFSPLITBUTTON ? 2 : 0;
+@@ -1769,7 +1823,7 @@
+    SIZE imageSize = BUTTON_GetImageSize(infoPtr);
+    RECT labelRect, imageRect, imageRectWithMargin, textRect;
+    LONG imageMarginWidth, imageMarginHeight;
+-   const RECT *textMargin = BUTTON_GetTextMargin(infoPtr);
++   const RECT *textMargin = get_draw_margin(infoPtr, GetWindowLongW(infoPtr->hwnd, GWL_STYLE));
+    LONG style, ex_style, split_style;
+    RECT emptyMargin = {0};
+    LONG maxTextWidth;
+@@ -2171,8 +2225,9 @@
+ 
+     if (action == ODA_FOCUS || (state & BST_FOCUS))
+     {
+-        InflateRect( &rc, -2, -2 );
+-        DrawFocusRect( hDC, win7_focus ? &focusRect : &rc );
++        if (COMCTL32_IsWin7Shell()) InflateRect( &rc, -3, -3 );
++        else InflateRect( &rc, -2, -2 );
++        draw_button_focus(infoPtr, hDC, win7_focus ? &focusRect : &rc );
+     }
+ 
+  cleanup:
+@@ -2189,9 +2244,10 @@
+  */
+ 
+ /* Get adjusted check box or radio box rectangle */
+-static RECT get_box_rect(LONG style, LONG ex_style, const RECT *content_rect,
++static RECT get_box_rect(HDC hdc, LONG style, LONG ex_style, const RECT *content_rect,
+                          const RECT *label_rect, BOOL has_label, SIZE box_size)
+ {
++    TEXTMETRICW tm;
+     RECT rect;
+     int delta;
+ 
+@@ -2202,6 +2258,22 @@
+     else
+         rect.right = rect.left + box_size.cx;
+ 
++    /* Windows 7 places the box by the height of the font's lines and a quarter, and
++     * not by the label (tests/button-text.c) */
++    if (COMCTL32_IsWin7Shell() && GetTextMetricsW(hdc, &tm))
++    {
++        int line = tm.tmHeight + tm.tmHeight / 4;
++
++        if ((style & BS_VCENTER) == BS_TOP)
++            rect.top += (line - box_size.cy) / 2;
++        else if ((style & BS_VCENTER) == BS_BOTTOM)
++            rect.top = rect.bottom - line + (line - box_size.cy) / 2;
++        else
++            rect.top += max(rect.bottom - rect.top - box_size.cy, 0) / 2;
++        rect.bottom = rect.top + box_size.cy;
++        return rect;
++    }
++
+     /* Adjust box when label is valid */
+     if (has_label)
+     {
+@@ -2288,7 +2360,7 @@
+ 
+     oldLabelRect = labelRect;
+     dtFlags = BUTTON_CalcLayoutRects(infoPtr, hDC, &labelRect, &imageRect, &textRect);
+-    rbox = get_box_rect(style, ex_style, &client, &labelRect, dtFlags != (UINT)-1L, box_size);
++    rbox = get_box_rect(hDC, style, ex_style, &client, &labelRect, dtFlags != (UINT)-1L, box_size);
+ 
+     init_custom_draw(&nmcd, infoPtr, hDC, &client);
+ 
+@@ -2346,8 +2418,13 @@
+     {
+         labelRect.left--;
+         labelRect.right++;
+-        IntersectRect(&labelRect, &labelRect, &oldLabelRect);
+-        DrawFocusRect(hDC, &labelRect);
++        if (COMCTL32_IsWin7Shell())
++        {
++            labelRect.top--;
++            labelRect.bottom += 2;
++        }
++        IntersectRect(&labelRect, &labelRect, COMCTL32_IsWin7Shell() ? &client : &oldLabelRect);
++        draw_button_focus(infoPtr, hDC, &labelRect);
+     }
+ 
+ cleanup:
+@@ -2689,8 +2766,8 @@
+ static inline void get_split_button_rects(const BUTTON_INFO *infoPtr, const RECT *button_rect,
+                                           RECT *push_rect, RECT *dropdown_rect)
+ {
+-    /* Windows 7's unthemed dropdown is a pixel wider than the glyph size */
+-    LONG width = infoPtr->glyph_size.cx + (win7_classic_button(infoPtr) ? 1 : 0);
++    /* Windows 7's dropdown is a pixel wider than the glyph size */
++    LONG width = infoPtr->glyph_size.cx + (COMCTL32_IsWin7Shell() ? 1 : 0);
+ 
+     *push_rect = *dropdown_rect = *button_rect;
+ 
+@@ -2771,10 +2848,10 @@
+                 logfont.lfHeight = infoPtr->glyph_size.cy;
+             }
+         }
+-        /* Windows 7's unthemed dropdown draws its Marlett arrow as tall as the
++        /* Windows 7's dropdown draws its Marlett arrow as tall as the
+            dropdown is wide (the Start menu's Shut down button on the reference
+            Windows 7 SP1 machine) */
+-        else if (win7_classic_button(infoPtr)) logfont.lfHeight = rect->right - rect->left;
++        else if (COMCTL32_IsWin7Shell()) logfont.lfHeight = rect->right - rect->left;
+         else logfont.lfHeight = infoPtr->glyph_size.cx;
+ 
+         if ((font = CreateFontIndirectW(&logfont)))
+@@ -3168,7 +3245,7 @@
+ 
+     old_label_rect = label_rect;
+     dtFlags = BUTTON_CalcLayoutRects(infoPtr, hDC, &label_rect, &image_rect, &text_rect);
+-    box_rect = get_box_rect(dwStyle, ex_style, &content_rect, &label_rect, dtFlags != (UINT)-1L,
++    box_rect = get_box_rect(hDC, dwStyle, ex_style, &content_rect, &label_rect, dtFlags != (UINT)-1L,
+                             box_size);
+ 
+     init_custom_draw(&nmcd, infoPtr, hDC, &client_rect);
+@@ -3216,8 +3293,13 @@
+     {
+         label_rect.left--;
+         label_rect.right++;
+-        IntersectRect(&label_rect, &label_rect, &old_label_rect);
+-        DrawFocusRect(hDC, &label_rect);
++        if (COMCTL32_IsWin7Shell())
++        {
++            label_rect.top--;
++            label_rect.bottom++;
++        }
++        IntersectRect(&label_rect, &label_rect, COMCTL32_IsWin7Shell() ? &client_rect : &old_label_rect);
++        draw_button_focus(infoPtr, hDC, &label_rect);
+     }
+ 
+ cleanup:
+@@ -3381,6 +3463,8 @@
+         }
+         else DrawThemeEdge(theme, hDC, BP_PUSHBUTTON, state, &r, EDGE_ETCHED, edge, NULL);
+ 
++        /* (Windows 7's text goes a pixel further) */
++        if (COMCTL32_IsWin7Shell() && !(infoPtr->split_style & BCSS_ALIGNLEFT)) push_rect.right++;
+         /* The content rect should be the content area of the push button */
+         GetThemeBackgroundContentRect(theme, hDC, BP_PUSHBUTTON, state, &push_rect, &content_rect);
+         focus_rect = content_rect;
+diff --git a/dlls/user32/button.c b/dlls/user32/button.c
+index 9e23724..dbddd5b 100644
+--- a/dlls/user32/button.c
++++ b/dlls/user32/button.c
+@@ -544,6 +544,8 @@
+       dtStyle |= DT_SINGLELINE;
+    else
+       dtStyle |= DT_WORDBREAK;
++   /* Windows 7 also breaks words that are wider than the button (tests/button-text.c) */
++   if ((style & BS_MULTILINE) && win4wine_shell() == WIN4WINE_SHELL_WIN7) dtStyle |= DT_EDITCONTROL;
+ 
+    switch (style & BS_CENTER)
+    {
+@@ -590,6 +592,9 @@
+  */
+ static UINT BUTTON_CalcLabelRect(HWND hwnd, HDC hdc, RECT *rc)
+ {
++   /* Windows 7's distances from the edges (tests/button-text.c) */
++   static const RECT push_margins = {4, 3, 4, 4}, check_margins = {2, 1, 2, 2}, old_margins = {1, 1, 1, 1};
++   const RECT *margins = &old_margins;
+    LONG style = GetWindowLongW( hwnd, GWL_STYLE );
+    LONG ex_style = GetWindowLongW( hwnd, GWL_EXSTYLE );
+    WCHAR *text;
+@@ -616,7 +621,9 @@
+           }
+ 
+           if ((hFont = get_button_font( hwnd ))) hPrevFont = SelectObject( hdc, hFont );
+-          DrawTextW(hdc, text, -1, &r, dtStyle | DT_CALCRECT);
++          /* (with the vertical flags, the height goes from the top of the whole rectangle) */
++          DrawTextW(hdc, text, -1, &r, DT_CALCRECT |
++                    (win4wine_shell() == WIN4WINE_SHELL_WIN7 ? dtStyle & ~(DT_VCENTER | DT_BOTTOM) : dtStyle));
+           if (hPrevFont) SelectObject( hdc, hPrevFont );
+           HeapFree( GetProcessHeap(), 0, text );
+           break;
+@@ -655,26 +662,29 @@
+     * If label is aligned to any side - shift label in opposite
+     * direction to leave extra space for focus rectangle.
+     */
++   if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && get_button_type( style ) != BS_GROUPBOX)
++      margins = (style & BS_PUSHLIKE) || get_button_type( style ) <= BS_DEFPUSHBUTTON ? &push_margins : &check_margins;
++
+    switch (dtStyle & (DT_CENTER|DT_RIGHT))
+    {
+-      case DT_LEFT:    r.left++;  r.right++;  break;
++      case DT_LEFT:    r.left += margins->left; r.right += margins->left; break;
+       case DT_CENTER:  n = r.right - r.left;
+                        r.left   = rc->left + ((rc->right - rc->left) - n) / 2;
+                        r.right  = r.left + n; break;
+       case DT_RIGHT:   n = r.right - r.left;
+-                       r.right  = rc->right - 1;
++                       r.right  = rc->right - margins->right;
+                        r.left   = r.right - n;
+                        break;
+    }
+ 
+    switch (dtStyle & (DT_VCENTER|DT_BOTTOM))
+    {
+-      case DT_TOP:     r.top++;  r.bottom++;  break;
++      case DT_TOP:     r.top += margins->top; r.bottom += margins->top; break;
+       case DT_VCENTER: n = r.bottom - r.top;
+-                       r.top    = rc->top + ((rc->bottom - rc->top) - n) / 2;
++                       r.top    = rc->top + ((rc->bottom - rc->top) - n + margins->top - margins->bottom) / 2;
+                        r.bottom = r.top + n;  break;
+       case DT_BOTTOM:  n = r.bottom - r.top;
+-                       r.bottom = rc->bottom - 1;
++                       r.bottom = rc->bottom - margins->bottom;
+                        r.top    = r.bottom - n;
+                        break;
+    }
+@@ -853,6 +863,7 @@
+             }
+             else InflateRect( &rc, -4, -4 );
+         }
++        else if (win4wine_shell() == WIN4WINE_SHELL_WIN7) InflateRect( &rc, -3, -3 );
+         else InflateRect( &rc, -2, -2 );
+         draw_button_focus( hwnd, hDC, &rc );
+     }
+@@ -950,8 +961,22 @@
+ 
+ 	/* rbox must have the correct height */
+ 	delta = rbox.bottom - rbox.top - checkBoxHeight;
+-	
+-	if ((style & BS_VCENTER) == BS_TOP) {
++
++	/* Windows 7 places the box by the height of the font's lines and a quarter, and
++	 * not by the label (tests/button-text.c) */
++	if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++	{
++	    TEXTMETRICW tm;
++	    int line;
++
++	    GetTextMetricsW( hDC, &tm );
++	    line = tm.tmHeight + tm.tmHeight / 4;
++	    if ((style & BS_VCENTER) == BS_TOP) rbox.top = (line - checkBoxHeight) / 2;
++	    else if ((style & BS_VCENTER) == BS_BOTTOM) rbox.top = client.bottom - line + (line - checkBoxHeight) / 2;
++	    else rbox.top = max( client.bottom - checkBoxHeight, 0 ) / 2;
++	    rbox.bottom = rbox.top + checkBoxHeight;
++	}
++	else if ((style & BS_VCENTER) == BS_TOP) {
+ 	    if (delta > 0) {
+ 		rbox.bottom = rbox.top + checkBoxHeight;
+ 	    } else { 
+@@ -991,6 +1016,11 @@
+     {
+ 	rtext.left--;
+ 	rtext.right++;
++	if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++	{
++	    rtext.top--;
++	    rtext.bottom += 2;
++	}
+ 	IntersectRect(&rtext, &rtext, &client);
+ 	draw_button_focus( hwnd, hDC, &rtext );
+     }
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+index 9680474..003e859 100644
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -945,6 +945,9 @@
+                 }
+             }
+             *psz = srcSize;
++            /* Windows 7 draws a stretched image in no size without a rectangle (tests/button-ideal-size.c) */
++            if (!prc && sizingType != ST_TRUESIZE && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++                psz->x = psz->y = 0;
+ 
+             if (prc != NULL)
+             {
+@@ -990,7 +993,9 @@
+             if (MSSTYLES_ActiveThemeFormat4() || win4wine_shell() == WIN4WINE_SHELL_XP)
+             {
+                 MARGINS margins = {0};
+-                GetThemeMargins(hTheme, NULL, iPartId, iStateId, TMT_CONTENTMARGINS, NULL, &margins);
++                if (FAILED(GetThemeMargins(hTheme, NULL, iPartId, iStateId, TMT_CONTENTMARGINS, NULL, &margins)) &&
++                    win4wine_shell() == WIN4WINE_SHELL_WIN7)
++                    GetThemeMargins(hTheme, NULL, iPartId, iStateId, TMT_SIZINGMARGINS, NULL, &margins);
+                 psz->x = max(1, margins.cxLeftWidth + margins.cxRightWidth);
+                 psz->y = max(1, margins.cyTopHeight + margins.cyBottomHeight);
+                 break;
+@@ -2716,8 +2721,8 @@
+ }
+ 
+ /* compute part size for "borderfill" backgrounds */
+-static HRESULT get_border_background_size (HTHEME hTheme, int iPartId,
+-                                           int iStateId, THEMESIZE eSize, POINT* psz)
++static HRESULT get_border_background_size (HTHEME hTheme, int iPartId, int iStateId,
++                                           const RECT *prc, THEMESIZE eSize, POINT* psz)
+ {
+     HRESULT hr = S_OK;
+     int bordersize = 1;
+@@ -2725,6 +2730,12 @@
+     if (SUCCEEDED (hr = GetThemeInt(hTheme, iPartId, iStateId, TMT_BORDERSIZE, 
+         &bordersize)))
+     {
++        if (eSize == TS_DRAW && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        {
++            psz->x = prc ? abs(prc->right - prc->left) : 0;
++            psz->y = prc ? abs(prc->bottom - prc->top) : 0;
++            return hr;
++        }
+         psz->x = psz->y = 2*bordersize;
+         if (eSize != TS_MIN)
+         {
+@@ -2755,7 +2766,7 @@
+     else if(bgtype == BT_IMAGEFILE)
+         hr = get_image_part_size(hTheme, iPartId, iStateId, prc, eSize, &size);
+     else if(bgtype == BT_BORDERFILL)
+-        hr = get_border_background_size (hTheme, iPartId, iStateId, eSize, &size);
++        hr = get_border_background_size (hTheme, iPartId, iStateId, prc, eSize, &size);
+     else {
+         FIXME("Unknown background type\n");
+         /* This should never happen, and hence I don't know what to return */

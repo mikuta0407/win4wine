@@ -1,0 +1,64 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: which window WM_INITDIALOG names
+
+Purpose: dialogs that use the window they are given, as the title of Windows
+8.1's advanced security settings.
+Windows behavior: the first control with a tab stop, else the first control,
+else the dialog itself; nothing for a dialog with DS_CONTROL.
+Wine before: nothing when there was no control with a tab stop.
+Change: Windows' choice.
+Evidence: tests/dialog-first-focus.c on Windows 7, 8.1 and 10 and here.
+Scope: the Windows 7 shell and those that run as it.
+---
+ dlls/user32/dialog.c | 25 ++++++++++++++++++++-----
+ 1 file changed, 20 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/user32/dialog.c b/dlls/user32/dialog.c
+index 44c8ab3..f983fab 100644
+--- a/dlls/user32/dialog.c
++++ b/dlls/user32/dialog.c
+@@ -441,6 +441,23 @@
+ }
+ 
+ 
++/* The window that a new dialog gives the focus to. Windows 7 gives WM_INITDIALOG
++ * the dialog itself when it has no controls (Windows 8.1's advanced security settings
++ * set their title with it) and nothing when it is a DS_CONTROL dialog, and takes the
++ * first control, even a disabled or hidden one, when there is no tab stop
++ * (tests/dialog-first-focus.c). */
++static HWND get_first_focus( HWND hwnd, DWORD style )
++{
++    BOOL win7 = win4wine_shell() == WIN4WINE_SHELL_WIN7;
++    HWND focus;
++
++    if (win7 && (style & DS_CONTROL)) return 0;
++    if ((focus = GetNextDlgTabItem( hwnd, 0, FALSE ))) return focus;
++    if (!win7) return GetNextDlgGroupItem( hwnd, 0, FALSE );
++    if ((focus = GetWindow( hwnd, GW_CHILD ))) return focus;
++    return hwnd;
++}
++
+ /***********************************************************************
+  *           DIALOG_CreateIndirect
+  *       Creates a dialog box window
+@@ -686,17 +703,15 @@
+ 
+         if (dlgProc)
+         {
+-            HWND focus = GetNextDlgTabItem( hwnd, 0, FALSE );
+-            if (!focus) focus = GetNextDlgGroupItem( hwnd, 0, FALSE );
++            HWND focus = get_first_focus( hwnd, template.style );
+             if (SendMessageW( hwnd, WM_INITDIALOG, (WPARAM)focus, param ) && IsWindow( hwnd ) &&
+                 ((~template.style & DS_CONTROL) || (template.style & WS_VISIBLE)))
+             {
+                 /* By returning TRUE, app has requested a default focus assignment.
+                  * WM_INITDIALOG may have changed the tab order, so find the first
+                  * tabstop control again. */
+-                focus = GetNextDlgTabItem( hwnd, 0, FALSE );
+-                if (!focus) focus = GetNextDlgGroupItem( hwnd, 0, FALSE );
+-                if (focus)
++                focus = get_first_focus( hwnd, template.style );
++                if (focus && focus != hwnd)
+                 {
+                     if (SendMessageW( focus, WM_GETDLGCODE, 0, 0 ) & DLGC_HASSETSEL)
+                         SendMessageW( focus, EM_SETSEL, 0, MAXLONG );

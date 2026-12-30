@@ -1,0 +1,120 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: the symbols of a window menu come from the visual style
+
+Purpose: the window menu, which the taskbar shows too, in Windows Vista and later.
+Windows behavior: the style's Menu class has pictures for Close, Maximize, Minimize
+and Restore. They are in the column of the check marks and make no item higher. In
+the menu that the taskbar shows, the default item is what a double click on the
+title bar does: Maximize or Restore.
+Wine before: characters of the Marlett font in the colours of a menu without a
+style. The selected item had a white cross in a blue box on the style's light
+highlight.
+Change: the style's pictures, the check mark's size for the column, and the default
+item for WM_POPUPSYSTEMMENU.
+Evidence: both menus on Windows Vista SP2 x64 and here.
+Scope: menus with a style of version 4; the default item: Windows Vista and later
+shells.
+---
+ dlls/win32u/defwnd.c | 13 ++++++++++++-
+ dlls/win32u/menu.c   | 36 +++++++++++++++++++++++++++++++-----
+ 2 files changed, 43 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index f4c561c..44a1872 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -3208,9 +3208,20 @@ LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
+     case WM_POPUPSYSTEMMENU:
+         /* This is an undocumented message used by the windows taskbar to
+          * display the system menu of windows that belong to other processes. */
+-        NtUserTrackPopupMenuEx( NtUserGetSystemMenu( hwnd, FALSE ), TPM_LEFTBUTTON | TPM_RIGHTBUTTON,
++    {
++        HMENU menu = NtUserGetSystemMenu( hwnd, FALSE );
++        DWORD style = get_window_long( hwnd, GWL_STYLE );
++        BOOL sized = win4wine_shell() == WIN4WINE_SHELL_WIN7 && (style & (WS_MINIMIZE | WS_MAXIMIZE | WS_MAXIMIZEBOX));
++
++        /* win4wine: what a double click on the title bar does is the default item
++         * here since Windows Vista; elsewhere it is "Close" */
++        if (sized)
++            NtUserSetMenuDefaultItem( menu, style & (WS_MINIMIZE | WS_MAXIMIZE) ? SC_RESTORE : SC_MAXIMIZE, FALSE );
++        NtUserTrackPopupMenuEx( menu, TPM_LEFTBUTTON | TPM_RIGHTBUTTON,
+                                 (short)LOWORD(lparam), (short)HIWORD(lparam), hwnd, NULL );
++        if (sized) NtUserSetMenuDefaultItem( menu, SC_CLOSE, FALSE );
+         return 0;
++    }
+ 
+     case WM_WINDOWPOSCHANGING:
+         return handle_window_pos_changing( hwnd, (WINDOWPOS *)lparam );
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 5fb41c9..24d0235 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -2248,6 +2248,20 @@ static void get_bitmap_item_size( struct menu_item *item, SIZE *size, HWND owner
+     }
+ }
+ 
++/* the style's picture for one of a window menu's symbols; the font's symbols come
++ * with the colours of an item without the style, a box when it is selected */
++static int theme_system_part( HBITMAP bitmap )
++{
++    switch ((INT_PTR)bitmap)
++    {
++    case (INT_PTR)HBMMENU_POPUP_CLOSE: return MENU_SYSTEMCLOSE;
++    case (INT_PTR)HBMMENU_POPUP_RESTORE: return MENU_SYSTEMRESTORE;
++    case (INT_PTR)HBMMENU_POPUP_MAXIMIZE: return MENU_SYSTEMMAXIMIZE;
++    case (INT_PTR)HBMMENU_POPUP_MINIMIZE: return MENU_SYSTEMMINIMIZE;
++    }
++    return 0;
++}
++
+ /* A popup item of a themed menu (see themed_menus). The bitmaps were measured
+  * by calc_popup_menu_size into the check mark column. */
+ static void calc_themed_popup_item_size( HDC hdc, struct menu_item *item, int org_x, const struct menu *menu )
+@@ -2280,7 +2294,8 @@ static void calc_themed_popup_item_size( HDC hdc, struct menu_item *item, int or
+         if (prev_font) NtGdiSelectFont( hdc, prev_font );
+     }
+     item->xTab = org_x + theme_text_left( menu ) + text_width + (item->text ? THEME_TAB_GAP : THEME_NO_TEXT_GAP);
+-    item->rect.right = item->xTab + accel_width + THEME_TEXT_END - (item->hbmpItem ? THEME_BMP_END : 0);
++    item->rect.right = item->xTab + accel_width + THEME_TEXT_END -
++                       (item->hbmpItem && !theme_system_part( item->hbmpItem ) ? THEME_BMP_END : 0);
+     item->rect.bottom = text_height + menu_theme.item_margins.top + menu_theme.item_margins.bottom;
+     if (!(menu->dwStyle & MNS_NOCHECK)) item->rect.bottom = max( item->rect.bottom, theme_check_height( item ));
+     item->rect.bottom += item->rect.top;
+@@ -2867,14 +2882,23 @@ static void draw_themed_popup_item( HWND hwnd, struct menu *menu, HDC hdc, struc
+     {
+         RECT bmprc;
+         POINT org;
++        int system;
+ 
+         bmprc.left = (check_width - item->bmpsize.cx) / 2;
+         bmprc.top = (rect.bottom - rect.top - item->bmpsize.cy) / 2;
+         bmprc.right = bmprc.left + item->bmpsize.cx;
+         bmprc.bottom = bmprc.top + item->bmpsize.cy;
+-        set_viewport_org( hdc, rect.left, rect.top, &org );
+-        draw_bitmap_item( hwnd, hdc, item, &bmprc, menu, owner, odaction );
+-        set_viewport_org( hdc, org.x, org.y, NULL );
++        if ((system = theme_system_part( item->hbmpItem )))
++        {
++            OffsetRect( &bmprc, rect.left, rect.top );
++            draw_menu_part( hwnd, hdc, system, grayed ? MSYSC_DISABLED : MSYSC_NORMAL, &bmprc );
++        }
++        else
++        {
++            set_viewport_org( hdc, rect.left, rect.top, &org );
++            draw_bitmap_item( hwnd, hdc, item, &bmprc, menu, owner, odaction );
++            set_viewport_org( hdc, org.x, org.y, NULL );
++        }
+     }
+     else if (item->fState & MF_CHECKED)
+     {
+@@ -3634,7 +3658,9 @@ static void calc_popup_menu_size( struct menu *menu, UINT max_height )
+         {
+             SIZE size;
+             if (!item->hbmpItem || (item->fType & (MF_OWNERDRAW | MF_SEPARATOR))) continue;
+-            get_bitmap_item_size( item, &size, menu->hwndOwner );
++            /* a window menu's symbols are in the space for the check mark */
++            if (theme_system_part( item->hbmpItem )) size = menu_theme.check;
++            else get_bitmap_item_size( item, &size, menu->hwndOwner );
+             item->bmpsize = size;
+             menu->textOffset = max( menu->textOffset, size.cx );
+         }

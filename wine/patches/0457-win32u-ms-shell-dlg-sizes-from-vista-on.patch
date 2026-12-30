@@ -1,0 +1,50 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: the size of MS Shell Dlg on Windows Vista to 10
+
+Purpose: dialogs of the right size.
+Windows behavior: MS Shell Dlg stands for Microsoft Sans Serif, and gives a
+height that this font has as a bitmap on the older versions: the next smaller
+size there is.
+Wine before: the size that was asked for, so that some dialogs were a few
+pixels wider and higher.
+Change: the measured heights for the name MS Shell Dlg (not for the font's own
+name).
+Evidence: tests/shell-dlg-sizes.c on Windows Vista, 7, 8, 8.1 and 10 and here.
+Scope: the Windows 7 shell and those that run as it.
+---
+ dlls/win32u/font.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 10d3e9b..413a596 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -4643,8 +4643,10 @@
+     CHARSETINFO csi;
+     const WCHAR *orig_name = NULL;
+     BOOL substituted = FALSE;
++    const WCHAR *subst;
+ 
+     static const WCHAR symbolW[] = {'S','y','m','b','o','l',0};
++    static const WCHAR ms_shell_dlgW[] = {'M','S',' ','S','h','e','l','l',' ','D','l','g',0};
+ 
+     /* If lfFaceName is "Symbol" then Windows fixes up lfCharSet to
+        SYMBOL_CHARSET so that Symbol gets picked irrespective of the
+@@ -4652,6 +4654,17 @@
+        Symbol and doesn't happen at least for "Wingdings*" */
+     if (!facename_compare( lf->lfFaceName, symbolW, -1 )) lf->lfCharSet = SYMBOL_CHARSET;
+ 
++    /* win4wine: Vista to 10 give MS Shell Dlg, when it stands for Microsoft Sans Serif, only the
++     * sizes of the bitmap font it stood for before: 11 instead of 9 to 12 and 13 instead of 14
++     * and 15 (Microsoft Sans Serif itself and every other face has all sizes) */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !facename_compare( lf->lfFaceName, ms_shell_dlgW, -1 ) &&
++        (subst = get_gdi_font_subst( ms_shell_dlgW, -1, NULL )) &&
++        !facename_compare( subst, microsoft_sans_serifW, -1 ))
++    {
++        if ((lf->lfHeight <= -9 && lf->lfHeight >= -12) || (lf->lfHeight >= 12 && lf->lfHeight <= 15)) lf->lfHeight = -11;
++        else if ((lf->lfHeight <= -13 && lf->lfHeight >= -15) || (lf->lfHeight >= 16 && lf->lfHeight <= 19)) lf->lfHeight = -13;
++    }
++
+     /* check the cache first */
+     if ((font = find_cached_gdi_font( lf, &dcmat, can_use_bitmap )))
+     {

@@ -1,0 +1,101 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: property sheets in the shell's font
+
+Purpose: the tabs of property sheets in Windows Vista and later.
+Windows behavior: a sheet whose pages are all DIALOGEX templates with DS_SHELLFONT
+is drawn in "MS Shell Dlg 2" (Tahoma), with its tabs, its buttons and the pages
+that name "MS Shell Dlg". One other page, and all keep "MS Shell Dlg" (Microsoft
+Sans Serif). Only Common Controls 6 does this.
+Wine before: always the font of the template.
+Change: the same rule.
+Evidence: 14 property sheets of Windows Vista SP2 x64 and their fonts, read from the
+running programs, and the same sheets here.
+Scope: win4wine's shells, Common Controls 6.
+---
+ dlls/comctl32/propsheet.c | 40 +++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 39 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/comctl32/propsheet.c b/dlls/comctl32/propsheet.c
+index c5a7dc9..455079d 100644
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -138,6 +138,7 @@ typedef struct tagPropSheetInfo
+   HFONT hFontBold;
+   int width;
+   int height;
++  BOOL plain_font;  /* win4wine: a page without the shell font's style, see PROPSHEET_SetShellFont */
+   SIZE own_font_size;  /* win4wine: the largest page measured in its own font (Windows 7) */
+   HIMAGELIST hImageList;
+   BOOL ended;
+@@ -1389,6 +1390,38 @@ static VOID PROPSHEET_UnImplementedFlags(DWORD dwFlags)
+ }
+ #undef add_flag
+ 
++#if __WINE_COMCTL32_VERSION == 6
++/******************************************************************************
++ *            PROPSHEET_SetShellFont
++ *
++ * win4wine: a property sheet whose pages are all DIALOGEX templates with
++ * DS_SHELLFONT is drawn in "MS Shell Dlg 2" (Tahoma): its tabs, its buttons and
++ * the pages that name "MS Shell Dlg". With one other page the sheet and all pages
++ * keep "MS Shell Dlg". Measured on Windows Vista SP2 with Common Controls 6;
++ * version 5.82 never does it. The template needs room for 4 more bytes.
++ */
++static DWORD PROPSHEET_SetShellFont(const PropSheetInfo *psInfo, void *template, DWORD size)
++{
++  BOOL ex = ((const MyDLGTEMPLATEEX *)template)->signature == 0xFFFF;
++  DWORD style = ex ? ((const MyDLGTEMPLATEEX *)template)->style : ((const DLGTEMPLATE *)template)->style;
++  WORD *p = (WORD *)template + (ex ? 13 : 9), *end = (WORD *)((BYTE *)template + size);
++  int i;
++
++  if (!win4wine_external_shell() || psInfo->plain_font || PROPSHEET_IsAero(psInfo) || !(style & DS_SETFONT))
++    return size;
++  /* menu, class and caption */
++  for (i = 0; i < 3; i++) p += *p == 0xffff && i < 2 ? 2 : lstrlenW( p ) + 1;
++  p += ex ? 3 : 1;
++  if (wcscmp( p, L"MS Shell Dlg" )) return size;
++  p += lstrlenW( p );
++  /* four bytes: the items stay aligned */
++  memmove( p + 2, p, (BYTE *)end - (BYTE *)p );
++  p[0] = ' ';
++  p[1] = '2';
++  return size + 2 * sizeof(WORD);
++}
++#endif
++
+ /******************************************************************************
+  *            PROPSHEET_PageFontSize
+  *
+@@ -1687,6 +1720,7 @@ static BOOL PROPSHEET_CollectPageInfo(HPROPSHEETPAGE hpsp,
+ 
+   istemplateex = ((const MyDLGTEMPLATEEX*)pTemplate)->signature == 0xFFFF;
+   style = istemplateex ? ((const MyDLGTEMPLATEEX*)pTemplate)->style : pTemplate->style;
++  if (!istemplateex || (style & DS_SHELLFONT) != DS_SHELLFONT) psInfo->plain_font = TRUE;
+   if (istemplateex)
+   {
+     /* DLGTEMPLATEEX (not defined in any std. header file) */
+@@ -1896,6 +1930,7 @@ static INT_PTR PROPSHEET_CreateDialog(PropSheetInfo* psInfo)
+   }
+ 
+ #if __WINE_COMCTL32_VERSION == 6
++  PROPSHEET_SetShellFont(psInfo, temp, resSize);
+   if (PROPSHEET_IsAero(psInfo))
+   {
+     if (((MyDLGTEMPLATEEX*)temp)->signature == 0xFFFF)
+@@ -2490,12 +2525,15 @@ static BOOL PROPSHEET_CreatePage(HWND hwndParent,
+   }
+ 
+   pTemplate = HPSP_load_template(hpsp, &resSize);
+-  pTemplateCopy = Alloc(resSize);
++  pTemplateCopy = Alloc(resSize + 2 * sizeof(WORD));
+   if (!pTemplateCopy)
+     return FALSE;
+   
+   TRACE("copying pTemplate %p into pTemplateCopy %p (%ld)\n", pTemplate, pTemplateCopy, resSize);
+   memcpy(pTemplateCopy, pTemplate, resSize);
++#if __WINE_COMCTL32_VERSION == 6
++  PROPSHEET_SetShellFont(psInfo, pTemplateCopy, resSize);
++#endif
+ 
+   if (((MyDLGTEMPLATEEX*)pTemplateCopy)->signature == 0xFFFF)
+   {

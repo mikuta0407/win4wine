@@ -1,0 +1,566 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32_v6: combo boxes' frame, arrow, hint and data
+
+Purpose: combo boxes that look right, and Windows' own ComboBoxEx controls,
+whose text field was at a wrong place.
+Windows behavior: the parts and states of the theme that tests/combo-states.c
+lists; a hint (CB_SETCUEBANNER) in the field, which goes when it has the
+focus; and the disc's ComboBoxEx reads the combo box's private data: the
+theme, the borders, the windows and the hint.
+Wine before: other states, no hint in boxes without an edit control, and data
+of Wine's own in that place, which Windows' ComboBoxEx took for its own.
+Change: the measured states and hints, and the start of the data as Windows
+has it.
+Evidence: tests/combo-states.c and tests/combo-hint.c on Windows 7, 8.1 and 10
+and here; the address bar and the file dialogs' boxes.
+Scope: the Common Controls 6 in the Windows 7 shell and those that run as it.
+---
+ dlls/comctl32/comboex.c  |  10 ++
+ dlls/comctl32/comctl32.h |  39 +++++++++-
+ dlls/comctl32_v6/combo.c | 208 +++++++++++++++++++++++++++++++++++++++++++++---
+ dlls/comctl32_v6/edit.c  |  24 +++++-
+ 4 files changed, 266 insertions(+), 15 deletions(-)
+
+diff --git a/dlls/comctl32/comboex.c b/dlls/comctl32/comboex.c
+index 7765df8..d88adac 100644
+--- a/dlls/comctl32/comboex.c
++++ b/dlls/comctl32/comboex.c
+@@ -395,6 +395,16 @@
+     w = rect.right-rect.left - x - GetSystemMetrics(SM_CXVSCROLL) - 1;
+     h = mysize.cy + 1;
+     y = rect.bottom - h - 1;
++#if __WINE_COMCTL32_VERSION == 6
++    if (COMCTL32_IsWin7Shell())
++    {
++        /* Windows Vista's to 10's place (tests/combo-states.c) */
++        x = xioff + 4;
++        w = rect.right + 2 - x - GetSystemMetrics(SM_CXVSCROLL) - 3;
++        h = mysize.cy;
++        y = (rect.bottom + 2 - h + 1) / 2;
++    }
++#endif
+ 
+     TRACE("Combo client (%s), setting Edit to (%d,%d)-(%d,%d)\n",
+           wine_dbgstr_rect(&rect), x, y, x + w, y + h);
+diff --git a/dlls/comctl32/comctl32.h b/dlls/comctl32/comctl32.h
+index 1db5b13..69c5b18 100644
+--- a/dlls/comctl32/comctl32.h
++++ b/dlls/comctl32/comctl32.h
+@@ -144,8 +144,45 @@
+     CBF_EUI          = 0x8000,
+ };
+ 
++/* The start of the combo box data of Windows Vista's to 10's Common Controls 6, whose ComboBoxEx uses
++ * it: it reads the theme, the borders, the windows and the hint, and stores the place of its own edit
++ * control. */
++struct windows_combo_data
++{
++    void *unknown1[2];
++    void *theme;
++    RECT  edit_rect;
++    RECT  button_rect;
++    INT   unknown2[4];
++    INT   x_border;
++    INT   unknown3;
++    INT   y_border;
++    INT   unknown4;
++    HWND  edit;
++    HWND  list;
++    UINT  flags;
++    void *unknown5[3];
++    INT   unknown6;
++    RECT  rect;
++    INT   unknown7;
++    void *unknown8[6];
++    INT   unknown9[4];
++    WCHAR *cue_text;     /* CB_SETCUEBANNER, for boxes without an edit control */
++};
++#ifdef _WIN64
++C_ASSERT( offsetof(struct windows_combo_data, edit) == 0x58 && offsetof(struct windows_combo_data, rect) == 0x8c &&
++          offsetof(struct windows_combo_data, cue_text) == 0xe0 );
++#else
++C_ASSERT( offsetof(struct windows_combo_data, edit) == 0x4c && offsetof(struct windows_combo_data, rect) == 0x68 &&
++          offsetof(struct windows_combo_data, cue_text) == 0xa4 );
++#endif
++
++/* sent by an edit control to the combo box around it when its focus or hover state has changed */
++#define CBM_WIN4WINE_UPDATESTATE (CBM_FIRST + 0xf0)
++
+ typedef struct
+ {
++   struct windows_combo_data windows;
+    HWND           self;
+    HWND           owner;
+    UINT           dwStyle;
+@@ -161,7 +198,7 @@
+    INT            droppedWidth;   /* not used unless set explicitly */
+    INT            item_height;
+    INT            visibleItems;
+-   BOOL           text_height_set; /* external shell alias: CB_SETITEMHEIGHT(-1) was used */
++   BOOL           mouse_over;      /* on any part of an editable box */
+ } HEADCOMBO, *LPHEADCOMBO;
+ 
+ extern BOOL COMBO_FlipListbox(HEADCOMBO *lphc, BOOL ok, BOOL bRedrawButton);
+diff --git a/dlls/comctl32_v6/combo.c b/dlls/comctl32_v6/combo.c
+index 4677287..39490b7 100644
+--- a/dlls/comctl32_v6/combo.c
++++ b/dlls/comctl32_v6/combo.c
+@@ -87,6 +87,20 @@
+     return COMCTL32_IsExternalAlias() || COMCTL32_IsXPShell();
+ }
+ 
++/* The edit control that Windows' ComboBoxEx puts into its drop-down list */
++static HWND get_own_edit(const HEADCOMBO *lphc)
++{
++    if (CB_GETTYPE(lphc) != CBS_DROPDOWNLIST || !COMCTL32_IsWin7Shell()) return NULL;
++    return FindWindowExW(lphc->self, 0, WC_EDITW, NULL);
++}
++
++/* Drop-down lists that are drawn like an editable box: with a ComboBoxEx's edit control or by their owner */
++static BOOL is_flat_list(const HEADCOMBO *lphc)
++{
++    return CB_GETTYPE(lphc) == CBS_DROPDOWNLIST && COMCTL32_IsWin7Shell() &&
++           (CB_OWNERDRAWN(lphc) || get_own_edit(lphc));
++}
++
+ /* Windows 7's (a version 4 style's) drop-down lists are drawn as a button
+  * with the arrow alone, the whole box hot under the mouse; the text sits in
+  * the box three pixels in, up to three pixels before the 17 pixel arrow,
+@@ -95,7 +109,23 @@
+ static BOOL is_themed_drop_list(const HEADCOMBO *lphc, HTHEME theme)
+ {
+     return theme && CB_GETTYPE(lphc) == CBS_DROPDOWNLIST && win4wine_external_shell() &&
+-           IsThemePartDefined(theme, CP_READONLY, 0);
++           IsThemePartDefined(theme, CP_READONLY, 0) && !is_flat_list(lphc);
++}
++
++/* The other boxes in the same style: a border that is hot under the mouse and
++ * has a color of its own when open or with the focus in the edit control, and
++ * the arrow over the whole height, a button only under the mouse or when open.
++ * Measured on Windows 7 SP1 and 8.1 (tests/combo-states.c). */
++static BOOL is_themed_editable(const HEADCOMBO *lphc, HTHEME theme)
++{
++    return theme && COMCTL32_IsWin7Shell() && IsThemePartDefined(theme, CP_BORDER, 0) &&
++           (CB_GETTYPE(lphc) != CBS_DROPDOWNLIST || is_flat_list(lphc));
++}
++
++static void get_editable_button(const HEADCOMBO *lphc, RECT *rect)
++{
++    GetClientRect(lphc->self, rect);
++    rect->left = lphc->buttonRect.left - 1;
+ }
+ 
+ /***********************************************************************
+@@ -161,6 +191,9 @@
+ 
+ 	if( !(style & (CBS_OWNERDRAWFIXED | CBS_OWNERDRAWVARIABLE)) )
+               lphc->dwStyle |= CBS_HASSTRINGS;
++        if (COMCTL32_IsWin7Shell()) SetWindowLongW( hwnd, GWL_STYLE, lphc->dwStyle );
++        lphc->windows.x_border = COMBO_XBORDERSIZE() + EDIT_CONTROL_PADDING();
++        lphc->windows.y_border = COMBO_YBORDERSIZE() + EDIT_CONTROL_PADDING();
+ 	if( !(GetWindowLongW( hwnd, GWL_EXSTYLE ) & WS_EX_NOPARENTNOTIFY) )
+ 	      lphc->wState |= CBF_NOTIFY;
+ 
+@@ -183,6 +216,7 @@
+             DestroyWindow( lphc->hWndLBox );
+ 
+         SetWindowLongPtrW( lphc->self, 0, 0 );
++        Free( lphc->windows.cue_text );
+         Free( lphc );
+     }
+ 
+@@ -367,6 +401,13 @@
+             SetRect(&combo->buttonRect, client.right - GetSystemMetrics(SM_CXVSCROLL), client.top + 1,
+                     client.right, client.bottom - 1);
+         }
++        else if (is_themed_editable(combo, GetWindowTheme(combo->self)))
++        {
++            RECT client;
++            GetClientRect(combo->self, &client);
++            SetRect(&combo->buttonRect, client.right + 1 - GetSystemMetrics(SM_CXVSCROLL), client.top + 1,
++                    client.right - 1, client.bottom - 1);
++        }
+         else if (is_external_alias() && GetWindowTheme(combo->self))
+         {
+             RECT client;
+@@ -381,7 +422,7 @@
+         combo->textRect.right -= COMBO_EDITBUTTONSPACE();
+ 
+     /* If we have an edit control, we space it away from the borders slightly. */
+-    if (CB_GETTYPE(combo) != CBS_DROPDOWNLIST)
++    if (CB_GETTYPE(combo) != CBS_DROPDOWNLIST || is_themed_editable(combo, GetWindowTheme(combo->self)))
+         InflateRect(&combo->textRect, -EDIT_CONTROL_PADDING(), -EDIT_CONTROL_PADDING());
+ 
+     /* Adjust the size of the listbox popup. */
+@@ -392,10 +433,13 @@
+     }
+     else
+     {
++        RECT client;
++
+         /* Make sure the dropped width is as large as the combobox itself. */
+-        if (combo->droppedWidth < (combo->buttonRect.right + COMBO_XBORDERSIZE()))
++        GetClientRect(combo->self, &client);
++        if (combo->droppedWidth < client.right)
+         {
+-            combo->droppedRect.right = combo->droppedRect.left + (combo->buttonRect.right + COMBO_XBORDERSIZE());
++            combo->droppedRect.right = combo->droppedRect.left + client.right;
+ 
+             /* In the case of a dropdown, the popup listbox is offset to the right. We want to make sure it's flush
+                with the right side of the combobox */
+@@ -435,6 +479,7 @@
+ static LRESULT COMBO_Create( HWND hwnd, LPHEADCOMBO lphc, HWND hwndParent, LONG style )
+ {
+   COMCTL32_OpenThemeForWindow( hwnd, WC_COMBOBOXW );
++  lphc->windows.theme = GetWindowTheme( hwnd );
+   if( !CB_GETTYPE(lphc) ) lphc->dwStyle |= CBS_SIMPLE;
+   if( CB_GETTYPE(lphc) != CBS_DROPDOWNLIST ) lphc->wState |= CBF_EDIT;
+ 
+@@ -523,6 +568,7 @@
+               lphc->droppedRect.left, lphc->droppedRect.top, lphc->droppedRect.right - lphc->droppedRect.left,
+               lphc->droppedRect.bottom - lphc->droppedRect.top, hwnd, (HMENU)ID_CB_LISTBOX,
+               (HINSTANCE)GetWindowLongPtrW( hwnd, GWLP_HINSTANCE ), lphc );
++      lphc->windows.list = lphc->hWndLBox;
+       if( lphc->hWndLBox )
+       {
+ 	  BOOL	bEdit = TRUE;
+@@ -547,6 +593,7 @@
+                                                lphc->textRect.bottom - lphc->textRect.top,
+                                                hwnd, (HMENU)ID_CB_EDIT,
+                                                (HINSTANCE)GetWindowLongPtrW( hwnd, GWLP_HINSTANCE ), NULL );
++	      lphc->windows.edit = lphc->hWndEdit;
+ 	      if( !lphc->hWndEdit )
+ 		bEdit = FALSE;
+ 	  }
+@@ -699,11 +746,19 @@
+      /*
+       * Give ourselves some space.
+       */
+-     InflateRect( &rectEdit, -1, -1 );
+-
+      hBkgBrush = COMBO_PrepareColors( lphc, hdc );
+      hPrevBrush = SelectObject( hdc, hBkgBrush );
+-     FillRect( hdc, &rectEdit, hBkgBrush );
++     if (is_themed_editable( lphc, GetWindowTheme( lphc->self )))
++     {
++         RECT fill = rectEdit;
++         InflateRect( &fill, 1, 1 );
++         FillRect( hdc, &fill, hBkgBrush );
++     }
++     else
++     {
++         InflateRect( &rectEdit, -1, -1 );
++         FillRect( hdc, &rectEdit, hBkgBrush );
++     }
+ 
+      if( CB_OWNERDRAWN(lphc) )
+      {
+@@ -714,7 +769,14 @@
+        /* setup state for DRAWITEM message. Owner will highlight */
+        if ( (lphc->wState & CBF_FOCUSED) &&
+ 	    !(lphc->wState & CBF_DROPPED) )
++       {
+ 	   itemState |= ODS_SELECTED | ODS_FOCUS;
++           if (COMCTL32_IsWin7Shell())
++           {
++               SetBkColor( hdc, GetSysColor( COLOR_HIGHLIGHT ) );
++               SetTextColor( hdc, GetSysColor( COLOR_HIGHLIGHTTEXT ) );
++           }
++       }
+ 
+        if (!IsWindowEnabled(lphc->self)) itemState |= ODS_DISABLED;
+        if (COMCTL32_HiddenCues( lphc->self ) & UISF_HIDEFOCUS) itemState |= ODS_NOFOCUSRECT;
+@@ -841,6 +903,20 @@
+         if (old_font) SelectObject(hdc, old_font);
+         Free(text);
+     }
++    else if (id == LB_ERR && lphc->windows.cue_text && state != CBRO_DISABLED)
++    {
++        COLORREF color;
++
++        if (FAILED(GetThemeColor(theme, CP_CUEBANNER, state, TMT_TEXTCOLOR, &color)))
++            color = GetSysColor(COLOR_GRAYTEXT);
++        if (lphc->hFont) old_font = SelectObject(hdc, lphc->hFont);
++        SetBkMode(hdc, TRANSPARENT);
++        SetTextColor(hdc, color);
++        rect.left++;
++        DrawTextW(hdc, lphc->windows.cue_text, -1, &rect, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX);
++        rect.left--;
++        if (old_font) SelectObject(hdc, old_font);
++    }
+     if ((lphc->wState & CBF_FOCUSED) && !(lphc->wState & CBF_DROPPED) &&
+         !(SendMessageW(lphc->self, WM_QUERYUISTATE, 0, 0) & UISF_HIDEFOCUS))
+         DrawFocusRect(hdc, &rect);
+@@ -848,7 +924,7 @@
+ 
+ static LRESULT COMBO_ThemedPaint(HTHEME theme, HEADCOMBO *lphc, HDC hdc)
+ {
+-    int button_state;
++    int state, button_state;
+     RECT frame;
+ 
+     if (is_themed_drop_list(lphc, theme))
+@@ -867,6 +943,35 @@
+         InflateRect(&frame, COMBO_XBORDERSIZE(), COMBO_YBORDERSIZE());
+     }
+ 
++    if (is_themed_editable(lphc, theme))
++    {
++        BOOL enabled = IsWindowEnabled(lphc->self);
++        HWND edit = CB_GETTYPE(lphc) == CBS_DROPDOWNLIST ? get_own_edit(lphc) : lphc->hWndEdit;
++        BOOL focused = edit && ((lphc->wState & CBF_FOCUSED) || GetFocus() == edit);
++        RECT button;
++
++        if (!enabled) state = CBB_DISABLED;
++        else if (focused || (lphc->wState & CBF_DROPPED)) state = CBB_FOCUSED;
++        else if (lphc->mouse_over) state = CBB_HOT;
++        else state = CBB_NORMAL;
++        if (CB_GETTYPE(lphc) != CBS_DROPDOWNLIST)
++            ExcludeClipRect(hdc, lphc->textRect.left, lphc->textRect.top, lphc->textRect.right, lphc->textRect.bottom);
++        if (IsThemeBackgroundPartiallyTransparent(theme, CP_BORDER, state))
++            DrawThemeParentBackground(lphc->self, hdc, &frame);
++        DrawThemeBackground(theme, hdc, CP_BORDER, state, &frame, NULL);
++        if (!IsRectEmpty(&lphc->buttonRect))
++        {
++            if (!enabled) button_state = CBXSR_DISABLED;
++            else if (lphc->wState & (CBF_BUTTONDOWN | CBF_DROPPED)) button_state = CBXSR_PRESSED;
++            else if (lphc->wState & CBF_HOT) button_state = CBXSR_HOT;
++            else button_state = CBXSR_NORMAL;
++            get_editable_button(lphc, &button);
++            DrawThemeBackground(theme, hdc, CP_DROPDOWNBUTTONRIGHT, button_state, &button, NULL);
++        }
++        if (CB_GETTYPE(lphc) == CBS_DROPDOWNLIST) CBPaintText(lphc, hdc);
++        return 0;
++    }
++
+     DrawThemeBackground(theme, hdc, 0, IsWindowEnabled(lphc->self) ? CBXS_NORMAL : CBXS_DISABLED, &frame, NULL);
+ 
+     /* Paint button */
+@@ -1135,7 +1240,8 @@
+                ReleaseCapture();
+            }
+ 
+-	   if( CB_GETTYPE(lphc) == CBS_DROPDOWN )
++	   if (is_themed_editable( lphc, GetWindowTheme( hWnd ))) GetClientRect( hWnd, &rect );
++	   else if( CB_GETTYPE(lphc) == CBS_DROPDOWN )
+ 	   {
+ 	       rect = lphc->buttonRect;
+ 	   }
+@@ -1183,11 +1289,40 @@
+  */
+ static void CBRepaintButton( LPHEADCOMBO lphc )
+    {
+-  InvalidateRect(lphc->self, &lphc->buttonRect, TRUE);
++  RECT button = lphc->buttonRect;
++
++  if (is_themed_editable( lphc, GetWindowTheme( lphc->self ))) get_editable_button( lphc, &button );
++  InvalidateRect(lphc->self, &button, TRUE);
+   UpdateWindow(lphc->self);
+ }
+ 
+ /***********************************************************************
++ *           CBUpdateState
++ *
++ * Repaint an editable box when its focus or the mouse has moved
++ */
++static void CBUpdateState( LPHEADCOMBO lphc )
++{
++   POINT pt;
++   RECT button;
++   HWND hwnd;
++   BOOL hot = FALSE;
++
++   if (!is_themed_editable( lphc, GetWindowTheme( lphc->self ))) return;
++   lphc->mouse_over = FALSE;
++   if (GetCursorPos( &pt ) && (hwnd = WindowFromPoint( pt )))
++   {
++       lphc->mouse_over = hwnd == lphc->self || IsChild( lphc->self, hwnd );
++       ScreenToClient( lphc->self, &pt );
++       get_editable_button( lphc, &button );
++       hot = hwnd == lphc->self && !IsRectEmpty( &lphc->buttonRect ) && PtInRect( &button, pt );
++   }
++   if (hot) lphc->wState |= CBF_HOT;
++   else lphc->wState &= ~CBF_HOT;
++   InvalidateRect( lphc->self, NULL, FALSE );
++}
++
++/***********************************************************************
+  *           COMBO_SetFocus
+  */
+ static void COMBO_SetFocus( LPHEADCOMBO lphc )
+@@ -1206,6 +1341,7 @@
+ 
+        CB_NOTIFY( lphc, CBN_SETFOCUS );
+        lphc->wState |= CBF_FOCUSED;
++       CBUpdateState( lphc );
+    }
+ }
+ 
+@@ -1229,6 +1365,7 @@
+            /* redraw text */
+ 	   if( !(lphc->wState & CBF_EDIT) )
+ 	     InvalidateRect(lphc->self, &lphc->textRect, TRUE);
++           CBUpdateState( lphc );
+ 
+            CB_NOTIFY( lphc, CBN_KILLFOCUS );
+        }
+@@ -1733,6 +1870,11 @@
+ 
+ static LRESULT COMBO_MouseLeave(LPHEADCOMBO lphc)
+ {
++    if (is_themed_editable(lphc, GetWindowTheme(lphc->self)))
++    {
++        CBUpdateState(lphc);
++        return 0;
++    }
+     lphc->wState &= ~CBF_HOT;
+     RedrawWindow(lphc->self, is_themed_drop_list(lphc, GetWindowTheme(lphc->self)) ? NULL : &lphc->buttonRect, 0,
+                  RDW_INVALIDATE | RDW_UPDATENOW);
+@@ -1790,10 +1932,15 @@
+ 
+     case WM_DESTROY:
+         COMCTL32_CloseThemeForWindow( hwnd );
++        lphc->windows.theme = NULL;
+         break;
+ 
+     case WM_THEMECHANGED:
+-        return COMCTL32_ThemeChanged( hwnd, WC_COMBOBOXW, TRUE, TRUE );
++    {
++        LRESULT ret = COMCTL32_ThemeChanged( hwnd, WC_COMBOBOXW, TRUE, TRUE );
++        lphc->windows.theme = GetWindowTheme( hwnd );
++        return ret;
++    }
+ 
+     case WM_PRINTCLIENT:
+     case WM_PAINT:
+@@ -1986,7 +2133,19 @@
+             pt.y = (short)HIWORD(lParam);
+             if (is_themed_drop_list(lphc, GetWindowTheme(hwnd))) GetClientRect(hwnd, &hot);
+ 
+-            if (PtInRect(&hot, pt))
++            if (is_themed_editable(lphc, GetWindowTheme(hwnd)))
++            {
++                get_editable_button(lphc, &hot);
++                if (!lphc->mouse_over || !PtInRect(&hot, pt) != !(lphc->wState & CBF_HOT))
++                {
++                    CBUpdateState(lphc);
++                    event.cbSize = sizeof(event);
++                    event.dwFlags = TME_LEAVE;
++                    event.hwndTrack = hwnd;
++                    TrackMouseEvent(&event);
++                }
++            }
++            else if (PtInRect(&hot, pt))
+             {
+                 if (!(lphc->wState & CBF_HOT))
+                 {
+@@ -2017,6 +2176,14 @@
+     case WM_MOUSELEAVE:
+         return COMBO_MouseLeave(lphc);
+ 
++    case CBM_WIN4WINE_UPDATESTATE:
++        CBUpdateState(lphc);
++        return 0;
++
++    case WM_PARENTNOTIFY:
++        if (LOWORD(wParam) == WM_CREATE && get_own_edit(lphc)) CBCalcPlacement(lphc);
++        break;
++
+     case WM_MOUSEWHEEL:
+         if (wParam & (MK_SHIFT | MK_CONTROL))
+             return DefWindowProcW(hwnd, message, wParam, lParam);
+@@ -2201,6 +2368,23 @@
+             return SendMessageW(lphc->hWndEdit, EM_LIMITTEXT, wParam, lParam);
+         return  TRUE;
+ 
++    case CB_SETCUEBANNER:
++        if (lphc->hWndEdit)
++            return SendMessageW( lphc->hWndEdit, EM_SETCUEBANNER, FALSE, lParam );
++        if (!lParam)
++            return FALSE;
++        Free( lphc->windows.cue_text );
++        lphc->windows.cue_text = wcsdup( (const WCHAR *)lParam );
++        InvalidateRect( hwnd, NULL, TRUE );
++        return TRUE;
++
++    case CB_GETCUEBANNER:
++        if (lphc->hWndEdit)
++            return SendMessageW( lphc->hWndEdit, EM_GETCUEBANNER, wParam, lParam );
++        if (wParam && lParam)
++            lstrcpynW( (WCHAR *)wParam, lphc->windows.cue_text ? lphc->windows.cue_text : L"", lParam );
++        return lphc->windows.cue_text != NULL;
++
+     case CB_GETMINVISIBLE:
+         return lphc->visibleItems;
+ 
+diff --git a/dlls/comctl32_v6/edit.c b/dlls/comctl32_v6/edit.c
+index 63c0e80..0f31178 100644
+--- a/dlls/comctl32_v6/edit.c
++++ b/dlls/comctl32_v6/edit.c
+@@ -2179,9 +2179,15 @@
+ 	} else
+ 		x += EDIT_PaintText(es, dc, x, y, line, 0, ll, FALSE);
+ 
+-       if (es->cue_banner_text && es->text_length == 0 && (!(es->flags & EF_FOCUSED) || es->cue_banner_draw_focused))
++       if (es->cue_banner_text && es->text_length == 0 && (!(es->flags & EF_FOCUSED) || es->cue_banner_draw_focused) &&
++           (IsWindowEnabled(es->hwndSelf) || !COMCTL32_IsWin7Shell()))
+        {
+-	       SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
++	       HTHEME theme = COMCTL32_IsWin7Shell() ? GetWindowTheme(es->hwndSelf) : NULL;
++	       COLORREF color;
++
++	       if (!theme || FAILED(GetThemeColor(theme, EP_EDITTEXT, ETS_CUEBANNER, TMT_TEXTCOLOR, &color)))
++	           color = GetSysColor(COLOR_GRAYTEXT);
++	       SetTextColor(dc, color);
+ 	       TextOutW(dc, x, y, es->cue_banner_text, lstrlenW(es->cue_banner_text));
+        }
+ }
+@@ -3660,6 +3666,15 @@
+     return EP_EDITBORDER_NOSCROLL;
+ }
+ 
++/* the combo box around the control draws the border then */
++static void EDIT_UpdateCombo(const EDITSTATE *es)
++{
++    WCHAR name[16];
++
++    if (!COMCTL32_IsWin7Shell() || !es->hwndParent || !GetClassNameW(es->hwndParent, name, ARRAY_SIZE(name))) return;
++    if (!wcsicmp(name, WC_COMBOBOXW)) SendMessageW(es->hwndParent, CBM_WIN4WINE_UPDATESTATE, 0, 0);
++}
++
+ /* the border's hot state follows the mouse */
+ static void EDIT_TrackHot(EDITSTATE *es, BOOL hot)
+ {
+@@ -3674,6 +3689,7 @@
+         TrackMouseEvent(&event);
+     }
+     RedrawWindow(es->hwndSelf, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_NOCHILDREN);
++    EDIT_UpdateCombo(es);
+ }
+ 
+ static void EDIT_WM_NCPaint(HWND hwnd, HRGN region)
+@@ -4261,6 +4277,8 @@
+     Free(es->cue_banner_text);
+     es->cue_banner_text = wcsdup(cue_text);
+     es->cue_banner_draw_focused = draw_focused;
++    if (!es->text_length)
++        InvalidateRect(es->hwndSelf, NULL, TRUE);
+ 
+     return TRUE;
+ }
+@@ -4892,6 +4910,7 @@
+ 
+     case WM_KILLFOCUS:
+         result = EDIT_WM_KillFocus(GetWindowTheme(hwnd), es);
++        if (IsWindow(hwnd)) EDIT_UpdateCombo(es);
+         break;
+ 
+     case WM_LBUTTONDBLCLK:
+@@ -4934,6 +4953,7 @@
+ 
+     case WM_SETFOCUS:
+         EDIT_WM_SetFocus(GetWindowTheme(hwnd), es);
++        if (IsWindow(hwnd)) EDIT_UpdateCombo(es);
+         break;
+ 
+     case WM_SETFONT:

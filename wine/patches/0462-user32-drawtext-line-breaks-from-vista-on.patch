@@ -1,0 +1,100 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: where DrawText breaks lines on Windows Vista to 10
+
+Purpose: the lines of message boxes, dialogs and tooltips.
+Windows behavior: a line ends at a space, not after a hyphen, or between East
+Asian characters; it has the spaces before the break that still fit;
+DT_EDITCONTROL also breaks inside of a word that is wider than the rectangle,
+and without it no line is narrower than the longest word.
+Wine before: the break opportunities of Unicode's rules, after a hyphen too,
+and other widths.
+Change: the measured rules.
+Evidence: tests/text-break.c on Windows Vista, 7, 8, 8.1 and 10 and here.
+Scope: the Windows 7 shell and those that run as it.
+---
+ dlls/user32/text.c | 58 +++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 57 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/user32/text.c b/dlls/user32/text.c
+index 95b87bc..ab90faf 100644
+--- a/dlls/user32/text.c
++++ b/dlls/user32/text.c
+@@ -390,6 +390,55 @@
+     return TRUE;
+ }
+ 
++/* Windows Vista to 10 break lines at spaces, not after hyphens, and between
++ * East Asian characters. A line has the spaces before the break that still fit,
++ * and is as wide; only centered and right-aligned lines lose the last one.
++ * One more space after the line goes, unless it is right-aligned.
++ * Measured with tests/text-break.c. */
++static BOOL win7_word_break( const WCHAR *str, unsigned int *len_str, int format, unsigned int chars_fit,
++                             unsigned int *chars_used )
++{
++    unsigned int len = chars_fit;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return FALSE;
++    if (str[len] != SPACE)
++    {
++        while (len && str[len - 1] != SPACE && !(str[len] >= 0x1100 && str[len - 1] >= 0x1100)) len--;
++        /* not at the characters that ScriptBreak keeps together */
++        if (len && str[len - 1] != SPACE) return FALSE;
++        if (!len && (format & (DT_EDITCONTROL | DT_WORD_ELLIPSIS | DT_PATH_ELLIPSIS)) == DT_EDITCONTROL)
++            len = max( chars_fit, 1 );
++        else if (!len)  /* the whole word, which may be ellipsified later */
++            while (len < *len_str && str[len] != SPACE && (!len || str[len] < 0x1100)) len++;
++    }
++    *chars_used = len;
++    if (len < *len_str && str[len] == SPACE && !(format & DT_RIGHT)) (*chars_used)++;
++    if (len && str[len - 1] == SPACE && format & (DT_CENTER | DT_RIGHT)) len--;
++    *len_str = len;
++    return TRUE;
++}
++
++/* ... and no line is narrower than the longest word, if words are not broken. */
++static int win7_longest_word( HDC hdc, const WCHAR *str, int count, DWORD format )
++{
++    WCHAR word[256];
++    int i, len = 0, longest = 0;
++    SIZE size;
++
++    for (i = 0; i <= count; i++)
++    {
++        if (i == count || str[i] == SPACE || str[i] == TAB || str[i] == CR || str[i] == LF || str[i] >= 0x1100)
++        {
++            if (len && GetTextExtentPointW( hdc, word, len, &size )) longest = max( longest, size.cx );
++            len = 0;
++            continue;
++        }
++        if (!(format & DT_NOPREFIX) && str[i] == PREFIX && i + 1 < count && ++i && str[i] == SPACE) continue;
++        if (len < ARRAY_SIZE(word)) word[len++] = str[i];
++    }
++    return longest;
++}
++
+ static void TEXT_WordBreak (HDC hdc, WCHAR *str, unsigned int max_str,
+                             unsigned int *len_str,
+                             int width, int format, unsigned int chars_fit,
+@@ -404,7 +453,8 @@
+     assert (format & DT_WORDBREAK);
+     assert (chars_fit < *len_str);
+ 
+-    if (xp_japanese_break( str, len_str, chars_fit, chars_used ))
++    if (xp_japanese_break( str, len_str, chars_fit, chars_used ) ||
++        win7_word_break( str, len_str, format, chars_fit, chars_used ))
+     {
+         GetTextExtentExPointW( hdc, str, *len_str, 0, NULL, NULL, size );
+         return;
+@@ -1020,6 +1070,12 @@
+ 	tabwidth = tm.tmAveCharWidth * tabstop;
+     }
+ 
++    if ((flags & (DT_WORDBREAK | DT_EDITCONTROL | DT_WORD_ELLIPSIS | DT_PATH_ELLIPSIS)) == DT_WORDBREAK &&
++        win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        width = max( width, win7_longest_word( hdc, str, count, flags ));
++    else if (flags & DT_WORDBREAK && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        width = max( width, tm.tmAveCharWidth );
++
+     if (flags & DT_CALCRECT) flags |= DT_NOCLIP;
+ 
+     if (flags & DT_MODIFYSTRING)

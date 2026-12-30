@@ -1,0 +1,30 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32_v6: edit controls on an opaque background
+
+Purpose: the address bar and the icon path of Windows Vista's shell, whose text and
+text cursor had colours of what is behind the window.
+Windows behavior: the text is dark on white.
+Wine before: with 0522 the control asks its parent for the background. Explorer fills it
+with GDI, which leaves the alpha at 0: white without alpha is light, not a white surface.
+Change: a pixel brighter than its alpha allows was drawn by GDI, and is opaque.
+Evidence: the address bar and "Change Icon" in Vista, with text, selection and cursor.
+Scope: edit controls with a theme without a filling (Windows Vista).
+---
+ dlls/comctl32_v6/edit.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/dlls/comctl32_v6/edit.c b/dlls/comctl32_v6/edit.c
+index 0a59f5a..9fbf9ae 100644
+--- a/dlls/comctl32_v6/edit.c
++++ b/dlls/comctl32_v6/edit.c
+@@ -3684,6 +3684,10 @@ static BOOL EDIT_PaintTransparent(EDITSTATE *es, HDC dc, const RECT *client, BOO
+ 				const int r = white->rgbRed - black->rgbRed, g = white->rgbGreen - black->rgbGreen;
+ 				const int b = white->rgbBlue - black->rgbBlue, seen = (r + g + b) / 3;
+ 
++				/* What the parent draws with GDI, such as the white of
++				 * Explorer's address bar, has no alpha: it is opaque. */
++				if (max(dst->rgbRed, max(dst->rgbGreen, dst->rgbBlue)) > dst->rgbReserved + 2)
++					dst->rgbReserved = 255;
+ 				if (seen == 255) continue;
+ 				dst->rgbRed = min(255, black->rgbRed + dst->rgbRed * r / 255);
+ 				dst->rgbGreen = min(255, black->rgbGreen + dst->rgbGreen * g / 255);

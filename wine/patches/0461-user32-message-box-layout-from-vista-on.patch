@@ -1,0 +1,179 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: the layout of message boxes on Windows Vista to 10
+
+Purpose: message boxes of the right size with their buttons at the right
+place.
+Windows behavior: all distances are pixels that are then rounded to dialog
+units of the message font; the text wraps so that the box is at most 275 units
+wide, and stands in the middle of the icon when it is less high; the box is in
+the middle of the work area, and each further one lower and more to the right
+by the height of a caption button.
+Wine before: fixed pixel distances that fitted the most common boxes on
+Windows 7.
+Change: the measured rules, which the comment before MSGBOX_Win7Layout has in
+full.
+Evidence: tests/msgbox-sweep.c: 286 boxes (texts of eleven lengths, all icons
+and buttons) with the same rectangles as on Windows Vista, 7, 8, 8.1 and 10.
+Scope: the Windows 7 shell and those that run as it.
+---
+ dlls/user32/msgbox.c | 119 +++++++++++++++++++++++++++++++++---------------
+ 1 file changed, 82 insertions(+), 37 deletions(-)
+
+diff --git a/dlls/user32/msgbox.c b/dlls/user32/msgbox.c
+index 10df9fc..2dac358 100644
+--- a/dlls/user32/msgbox.c
++++ b/dlls/user32/msgbox.c
+@@ -126,21 +126,33 @@
+ 
+ #define WIN7_BAND_PROP L"Win4WineMessageBoxBand"
+ 
+-/* Windows 7's message boxes, for the Windows 7 shell session (measured on
+- * SP1 with tests/msgbox-layout.c): the icon at 25,32; the text 8 pixels
+- * after it (12 from the edge without one), two pixels taller than its lines,
+- * centered on the icon when shorter, wrapped at about 3/8 of the screen; the
+- * box 37 pixels wider than the text, its width rounded to dialog units;
+- * 88x32 buttons right-aligned, the last 55 units from the right, the others
+- * 8, 10 and 9 pixels apart, 43 pixels below the text (44 below the icon) and
+- * 13 above the bottom, on a band of the face color from 12 pixels above
+- * them, the rest white. */
++/* The boxes that are open, of all programs */
++static int MSGBOX_CountOpen(void)
++{
++    HWND box = 0;
++    int count = 0;
++
++    while ((box = FindWindowExW( 0, box, (const WCHAR *)WC_DIALOG, NULL )))
++        if (GetPropW( box, WIN7_BAND_PROP )) count++;
++    return count;
++}
++
++/* The message boxes of Windows Vista to 10, for their shell sessions. All five
++ * lay them out the same (measured with tests/msgbox-sweep.c): in pixels, of
++ * which each position and size is then rounded to dialog units, as a dialog
++ * template holds them. The icon at 14,14 units; the text 8 pixels after it, or
++ * 12 from the edge, in the middle of the icon when it is less high, wrapped so
++ * that the box is at most 275 units wide; 38 pixels beside and below it; the
++ * buttons 50x14 units, 9 pixels apart, the last 8 pixels from the edge and 11
++ * from the bottom, the first at least 42 from the left; a band of the face
++ * color from 6 units above them, the rest white. The box is in the middle of
++ * the work area without its frame, and each further one lower and more to the
++ * right by the height of a caption button. */
+ static void MSGBOX_Win7Layout( HWND hwnd, const MSGBOXPARAMSW *lpmb, const WCHAR *text )
+ {
+-    static const int gaps[] = { 8, 10, 9 };
+     HWND label = GetDlgItem( hwnd, MSGBOX_IDTEXT ), buttons[10];
+     BOOL has_icon = (lpmb->dwStyle & MB_ICONMASK) != 0;
+-    int bw = 88, bh, text_left, wrap, tw, th, text_top, bottom, top, span, units, width, height, last_left, x;
++    int bw, bh, icon_y, text_left, text_top, tw, th, bottom, top, span, width, height, band, x, y, offset;
+     unsigned int i, count;
+     LONG cx, cy;
+     MONITORINFO info;
+@@ -148,49 +160,82 @@
+     RECT rc;
+     HDC hdc;
+ 
++#define UNITS_X(px) MulDiv( (px), 4, cx )
++#define UNITS_Y(px) MulDiv( (px), 8, cy )
++#define PIXELS_X(units) MulDiv( (units), cx, 4 )
++#define PIXELS_Y(units) MulDiv( (units), cy, 8 )
++#define ROUND_X(px) PIXELS_X( UNITS_X(px) )
++#define ROUND_Y(px) PIXELS_Y( UNITS_Y(px) )
++
+     hdc = NtUserGetDC( hwnd );
+     old_font = SelectObject( hdc, (HFONT)SendMessageW( hwnd, WM_GETFONT, 0, 0 ));
+     cx = GdiGetCharDimensions( hdc, NULL, &cy );
+     if (!cx) cx = 7;
++    if (!cy) cy = 15;
+ 
+-    bh = (14 * cy + 4) / 8;
++    bw = PIXELS_X( 50 );
++    bh = PIXELS_Y( 14 );
++    icon_y = PIXELS_Y( 14 );
+     count = MSGBOX_GetButtons( hwnd, hdc, buttons, 24, &bw );
++    bw = ROUND_X( bw );
+     MSGBOX_GetMonitorInfo( lpmb, &info );
+ 
+-    text_left = has_icon ? 65 : 12;
+-    wrap = (info.rcMonitor.right - info.rcMonitor.left) * 3 / 8 - 35 - text_left;
+-    SetRect( &rc, 0, 0, wrap, 0 );
++    text_left = has_icon ? PIXELS_X( 14 ) + 32 + 8 : PIXELS_X( 7 );
++    SetRect( &rc, 0, 0, PIXELS_X( 275 ) - 38 - text_left, 0 );
+     DrawTextW( hdc, text, -1, &rc, DT_LEFT | DT_EXPANDTABS | DT_WORDBREAK | DT_EDITCONTROL | DT_CALCRECT | DT_NOPREFIX );
+     tw = rc.right;
+-    th = rc.bottom + 2;
++    th = rc.bottom;
+     SelectObject( hdc, old_font );
+     NtUserReleaseDC( hwnd, hdc );
+ 
+-    text_top = 32;
+-    if (has_icon && th < 32) text_top += (32 - th) / 2;
+-    bottom = text_top + th;
+-    if (has_icon) bottom = max( bottom, 32 + 32 + 1 );
+-    top = bottom + 43;
+-    height = top + bh + 13;
+-
+-    /* the width in dialog units: the text's, or the buttons' */
+-    for (i = 1, span = 0; i < count; i++) span += bw + gaps[min( i - 1, ARRAY_SIZE(gaps) - 1 )];
+-    units = ((text_left + tw + 37) * 4 + cx / 2) / cx;
+-    while (((units - 55) * cx + 2) / 4 - span < 42) units++;
+-    width = (units * cx + 2) / 4;
+-    last_left = ((units - 55) * cx + 2) / 4;
++    text_top = icon_y;
++    bottom = icon_y + th;
++    if (has_icon)
++    {
++        if (th < 32) text_top += (32 - th) / 2;
++        bottom = max( bottom, icon_y + 32 );
++    }
++    top = bottom + PIXELS_Y( 20 );
++    height = top + bh + PIXELS_Y( 6 );
++    span = (int)count * bw + ((int)count - 1) * PIXELS_X( 5 );
++    width = max( text_left + tw + 38, PIXELS_X( 24 ) + span + 8 );
++
++    band = UNITS_Y( top ) - 6;
++    /* what Vista has as a control there is painted by the later ones, which round it down */
++    if (win4wine_shell_version_is( "vista" )) band = PIXELS_Y( band );
++    else band = band * cy / 8;
+ 
+-    MSGBOX_Center( hwnd, &info.rcWork, width, height );
+-    MSGBOX_Move( GetDlgItem( hwnd, MSGBOX_IDICON ), 25, 32, 32, 32 );
++    MSGBOX_Move( GetDlgItem( hwnd, MSGBOX_IDICON ), PIXELS_X( 14 ), icon_y, 32, 32 );
+     SetWindowLongW( label, GWL_STYLE, GetWindowLongW( label, GWL_STYLE ) | SS_EDITCONTROL );
+-    /* the text's control reaches 37 pixels before the right edge */
+-    MSGBOX_Move( label, text_left, text_top, max( tw, width - 37 - text_left ), th );
+-    for (i = 0, x = last_left - span; i < count; i++)
++    MSGBOX_Move( label, ROUND_X( text_left ), ROUND_Y( text_top ),
++                 PIXELS_X( UNITS_X( width - text_left - 38 ) + 1 ), PIXELS_Y( UNITS_Y( th ) + 1 ));
++    for (i = 0, x = width - 8 - span; i < count; i++, x += bw + PIXELS_X( 5 ))
++        MSGBOX_Move( buttons[i], ROUND_X( x ), ROUND_Y( top ), bw, bh );
++
++    offset = MSGBOX_CountOpen() * GetSystemMetrics( SM_CYSIZE );
++    x = (info.rcWork.right - info.rcWork.left - width) / 2 + offset;
++    y = (info.rcWork.bottom - info.rcWork.top - height + GetSystemMetrics( SM_CYCAPTION )) / 2 + offset;
++    SetRect( &rc, 0, 0, ROUND_X( width ), ROUND_Y( height ));
++    AdjustWindowRectEx( &rc, GetWindowLongW( hwnd, GWL_STYLE ), FALSE, GetWindowLongW( hwnd, GWL_EXSTYLE ));
++    /* not beyond the work area, however many there are */
++    x = info.rcWork.left + max( 0, min( ROUND_X( x ), info.rcWork.right - info.rcWork.left - (rc.right - rc.left) ));
++    y = info.rcWork.top + max( 0, min( ROUND_Y( y ), info.rcWork.bottom - info.rcWork.top - (rc.bottom - rc.top) ));
++    NtUserSetWindowPos( hwnd, 0, x, y, rc.right - rc.left, rc.bottom - rc.top,
++                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOREDRAW );
++    SetPropW( hwnd, WIN7_BAND_PROP, ULongToHandle( band ));
++
++    /* last, since it activates the box: a hook of the program that moves it then finds it as it stays */
++    if ((i = (lpmb->dwStyle & MB_DEFMASK) >> 8) < count)
+     {
+-        MSGBOX_PlaceButton( lpmb, buttons[i], i, x, top, bw, bh );
+-        x += bw + gaps[min( i, ARRAY_SIZE(gaps) - 1 )];
++        NtUserSetFocus( buttons[i] );
++        SendMessageW( buttons[i], BM_SETSTYLE, BS_DEFPUSHBUTTON, TRUE );
+     }
+-    SetPropW( hwnd, WIN7_BAND_PROP, ULongToHandle( top - 12 ));
++#undef UNITS_X
++#undef UNITS_Y
++#undef PIXELS_X
++#undef PIXELS_Y
++#undef ROUND_X
++#undef ROUND_Y
+ }
+ 
+ /* XP's message boxes, for the XP shell session (measured on SP3 with

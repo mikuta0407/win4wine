@@ -1,0 +1,259 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: letter widths, places and contrast of Windows Vista to 10
+
+Purpose: text of the same width, place and strength as on Windows Vista to 10.
+Windows behavior: a hinted letter's advance is the one in the font's hdmx
+table, or its linear advance rounded where the header says that instructions
+leave advances alone; the smoothed outline is centred in it; the bitmaps that
+a font has for some sizes are shown with smoothing by East Asian fonts only;
+ClearType's contrast is 1200 unless it was set.
+Wine before: FreeType's advances, which are a pixel off for some letters,
+outlines at the left edge, the bitmaps of Calibri, Cambria and Courier New,
+and another contrast.
+Change: as described, for the Windows 7 shell and those that run as it; a
+caller of SPI_GETFONTSMOOTHINGCONTRAST gets 1200.
+Evidence: tests/font-widths.c, tests/glyph-places.c and tests/font-shades.c on
+Windows Vista SP2, 7 SP1, 8, 8.1 and 10 (all x64) and here.
+Scope: win4wine's sessions. Left: Tahoma and Microsoft Sans Serif of 11 pixels
+are two thirds of a pixel further to the left on Windows.
+---
+ dlls/win32u/font.c      |  11 +++--
+ dlls/win32u/freetype.c  | 101 ++++++++++++++++++++++++++++++++++++++++++++----
+ dlls/win32u/sysparams.c |   2 +
+ 3 files changed, 101 insertions(+), 13 deletions(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 298f106..10d3e9b 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -4941,7 +4941,7 @@
+     char value_buffer[FIELD_OFFSET(KEY_VALUE_PARTIAL_INFORMATION, Data[20 * sizeof(WCHAR)])];
+     KEY_VALUE_PARTIAL_INFORMATION *info = (void *)value_buffer;
+     HKEY key;
+-    DWORD i, val, gamma = 1400;
++    DWORD i, val, gamma = 0;
+     UINT dpi = 0;
+ 
+     if (query_reg_ascii_value( wine_fonts_key, "AntialiasFakeBoldOrItalic",
+@@ -5001,10 +5001,11 @@
+        This looks roughly similar to Windows Native with the same registry value.
+        MS GDI seems to be rasterizing the outline at a different rate than FreeType. */
+     /* XP's ClearType at its default contrast (1400) blends with a gamma of 2.2;
+-     * Windows 7's linearly (black on white gives 0, 43, 85, 128, 170, 212 and
+-     * 255 on the reference machine, with the same settings). */
+-    if (external_cleartype && win4wine_shell() != WIN4WINE_SHELL_WIN7) gamma = 2200 * gamma / 1400;
+-    else gamma = 1000 * gamma / 1400;
++     * the one of Vista to 10 is the contrast itself, 1200 unless it was set
++     * (black on white gives 0, 58, 102, 144, 182, 219 and 255). */
++    if (external_cleartype && win4wine_shell() == WIN4WINE_SHELL_WIN7) gamma = gamma ? gamma : 1200;
++    else if (external_cleartype) gamma = 2200 * (gamma ? gamma : 1400) / 1400;
++    else gamma = 1000 * (gamma ? gamma : 1400) / 1400;
+     if (gamma != 1000)
+     {
+         for (i = 0; i < 256; i++)
+diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c
+index 4e0e07c..b763a4c 100644
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -208,6 +208,9 @@
+ {
+     FT_Face ft_face;
+     struct font_mapping *mapping;
++    BOOL device_widths_loaded;
++    BOOL fixed_advances;  /* instructions leave the advances alone */
++    BYTE *device_widths;  /* win4wine: see get_device_width */
+ };
+ 
+ static inline FT_Face get_ft_face( struct gdi_font *font )
+@@ -1680,6 +1683,7 @@
+ 
+     if (data->ft_face) pFT_Done_Face( data->ft_face );
+     if (data->mapping) unmap_font_file( data->mapping );
++    free( data->device_widths );
+     free( data );
+ }
+ 
+@@ -2135,6 +2139,17 @@
+     return FALSE;
+ }
+ 
++/* win4wine: whether smoothed text shows the size's embedded bitmaps too. XP does that with every
++ * font; Vista to 10 with the East Asian ones (MS UI Gothic). They draw Calibri, Cambria and
++ * Courier New from the outlines and keep those bitmaps for text that is not smoothed. */
++static BOOL draws_bitmap_strike( struct gdi_font *font )
++{
++    static const DWORD east_asian = FS_JISJAPAN | FS_CHINESESIMP | FS_WANSUNG | FS_CHINESETRAD | FS_JOHAB;
++
++    if (!has_bitmap_strike( font )) return FALSE;
++    return win4wine_shell() != WIN4WINE_SHELL_WIN7 || (font->fs.fsCsb[0] & east_asian);
++}
++
+ /*************************************************************
+  * freetype_get_aa_flags
+  */
+@@ -2161,7 +2176,7 @@
+         /* XP draws the sizes that have embedded bitmaps, such as MS UI Gothic's
+            7 to 22 pixels, as without ClearType. */
+         if (is_subpixel_rendering_enabled() &&
+-            (!font_external_cleartype() || !has_bitmap_strike( font ))) break;
++            (!font_external_cleartype() || !draws_bitmap_strike( font ))) break;
+         aa_flags = GGO_GRAY4_BITMAP;
+         /* fall through */
+     case GGO_GRAY2_BITMAP:
+@@ -2902,13 +2917,60 @@
+     return needed;
+ }
+ 
++/* win4wine: Windows takes a hinted glyph's advance from the font's table of
++ * device widths ("hdmx") when it has the size; FreeType's hinting gives another
++ * one for some (Segoe UI's T is 7 pixels wide at 12 pixels, and x 5, not 6 and 6).
++ * When the font's header says that instructions do not change the advances, as
++ * Courier New Bold's, it is the scaled advance, rounded, whatever they do. */
++static BOOL get_device_width( struct gdi_font *font, FT_Face ft_face, UINT glyph, FT_Pos *advance )
++{
++    struct font_private_data *data = font->private;
++    UINT ppem = ft_face->size->metrics.x_ppem;
++
++    if (ppem > 255 || ppem != ft_face->size->metrics.y_ppem) return FALSE;
++    if (!data->device_widths_loaded)
++    {
++        FT_ULong len = 0, size, i;
++        BYTE *table = NULL, flags[2];
++
++        data->device_widths_loaded = TRUE;
++        len = sizeof(flags);
++        if (!pFT_Load_Sfnt_Table( ft_face, FT_MAKE_TAG('h','e','a','d'), 16, flags, &len ))
++            data->fixed_advances = !(flags[1] & 0x10);
++        len = 0;
++        if (!pFT_Load_Sfnt_Table( ft_face, FT_MAKE_TAG('h','d','m','x'), 0, NULL, &len ) && len >= 8 &&
++            (table = malloc( len )) && !pFT_Load_Sfnt_Table( ft_face, FT_MAKE_TAG('h','d','m','x'), 0, table, &len ))
++        {
++            /* version, number of records, their size, and the records: size, widest, widths */
++            size = (FT_ULong)table[4] << 24 | table[5] << 16 | table[6] << 8 | table[7];
++            if (size >= 2 + ft_face->num_glyphs)
++                for (i = table[2] << 8 | table[3]; i && len >= 8 + size && i * size <= len - 8; i--)
++                {
++                    const BYTE *record = table + 8 + (i - 1) * size;
++                    if (record[0] != ppem) continue;
++                    if ((data->device_widths = malloc( ft_face->num_glyphs )))
++                        memcpy( data->device_widths, record + 2, ft_face->num_glyphs );
++                    break;
++                }
++        }
++        free( table );
++    }
++    if (data->device_widths && glyph < ft_face->num_glyphs) *advance = data->device_widths[glyph] << 6;
++    else if (data->fixed_advances) *advance = ((ft_face->glyph->linearHoriAdvance + 0x8000) >> 16) << 6;
++    else return FALSE;
++    return TRUE;
++}
++
+ /* XP's ClearType: the outline, hinted vertically only, is drawn black and
+  * white at six times the horizontal resolution; each subpixel is as dark as
+  * the share of the six samples set around it (its own two and two on either
+  * side), so it has one of seven levels (Windows 7 rounds two of them the
+- * other way, and blends them linearly: see init_font_options). */
++ * other way: see init_font_options). Windows Vista and later center the outline
++ * in the glyph's black and white advance when that is not its scaled one: a
++ * slash of MS Shell Dlg at 11 pixels, 3.06 wide, has an advance of 5. */
+ static DWORD get_xp_cleartype_bitmap( struct gdi_font *font, FT_Face ft_face, UINT glyph, UINT format,
+-                                      const FT_Matrix *matrices, GLYPHMETRICS *gm, DWORD buflen, BYTE *buf )
++                                      const FT_Matrix *matrices, FT_Pos advance, GLYPHMETRICS *gm,
++                                      DWORD buflen, BYTE *buf )
+ {
+     static const FT_Matrix six = {6 << 16, 0, 0, 1 << 16};
+     /* Windows 7's levels: black on white gives 255, 212, 170, 128, 85, 43 and 0 */
+@@ -2929,6 +2991,14 @@
+     }
+     if (matrices) pFT_Outline_Transform( &ft_face->glyph->outline, &matrices[matrix_vert] );
+     pFT_Outline_Transform( &ft_face->glyph->outline, &six );
++    if (win7 && !matrices)
++    {
++        FT_Pos scaled = ft_face->glyph->linearHoriAdvance;
++
++        /* a simulated bold glyph's scaled advance is a fiftieth of the size longer */
++        if (font->fake_bold) scaled += ((FT_Pos)font->ppem << 16) / 50;
++        pFT_Outline_Translate( &ft_face->glyph->outline, (((FT_Pos)(advance + (font->fake_bold ? 1 << 6 : 0)) << 10) - scaled) * 6 / 2 / 1024, 0 );
++    }
+     if (pFT_Render_Glyph( ft_face->glyph, FT_RENDER_MODE_MONO )) return GDI_ERROR;
+ 
+     bitmap = &ft_face->glyph->bitmap;
+@@ -3220,6 +3290,7 @@
+     FT_Int load_flags = get_load_flags(format);
+     FT_Matrix transform_matrices[3], *matrices = NULL;
+     BOOL vertical_metrics, xp_cleartype;
++    FT_Pos advance, strike_advance = -1;
+ 
+     TRACE("%p, %04x, %08x, %p, %08x, %p, %p\n", font, glyph, format, lpgm, buflen, buf, lpmat);
+ 
+@@ -3237,7 +3308,7 @@
+      * advances, and draws it as get_xp_cleartype_bitmap does. */
+     xp_cleartype = font_external_cleartype() && !vertical_metrics && FT_IS_SCALABLE( ft_face ) &&
+                    (format == GGO_METRICS || format == WINE_GGO_HRGB_BITMAP || format == WINE_GGO_HBGR_BITMAP) &&
+-                   !(load_flags & FT_LOAD_NO_HINTING) && !has_bitmap_strike( font );
++                   !(load_flags & FT_LOAD_NO_HINTING) && !draws_bitmap_strike( font );
+     if (xp_cleartype) load_flags = get_load_flags( GGO_BITMAP );
+ 
+     /* Windows 7 draws a linked font's sizes that have embedded bitmaps, such
+@@ -3245,11 +3316,17 @@
+      * antialiased text (seen on Windows 7 SP1 with linkw.exe). */
+     if (font->base_font && !matrices && !vertical_metrics && !(load_flags & FT_LOAD_NO_HINTING) &&
+         format != GGO_BITMAP && format != GGO_METRICS && format != GGO_NATIVE && format != GGO_BEZIER &&
+-        has_bitmap_strike( font ) && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        draws_bitmap_strike( font ) && win4wine_shell() == WIN4WINE_SHELL_WIN7)
+         load_flags = get_load_flags( GGO_BITMAP );
+     else if (matrices || format != GGO_BITMAP) load_flags |= FT_LOAD_NO_BITMAP;
+     if (vertical_metrics) load_flags |= FT_LOAD_VERTICAL_LAYOUT;
+ 
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !matrices && !vertical_metrics && (load_flags & FT_LOAD_NO_BITMAP) &&
++        !(load_flags & FT_LOAD_NO_HINTING) && has_bitmap_strike( font ) && !draws_bitmap_strike( font ) &&
++        !pFT_Load_Glyph( ft_face, glyph, get_load_flags( GGO_BITMAP ) ) &&
++        ft_face->glyph->format == FT_GLYPH_FORMAT_BITMAP)
++        strike_advance = ft_face->glyph->metrics.horiAdvance;
++
+     err = pFT_Load_Glyph(ft_face, glyph, load_flags & FT_LOAD_NO_HINTING ? load_flags : load_flags | FT_LOAD_PEDANTIC);
+     if (err && !(load_flags & FT_LOAD_NO_HINTING))
+     {
+@@ -3266,10 +3343,17 @@
+     metrics = ft_face->glyph->metrics;
+     /* XP rounds a glyph's scaled advance once; FreeType rounds it to 26.6
+      * first and then to pixels, so 9.492 becomes 10 (MS UI Gothic's 'A' at
+-     * 15 pixels). Where hinting left the advance alone, round it as XP does. */
+-    if (win4wine_external_shell() && !matrices && !vertical_metrics && FT_IS_SCALABLE( ft_face ) &&
++     * 15 pixels). Where hinting left the advance alone, round it as XP does.
++     * Vista to 10 round as FreeType (Candara's h, 6.499 wide at 12 pixels, is 7). */
++    if (win4wine_external_shell() && win4wine_shell() != WIN4WINE_SHELL_WIN7 && !matrices && !vertical_metrics && FT_IS_SCALABLE( ft_face ) &&
+         metrics.horiAdvance == ((((ft_face->glyph->linearHoriAdvance + 512) >> 10) + 32) & -64))
+         metrics.horiAdvance = ((ft_face->glyph->linearHoriAdvance + 0x8000) >> 16) << 6;
++    if (win4wine_external_shell() && !matrices && !vertical_metrics && FT_IS_SCALABLE( ft_face ) &&
++        !(load_flags & FT_LOAD_NO_HINTING))
++        get_device_width( font, ft_face, glyph, &metrics.horiAdvance );
++    /* Windows has the advances of the bitmaps also where it does not draw them */
++    if (strike_advance >= 0) metrics.horiAdvance = strike_advance;
++    advance = metrics.horiAdvance;
+     /* XP measures the black box of a size that has embedded bitmaps, which it
+      * draws with them, from the bitmap, and the advance from the outline:
+      * MS UI Gothic -12's "f" and "j" have no negative A or C width there and
+@@ -3352,7 +3436,8 @@
+     case WINE_GGO_HBGR_BITMAP:
+     case WINE_GGO_VRGB_BITMAP:
+     case WINE_GGO_VBGR_BITMAP:
+-        if (xp_cleartype) return get_xp_cleartype_bitmap( font, ft_face, glyph, format, matrices, lpgm, buflen, buf );
++        if (xp_cleartype)
++            return get_xp_cleartype_bitmap( font, ft_face, glyph, format, matrices, advance, lpgm, buflen, buf );
+         return get_subpixel_glyph_bitmap( ft_face->glyph, bbox, format, font->fake_bold,
+                                           matrices, lpgm, buflen, buf );
+ 
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index d5119ef..98d83ec 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -7040,6 +7040,8 @@
+         break;
+     case SPI_GETFONTSMOOTHINGCONTRAST:
+         ret = get_entry( &entry_FONTSMOOTHINGCONTRAST, val, ptr );
++        /* win4wine: Vista to 10 report 1200 when the user has not chosen any */
++        if (ret && ptr && !*(DWORD *)ptr && win4wine_shell() == WIN4WINE_SHELL_WIN7) *(DWORD *)ptr = 1200;
+         break;
+     case SPI_SETFONTSMOOTHINGCONTRAST:
+         ret = set_entry( &entry_FONTSMOOTHINGCONTRAST, val, ptr, winini );

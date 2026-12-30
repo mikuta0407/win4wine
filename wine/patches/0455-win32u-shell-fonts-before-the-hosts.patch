@@ -1,0 +1,88 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: a shell's own fonts before the host's, and in the Fonts key
+
+Purpose: letters that look as on the Windows version whose shell runs.
+Windows behavior: it has one version of each font, the one in its Fonts
+folder, and lists it below HKLM\Software\Microsoft\Windows
+NT\CurrentVersion\Fonts.
+Wine before: of two fonts of the same name the one with the higher version was
+taken, and a newer Segoe UI, Tahoma or Arial of the Linux system took the
+place of the disc's; and the key had only Wine's own.
+Change: in win4wine's sessions a font of the prefix's Fonts folder stays in
+use, and the fonts there are listed in the key.
+Evidence: text widths and pictures (tests/font-widths.c, tests/font-shades.c)
+on Windows Vista, 7, 8, 8.1 and 10 and here.
+Scope: win4wine's sessions.
+---
+ dlls/win32u/font.c | 37 ++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index f5691c9..298f106 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -1141,6 +1141,16 @@
+     }
+ }
+ 
++/* win4wine: a font of the shell's own Windows directory stays in use also when the
++ * host has a newer version of it: Windows 7 is drawn with its own Segoe UI, not with
++ * the one of Windows 10. */
++static BOOL is_newer_face( const struct gdi_font_face *face, const struct gdi_font_face *old )
++{
++    if (win4wine_external_shell() && ((face->flags ^ old->flags) & ADDFONT_EXTERNAL_FONT))
++        return !(face->flags & ADDFONT_EXTERNAL_FONT);
++    return face->version > old->version;
++}
++
+ static BOOL insert_face_in_family_list( struct gdi_font_face *face, struct gdi_font_family *family )
+ {
+     struct gdi_font_face *cursor;
+@@ -1160,7 +1170,7 @@
+                       debugstr_w(face->file), cursor->refcount);
+                 return FALSE;
+             }
+-            if (face->version <= cursor->version)
++            if (!is_newer_face( face, cursor ))
+             {
+                 TRACE("Original font %s is newer so skipping %s\n",
+                       debugstr_w(cursor->file), debugstr_w(face->file));
+@@ -6810,6 +6820,17 @@
+     WCHAR       value[LF_FULLFACESIZE + 12];
+ };
+ 
++/* whether the file is in the Windows directory's Fonts */
++static BOOL is_windows_font_file( const WCHAR *file )
++{
++    WCHAR path[MAX_PATH];
++    UINT len;
++
++    get_fonts_win_dir_path( NULL, path );
++    len = lstrlenW( path );
++    return file && !wcsnicmp( file, path, len ) && file[len] && !wcschr( file + len + (file[len] == '\\'), '\\' );
++}
++
+ static void update_external_font_keys(void)
+ {
+     struct list external_keys = LIST_INIT(external_keys);
+@@ -6865,6 +6886,20 @@
+     {
+         LIST_FOR_EACH_ENTRY( face, &family->faces, struct gdi_font_face, entry )
+         {
++            /* win4wine: Windows lists its own fonts there too; programs (and DirectWrite)
++             * take the installed fonts from that list */
++            if (win4wine_external_shell() && !(face->flags & (ADDFONT_EXTERNAL_FONT | ADDFONT_VERTICAL_FONT)) &&
++                face->scalable && is_windows_font_file( face->file ))
++            {
++                lstrcpyW( value, face->full_name );
++                lstrcatW( value, true_type_suffixW );
++                if (query_reg_value( winnt_key, value, (KEY_VALUE_PARTIAL_INFORMATION *)buffer, sizeof(buffer) )) continue;
++                file = wcsrchr( face->file, '\\' ) + 1;
++                len = (lstrlenW(file) + 1) * sizeof(WCHAR);
++                set_reg_value( winnt_key, value, REG_SZ, file, len );
++                set_reg_value( win9x_key, value, REG_SZ, file, len );
++                continue;
++            }
+             if (!(face->flags & ADDFONT_EXTERNAL_FONT)) continue;
+             if ((face->flags & ADDFONT_EXTERNAL_FOUND)) continue;
+ 

@@ -1,0 +1,29 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32_v6: links in the hot-track colour
+
+Purpose: the links in Control Panel pages and wizards.
+Windows behavior: Windows Vista and later draw them in COLOR_HOTLIGHT.
+Wine before: a fixed blue.
+Change: that colour in the Windows 7 shell and those that run as it.
+Evidence: the pages on Windows Vista, 7, 8.1 and 10 and here.
+Scope: SysLink controls of the Common Controls 6 there.
+---
+ dlls/comctl32_v6/syslink.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/comctl32_v6/syslink.c b/dlls/comctl32_v6/syslink.c
+index ecf9b24..b8d2879 100644
+--- a/dlls/comctl32_v6/syslink.c
++++ b/dlls/comctl32_v6/syslink.c
+@@ -2266,8 +2266,9 @@
+         infoPtr->HasFocus = FALSE;
+         infoPtr->MouseDownID = -1;
+         infoPtr->TextColor = comctl32_color.clrWindowText;
+-        infoPtr->LinkColor = comctl32_color.clrHighlight;
+-        infoPtr->VisitedColor = comctl32_color.clrHighlight;
++        /* win4wine: Windows Vista and later draw links in the hot-tracking color */
++        infoPtr->LinkColor = COMCTL32_IsWin7Shell() ? GetSysColor(COLOR_HOTLIGHT) : comctl32_color.clrHighlight;
++        infoPtr->VisitedColor = infoPtr->LinkColor;
+         infoPtr->BreakChar = ' ';
+         infoPtr->IgnoreReturn = infoPtr->Style & LWS_IGNORERETURN;
+         TRACE("SysLink Ctrl creation, hwnd=%p\n", hwnd);

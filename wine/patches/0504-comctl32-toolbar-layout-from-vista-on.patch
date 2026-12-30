@@ -1,0 +1,534 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: toolbar layout of Windows Vista to 10
+
+Purpose: toolbars with buttons of the right size, and texts and pictures at
+the right place.
+Windows behavior: the sizes come from the theme's margins, the font and the
+padding by rules that differ for autosized buttons, lists and buttons with an
+arrow; texts wrap at the button's width in one or two lines.
+Wine before: Windows XP's distances, a few pixels off.
+Change: the measured rules.
+Evidence: tests/toolbar-sizes.c on Windows Vista, 7, 8.1 and 10 and here; the
+toolbars of WordPad and the folder windows.
+Scope: the Windows 7 shell and those that run as it.
+---
+ dlls/comctl32/toolbar.c | 312 ++++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 286 insertions(+), 26 deletions(-)
+
+diff --git a/dlls/comctl32/toolbar.c b/dlls/comctl32/toolbar.c
+index 32c4ee2..e815fbf 100644
+--- a/dlls/comctl32/toolbar.c
++++ b/dlls/comctl32/toolbar.c
+@@ -78,6 +78,7 @@
+ #include "winuser.h"
+ #include "winnls.h"
+ #include "commctrl.h"
++#include "uxtheme.h"
+ #include "comctl32.h"
+ #include "wine/debug.h"
+ 
+@@ -275,6 +276,67 @@
+ #endif
+ }
+ 
++/* The sizes and places of Windows Vista's to 10's Common Controls 6 (tests/toolbar-sizes.c) */
++static BOOL TOOLBAR_IsWin7(void)
++{
++#if __WINE_COMCTL32_VERSION == 6
++    return COMCTL32_IsWin7Shell();
++#else
++    return FALSE;
++#endif
++}
++
++#define WIN7_SPLIT_WIDTH  15    /* the separate arrow of a button */
++#define WIN7_WHOLE_WIDTH   9    /* the arrow in a whole drop-down button */
++
++/* the arrow with an area of its own */
++static BOOL TOOLBAR_HasSplitArrow(const TOOLBAR_INFO *infoPtr, const TBUTTON_INFO *btnPtr)
++{
++    return TOOLBAR_HasDropDownArrows(infoPtr->dwExStyle) &&
++           (btnPtr->fsStyle & (BTNS_DROPDOWN | BTNS_WHOLEDROPDOWN | BTNS_SEP)) == BTNS_DROPDOWN;
++}
++
++/* The theme's space around the contents of a button; for btnPtr NULL that of the largest one */
++static void TOOLBAR_GetContentMargins(const TOOLBAR_INFO *infoPtr, const TBUTTON_INFO *btnPtr, MARGINS *margins)
++{
++    memset(margins, 0, sizeof(*margins));
++#if __WINE_COMCTL32_VERSION == 6
++    if (infoPtr->hTheme)
++    {
++        BOOL split = btnPtr && TOOLBAR_HasSplitArrow(infoPtr, btnPtr);
++        INT i;
++
++        if (!btnPtr)
++            for (i = 0; i < infoPtr->nNumButtons && !split; i++)
++                split = !(infoPtr->buttons[i].fsState & TBSTATE_HIDDEN) &&
++                        TOOLBAR_HasSplitArrow(infoPtr, &infoPtr->buttons[i]);
++        if (FAILED(GetThemeMargins(infoPtr->hTheme, NULL, split ? TP_SPLITBUTTON : TP_BUTTON, TS_NORMAL,
++                                   TMT_CONTENTMARGINS, NULL, margins)))
++            memset(margins, 0, sizeof(*margins));
++        if (!btnPtr && split)
++        {
++            MARGINS button;
++
++            if (SUCCEEDED(GetThemeMargins(infoPtr->hTheme, NULL, TP_BUTTON, TS_NORMAL,
++                                          TMT_CONTENTMARGINS, NULL, &button)))
++            {
++                margins->cxLeftWidth = max(margins->cxLeftWidth, button.cxLeftWidth);
++                margins->cxRightWidth = max(margins->cxRightWidth, button.cxRightWidth);
++                margins->cyTopHeight = max(margins->cyTopHeight, button.cyTopHeight);
++                margins->cyBottomHeight = max(margins->cyBottomHeight, button.cyBottomHeight);
++            }
++        }
++    }
++#endif
++}
++
++/* a button of a list with BTNS_SHOWTEXT for some that has only a picture */
++static BOOL TOOLBAR_IsPictureOnly(const TOOLBAR_INFO *infoPtr, const TBUTTON_INFO *btnPtr)
++{
++    return (infoPtr->dwStyle & TBSTYLE_LIST) && (infoPtr->dwExStyle & TBSTYLE_EX_MIXEDBUTTONS) &&
++           !(btnPtr->fsStyle & BTNS_SHOWTEXT) && btnPtr->iBitmap != I_IMAGENONE;
++}
++
+ static LPWSTR
+ TOOLBAR_GetText(const TOOLBAR_INFO *infoPtr, const TBUTTON_INFO *btnPtr)
+ {
+@@ -613,6 +675,10 @@
+     COLORREF clrOldBk = 0;
+     int oldBkMode = 0;
+     UINT state = tbcd->nmcd.uItemState;
++    UINT flags = infoPtr->dwDTFlags;
++
++    if (TOOLBAR_IsWin7() && infoPtr->nMaxTextRows > 1 && !(infoPtr->dwStyle & TBSTYLE_LIST))
++        flags |= DT_WORDBREAK | DT_EDITCONTROL;
+ 
+     /* draw text */
+     if (lpText && infoPtr->nMaxTextRows > 0) {
+@@ -626,7 +692,7 @@
+ 	else if (state & CDIS_DISABLED) {
+ 	    clrOld = SetTextColor (hdc, tbcd->clrBtnHighlight);
+ 	    OffsetRect (rcText, 1, 1);
+-	    DrawTextW (hdc, lpText, -1, rcText, infoPtr->dwDTFlags);
++	    DrawTextW (hdc, lpText, -1, rcText, flags);
+ 	    SetTextColor (hdc, comctl32_color.clr3dShadow);
+ 	    OffsetRect (rcText, -1, -1);
+ 	}
+@@ -642,7 +708,7 @@
+ 	    clrOld = SetTextColor (hdc, tbcd->clrText);
+ 	}
+ 
+-	DrawTextW (hdc, lpText, -1, rcText, infoPtr->dwDTFlags);
++	DrawTextW (hdc, lpText, -1, rcText, flags);
+ 	SetTextColor (hdc, clrOld);
+ 	if ((state & CDIS_MARKED) && !(dwItemCDFlag & TBCDRF_NOMARK))
+ 	{
+@@ -768,7 +834,7 @@
+     HIMAGELIST himl = NULL;
+     BOOL draw_masked = FALSE;
+     INT index;
+-    INT offset = 0;
++    INT offset = 0, top_offset;
+     UINT draw_flags = ILD_TRANSPARENT;
+ 
+     if (tbcd->nmcd.uItemState & (CDIS_DISABLED | CDIS_INDETERMINATE))
+@@ -799,6 +865,8 @@
+     if (!(dwItemCDFlag & TBCDRF_NOOFFSET) && 
+         (tbcd->nmcd.uItemState & (CDIS_SELECTED | CDIS_CHECKED)))
+         offset = 1;
++    /* with a theme, a picture above the text only moves to the side */
++    top_offset = TOOLBAR_IsWin7() && TOOLBAR_IsThemed(infoPtr) && !(infoPtr->dwStyle & TBSTYLE_LIST) ? 0 : offset;
+ 
+     if (!(dwItemCDFlag & TBCDRF_NOMARK) &&
+         (tbcd->nmcd.uItemState & CDIS_MARKED))
+@@ -808,9 +876,9 @@
+       index, himl, left, top, offset);
+ 
+     if (draw_masked)
+-        TOOLBAR_DrawMasked (himl, index, tbcd->nmcd.hdc, left + offset, top + offset, draw_flags);
++        TOOLBAR_DrawMasked (himl, index, tbcd->nmcd.hdc, left + offset, top + top_offset, draw_flags);
+     else
+-        ImageList_Draw (himl, index, tbcd->nmcd.hdc, left + offset, top + offset, draw_flags);
++        ImageList_Draw (himl, index, tbcd->nmcd.hdc, left + offset, top + top_offset, draw_flags);
+ }
+ 
+ /* draws a blank frame for a toolbar button */
+@@ -1010,7 +1078,15 @@
+     /* get a pointer to the text */
+     lpText = TOOLBAR_GetText(infoPtr, btnPtr);
+ 
+-    if (hasDropDownArrow)
++    if (TOOLBAR_IsWin7())
++    {
++        if (drawSepDropDownArrow)
++        {
++            rc.right = max(rc.left, rc.right - WIN7_SPLIT_WIDTH);
++            rcArrow.left = rc.right;
++        }
++    }
++    else if (hasDropDownArrow)
+     {
+         int right;
+ 
+@@ -1031,8 +1107,65 @@
+     rcText = rc;
+     rcBitmap = rc;
+ 
++    if (TOOLBAR_IsWin7())
++    {
++        BOOL whole = hasDropDownArrow && !drawSepDropDownArrow;
++        BOOL showtext = lpText && infoPtr->nMaxTextRows > 0 && !TOOLBAR_IsPictureOnly(infoPtr, btnPtr);
++        INT width;
++        MARGINS margins, own;
++
++        TOOLBAR_GetContentMargins(infoPtr, NULL, &margins);
++        TOOLBAR_GetContentMargins(infoPtr, btnPtr, &own);
++        /* the margins do not count in buttons that got their size without them */
++        if (rcText.bottom - rcText.top < infoPtr->nBitmapHeight + infoPtr->szPadding.cy +
++                                         margins.cyTopHeight + margins.cyBottomHeight)
++            margins.cyTopHeight = margins.cyBottomHeight = 0;
++        rcText.left += own.cxLeftWidth;
++        rcText.right -= own.cxRightWidth;
++        rcText.top += margins.cyTopHeight;
++        rcText.bottom -= margins.cyBottomHeight;
++        rcBitmap = rcText;
++        width = rcText.right - rcText.left;
++
++        if (whole)
++        {
++            /* the arrow is at the right, or beside the picture above a text */
++            rcArrow = rcText;
++            rcArrow.left = rcArrow.right - WIN7_WHOLE_WIDTH - 3;
++            if (!(dwStyle & TBSTYLE_LIST) && showtext && btnPtr->iBitmap != I_IMAGENONE)
++            {
++                rcBitmap.left += (width - infoPtr->nBitmapWidth - WIN7_WHOLE_WIDTH - 2) / 2;
++                rcArrow.left = rcBitmap.left + infoPtr->nBitmapWidth + 3;
++                rcArrow.right = rcArrow.left + WIN7_WHOLE_WIDTH;
++                rcArrow.top += infoPtr->szPadding.cy / 2;
++                rcArrow.bottom = rcArrow.top + infoPtr->nBitmapHeight / 2 + 2;
++            }
++            else
++            {
++                rcArrow.left--;
++                rcArrow.right -= 2;
++                width -= WIN7_WHOLE_WIDTH;
++            }
++        }
++        if (dwStyle & TBSTYLE_LIST)
++        {
++            rcBitmap.left += TOOLBAR_IsPictureOnly(infoPtr, btnPtr) ? infoPtr->iListGap : infoPtr->szPadding.cx / 2;
++            rcBitmap.top += (rcBitmap.bottom - rcBitmap.top - infoPtr->nBitmapHeight) / 2;
++            rcText.left += infoPtr->szPadding.cx / 2;
++            if (btnPtr->iBitmap != I_IMAGENONE) rcText.left += infoPtr->nBitmapWidth + infoPtr->iListGap;
++            rcText.right -= whole ? WIN7_WHOLE_WIDTH : 0;
++        }
++        else
++        {
++            if (!whole || rcBitmap.left == rcText.left) rcBitmap.left += (width - infoPtr->nBitmapWidth) / 2;
++            rcBitmap.top += infoPtr->szPadding.cy / 2;
++            rcText.top += infoPtr->szPadding.cy / 2 + infoPtr->nBitmapHeight + 1;
++            rcText.left += infoPtr->szPadding.cx / 2;
++            rcText.right -= infoPtr->szPadding.cx - infoPtr->szPadding.cx / 2;
++        }
++    }
+     /* Center the bitmap horizontally and vertically */
+-    if (dwStyle & TBSTYLE_LIST)
++    else if (dwStyle & TBSTYLE_LIST)
+     {
+         if (lpText &&
+             infoPtr->nMaxTextRows > 0 &&
+@@ -1045,7 +1178,7 @@
+     else
+         rcBitmap.left += ((rc.right - rc.left) - infoPtr->nBitmapWidth) / 2;
+ 
+-    rcBitmap.top += infoPtr->szPadding.cy / 2;
++    if (!TOOLBAR_IsWin7()) rcBitmap.top += infoPtr->szPadding.cy / 2;
+ 
+     TRACE("iBitmap=%d, start=(%ld,%ld) w=%d, h=%d\n", btnPtr->iBitmap, rcBitmap.left, rcBitmap.top,
+       infoPtr->nBitmapWidth, infoPtr->nBitmapHeight);
+@@ -1053,7 +1186,7 @@
+     TRACE("iListGap=%d, padding = { %ld, %ld }\n", infoPtr->iListGap, infoPtr->szPadding.cx, infoPtr->szPadding.cy);
+ 
+     /* calculate text position */
+-    if (lpText)
++    if (lpText && !TOOLBAR_IsWin7())
+     {
+         InflateRect(&rcText, -GetSystemMetrics(SM_CXEDGE), 0);
+         if (dwStyle & TBSTYLE_LIST)
+@@ -1118,7 +1251,7 @@
+ 
+     if (!(dwItemCDFlag & TBCDRF_NOOFFSET) &&
+         (btnPtr->fsState & (TBSTATE_PRESSED | TBSTATE_CHECKED)))
+-        OffsetRect(&rcText, 1, 1);
++        OffsetRect(&rcText, 1, TOOLBAR_IsWin7() && isThemed && !(dwStyle & TBSTYLE_LIST) ? 0 : 1);
+ 
+     if (!isThemed && !(tbcd.nmcd.uItemState & CDIS_HOT) &&
+         ((tbcd.nmcd.uItemState & CDIS_CHECKED) || (tbcd.nmcd.uItemState & CDIS_INDETERMINATE)))
+@@ -1150,6 +1283,14 @@
+ 
+     TOOLBAR_DrawImage(infoPtr, btnPtr, rcBitmap.left, rcBitmap.top, &tbcd, dwItemCDFlag);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++    if (hasDropDownArrow && !drawSepDropDownArrow && isThemed && TOOLBAR_IsWin7())
++    {
++        int state = tbcd.nmcd.uItemState & CDIS_DISABLED ? TS_DISABLED : TS_NORMAL;
++        DrawThemeBackground(infoPtr->hTheme, hdc, TP_SPLITBUTTONDROPDOWN, state, &rcArrow, NULL);
++    }
++    else
++#endif
+     if (hasDropDownArrow && !drawSepDropDownArrow)
+     {
+         if (tbcd.nmcd.uItemState & (CDIS_DISABLED | CDIS_INDETERMINATE))
+@@ -1287,7 +1428,7 @@
+ 
+     if (infoPtr->nMaxTextRows > 0 &&
+         !(btnPtr->fsState & TBSTATE_HIDDEN) &&
+-        (!(infoPtr->dwExStyle & TBSTYLE_EX_MIXEDBUTTONS) ||
++        (!(infoPtr->dwExStyle & TBSTYLE_EX_MIXEDBUTTONS) || TOOLBAR_IsWin7() ||
+         (btnPtr->fsStyle & BTNS_SHOWTEXT)) )
+     {
+         LPWSTR lpText = TOOLBAR_GetText(infoPtr, btnPtr);
+@@ -1304,6 +1445,18 @@
+ 	    	   DT_CALCRECT | ((btnPtr->fsStyle & BTNS_NOPREFIX) ?
+ 				  DT_NOPREFIX : 0));
+ 
++            /* a text with several rows wraps in a button of limited width */
++            if (TOOLBAR_IsWin7() && infoPtr->nMaxTextRows > 1 && !(infoPtr->dwStyle & TBSTYLE_LIST) &&
++                infoPtr->cxMax > infoPtr->szPadding.cx && myrect.right > infoPtr->cxMax - infoPtr->szPadding.cx)
++            {
++                INT line = myrect.bottom;
++
++                SetRect(&myrect, 0, 0, infoPtr->cxMax - infoPtr->szPadding.cx, 0);
++                DrawTextW(hdc, lpText, -1, &myrect, DT_WORDBREAK | DT_CALCRECT |
++                          ((btnPtr->fsStyle & BTNS_NOPREFIX) ? DT_NOPREFIX : 0));
++                myrect.bottom = min(myrect.bottom, line * infoPtr->nMaxTextRows);
++            }
++
+ 	    /* feed back to caller  */
+ 	    lpSize->cx = myrect.right;
+ 	    lpSize->cy = myrect.bottom;
+@@ -1638,6 +1791,48 @@
+ * Without text:
+ *   As for with bitmaps, but with szText.cx zero.
+ */
++/* The size of an autosize button, or with btnPtr NULL that of all others. The
++ * separate arrow's area is not included. */
++static SIZE TOOLBAR_MeasureWin7Button(const TOOLBAR_INFO *infoPtr, const TBUTTON_INFO *btnPtr, SIZE sizeString,
++                                      BOOL bHasBitmap)
++{
++    BOOL whole = btnPtr && (btnPtr->fsStyle & BTNS_WHOLEDROPDOWN);
++    INT text = sizeString.cx;
++    MARGINS margins, own;
++    SIZE size;
++
++    TOOLBAR_GetContentMargins(infoPtr, NULL, &margins);
++    if (btnPtr) TOOLBAR_GetContentMargins(infoPtr, btnPtr, &own);
++    else own = margins;
++
++    if (btnPtr && text > 0) text += 2 * GetSystemMetrics(SM_CXEDGE);
++    if (infoPtr->dwStyle & TBSTYLE_LIST)
++    {
++        size.cy = max(infoPtr->nBitmapHeight, sizeString.cy);
++        if (btnPtr && TOOLBAR_IsPictureOnly(infoPtr, btnPtr))
++            size.cx = infoPtr->nBitmapWidth + 2 * infoPtr->iListGap;
++        else
++        {
++            if (!btnPtr) text = max(text, infoPtr->nBitmapWidth);
++            size.cx = text + infoPtr->szPadding.cx;
++            if (bHasBitmap) size.cx += infoPtr->nBitmapWidth + infoPtr->iListGap;
++        }
++        if (whole) size.cx += WIN7_WHOLE_WIDTH;
++    }
++    else
++    {
++        INT bitmap = bHasBitmap ? infoPtr->nBitmapWidth : 0;
++
++        size.cy = infoPtr->nBitmapHeight;
++        if (sizeString.cy > 0) size.cy += 1 + sizeString.cy;
++        if (whole && bHasBitmap) bitmap += text > 0 ? 2 * (WIN7_WHOLE_WIDTH + 1) : WIN7_WHOLE_WIDTH;
++        size.cx = max(text, bitmap) + infoPtr->szPadding.cx;
++    }
++    size.cx += own.cxLeftWidth + own.cxRightWidth;
++    size.cy += infoPtr->szPadding.cy + margins.cyTopHeight + margins.cyBottomHeight;
++    return size;
++}
++
+ static inline SIZE TOOLBAR_MeasureButton(const TOOLBAR_INFO *infoPtr, SIZE sizeString,
+                                          BOOL bHasBitmap, BOOL bValidImageList)
+ {
+@@ -1703,6 +1898,8 @@
+ {
+     SIZE  sizeString, sizeButton;
+     BOOL validImageList = FALSE;
++    MARGINS margins;
++    INT margin;
+ 
+     TOOLBAR_CalcStrings (infoPtr, &sizeString);
+ 
+@@ -1710,15 +1907,21 @@
+ 
+     if (TOOLBAR_IsValidImageList(infoPtr, 0))
+         validImageList = TRUE;
+-    sizeButton = TOOLBAR_MeasureButton(infoPtr, sizeString, TRUE, validImageList);
++    if (TOOLBAR_IsWin7())
++        sizeButton = TOOLBAR_MeasureWin7Button(infoPtr, NULL, sizeString, TRUE);
++    else
++        sizeButton = TOOLBAR_MeasureButton(infoPtr, sizeString, TRUE, validImageList);
+     infoPtr->nButtonWidth = sizeButton.cx;
+     infoPtr->nButtonHeight = sizeButton.cy;
+     infoPtr->iTopMargin = default_top_margin(infoPtr);
+ 
+-    if ( infoPtr->cxMin >= 0 && infoPtr->nButtonWidth < infoPtr->cxMin )
+-        infoPtr->nButtonWidth = infoPtr->cxMin;
+-    if ( infoPtr->cxMax > 0 && infoPtr->nButtonWidth > infoPtr->cxMax )
+-        infoPtr->nButtonWidth = infoPtr->cxMax;
++    TOOLBAR_GetContentMargins(infoPtr, NULL, &margins);
++    if (!TOOLBAR_IsWin7()) memset(&margins, 0, sizeof(margins));
++    margin = margins.cxLeftWidth + margins.cxRightWidth;
++    if ( infoPtr->cxMin >= 0 && infoPtr->nButtonWidth < infoPtr->cxMin + margin )
++        infoPtr->nButtonWidth = infoPtr->cxMin + margin;
++    if ( infoPtr->cxMax > 0 && infoPtr->nButtonWidth > infoPtr->cxMax + margin )
++        infoPtr->nButtonWidth = infoPtr->cxMax + margin;
+ 
+     TOOLBAR_LayoutToolbar(infoPtr);
+ }
+@@ -1776,7 +1979,7 @@
+ 	{
+             if (btnPtr->cx)
+               cx = btnPtr->cx;
+-            else if (btnPtr->fsStyle & BTNS_AUTOSIZE)
++            else if ((btnPtr->fsStyle & BTNS_AUTOSIZE) || (TOOLBAR_IsWin7() && TOOLBAR_IsPictureOnly(infoPtr, btnPtr)))
+             {
+               SIZE sz;
+ 	      HDC hdc;
+@@ -1790,9 +1993,12 @@
+ 	      SelectObject (hdc, hOldFont);
+ 	      ReleaseDC (infoPtr->hwndSelf, hdc);
+ 
+-              sizeButton = TOOLBAR_MeasureButton(infoPtr, sz,
+-                  TOOLBAR_IsValidBitmapIndex(infoPtr, infoPtr->buttons[i].iBitmap),
+-                  validImageList);
++              if (TOOLBAR_IsWin7())
++                  sizeButton = TOOLBAR_MeasureWin7Button(infoPtr, btnPtr, sz, btnPtr->iBitmap != I_IMAGENONE);
++              else
++                  sizeButton = TOOLBAR_MeasureButton(infoPtr, sz,
++                      TOOLBAR_IsValidBitmapIndex(infoPtr, infoPtr->buttons[i].iBitmap),
++                      validImageList);
+               cx = sizeButton.cx;
+             }
+             else
+@@ -1800,7 +2006,17 @@
+ 
+             /* if size has been set manually then don't add on extra space
+              * for the drop down arrow */
+-            if (!btnPtr->cx && button_has_ddarrow( infoPtr, btnPtr ))
++            if (TOOLBAR_IsWin7())
++            {
++              if (btnPtr->cx) ;
++              else if (TOOLBAR_HasSplitArrow( infoPtr, btnPtr ))
++                cx += WIN7_SPLIT_WIDTH;
++              else if ((btnPtr->fsStyle & (BTNS_WHOLEDROPDOWN | BTNS_AUTOSIZE)) == BTNS_WHOLEDROPDOWN &&
++                       !TOOLBAR_IsPictureOnly( infoPtr, btnPtr ) &&
++                       ((infoPtr->dwStyle & TBSTYLE_LIST) || !TOOLBAR_GetText( infoPtr, btnPtr )))
++                cx += WIN7_WHOLE_WIDTH;
++            }
++            else if (!btnPtr->cx && button_has_ddarrow( infoPtr, btnPtr ))
+               cx += DDARROW_WIDTH;
+ 	}
+ 	if (btnPtr->fsState & TBSTATE_WRAP)
+@@ -2782,6 +2998,27 @@
+     }
+ }
+ 
++/* The module with the standard pictures: in the shells of Windows Vista to 10
++ * those of the installed Windows, whose bitmaps have the same numbers */
++static HINSTANCE TOOLBAR_GetPictureModule(void)
++{
++#if __WINE_COMCTL32_VERSION == 6
++    static HINSTANCE module;
++
++    if (!module && COMCTL32_IsWin7Shell())
++    {
++#ifdef _WIN64
++        HINSTANCE windows = LoadLibraryExW(L"C:\\w7\\comctl32.dll", NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
++#else
++        HINSTANCE windows = LoadLibraryExW(L"C:\\w7\\wow64\\comctl32.dll", NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE);
++#endif
++        if (windows && InterlockedCompareExchangePointer((void **)&module, windows, NULL)) FreeLibrary(windows);
++    }
++    if (module) return module;
++#endif
++    return COMCTL32_hModule;
++}
++
+ static BOOL
+ TOOLBAR_AddBitmapToImageList(TOOLBAR_INFO *infoPtr, HIMAGELIST himlDef, const TBITMAP_INFO *bitmap)
+ {
+@@ -2796,15 +3033,16 @@
+     /* Add bitmaps to the default image list */
+     if (bitmap->hInst == NULL)         /* a handle was passed */
+         hbmLoad = CopyImage(ULongToHandle(bitmap->nID), IMAGE_BITMAP, 0, 0, 0);
+-    else if (bitmap->hInst == COMCTL32_hModule)
++    else if (bitmap->hInst == TOOLBAR_GetPictureModule())
+         hbmLoad = LoadImageW( bitmap->hInst, MAKEINTRESOURCEW(bitmap->nID),
+-                              IMAGE_BITMAP, 0, 0, LR_CREATEDIBSECTION );
++                              IMAGE_BITMAP, 0, 0, bitmap->hInst == COMCTL32_hModule ? LR_CREATEDIBSECTION
++                              : LR_CREATEDIBSECTION | LR_LOADMAP3DCOLORS );
+     else
+         hbmLoad = CreateMappedBitmap(bitmap->hInst, bitmap->nID, 0, NULL, 0);
+ 
+     /* enlarge the bitmap if needed */
+     ImageList_GetIconSize(himlDef, &cxIcon, &cyIcon);
+-    if (bitmap->hInst != COMCTL32_hModule)
++    if (bitmap->hInst != TOOLBAR_GetPictureModule())
+         COMCTL32_EnsureBitmapSize(&hbmLoad, cxIcon*(INT)bitmap->nButtons, cyIcon, comctl32_color.clrBtnFace);
+     
+     nIndex = ImageList_AddMasked(himlDef, hbmLoad, comctl32_color.clrBtnFace);
+@@ -2873,7 +3111,7 @@
+ 
+     if (lpAddBmp->hInst == HINST_COMMCTRL)
+     {
+-        info.hInst = COMCTL32_hModule;
++        info.hInst = TOOLBAR_GetPictureModule();
+         switch (lpAddBmp->nID)
+         {
+             case IDB_STD_SMALL_COLOR:
+@@ -4894,6 +5132,12 @@
+     DWORD  oldPad;
+ 
+     oldPad = MAKELONG(infoPtr->szPadding.cx, infoPtr->szPadding.cy);
++    if (TOOLBAR_IsWin7())
++    {
++        infoPtr->szPadding.cx = LOWORD((DWORD)lParam);
++        infoPtr->szPadding.cy = HIWORD((DWORD)lParam);
++        return (LRESULT) oldPad;
++    }
+     infoPtr->szPadding.cx = min(LOWORD((DWORD)lParam), GetSystemMetrics(SM_CXEDGE));
+     infoPtr->szPadding.cy = min(HIWORD((DWORD)lParam), GetSystemMetrics(SM_CYEDGE));
+     TRACE("cx %ld, cy %ld\n", infoPtr->szPadding.cx, infoPtr->szPadding.cy);
+@@ -6607,7 +6851,23 @@
+ {
+ #if __WINE_COMCTL32_VERSION == 6
+     CloseThemeData (infoPtr->hTheme);
+-    infoPtr->hTheme = OpenThemeDataForDpi (NULL, L"Toolbar", GetDpiForWindow (infoPtr->hwndSelf));
++    if (TOOLBAR_IsWin7())
++    {
++        /* the window can have a theme of its own (SetWindowTheme); the font is the default one again */
++        LOGFONTW logfont;
++        HFONT font;
++
++        infoPtr->hTheme = OpenThemeDataForDpi (infoPtr->hwndSelf, L"Toolbar", GetDpiForWindow (infoPtr->hwndSelf));
++        SystemParametersInfoW (SPI_GETICONTITLELOGFONT, 0, &logfont, 0);
++        if ((font = CreateFontIndirectW (&logfont)))
++        {
++            DeleteObject (infoPtr->hDefaultFont);
++            infoPtr->hFont = infoPtr->hDefaultFont = font;
++        }
++        TOOLBAR_CalcToolbar (infoPtr);
++    }
++    else
++        infoPtr->hTheme = OpenThemeDataForDpi (NULL, L"Toolbar", GetDpiForWindow (infoPtr->hwndSelf));
+     InvalidateRect (infoPtr->hwndSelf, NULL, TRUE);
+     return 0;
+ #else

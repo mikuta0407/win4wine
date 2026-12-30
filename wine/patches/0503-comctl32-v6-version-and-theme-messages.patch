@@ -1,0 +1,316 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32_v6: CCM_GETVERSION, CCM_SETVERSION and CCM_SETWINDOWTHEME
+
+Purpose: programs that ask a control for its version, or give it a theme with
+a message.
+Windows behavior: every control of the Common Controls 6 answers 6 to the
+first two, and CCM_SETWINDOWTHEME sets the class list of its theme.
+Wine before: only some controls knew the messages.
+Change: all that Windows' answer.
+Evidence: tests/control-versions.c on Windows 7, 8.1 and 10 and here.
+Scope: the Common Controls 6.
+---
+ dlls/comctl32/comboex.c   |  9 +++++++++
+ dlls/comctl32/datetime.c  |  9 +++++++++
+ dlls/comctl32/header.c    |  9 +++++++++
+ dlls/comctl32/listview.c  |  5 +++++
+ dlls/comctl32/monthcal.c  |  9 +++++++++
+ dlls/comctl32/pager.c     |  9 +++++++++
+ dlls/comctl32/rebar.c     |  5 +++++
+ dlls/comctl32/status.c    |  9 +++++++++
+ dlls/comctl32/tab.c       |  9 +++++++++
+ dlls/comctl32/toolbar.c   |  5 +++++
+ dlls/comctl32/tooltips.c  |  9 +++++++++
+ dlls/comctl32/trackbar.c  |  9 +++++++++
+ dlls/comctl32/treeview.c  |  9 +++++++++
+ dlls/comctl32/updown.c    | 10 ++++++++++
+ dlls/comctl32_v6/button.c |  7 +++++++
+ 15 files changed, 122 insertions(+)
+
+diff --git a/dlls/comctl32/comboex.c b/dlls/comctl32/comboex.c
+index d88adac..8178d03 100644
+--- a/dlls/comctl32/comboex.c
++++ b/dlls/comctl32/comboex.c
+@@ -2160,6 +2160,15 @@
+             COMCTL32_RefreshSysColors();
+             return 0;
+ 
++#if __WINE_COMCTL32_VERSION == 6
++        case CCM_GETVERSION:
++        case CCM_SETVERSION:
++            return 6;
++
++        case CCM_SETWINDOWTHEME:
++            return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+         default:
+             if ((uMsg >= WM_USER) && (uMsg < WM_APP) && !COMCTL32_IsReflectedMessage(uMsg))
+                 ERR("unknown msg %04x, wp %#Ix, lp %#Ix\n",uMsg,wParam,lParam);
+diff --git a/dlls/comctl32/datetime.c b/dlls/comctl32/datetime.c
+index 60e08f2..116b8b6 100644
+--- a/dlls/comctl32/datetime.c
++++ b/dlls/comctl32/datetime.c
+@@ -1777,6 +1777,15 @@
+     case WM_SETTEXT:
+         return CB_ERR;
+ 
++#if __WINE_COMCTL32_VERSION == 6
++    case CCM_GETVERSION:
++    case CCM_SETVERSION:
++        return 6;
++
++    case CCM_SETWINDOWTHEME:
++        return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+     default:
+         if ((uMsg >= WM_USER) && (uMsg < WM_APP) && !COMCTL32_IsReflectedMessage(uMsg))
+             ERR("unknown msg %04x, wp %Ix, lp %Ix\n", uMsg, wParam, lParam);
+diff --git a/dlls/comctl32/header.c b/dlls/comctl32/header.c
+index 4fa59fa..0ee8478 100644
+--- a/dlls/comctl32/header.c
++++ b/dlls/comctl32/header.c
+@@ -2316,6 +2316,15 @@
+             COMCTL32_RefreshSysColors();
+             return 0;
+ 
++#if __WINE_COMCTL32_VERSION == 6
++        case CCM_GETVERSION:
++        case CCM_SETVERSION:
++            return 6;
++
++        case CCM_SETWINDOWTHEME:
++            return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+         default:
+             if ((msg >= WM_USER) && (msg < WM_APP) && !COMCTL32_IsReflectedMessage(msg))
+                 ERR("unknown msg %04x, wp %#Ix, lp %#Ix\n", msg, wParam, lParam );
+diff --git a/dlls/comctl32/listview.c b/dlls/comctl32/listview.c
+index 879b617..a1fa927 100644
+--- a/dlls/comctl32/listview.c
++++ b/dlls/comctl32/listview.c
+@@ -12258,6 +12258,11 @@
+   case CCM_SETVERSION:
+     return LISTVIEW_SetVersion(infoPtr, wParam);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++  case CCM_SETWINDOWTHEME:
++    return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+   case WM_CHAR:
+     return LISTVIEW_ProcessLetterKeys( infoPtr, wParam, lParam );
+ 
+diff --git a/dlls/comctl32/monthcal.c b/dlls/comctl32/monthcal.c
+index c814998..641081a 100644
+--- a/dlls/comctl32/monthcal.c
++++ b/dlls/comctl32/monthcal.c
+@@ -2999,6 +2999,15 @@
+   case WM_STYLECHANGING:
+     return MONTHCAL_StyleChanging(infoPtr, wParam, (LPSTYLESTRUCT)lParam);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++  case CCM_GETVERSION:
++  case CCM_SETVERSION:
++      return 6;
++
++  case CCM_SETWINDOWTHEME:
++      return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+   default:
+     if ((uMsg >= WM_USER) && (uMsg < WM_APP) && !COMCTL32_IsReflectedMessage(uMsg))
+       ERR( "unknown msg %04x, wp %Ix, lp %Ix\n", uMsg, wParam, lParam);
+diff --git a/dlls/comctl32/pager.c b/dlls/comctl32/pager.c
+index fdf5ffb..82d6a66 100644
+--- a/dlls/comctl32/pager.c
++++ b/dlls/comctl32/pager.c
+@@ -1138,6 +1138,15 @@
+         case WM_THEMECHANGED:
+             return PAGER_ThemeChanged (infoPtr);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++        case CCM_GETVERSION:
++        case CCM_SETVERSION:
++            return 6;
++
++        case CCM_SETWINDOWTHEME:
++            return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+         default:
+             return DefWindowProcW (hwnd, uMsg, wParam, lParam);
+     }
+diff --git a/dlls/comctl32/rebar.c b/dlls/comctl32/rebar.c
+index 27270a9..ab5a96f 100644
+--- a/dlls/comctl32/rebar.c
++++ b/dlls/comctl32/rebar.c
+@@ -3657,6 +3657,11 @@
+ 	case CCM_SETVERSION:
+ 	    return REBAR_SetVersion (infoPtr, (INT)wParam);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++	case CCM_SETWINDOWTHEME:
++	    return SetWindowTheme (hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+ 	case RB_SHOWBAND:
+ 	    return REBAR_ShowBand (infoPtr, wParam, lParam);
+ 
+diff --git a/dlls/comctl32/status.c b/dlls/comctl32/status.c
+index 7d60444..447d689 100644
+--- a/dlls/comctl32/status.c
++++ b/dlls/comctl32/status.c
+@@ -1293,6 +1293,15 @@
+         case WM_THEMECHANGED:
+             return COMCTL32_ThemeChanged (infoPtr->Self, L"Status", TRUE, TRUE);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++	case CCM_GETVERSION:
++	case CCM_SETVERSION:
++	    return 6;
++
++	case CCM_SETWINDOWTHEME:
++	    return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+ 	default:
+ 	    if ((msg >= WM_USER) && (msg < WM_APP) && !COMCTL32_IsReflectedMessage(msg))
+ 		ERR("unknown msg %04x wp=%Ix lp=%Ix\n", msg, wParam, lParam);
+diff --git a/dlls/comctl32/tab.c b/dlls/comctl32/tab.c
+index 1b9ebbc..1c05d56 100644
+--- a/dlls/comctl32/tab.c
++++ b/dlls/comctl32/tab.c
+@@ -3496,6 +3496,15 @@
+     case WM_NCCALCSIZE:
+       return TAB_NCCalcSize(wParam);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++    case CCM_GETVERSION:
++    case CCM_SETVERSION:
++        return 6;
++
++    case CCM_SETWINDOWTHEME:
++        return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+     default:
+       if (uMsg >= WM_USER && uMsg < WM_APP && !COMCTL32_IsReflectedMessage(uMsg))
+           WARN("unknown msg %04x wp %Ix, lp %Ix\n", uMsg, wParam, lParam);
+diff --git a/dlls/comctl32/toolbar.c b/dlls/comctl32/toolbar.c
+index 3826b18..32c4ee2 100644
+--- a/dlls/comctl32/toolbar.c
++++ b/dlls/comctl32/toolbar.c
+@@ -6911,6 +6911,11 @@
+ 	case CCM_GETVERSION:
+ 	    return TOOLBAR_GetVersion (infoPtr);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++	case CCM_SETWINDOWTHEME:
++	    return lParam ? SetWindowTheme (hwnd, (LPCWSTR)lParam, NULL) : 0;
++#endif
++
+ 	case CCM_SETVERSION:
+ 	    return TOOLBAR_SetVersion (infoPtr, (INT)wParam);
+ 
+diff --git a/dlls/comctl32/tooltips.c b/dlls/comctl32/tooltips.c
+index 876736b..9582185 100644
+--- a/dlls/comctl32/tooltips.c
++++ b/dlls/comctl32/tooltips.c
+@@ -2287,6 +2287,15 @@
+ 	case WM_WININICHANGE:
+ 	    return TOOLTIPS_WinIniChange (infoPtr);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++	case CCM_GETVERSION:
++	case CCM_SETVERSION:
++	    return 6;
++
++	case CCM_SETWINDOWTHEME:
++	    return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+ 	default:
+ 	    if ((uMsg >= WM_USER) && (uMsg < WM_APP) && !COMCTL32_IsReflectedMessage(uMsg))
+ 		ERR("unknown msg %04x, wp %Ix, lp %Ix\n", uMsg, wParam, lParam);
+diff --git a/dlls/comctl32/trackbar.c b/dlls/comctl32/trackbar.c
+index cb4c16d..170e69f 100644
+--- a/dlls/comctl32/trackbar.c
++++ b/dlls/comctl32/trackbar.c
+@@ -2148,6 +2148,15 @@
+     case WM_WININICHANGE:
+         return TRACKBAR_InitializeThumb (infoPtr);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++    case CCM_GETVERSION:
++    case CCM_SETVERSION:
++        return 6;
++
++    case CCM_SETWINDOWTHEME:
++        return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+     default:
+         if ((uMsg >= WM_USER) && (uMsg < WM_APP) && !COMCTL32_IsReflectedMessage(uMsg))
+             ERR("unknown msg %04x, wp %Ix, lp %Ix\n", uMsg, wParam, lParam);
+diff --git a/dlls/comctl32/treeview.c b/dlls/comctl32/treeview.c
+index df5b1ea..3b83d69 100644
+--- a/dlls/comctl32/treeview.c
++++ b/dlls/comctl32/treeview.c
+@@ -5982,6 +5982,15 @@
+ 	TRACE("drawItem\n");
+ 	goto def;
+ 
++#if __WINE_COMCTL32_VERSION == 6
++    case CCM_GETVERSION:
++    case CCM_SETVERSION:
++        return 6;
++
++    case CCM_SETWINDOWTHEME:
++        return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+     default:
+ 	/* This mostly catches MFC and Delphi messages. :( */
+ 	if ((uMsg >= WM_USER) && (uMsg < WM_APP) && !COMCTL32_IsReflectedMessage(uMsg))
+diff --git a/dlls/comctl32/updown.c b/dlls/comctl32/updown.c
+index 1a03d25..1d8e417 100644
+--- a/dlls/comctl32/updown.c
++++ b/dlls/comctl32/updown.c
+@@ -1251,6 +1251,16 @@
+ 	    infoPtr->UnicodeFormat = (BOOL)wParam;
+ 	    return temp;
+ 	}
++
++#if __WINE_COMCTL32_VERSION == 6
++	case CCM_GETVERSION:
++	case CCM_SETVERSION:
++	    return 6;
++
++	case CCM_SETWINDOWTHEME:
++	    return SetWindowTheme(hwnd, (LPCWSTR)lParam, NULL);
++#endif
++
+ 	default:
+ 	    if ((message >= WM_USER) && (message < WM_APP) && !COMCTL32_IsReflectedMessage(message))
+ 		ERR("unknown msg %04x wp=%Ix lp=%Ix\n", message, wParam, lParam);
+diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
+index 55e75a0..701c282 100644
+--- a/dlls/comctl32_v6/button.c
++++ b/dlls/comctl32_v6/button.c
+@@ -970,6 +970,13 @@
+             return 0x10002;
+         break;
+ 
++    case CCM_GETVERSION:
++    case CCM_SETVERSION:
++        return 6;
++
++    case CCM_SETWINDOWTHEME:
++        return SetWindowTheme(hWnd, (LPCWSTR)lParam, NULL);
++
+     case BM_SETSTYLE:
+     {
+         DWORD new_btn_type;

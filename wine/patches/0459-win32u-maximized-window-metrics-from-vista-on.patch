@@ -1,0 +1,150 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: maximized windows and their metrics on Windows Vista to 10
+
+Purpose: maximized windows whose edges and buttons are where Windows has them.
+Windows behavior: SM_CXMAXIMIZED, SM_CYMAXIMIZED and SM_CYFULLSCREEN come from
+the work area; SM_CXMAXTRACK does not count the padded border; a window with a
+wide frame reaches beyond the work area by all of it; a window that is placed
+beyond all the edges of the work area is put exactly there.
+Wine before: the metrics came from the whole screen, and a maximized window
+with a thin border was too small.
+Change: as described.
+Evidence: GetSystemMetrics' values and the rectangles of maximized windows of
+nine styles on Windows Vista, 7, 8, 8.1 and 10 and here.
+Scope: the Windows 7 shell and those that run as it.
+---
+ dlls/win32u/defwnd.c         |  2 +-
+ dlls/win32u/sysparams.c      | 23 +++++++++++++++++++++--
+ dlls/win32u/win32u_private.h |  1 +
+ dlls/win32u/window.c         | 26 ++++++++++++++++++++++++++
+ 4 files changed, 49 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 80caa4f..f4c561c 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -86,7 +86,7 @@
+  * frame resizes. An older program's windows without WS_THICKFRAME, and all
+  * with the classic look, keep the dialog frame (3 pixels; probes linked for
+  * 6.1 and 4.0 on Windows 7 SP1). */
+-static BOOL has_wide_frame( UINT style, UINT ex_style )
++BOOL has_wide_frame( UINT style, UINT ex_style )
+ {
+     static int win7 = -1;
+     if ((style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD) || (ex_style & WS_EX_MDICHILD)) return FALSE;
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 98d83ec..acdf747 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -7151,6 +7151,14 @@
+     return FALSE;
+ }
+ 
++/* The work area of the primary monitor, which a maximized window fills: the
++ * screen without the shell's taskbar */
++static BOOL get_shell_work_area( RECT *rect )
++{
++    return win4wine_external_shell() && NtUserSystemParametersInfo( SPI_GETWORKAREA, 0, rect, 0 ) &&
++           rect->right > rect->left && rect->bottom > rect->top;
++}
++
+ int get_system_metrics( int index )
+ {
+     NONCLIENTMETRICSW ncm;
+@@ -7204,6 +7212,8 @@
+         /* see the remark for SM_CXMAXIMIZED, at least this formulation is correct */
+         return get_system_metrics( SM_CXMAXIMIZED ) - 2 * get_system_metrics( SM_CXFRAME );
+     case SM_CYFULLSCREEN:
++        if (get_shell_work_area( &rect ))
++            return rect.bottom - rect.top - get_system_metrics( SM_CYCAPTION );
+         /* see the remark for SM_CYMAXIMIZED, at least this formulation is
+          * correct */
+         return get_system_metrics( SM_CYMAXIMIZED ) - get_system_metrics( SM_CYMIN );
+@@ -7326,13 +7336,22 @@
+         if (win4wine_nt351()) return get_system_metrics( SM_CYICONSPACING ) - 8;
+         return ncm.iCaptionHeight + 6;
+     case SM_CXMAXTRACK:
+-        return get_system_metrics( SM_CXVIRTUALSCREEN ) + 4 + 2 * get_system_metrics( SM_CXFRAME );
+     case SM_CYMAXTRACK:
+-        return get_system_metrics( SM_CYVIRTUALSCREEN ) + 4 + 2 * get_system_metrics( SM_CYFRAME );
++    {
++        /* the padded border does not count */
++        int padded = 0;
++        get_entry( &entry_PADDEDBORDERWIDTH, 0, &padded );
++        ret = get_system_metrics( index == SM_CXMAXTRACK ? SM_CXFRAME : SM_CYFRAME ) - max( padded, 0 );
++        return get_system_metrics( index == SM_CXMAXTRACK ? SM_CXVIRTUALSCREEN : SM_CYVIRTUALSCREEN ) + 4 + 2 * ret;
++    }
+     case SM_CXMAXIMIZED:
++        if (get_shell_work_area( &rect ))
++            return rect.right - rect.left + 2 * get_system_metrics( SM_CXFRAME );
+         /* FIXME: subtract the width of any vertical application toolbars*/
+         return get_system_metrics( SM_CXSCREEN ) + 2 * get_system_metrics( SM_CXFRAME );
+     case SM_CYMAXIMIZED:
++        if (get_shell_work_area( &rect ))
++            return rect.bottom - rect.top + 2 * get_system_metrics( SM_CYFRAME );
+         /* FIXME: subtract the width of any horizontal application toolbars*/
+         return get_system_metrics( SM_CYSCREEN ) + 2 * get_system_metrics( SM_CYCAPTION );
+     case SM_NETWORK:
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 49d6507..2e60815 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -60,6 +60,7 @@
+ extern void *window_surface_get_color( struct window_surface *surface, BITMAPINFO *info );
+ 
+ /* defwnd.c */
++extern BOOL has_wide_frame( UINT style, UINT ex_style );
+ extern BOOL adjust_window_rect( RECT *rect, DWORD style, BOOL menu, DWORD ex_style, UINT dpi );
+ extern LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
+                                     BOOL ansi );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index f50d908..edcfca3 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -4122,6 +4122,30 @@
+     winpos->cy = rect.bottom - rect.top;
+ }
+ 
++/* A maximized window that reaches beyond all the edges of the work area gets
++ * exactly the work area and its frame, whatever size WM_WINDOWPOSCHANGING left
++ * it: DefWindowProc cuts it to SM_CXMAXTRACK, which leaves out the padded border
++ * (Windows Vista SP2, 8.0 and 10; one that covers just the work area stays). */
++static void fix_maximized_pos( WINDOWPOS *winpos )
++{
++    DWORD style = get_window_long( winpos->hwnd, GWL_STYLE );
++    DWORD ex_style = get_window_long( winpos->hwnd, GWL_EXSTYLE );
++    RECT rect = {winpos->x, winpos->y, winpos->x + winpos->cx, winpos->y + winpos->cy};
++    MONITORINFO info;
++
++    if (winpos->flags & (SWP_NOSIZE | SWP_NOMOVE) || !has_wide_frame( style, ex_style ) ||
++        (style & (WS_MAXIMIZE | WS_MINIMIZE | WS_MAXIMIZEBOX)) != (WS_MAXIMIZE | WS_MAXIMIZEBOX)) return;
++    info = monitor_info_from_rect( rect, get_thread_dpi() );
++    if (rect.left >= info.rcWork.left || rect.top >= info.rcWork.top ||
++        rect.right <= info.rcWork.right || rect.bottom <= info.rcWork.bottom) return;
++    rect = info.rcWork;
++    adjust_window_rect( &rect, WS_DLGFRAME | WS_THICKFRAME, FALSE, 0, get_system_dpi() );
++    winpos->x = rect.left;
++    winpos->y = rect.top;
++    winpos->cx = rect.right - rect.left;
++    winpos->cy = rect.bottom - rect.top;
++}
++
+ /***********************************************************************
+  *           calc_winpos
+  */
+@@ -4133,6 +4157,7 @@
+     if (!(winpos->flags & SWP_NOSENDCHANGING)
+            && !((winpos->flags & SWP_AGG_NOCLIENTCHANGE) && (winpos->flags & SWP_SHOWWINDOW)))
+         send_message( winpos->hwnd, WM_WINDOWPOSCHANGING, 0, (LPARAM)winpos );
++    fix_maximized_pos( winpos );
+ 
+     if (!(win = get_win_ptr( winpos->hwnd )) ||
+         win == WND_OTHER_PROCESS || win == WND_DESKTOP) return FALSE;
+@@ -5017,6 +5042,7 @@
+         adjusted_style = style & ~WS_BORDER; /* WS_CAPTION = WS_DLGFRAME | WS_BORDER */
+     else
+         adjusted_style = style;
++    if (has_wide_frame( style, exstyle )) adjusted_style |= WS_THICKFRAME;
+ 
+     get_client_rect( NtUserGetAncestor( hwnd, GA_PARENT ), &rc, get_thread_dpi() );
+     adjust_window_rect( &rc, adjusted_style, (style & WS_POPUP) && get_menu( hwnd ), exstyle, get_system_dpi() );

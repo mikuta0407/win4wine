@@ -1,0 +1,339 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32_v6, win32u: edit controls whose theme has no filling
+
+Purpose: the search boxes of the Start menu and the folder windows in Windows Vista.
+Windows behavior: the theme may give the edit control margins (5 pixels on the
+left), a font and a colour for the hint, and a background that one sees through.
+The control then shows its parent's background and draws its text on that, also
+on glass, whatever brush WM_CTLCOLOREDIT returns.
+Wine before: a white box within the box that Explorer draws, with the text at its
+left border.
+Change: margins, hint and background from the theme. The text is drawn on black
+and on white, which gives its alpha. The property win4wine_edit_alpha tells
+win32u.dll that this control's alpha is right (0406 makes edit controls opaque).
+Evidence: both boxes, empty, with the hint and with text, next to Windows Vista SP2
+x64.
+Scope: Windows Vista and later shells, themes with such a background.
+---
+ dlls/comctl32_v6/edit.c | 208 ++++++++++++++++++++++++++++++++++++++----------
+ dlls/win32u/dce.c       |   5 +-
+ 2 files changed, 172 insertions(+), 41 deletions(-)
+
+diff --git a/dlls/comctl32_v6/edit.c b/dlls/comctl32_v6/edit.c
+index 0f31178..0a59f5a 100644
+--- a/dlls/comctl32_v6/edit.c
++++ b/dlls/comctl32_v6/edit.c
+@@ -124,6 +124,7 @@ typedef struct
+ 	INT wheelDeltaRemainder;        /* scroll wheel delta left over after scrolling whole lines */
+ 	WCHAR *cue_banner_text;
+ 	BOOL cue_banner_draw_focused;
++	MARGINS theme_margins;		/* part of format_rect, see EDIT_GetThemeMargins() */
+ 
+ 	/*
+ 	 *	only for multi line controls
+@@ -1570,6 +1571,16 @@ static void EDIT_UpdateScrollInfo(EDITSTATE *es)
+ }
+ 
+ 
++/* win4wine: whether the theme shows the parent's background in the control, see
++ * EDIT_PaintTransparent */
++static BOOL EDIT_IsTransparent(const EDITSTATE *es)
++{
++	HTHEME theme = COMCTL32_IsWin7Shell() ? GetWindowTheme(es->hwndSelf) : NULL;
++
++	return theme && !(es->style & WS_BORDER) && IsThemePartDefined(theme, EP_BACKGROUNDWITHBORDER, 0) &&
++	       IsThemeBackgroundPartiallyTransparent(theme, EP_BACKGROUNDWITHBORDER, EBWBS_NORMAL);
++}
++
+ /*********************************************************************
+  *
+  *	EDIT_EM_LineScroll_internal
+@@ -1620,7 +1631,8 @@ static BOOL EDIT_EM_LineScroll_internal(EDITSTATE *es, INT dx, INT dy)
+ 
+ 		GetClientRect(es->hwndSelf, &rc1);
+ 		IntersectRect(&rc, &rc1, &es->format_rect);
+-		ScrollWindowEx(es->hwndSelf, -dx, dy,
++		if (EDIT_IsTransparent(es)) InvalidateRect(es->hwndSelf, &rc, TRUE);
++		else ScrollWindowEx(es->hwndSelf, -dx, dy,
+ 				NULL, &rc, NULL, NULL, SW_INVALIDATE);
+ 		/* force scroll info update */
+ 		EDIT_UpdateScrollInfo(es);
+@@ -2183,12 +2195,22 @@ static void EDIT_PaintLine(EDITSTATE *es, HDC dc, INT line, BOOL rev)
+            (IsWindowEnabled(es->hwndSelf) || !COMCTL32_IsWin7Shell()))
+        {
+ 	       HTHEME theme = COMCTL32_IsWin7Shell() ? GetWindowTheme(es->hwndSelf) : NULL;
++	       HFONT font = NULL, old_font = NULL;
++	       LOGFONTW lf;
+ 	       COLORREF color;
+ 
++	       if (theme && SUCCEEDED(GetThemeFont(theme, dc, EP_EDITTEXT, ETS_CUEBANNER, TMT_FONT, &lf)) &&
++	           (font = CreateFontIndirectW(&lf)))
++	           old_font = SelectObject(dc, font);
+ 	       if (!theme || FAILED(GetThemeColor(theme, EP_EDITTEXT, ETS_CUEBANNER, TMT_TEXTCOLOR, &color)))
+ 	           color = GetSysColor(COLOR_GRAYTEXT);
+ 	       SetTextColor(dc, color);
+ 	       TextOutW(dc, x, y, es->cue_banner_text, lstrlenW(es->cue_banner_text));
++	       if (font)
++	       {
++	           SelectObject(dc, old_font);
++	           DeleteObject(font);
++	       }
+        }
+ }
+ 
+@@ -2262,6 +2284,18 @@ static int EDIT_is_valid_format_rect(const EDITSTATE *es, const RECT *rc)
+  *		it is also used to set the rect of a single line control
+  *
+  */
++/* Windows 7 and Vista: the theme may keep the text away from the borders
++ * (the search boxes' "SearchBoxEdit": 5 pixels on the left) */
++static MARGINS EDIT_GetThemeMargins(const EDITSTATE *es)
++{
++    MARGINS margins = { 0 };
++    HTHEME theme = COMCTL32_IsWin7Shell() ? GetWindowTheme(es->hwndSelf) : NULL;
++
++    if (!theme || FAILED(GetThemeMargins(theme, NULL, EP_BACKGROUNDWITHBORDER, 0, TMT_CONTENTMARGINS, NULL, &margins)))
++        memset(&margins, 0, sizeof(margins));
++    return margins;
++}
++
+ static void EDIT_SetRectNP(EDITSTATE *es, const RECT *rc)
+ {
+ 	LONG_PTR ExStyle;
+@@ -2301,8 +2335,9 @@ static void EDIT_SetRectNP(EDITSTATE *es, const RECT *rc)
+                     InflateRect(&es->format_rect, 0, -bh);
+ 	}
+ 
+-	es->format_rect.left += es->left_margin;
+-	es->format_rect.right -= es->right_margin;
++	es->theme_margins = EDIT_GetThemeMargins(es);
++	es->format_rect.left += es->left_margin + es->theme_margins.cxLeftWidth;
++	es->format_rect.right -= es->right_margin + es->theme_margins.cxRightWidth;
+ 	EDIT_AdjustFormatRect(es);
+ }
+ 
+@@ -3554,6 +3589,118 @@ static LRESULT EDIT_WM_MouseMove(EDITSTATE *es, INT x, INT y)
+ }
+ 
+ 
++/* the text inside of the formatting rectangle */
++static void EDIT_PaintLines(EDITSTATE *es, HDC dc, const RECT *client, BOOL rev)
++{
++	const RECT rcClient = *client;
++	HFONT old_font = 0;
++	RECT rc, rcLine, rcRgn;
++	INT i;
++
++	IntersectClipRect(dc, es->format_rect.left,
++				es->format_rect.top,
++				es->format_rect.right,
++				es->format_rect.bottom);
++	if (es->style & ES_MULTILINE) {
++		rc = rcClient;
++		IntersectClipRect(dc, rc.left, rc.top, rc.right, rc.bottom);
++	}
++	if (es->font)
++		old_font = SelectObject(dc, es->font);
++
++	if (!es->bEnableState)
++		SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
++	GetClipBox(dc, &rcRgn);
++	if (es->style & ES_MULTILINE) {
++		INT vlc = get_vertical_line_count(es);
++		for (i = es->y_offset ; i <= min(es->y_offset + vlc, es->y_offset + es->line_count - 1) ; i++) {
++			EDIT_UpdateUniscribeData(es, dc, i);
++			EDIT_GetLineRect(es, i, 0, -1, &rcLine);
++			if (IntersectRect(&rc, &rcRgn, &rcLine))
++				EDIT_PaintLine(es, dc, i, rev);
++		}
++	} else {
++		EDIT_UpdateUniscribeData(es, dc, 0);
++		EDIT_GetLineRect(es, 0, 0, -1, &rcLine);
++		if (IntersectRect(&rc, &rcRgn, &rcLine))
++			EDIT_PaintLine(es, dc, 0, rev);
++	}
++	if (es->font)
++		SelectObject(dc, old_font);
++}
++
++/* win4wine: a theme may have a background without a filling (Windows Vista's
++ * SearchBoxEdit and SearchBoxEditComposited classes, for the search boxes of
++ * Explorer and the Start menu). Windows' control shows its parent's background
++ * then, whatever brush it gets from WM_CTLCOLOREDIT, and on glass that and the
++ * text keep their alpha. GDI's text has none: it is drawn on black and on white,
++ * and what differs is what the background is seen through. */
++static BOOL EDIT_PaintTransparent(EDITSTATE *es, HDC dc, const RECT *client, BOOL rev)
++{
++	HTHEME theme = GetWindowTheme(es->hwndSelf);
++	const int width = client->right - client->left, height = client->bottom - client->top;
++	const int state = !es->bEnableState ? EBWBS_DISABLED : (es->flags & EF_FOCUSED) ? EBWBS_FOCUSED : EBWBS_NORMAL;
++	BITMAPINFO info = { { sizeof(info.bmiHeader), width, -height, 1, 32, BI_RGB } };
++	BP_PAINTPARAMS params = { sizeof(params), BPPF_ERASE };
++	HBITMAP bitmaps[2] = { 0 };
++	DWORD *text[2];
++	HPAINTBUFFER buffer;
++	RGBQUAD *bits;
++	int stride, x, y, i;
++	BOOL ret = FALSE;
++	HDC mem;
++
++	if (!EDIT_IsTransparent(es) || width <= 0 || height <= 0) return FALSE;
++
++	for (i = 0; i < 2; i++)
++		if (!(bitmaps[i] = CreateDIBSection(dc, &info, DIB_RGB_COLORS, (void **)&text[i], NULL, 0))) goto done;
++	if (!(buffer = BeginBufferedPaint(dc, client, BPBF_TOPDOWNDIB, &params, &mem))) goto done;
++
++	DrawThemeParentBackground(es->hwndSelf, mem, (RECT *)client);
++	DrawThemeBackground(theme, mem, EP_BACKGROUNDWITHBORDER, state, client, NULL);
++
++	for (i = 0; i < 2; i++) {
++		HDC text_dc = CreateCompatibleDC(dc);
++		HBITMAP old = SelectObject(text_dc, bitmaps[i]);
++
++		memset(text[i], i ? 0xff : 0, width * height * sizeof(DWORD));
++		EDIT_InvalidateUniscribeData(es); /* it has the DC in it */
++		EDIT_NotifyCtlColor(es, text_dc);
++		SetBkMode(text_dc, TRANSPARENT);
++		EDIT_PaintLines(es, text_dc, client, rev);
++		SelectObject(text_dc, old);
++		DeleteDC(text_dc);
++	}
++	EDIT_InvalidateUniscribeData(es);
++	GdiFlush();
++
++	if (SUCCEEDED(GetBufferedPaintBits(buffer, &bits, &stride))) {
++		for (y = 0; y < height; y++) {
++			RGBQUAD *dst = bits + y * stride;
++			const RGBQUAD *black = (const RGBQUAD *)text[0] + y * width;
++			const RGBQUAD *white = (const RGBQUAD *)text[1] + y * width;
++
++			for (x = 0; x < width; x++, dst++, black++, white++) {
++				const int r = white->rgbRed - black->rgbRed, g = white->rgbGreen - black->rgbGreen;
++				const int b = white->rgbBlue - black->rgbBlue, seen = (r + g + b) / 3;
++
++				if (seen == 255) continue;
++				dst->rgbRed = min(255, black->rgbRed + dst->rgbRed * r / 255);
++				dst->rgbGreen = min(255, black->rgbGreen + dst->rgbGreen * g / 255);
++				dst->rgbBlue = min(255, black->rgbBlue + dst->rgbBlue * b / 255);
++				dst->rgbReserved = 255 - seen + dst->rgbReserved * seen / 255;
++			}
++		}
++	}
++	/* win32u makes opaque what other edit controls draw */
++	SetPropW(es->hwndSelf, L"win4wine_edit_alpha", (HANDLE)1);
++	EndBufferedPaint(buffer, TRUE);
++	ret = TRUE;
++done:
++	for (i = 0; i < 2; i++) if (bitmaps[i]) DeleteObject(bitmaps[i]);
++	return ret;
++}
++
+ /*********************************************************************
+  *
+  *	WM_PAINT
+@@ -3562,13 +3709,9 @@ static LRESULT EDIT_WM_MouseMove(EDITSTATE *es, INT x, INT y)
+ static void EDIT_WM_Paint(EDITSTATE *es, HDC hdc)
+ {
+ 	PAINTSTRUCT ps;
+-	INT i;
+ 	HDC dc;
+-	HFONT old_font = 0;
+ 	RECT rc;
+ 	RECT rcClient;
+-	RECT rcLine;
+-	RECT rcRgn;
+ 	HBRUSH brush;
+ 	HBRUSH old_brush;
+ 	INT bw, bh;
+@@ -3610,39 +3753,12 @@ static void EDIT_WM_Paint(EDITSTATE *es, HDC hdc)
+ 		    max(rc.right-bw, rc.left+bw), max(rc.bottom-bh, rc.top+bh));
+ 	}
+ 
+-	GetClipBox(dc, &rc);
+-	FillRect(dc, &rc, brush);
+-
+-	IntersectClipRect(dc, es->format_rect.left,
+-				es->format_rect.top,
+-				es->format_rect.right,
+-				es->format_rect.bottom);
+-	if (es->style & ES_MULTILINE) {
+-		rc = rcClient;
+-		IntersectClipRect(dc, rc.left, rc.top, rc.right, rc.bottom);
++	if (!EDIT_PaintTransparent(es, dc, &rcClient, rev)) {
++		if (COMCTL32_IsWin7Shell()) RemovePropW(es->hwndSelf, L"win4wine_edit_alpha");
++		GetClipBox(dc, &rc);
++		FillRect(dc, &rc, brush);
++		EDIT_PaintLines(es, dc, &rcClient, rev);
+ 	}
+-	if (es->font)
+-		old_font = SelectObject(dc, es->font);
+-
+-	if (!es->bEnableState)
+-		SetTextColor(dc, GetSysColor(COLOR_GRAYTEXT));
+-	GetClipBox(dc, &rcRgn);
+-	if (es->style & ES_MULTILINE) {
+-		INT vlc = get_vertical_line_count(es);
+-		for (i = es->y_offset ; i <= min(es->y_offset + vlc, es->y_offset + es->line_count - 1) ; i++) {
+-			EDIT_UpdateUniscribeData(es, dc, i);
+-			EDIT_GetLineRect(es, i, 0, -1, &rcLine);
+-			if (IntersectRect(&rc, &rcRgn, &rcLine))
+-				EDIT_PaintLine(es, dc, i, rev);
+-		}
+-	} else {
+-		EDIT_UpdateUniscribeData(es, dc, 0);
+-		EDIT_GetLineRect(es, 0, 0, -1, &rcLine);
+-		if (IntersectRect(&rc, &rcRgn, &rcLine))
+-			EDIT_PaintLine(es, dc, 0, rev);
+-	}
+-	if (es->font)
+-		SelectObject(dc, old_font);
+ 
+         if (!hdc)
+             EndPaint(es->hwndSelf, &ps);
+@@ -5065,7 +5181,19 @@ static LRESULT CALLBACK EDIT_WindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
+         break;
+ 
+     case WM_THEMECHANGED:
+-        return COMCTL32_ThemeChanged(hwnd, WC_EDITW, TRUE, TRUE);
++    {
++        MARGINS margins;
++        RECT client;
++
++        result = COMCTL32_ThemeChanged(hwnd, WC_EDITW, TRUE, TRUE);
++        margins = EDIT_GetThemeMargins(es);
++        if (memcmp(&margins, &es->theme_margins, sizeof(margins)))
++        {
++            GetClientRect(hwnd, &client);
++            EDIT_SetRectNP(es, &client);
++        }
++        return result;
++    }
+ 
+     default:
+         result = DefWindowProcW(hwnd, msg, wParam, lParam);
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+index d05ecb5..6abad6a 100644
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -1388,10 +1388,12 @@ void invalidate_dce( WND *win, const RECT *old_rect )
+ /* win4wine: an edit control draws its text, and its caret, with GDI, which
+  * leaves them without alpha: glass, in a window that has glass there (the
+  * Start menu's and the folder windows' search boxes, with desktop
+- * composition). What it has drawn is opaque. */
++ * composition). What it has drawn is opaque, unless it sees to the alpha
++ * itself (comctl32_v6's EDIT_PaintTransparent). */
+ static void make_edit_opaque( HWND hwnd, HDC hdc )
+ {
+     static const WCHAR editW[] = {'E','d','i','t'};
++    static const WCHAR alphaW[] = {'w','i','n','4','w','i','n','e','_','e','d','i','t','_','a','l','p','h','a',0};
+     static int composited = -1;
+     const BITMAPINFO info = {{ sizeof(BITMAPINFOHEADER), 1, -1, 1, 32, BI_RGB }};
+     const DWORD alpha = 0xff000000;
+@@ -1403,6 +1405,7 @@ static void make_edit_opaque( HWND hwnd, HDC hdc )
+     if (!composited || !hwnd || NtUserWindowFromDC( hdc ) != hwnd) return;
+     name.Length = NtUserGetClassName( hwnd, FALSE, &name ) * sizeof(WCHAR);
+     if (name.Length != sizeof(editW) || wcsnicmp( name.Buffer, editW, ARRAY_SIZE(editW) )) return;
++    if (NtUserGetProp( hwnd, alphaW )) return;
+     if (NtGdiGetAppClipBox( hdc, &rect ) <= NULLREGION) return;
+     NtGdiStretchDIBitsInternal( hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, 0, 0, 1, 1,
+                                 &alpha, &info, DIB_RGB_COLORS, SRCPAINT, sizeof(info.bmiHeader), sizeof(alpha), 0 );

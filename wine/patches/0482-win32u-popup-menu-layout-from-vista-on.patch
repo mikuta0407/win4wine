@@ -1,0 +1,482 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, uxtheme: pop-up menus of Windows Vista to 10
+
+Purpose: menus with the same sizes, distances and pictures.
+Windows behavior: a menu with an owner-drawn item, a picture of
+HBMMENU_CALLBACK or columns is drawn without the visual style, and one without
+a check mark column has no gutter; 32-bit pictures are blended by their alpha,
+and gray ones shown with four tenths of it; a submenu covers three pixels of
+its item; programs that turned off the style of their frames get plain menus.
+Wine before: one layout for all, with pictures and arrows a few pixels off,
+and black pictures in some.
+Change: the measured rules.
+Evidence: tests/menu-popup-layout.c: 36 menus with the same pixels sizes and
+item rectangles as on Windows Vista, 7, 8, 8.1 and 10; menu pictures
+photographed there.
+Scope: the Windows 7 shell and those that run as it.
+---
+ dlls/uxtheme/menu.c |   2 +
+ dlls/win32u/menu.c  | 182 ++++++++++++++++++++++++++++++++++++++----------
+ 2 files changed, 146 insertions(+), 38 deletions(-)
+
+diff --git a/dlls/uxtheme/menu.c b/dlls/uxtheme/menu.c
+index bbc1556..da5085a 100644
+--- a/dlls/uxtheme/menu.c
++++ b/dlls/uxtheme/menu.c
+@@ -54,6 +54,8 @@
+ 
+     if (op == MENU_THEME_XP_STYLE) return IsThemeActive() && !MSSTYLES_ActiveThemeFormat4();
+     if (!MSSTYLES_ActiveThemeFormat4()) return FALSE;
++    /* a program that turns off the style of its frames gets plain menus too */
++    if (!(GetThemeAppProperties() & STAP_ALLOW_NONCLIENT)) return FALSE;
+     if (!(theme = OpenThemeData(NULL, L"Menu"))) return FALSE;
+     if (!IsThemePartDefined(theme, MENU_POPUPITEM, 0))
+     {
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 5fb998c..4cb9c6e 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -80,6 +80,7 @@
+     ULONG_PTR   dwMenuData;     /* application defined value */
+     HMENU       hSysMenuOwner;  /* handle to the dummy sys menu holder */
+     WORD        textOffset;     /* offset of text when items have both bitmaps and text */
++    BOOL        plain_popup;    /* a popup without the visual style (see themed_popup) */
+ };
+ 
+ /* the accelerator user object */
+@@ -2018,7 +2019,7 @@
+     return ret;
+ }
+ 
+-static BOOL themed_menus(void);
++static BOOL themed_popup( const struct menu *menu );
+ 
+ static HBITMAP get_arrow_bitmap(void)
+ {
+@@ -2033,9 +2034,15 @@
+  * item's right edge, in an arrow column as wide as a check mark, and the items
+  * start one pixel higher; measured with tests/menu-layout.c and screenshots of
+  * the reference XP machine. */
+-static BOOL xp_popup_menus(void)
++static BOOL xp_popup_menus( const struct menu *menu )
+ {
+-    return win4wine_external_shell() && !themed_menus();
++    return win4wine_external_shell() && !themed_popup( menu );
++}
++
++/* how much higher the items start; not on Vista to 10 */
++static int xp_popup_raise( const struct menu *menu )
++{
++    return xp_popup_menus( menu ) && win4wine_shell() != WIN4WINE_SHELL_WIN7;
+ }
+ 
+ /* Windows 7's menus, for the opted-in external shell with a version 4 visual
+@@ -2047,10 +2054,12 @@
+  * part and the item margins; the gutter is the check background and its
+  * margins; the text starts after the gutter and the background's border
+  * size; the shortcuts start 33 pixels after the longest text and end 19
+- * pixels before the item's end; the submenu arrow adds no width. Menu bar
+- * items fill the bar's height from its top. */
++ * pixels before the item's end, 5 when the item has a bitmap; the submenu
++ * arrow adds no width. Menu bar items fill the bar's height from its top. */
+ #define THEME_TAB_GAP  33
+ #define THEME_TEXT_END 19
++#define THEME_BMP_END  14
++#define THEME_NO_TEXT_GAP 9
+ 
+ static struct menu_theme_metrics menu_theme;
+ static BOOL menu_theme_active;
+@@ -2089,6 +2098,13 @@
+     return menu_theme_active && !get_user_thread_info()->classic_menu_bar;
+ }
+ 
++/* Vista to 10 draw a popup menu without the visual style when one of its items is owner drawn or
++ * has the bitmap HBMMENU_CALLBACK, or when it has columns (tests/menu-popup-layout.c) */
++static BOOL themed_popup( const struct menu *menu )
++{
++    return themed_menus() && !menu->plain_popup;
++}
++
+ /* XP's menu bar (the XP shell: no WIN4WINE_SHELL): the items fill the bar
+  * from its top, and its last row is the menu colour (white in Luna); text
+  * one pixel higher than with the border at the top. Measured with xpcmp.exe
+@@ -2136,6 +2152,8 @@
+ 
+ static int theme_gutter_width( const struct menu *menu )
+ {
++    /* a menu without check marks has no gutter, and does not show its items' bitmaps either */
++    if (menu->dwStyle & MNS_NOCHECK) return 0;
+     return theme_check_width( menu ) + menu_theme.check_bg_margins.left + menu_theme.check_bg_margins.right;
+ }
+ 
+@@ -2165,10 +2183,10 @@
+     return arrow;
+ }
+ 
+-static UINT popup_arrow_width(void)
++static UINT popup_arrow_width( const struct menu *menu )
+ {
+     BITMAP bm;
+-    if (xp_popup_menus()) return get_system_metrics( SM_CXMENUCHECK );
++    if (xp_popup_menus( menu )) return get_system_metrics( SM_CXMENUCHECK );
+     NtGdiExtGetObjectW( get_arrow_bitmap(), sizeof(bm), &bm );
+     return bm.bmWidth;
+ }
+@@ -2192,6 +2210,7 @@
+             meas_item.itemID = item->wID;
+             meas_item.itemWidth = item->rect.right - item->rect.left;
+             meas_item.itemHeight = item->rect.bottom - item->rect.top;
++            if (win4wine_shell() == WIN4WINE_SHELL_WIN7) meas_item.itemHeight = od_item_height;
+             meas_item.itemData = item->dwItemData;
+             send_message( owner, WM_MEASUREITEM, 0, (LPARAM)&meas_item );
+             size->cx = meas_item.itemWidth;
+@@ -2260,10 +2279,11 @@
+         }
+         if (prev_font) NtGdiSelectFont( hdc, prev_font );
+     }
+-    item->xTab = org_x + theme_text_left( menu ) + text_width + THEME_TAB_GAP;
+-    item->rect.right = item->xTab + accel_width + THEME_TEXT_END;
+-    item->rect.bottom += max( theme_check_height( item ),
+-                              text_height + menu_theme.item_margins.top + menu_theme.item_margins.bottom );
++    item->xTab = org_x + theme_text_left( menu ) + text_width + (item->text ? THEME_TAB_GAP : THEME_NO_TEXT_GAP);
++    item->rect.right = item->xTab + accel_width + THEME_TEXT_END - (item->hbmpItem ? THEME_BMP_END : 0);
++    item->rect.bottom = text_height + menu_theme.item_margins.top + menu_theme.item_margins.bottom;
++    if (!(menu->dwStyle & MNS_NOCHECK)) item->rect.bottom = max( item->rect.bottom, theme_check_height( item ));
++    item->rect.bottom += item->rect.top;
+ }
+ 
+ /* Calculate the size of the menu item and store it in item->rect */
+@@ -2277,7 +2297,7 @@
+ 
+     TRACE( "dc=%p owner=%p (%d,%d) item %s\n", hdc, owner, org_x, org_y, debugstr_menuitem( item ));
+ 
+-    arrow_bitmap_width = popup_arrow_width();
++    arrow_bitmap_width = popup_arrow_width( menu );
+ 
+     if (!menucharsize.cx)
+     {
+@@ -2318,7 +2338,7 @@
+         return;
+     }
+ 
+-    if (!menu_bar && themed_menus())
++    if (!menu_bar && themed_popup( menu ))
+     {
+         calc_themed_popup_item_size( hdc, item, org_x, menu );
+         return;
+@@ -2507,13 +2527,14 @@
+     return menu->Height;
+ }
+ 
+-static void draw_popup_arrow( HDC hdc, RECT rect, UINT arrow_width, UINT arrow_height )
++static void draw_popup_arrow( HDC hdc, const struct menu *menu, RECT rect, UINT arrow_width, UINT arrow_height )
+ {
+     HDC mem_hdc = NtGdiCreateCompatibleDC( hdc );
+     HBITMAP prev_bitmap;
+ 
+-    if (xp_popup_menus())
++    if (xp_popup_menus( menu ))
+     {
++        if (!xp_popup_raise( menu )) OffsetRect( &rect, -4, -1 );
+         prev_bitmap = NtGdiSelectBitmap( mem_hdc, get_xp_arrow_bitmap() );
+         NtGdiBitBlt( hdc, rect.right - 7, rect.top + (rect.bottom - rect.top - 7) / 2,
+                      4, 7, mem_hdc, 0, 0, SRCCOPY, 0, 0 );
+@@ -2529,6 +2550,36 @@
+     NtGdiDeleteObjectApp( mem_hdc );
+ }
+ 
++/* Windows 7 shows the bitmap of a disabled item gray and with four tenths of its opacity. The
++ * weights are the usual ones with red and blue exchanged (measured with tests/menu-popup-layout.c). */
++static BOOL draw_disabled_bitmap( HDC hdc, int x, int y, int width, int height, HDC src, BOOL alpha )
++{
++    BITMAPINFO info = { .bmiHeader = { sizeof(info.bmiHeader), width, -height, 1, 32 } };
++    BLENDFUNCTION blend = { AC_SRC_OVER, 0, 102, AC_SRC_ALPHA };
++    HBITMAP bitmap;
++    DWORD *bits;
++    HDC mem_hdc;
++    int i;
++
++    if (width <= 0 || height <= 0) return TRUE;
++    if (!(bitmap = NtGdiCreateDIBSection( 0, NULL, 0, &info, DIB_RGB_COLORS, 0, 0, 0, (void **)&bits )))
++        return FALSE;
++    mem_hdc = NtGdiCreateCompatibleDC( hdc );
++    NtGdiSelectBitmap( mem_hdc, bitmap );
++    NtGdiBitBlt( mem_hdc, 0, 0, width, height, src, 0, 0, SRCCOPY, 0, 0 );
++    NtGdiFlush();
++    for (i = 0; i < width * height; i++)
++    {
++        BYTE a = alpha ? bits[i] >> 24 : 255, r = bits[i] >> 16, g = bits[i] >> 8, b = bits[i];
++        BYTE gray = (r * 114 + g * 587 + b * 299 + 500) / 1000;
++        bits[i] = a << 24 | gray << 16 | gray << 8 | gray;
++    }
++    NtGdiAlphaBlend( hdc, x, y, width, height, mem_hdc, 0, 0, width, height, *(DWORD *)&blend, 0 );
++    NtGdiDeleteObjectApp( mem_hdc );
++    NtGdiDeleteObjectApp( bitmap );
++    return TRUE;
++}
++
+ static void draw_bitmap_item( HWND hwnd, HDC hdc, struct menu_item *item, const RECT *rect,
+                               struct menu *menu, HWND owner, UINT odaction )
+ {
+@@ -2601,7 +2652,7 @@
+                 drawItem.CtlType = ODT_MENU;
+                 drawItem.CtlID = 0;
+                 drawItem.itemID = item->wID;
+-                drawItem.itemAction = odaction;
++                drawItem.itemAction = win4wine_shell() == WIN4WINE_SHELL_WIN7 ? ODA_DRAWENTIRE : odaction;
+                 drawItem.itemState = 0;
+                 if (item->fState & MF_CHECKED)  drawItem.itemState |= ODS_CHECKED;
+                 if (item->fState & MF_DEFAULT)  drawItem.itemState |= ODS_DEFAULT;
+@@ -2667,7 +2718,30 @@
+     /* handle fontsize > bitmap_height */
+     top = (h>bm.bmHeight) ? rect->top + (h - bm.bmHeight) / 2 : rect->top;
+     left=rect->left;
+-    rop= ((item->fState & MF_HILITE) && !IS_MAGIC_BITMAP(bmp_to_draw)) ? NOTSRCCOPY : SRCCOPY;
++
++    /* Windows 7 (measured): a 32-bit DIB is blended by its premultiplied
++     * alpha, and a themed menu shows no bitmap inverted */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && !IS_MAGIC_BITMAP( bmp_to_draw ))
++    {
++        BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
++        DIBSECTION dib;
++        BOOL alpha = NtGdiExtGetObjectW( bmp, sizeof(dib), &dib ) == sizeof(dib) && dib.dsBm.bmBitsPixel == 32;
++
++        w = min( w, bm.bmWidth );
++        h = min( h, bm.bmHeight );
++        if ((item->fState & MF_GRAYED) && draw_disabled_bitmap( hdc, left, top, w, h, mem_hdc, alpha ))
++        {
++            NtGdiDeleteObjectApp( mem_hdc );
++            return;
++        }
++        if (alpha)
++        {
++            NtGdiAlphaBlend( hdc, left, top, w, h, mem_hdc, 0, 0, w, h, *(DWORD *)&blend, 0 );
++            NtGdiDeleteObjectApp( mem_hdc );
++            return;
++        }
++    }
++    rop= ((item->fState & MF_HILITE) && !IS_MAGIC_BITMAP(bmp_to_draw) && !themed_popup( menu )) ? NOTSRCCOPY : SRCCOPY;
+     if ((item->fState & MF_HILITE) && item->hbmpItem)
+         NtGdiGetAndSetDCDword( hdc, NtGdiSetBkColor, get_sys_color( COLOR_HIGHLIGHT ), NULL );
+     NtGdiBitBlt( hdc, left, top, w, h, mem_hdc, bmp_xoffset, 0, rop, 0, 0 );
+@@ -2757,7 +2831,7 @@
+         draw_menu_part( hwnd, hdc, MENU_POPUPBACKGROUND, 0, &rect );
+         r = rect;
+         r.right = r.left + theme_gutter_width( menu );
+-        draw_menu_part( hwnd, hdc, MENU_POPUPGUTTER, 0, &r );
++        if (r.right > r.left) draw_menu_part( hwnd, hdc, MENU_POPUPGUTTER, 0, &r );
+     }
+     if (item->fType & MF_SEPARATOR)
+     {
+@@ -2773,10 +2847,12 @@
+     /* the check mark column: check mark, custom check bitmap or item bitmap */
+     SetRect( &r, rect.left, rect.top + (rect.bottom - rect.top - check_height) / 2, rect.left + check_width, 0 );
+     r.bottom = r.top + check_height;
++    if (menu->dwStyle & MNS_NOCHECK) goto no_check;
+     if (item->fState & MF_CHECKED)
+         draw_menu_part( hwnd, hdc, MENU_POPUPCHECKBACKGROUND,
+-                        grayed ? MCB_DISABLED : (item->hbmpItem || check_bitmap) ? MCB_BITMAP : MCB_NORMAL, &r );
+-    if (check_bitmap && !(menu->dwStyle & MNS_NOCHECK))
++                        grayed ? MCB_DISABLED :
++                        ((item->hbmpItem && !(menu->dwStyle & MNS_CHECKORBMP)) || check_bitmap) ? MCB_BITMAP : MCB_NORMAL, &r );
++    if (check_bitmap)
+     {
+         BITMAP bm;
+         HDC mem_hdc = NtGdiCreateCompatibleDC( hdc );
+@@ -2787,7 +2863,7 @@
+                      bm.bmWidth, bm.bmHeight, mem_hdc, 0, 0, SRCCOPY, 0, 0 );
+         NtGdiDeleteObjectApp( mem_hdc );
+     }
+-    else if (item->hbmpItem)
++    else if (item->hbmpItem && !((item->fState & MF_CHECKED) && (menu->dwStyle & MNS_CHECKORBMP)))
+     {
+         RECT bmprc;
+         POINT org;
+@@ -2800,7 +2876,7 @@
+         draw_bitmap_item( hwnd, hdc, item, &bmprc, menu, owner, odaction );
+         set_viewport_org( hdc, org.x, org.y, NULL );
+     }
+-    else if ((item->fState & MF_CHECKED) && !(menu->dwStyle & MNS_NOCHECK))
++    else if (item->fState & MF_CHECKED)
+     {
+         r.left += menu_theme.check_margins.left;
+         r.top += menu_theme.check_margins.top;
+@@ -2812,6 +2888,7 @@
+             draw_menu_part( hwnd, hdc, MENU_POPUPCHECK, grayed ? MC_CHECKMARKDISABLED : MC_CHECKMARKNORMAL, &r );
+     }
+ 
++no_check:
+     if (item->fType & MF_POPUP)
+     {
+         r.right = rect.right - menu_theme.submenu_margins.right;
+@@ -2845,7 +2922,7 @@
+     {
+         BITMAP bmp;
+         NtGdiExtGetObjectW( get_arrow_bitmap(), sizeof(bmp), &bmp );
+-        arrow_width = popup_arrow_width();
++        arrow_width = popup_arrow_width( menu );
+         arrow_height = bmp.bmHeight;
+     }
+ 
+@@ -2948,11 +3025,11 @@
+         NtGdiGetAndSetDCDword( hdc, NtGdiGetBkColor, old_bk, NULL );
+         NtGdiGetAndSetDCDword( hdc, NtGdiGetTextColor, old_text, NULL );
+         if (item->fType & MF_POPUP)
+-            draw_popup_arrow( hdc, rect, arrow_width, arrow_height );
++            draw_popup_arrow( hdc, menu, rect, arrow_width, arrow_height );
+         goto done;
+     }
+ 
+-    if (themed_menus())
++    if (menu_bar ? themed_menus() : themed_popup( menu ))
+     {
+         if (menu_bar) draw_themed_bar_item( hwnd, menu, hdc, item, rect, odaction );
+         else draw_themed_popup_item( hwnd, menu, hdc, item, rect, owner, odaction );
+@@ -3025,6 +3102,11 @@
+ 
+         InflateRect( &rc, -1, 0 );
+         rc.top = ( rc.top + rc.bottom) / 2;
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        {
++            flat_menu = FALSE;
++            rc.top--;
++        }
+         if (win4wine_nt351())
+             nt351_fill( hdc, rect.left, rc.top, rect.right, rc.top + 1, COLOR_WINDOWFRAME );
+         else if (flat_menu)
+@@ -3116,7 +3198,7 @@
+         }
+         /* Draw the popup-menu arrow */
+         if (item->fType & MF_POPUP)
+-            draw_popup_arrow( hdc, rect, arrow_width, arrow_height);
++            draw_popup_arrow( hdc, menu, rect, arrow_width, arrow_height );
+         rect.left += 4;
+         if (!(menu->dwStyle & MNS_NOCHECK))
+             rect.left += check_bitmap_width;
+@@ -3133,6 +3215,7 @@
+     /* process text if present */
+     if (item->text)
+     {
++        BOOL multi_column = FALSE;
+         int i;
+         HFONT prev_font = 0;
+         UINT format = menu_bar ?
+@@ -3143,7 +3226,21 @@
+            DT_VCENTER within the item rect (see win2k_menu_bar). */
+         if (menu_bar && win2k_menu_bar()) { rect.top--; rect.bottom--; }
+ 
+-        if (!(menu->dwStyle & MNS_CHECKORBMP))
++        /* the same in the popups of Vista to 10 without the visual style, whose text
++           may also reach into the column of the submenu arrow */
++        if (!menu_bar && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        {
++            rect.top--;
++            rect.bottom--;
++            rect.right += arrow_width;
++        }
++
++        for (i = 0; i < menu->nItems && !multi_column; i++)
++            if (menu->items[i].fType & (MF_MENUBREAK | MF_MENUBARBREAK)) multi_column = TRUE;
++        /* in columns, Vista to 10 align a text with its own bitmap only */
++        if (!menu_bar && multi_column && win4wine_shell() == WIN4WINE_SHELL_WIN7)
++            rect.left += item->hbmpItem ? item->bmpsize.cx + 2 : 0;
++        else if (!(menu->dwStyle & MNS_CHECKORBMP))
+             rect.left += menu->textOffset;
+ 
+         if (item->fState & MFS_DEFAULT)
+@@ -3166,7 +3263,7 @@
+ 
+         /* XP's flat menus draw disabled text in the gray text colour, without the
+          * classic embossing. */
+-        if ((item->fState & MF_GRAYED) && flat_menu && xp_popup_menus())
++        if ((item->fState & MF_GRAYED) && flat_menu && xp_popup_menus( menu ))
+             NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, get_sys_color( COLOR_GRAYTEXT ), NULL );
+         else if (item->fState & MF_GRAYED)
+         {
+@@ -3196,7 +3293,7 @@
+                 format = DT_RIGHT | DT_VCENTER | DT_SINGLELINE;
+             }
+ 
+-            if ((item->fState & MF_GRAYED) && flat_menu && xp_popup_menus())
++            if ((item->fState & MF_GRAYED) && flat_menu && xp_popup_menus( menu ))
+                 NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, get_sys_color( COLOR_GRAYTEXT ), NULL );
+             else if (item->fState & MF_GRAYED)
+             {
+@@ -3386,11 +3483,11 @@
+         HPEN prev_pen;
+ 
+         update_menu_theme();
+-        if (themed_menus())
++        if (menu && themed_popup( menu ))
+         {
+             /* the border; the items draw the background and the gutter */
+             draw_menu_part( hwnd, hdc, MENU_POPUPBORDERS, 0, &rect );
+-            if (menu && menu->bScrolling)
++            if (menu->bScrolling)
+             {
+                 RECT r = rect;
+                 InflateRect( &r, -menu_margin(), -menu_margin() );
+@@ -3405,7 +3502,7 @@
+             BOOL flat_menu = FALSE;
+ 
+             NtUserSystemParametersInfo( SPI_GETFLATMENU, 0, &flat_menu, 0 );
+-            if (themed_menus()) /* the border is drawn */;
++            if (menu && themed_popup( menu )) /* the border is drawn */;
+             else if (win4wine_nt351()) nt351_frame( hdc, &rect, 1, COLOR_WINDOWFRAME );
+             else if (flat_menu)
+                 frame_rect( hdc, &rect, get_sys_color_brush( COLOR_BTNSHADOW ));
+@@ -3523,8 +3620,15 @@
+     menu->textOffset = 0;
+ 
+     update_menu_theme();
++    menu->plain_popup = FALSE;
+     if (themed_menus())
+     {
++        for (i = 0, item = menu->items; i < menu->nItems; i++, item++)
++            if ((item->fType & (MF_OWNERDRAW | MF_MENUBREAK | MF_MENUBARBREAK)) ||
++                item->hbmpItem == HBMMENU_CALLBACK) menu->plain_popup = TRUE;
++    }
++    if (themed_popup( menu ) && !(menu->dwStyle & MNS_NOCHECK))
++    {
+         /* item bitmaps go in the check mark column */
+         for (i = 0, item = menu->items; i < menu->nItems; i++, item++)
+         {
+@@ -3581,13 +3685,13 @@
+      * least one item with both text and bitmap then bitmaps are
+      * on the left and texts left aligned with the right hand side
+      * of the bitmaps */
+-    if (!textandbmp && !themed_menus()) menu->textOffset = 0;
++    if (!textandbmp && !themed_popup( menu )) menu->textOffset = 0;
+ 
+     menu->nTotalHeight = menu->items_rect.bottom;
+ 
+     /* space for the border */
+-    OffsetRect( &menu->items_rect, menu_margin(), menu_margin() - (xp_popup_menus() ? 1 : 0) );
+-    menu->Height = menu->items_rect.bottom + menu_margin() + (xp_popup_menus() ? 1 : 0);
++    OffsetRect( &menu->items_rect, menu_margin(), menu_margin() - xp_popup_raise( menu ) );
++    menu->Height = menu->items_rect.bottom + menu_margin() + xp_popup_raise( menu );
+     menu->Width = menu->items_rect.right + menu_margin();
+ 
+     /* Adjust popup height if it exceeds maximum */
+@@ -4023,6 +4127,8 @@
+     }
+     else
+     {
++        /* a submenu covers the end of its item, on Vista to 10 three pixels of it */
++        int overlap = win4wine_shell() == WIN4WINE_SHELL_WIN7 ? 3 : get_system_metrics( SM_CXBORDER );
+         RECT item_rect = item->rect;
+ 
+         adjust_menu_item_rect( menu, &item_rect );
+@@ -4035,9 +4141,9 @@
+             if (flags & TPM_LAYOUTRTL)
+                 rect.left += get_system_metrics( SM_CXBORDER );
+             else
+-                rect.left += item_rect.right - get_system_metrics( SM_CXBORDER );
+-            rect.top += item_rect.top - menu_margin() + (xp_popup_menus() ? 1 : 0);
+-            rect.right = item_rect.left - item_rect.right + get_system_metrics( SM_CXBORDER );
++                rect.left += item_rect.right - overlap;
++            rect.top += item_rect.top - menu_margin() + xp_popup_raise( menu );
++            rect.right = item_rect.left - item_rect.right + overlap;
+             rect.bottom = item_rect.top - item_rect.bottom - 2 * menu_margin();
+         }
+         else

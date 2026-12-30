@@ -1,0 +1,46 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: whole family names from the font cache
+
+Purpose: fonts that were not found or were replaced after the first program of
+a session had started.
+Wine before: the second and later processes read the fonts from the registry's
+volatile cache and took a face's family name together with what follows it in
+the value, so that the family got a wrong name when a second (localized) name
+was there.
+Change: the name is cut at its stored length.
+Evidence: the families that EnumFontFamiliesEx lists in the first and in later
+processes of a session.
+Scope: all processes.
+---
+ dlls/win32u/font.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 89a3c4f..f5691c9 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -1353,10 +1353,10 @@
+     WCHAR buffer[4096];
+     KEY_VALUE_PARTIAL_INFORMATION *info = (void *)buffer;
+     KEY_NODE_INFORMATION *enum_info = (KEY_NODE_INFORMATION *)buffer;
++    WCHAR name[LF_FACESIZE], *second_name = (WCHAR *)info->Data;
+     DWORD family_index = 0, total_size;
+     struct gdi_font_family *family;
+     HKEY hkey_family;
+-    WCHAR *second_name = (WCHAR *)info->Data;
+ 
+     while (!NtEnumerateKey( wine_fonts_cache_key, family_index++, KeyNodeInformation, enum_info,
+                             sizeof(buffer), &total_size ))
+@@ -1365,10 +1365,11 @@
+                                           enum_info->NameLength )))
+             continue;
+         TRACE( "opened family key %s\n", debugstr_wn(enum_info->Name, enum_info->NameLength / sizeof(WCHAR)) );
++        lstrcpynW( name, enum_info->Name, min( enum_info->NameLength / sizeof(WCHAR) + 1, LF_FACESIZE ));
+         if (!query_reg_value( hkey_family, NULL, info, sizeof(buffer) ))
+             second_name[0] = 0;
+ 
+-        family = create_family( buffer, second_name );
++        family = create_family( name, second_name );
+ 
+         load_face_from_cache( hkey_family, family, buffer, sizeof(buffer), TRUE );
+ 

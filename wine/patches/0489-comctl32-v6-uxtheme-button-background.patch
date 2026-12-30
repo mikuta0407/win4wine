@@ -1,0 +1,264 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32_v6, uxtheme: when and how the background of buttons is painted
+
+Purpose: buttons, check boxes and group boxes on coloured pages without gray
+or black corners.
+Windows behavior: since Vista the background is painted before the program is
+asked (NM_CUSTOMDRAW), with the brush that WM_CTLCOLORBTN gives, and with the
+parent's picture of itself; DrawThemeParentBackground answers S_FALSE when the
+parent does not handle WM_PRINTCLIENT itself, and then the brush is used; a
+group box only paints behind its caption.
+Wine before: Windows XP's order, in which the page's own background was
+painted over.
+Change: the measured order and results.
+Evidence: tests/button-erase.c on Windows 7, 8.1 and 10 and here.
+Scope: the Common Controls 6 in the Windows 7 shell and those that run as it.
+---
+ dlls/comctl32_v6/button.c | 67 +++++++++++++++++++++++++++++++-----------------
+ dlls/uxtheme/draw.c       | 18 ++++++------
+ 2 files changed, 52 insertions(+), 33 deletions(-)
+
+diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
+index 19599b2..4482a3b 100644
+--- a/dlls/comctl32_v6/button.c
++++ b/dlls/comctl32_v6/button.c
+@@ -3035,9 +3035,9 @@
+ 
+ static void PB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, int state, UINT dtFlags, BOOL focused)
+ {
++    BOOL transparent = IsThemeBackgroundPartiallyTransparent(theme, BP_PUSHBUTTON, state);
+     RECT bgRect, labelRect, imageRect, textRect, focusRect;
+     NMCUSTOMDRAW nmcd;
+-    HBRUSH brush;
+     LRESULT cdrf;
+     HWND parent;
+ 
+@@ -3052,22 +3052,25 @@
+     parent = GetParent(infoPtr->hwnd);
+     if (!parent) parent = infoPtr->hwnd;
+ 
++    /* Since Vista the background is erased before CDDS_PREERASE: the taskbar draws its glass
++     * then, behind the notification area's arrow */
++    if (transparent && COMCTL32_IsWin7Shell())
++        draw_parent_background(infoPtr, hDC, parent, &bgRect, WM_CTLCOLORBTN);
++
+     /* Send erase notifications */
+     cdrf = SendMessageW(parent, WM_NOTIFY, nmcd.hdr.idFrom, (LPARAM)&nmcd);
+     if (cdrf & CDRF_SKIPDEFAULT) return;
+ 
+-    if (IsThemeBackgroundPartiallyTransparent(theme, BP_PUSHBUTTON, state))
++    if (transparent && !COMCTL32_IsWin7Shell())
+     {
+-        DrawThemeParentBackground(infoPtr->hwnd, hDC, NULL);
+         /* Tests show that the brush from WM_CTLCOLORBTN is used for filling background after a
+          * DrawThemeParentBackground() call. The XP taskbar answers with the classic face
+          * brush, while XP keeps its themed background in the Start image's rounded corners
+          * and around the notification area's round chevron. */
+-        if (!external_start_button(infoPtr) && !external_notify_button(infoPtr))
+-        {
+-            brush = (HBRUSH)SendMessageW(parent, WM_CTLCOLORBTN, (WPARAM)hDC, (LPARAM)infoPtr->hwnd);
+-            FillRect(hDC, &bgRect, brush ? brush : GetSysColorBrush(COLOR_BTNFACE));
+-        }
++        if (external_start_button(infoPtr) || external_notify_button(infoPtr))
++            DrawThemeParentBackground(infoPtr->hwnd, hDC, NULL);
++        else
++            draw_parent_background(infoPtr, hDC, parent, &bgRect, WM_CTLCOLORBTN);
+     }
+     draw_button_background(theme, infoPtr, hDC, BP_PUSHBUTTON, state, &bgRect, NULL);
+ 
+@@ -3109,7 +3112,6 @@
+     UINT btn_type = get_button_type( dwStyle );
+     int part = (btn_type == BS_RADIOBUTTON) || (btn_type == BS_AUTORADIOBUTTON) ? BP_RADIOBUTTON : BP_CHECKBOX;
+     NMCUSTOMDRAW nmcd;
+-    HBRUSH brush;
+     LRESULT cdrf;
+     LOGFONTW lf;
+     HWND parent;
+@@ -3159,8 +3161,8 @@
+         label_rect.left += box_size.cx + text_offset;
+     /* XP starts the label at the offset itself; the label's one pixel text
+      * margin below would put it a pixel further right. Measured in the XP
+-     * shell's Folder Options and with xpcmp.exe, and the same on Windows 7 SP1. */
+-    if ((COMCTL32_IsExternalAlias() || COMCTL32_IsXPShell() || COMCTL32_IsWin7Shell()) &&
++     * shell's Folder Options and with xpcmp.exe. (Windows 7 has no such margin.) */
++    if ((COMCTL32_IsExternalAlias() || COMCTL32_IsXPShell()) && !COMCTL32_IsWin7Shell() &&
+         !(dwStyle & BS_LEFTTEXT || ex_style & WS_EX_RIGHT))
+         label_rect.left--;
+ 
+@@ -3174,17 +3176,15 @@
+     parent = GetParent(infoPtr->hwnd);
+     if (!parent) parent = infoPtr->hwnd;
+ 
++    if (COMCTL32_IsWin7Shell()) draw_parent_background(infoPtr, hDC, parent, &client_rect, WM_CTLCOLORSTATIC);
++
+     /* Send erase notifications */
+     cdrf = SendMessageW(parent, WM_NOTIFY, nmcd.hdr.idFrom, (LPARAM)&nmcd);
+     if (cdrf & CDRF_SKIPDEFAULT) goto cleanup;
+ 
+-    hr = DrawThemeParentBackground(infoPtr->hwnd, hDC, NULL);
+     /* Tests show that the brush from WM_CTLCOLORSTATIC is used for filling background after a
+-     * DrawThemeParentBackground() call. Windows 7 fills only when the parent left its
+-     * background to DefWindowProc (S_FALSE); the Power Options plans have no grey bars. */
+-    brush = (HBRUSH)SendMessageW(parent, WM_CTLCOLORSTATIC, (WPARAM)hDC, (LPARAM)infoPtr->hwnd);
+-    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || hr == S_FALSE)
+-        FillRect(hDC, &client_rect, brush ? brush : GetSysColorBrush(COLOR_BTNFACE));
++     * DrawThemeParentBackground() call. */
++    if (!COMCTL32_IsWin7Shell()) draw_parent_background(infoPtr, hDC, parent, &client_rect, WM_CTLCOLORSTATIC);
+ 
+     if (cdrf & CDRF_NOTIFYPOSTERASE)
+     {
+@@ -3279,7 +3279,8 @@
+     /* XP leaves two more pixels of the frame's line out on both sides of the
+      * caption (xpcmp.exe on the reference XP machine) */
+     gapRect = textRect;
+-    if (COMCTL32_IsExternalAlias() || COMCTL32_IsXPShell()) InflateRect(&gapRect, 2, 0);
++    if (COMCTL32_IsExternalAlias() || COMCTL32_IsXPShell() || COMCTL32_IsWin7Shell()) InflateRect(&gapRect, 2, 0);
++    if (COMCTL32_IsWin7Shell()) gapRect.bottom += 2;
+     if (dtFlags != (UINT)-1 && !show_image_only(infoPtr))
+     {
+         textRegion = CreateRectRgnIndirect(&gapRect);
+@@ -3297,7 +3298,8 @@
+         GetThemeBackgroundContentRect(theme, hDC, part, state, &bgRect, &contentRect);
+         ExcludeClipRect(hDC, contentRect.left, contentRect.top, contentRect.right, contentRect.bottom);
+     }
+-    if (IsThemeBackgroundPartiallyTransparent(theme, part, state))
++    /* Windows 7 only erases behind the caption (tests/button-erase.c) */
++    if (!(part == BP_GROUPBOX && COMCTL32_IsWin7Shell()) && IsThemeBackgroundPartiallyTransparent(theme, part, state))
+         DrawThemeParentBackground(infoPtr->hwnd, hDC, NULL);
+     DrawThemeBackground(theme, hDC, part, state, &bgRect, NULL);
+ 
+@@ -3308,7 +3310,8 @@
+             SelectClipRgn(hDC, textRegion);
+             DeleteObject(textRegion);
+         }
+-        FillRect(hDC, &gapRect, brush ? brush : GetSysColorBrush(COLOR_BTNFACE));
++        if (!COMCTL32_IsWin7Shell() || DrawThemeParentBackground(infoPtr->hwnd, hDC, &gapRect) == S_FALSE)
++            FillRect(hDC, &gapRect, brush ? brush : GetSysColorBrush(COLOR_BTNFACE));
+         BUTTON_DrawThemedLabel(infoPtr, hDC, dtFlags, &imageRect, &textRect, theme, part, state);
+     }
+ 
+@@ -3324,6 +3327,7 @@
+     NMCUSTOMDRAW nmcd;
+     LRESULT cdrf;
+     HWND parent;
++    BOOL transparent;
+ 
+     if (infoPtr->font) SelectObject(hDC, infoPtr->font);
+ 
+@@ -3333,11 +3337,15 @@
+     parent = GetParent(infoPtr->hwnd);
+     if (!parent) parent = infoPtr->hwnd;
+ 
++    transparent = IsThemeBackgroundPartiallyTransparent(theme, BP_PUSHBUTTON, state);
++    if (transparent && COMCTL32_IsWin7Shell())
++        draw_parent_background(infoPtr, hDC, parent, &rc, WM_CTLCOLORBTN);
++
+     /* Send erase notifications */
+     cdrf = SendMessageW(parent, WM_NOTIFY, nmcd.hdr.idFrom, (LPARAM)&nmcd);
+     if (cdrf & CDRF_SKIPDEFAULT) return;
+ 
+-    if (IsThemeBackgroundPartiallyTransparent(theme, BP_PUSHBUTTON, state))
++    if (transparent && !COMCTL32_IsWin7Shell())
+         DrawThemeParentBackground(infoPtr->hwnd, hDC, NULL);
+ 
+     /* The zone outside the content is ignored for the dropdown (draws over) */
+@@ -3365,7 +3373,13 @@
+         draw_button_background(theme, infoPtr, hDC, BP_PUSHBUTTON, state, &rc, clip);
+ 
+         /* Draw the separator */
+-        DrawThemeEdge(theme, hDC, BP_PUSHBUTTON, state, &r, EDGE_ETCHED, edge, NULL);
++        if (COMCTL32_IsWin7Shell())
++        {
++            /* a line of the classic colours, a pixel shorter at both ends (tests/button-text.c) */
++            InflateRect(&r, 0, -1);
++            DrawEdge(hDC, &r, EDGE_SUNKEN, edge);
++        }
++        else DrawThemeEdge(theme, hDC, BP_PUSHBUTTON, state, &r, EDGE_ETCHED, edge, NULL);
+ 
+         /* The content rect should be the content area of the push button */
+         GetThemeBackgroundContentRect(theme, hDC, BP_PUSHBUTTON, state, &push_rect, &content_rect);
+@@ -3418,6 +3432,7 @@
+ {
+     NMCUSTOMDRAW nmcd;
+     LRESULT cdrf;
++    BOOL transparent;
+     HWND parent;
+     int part;
+     RECT rc;
+@@ -3430,12 +3445,16 @@
+     parent = GetParent(infoPtr->hwnd);
+     if (!parent) parent = infoPtr->hwnd;
+ 
++    part = GetWindowLongW(infoPtr->hwnd, GWL_STYLE) & BS_PUSHLIKE ? BP_PUSHBUTTON : BP_COMMANDLINK;
++    transparent = IsThemeBackgroundPartiallyTransparent(theme, part, state);
++    if (transparent && COMCTL32_IsWin7Shell())
++        draw_parent_background(infoPtr, hDC, parent, &rc, WM_CTLCOLORBTN);
++
+     /* Send erase notifications */
+     cdrf = SendMessageW(parent, WM_NOTIFY, nmcd.hdr.idFrom, (LPARAM)&nmcd);
+     if (cdrf & CDRF_SKIPDEFAULT) return;
+ 
+-    part = GetWindowLongW(infoPtr->hwnd, GWL_STYLE) & BS_PUSHLIKE ? BP_PUSHBUTTON : BP_COMMANDLINK;
+-    if (IsThemeBackgroundPartiallyTransparent(theme, part, state))
++    if (transparent && !COMCTL32_IsWin7Shell())
+         DrawThemeParentBackground(infoPtr->hwnd, hDC, NULL);
+     draw_button_background(theme, infoPtr, hDC, part, state, &rc, NULL);
+ 
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+index 5bb9539..9680474 100644
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -151,11 +151,11 @@
+ }
+ 
+ /* The parent that DrawThemeParentBackground is asking for its background, and
+- * which of the two messages it left to DefWindowProc. */
++ * whether it left WM_PRINTCLIENT to DefWindowProc. */
+ struct parent_background
+ {
+     HWND parent;
+-    UINT unhandled;
++    BOOL unhandled;
+ };
+ 
+ DWORD parent_background_tls = TLS_OUT_OF_INDEXES;
+@@ -166,16 +166,16 @@
+ 
+     if (parent_background_tls == TLS_OUT_OF_INDEXES) return;
+     if (!(pb = TlsGetValue(parent_background_tls)) || pb->parent != hwnd) return;
+-    pb->unhandled |= msg == WM_ERASEBKGND ? 1 : 2;
++    if (msg == WM_PRINTCLIENT) pb->unhandled = TRUE;
+ }
+ 
+ /***********************************************************************
+  *      DrawThemeParentBackground                           (UXTHEME.@)
+  *
+- * On Windows 7 it answers S_FALSE when the parent leaves both WM_ERASEBKGND
+- * and WM_PRINTCLIENT to DefWindowProc (even if DefWindowProc fills the class
+- * brush); the themed check boxes and radio buttons then fill with the
+- * WM_CTLCOLORSTATIC brush, and otherwise leave the parent's background.
++ * On Windows 7 it answers S_FALSE when the parent leaves WM_PRINTCLIENT to
++ * DefWindowProc, whatever it did for WM_ERASEBKGND (tests/button-erase.c); the
++ * themed buttons then fill with the WM_CTLCOLORBTN or WM_CTLCOLORSTATIC brush,
++ * and otherwise leave the parent's background.
+  */
+ HRESULT WINAPI DrawThemeParentBackground(HWND hwnd, HDC hdc, RECT *prc)
+ {
+@@ -211,7 +211,7 @@
+     {
+         prev = TlsGetValue(parent_background_tls);
+         pb.parent = hParent;
+-        pb.unhandled = 0;
++        pb.unhandled = FALSE;
+         TlsSetValue(parent_background_tls, &pb);
+     }
+ 
+@@ -228,7 +228,7 @@
+             SelectClipRgn(hdc, clip);
+         DeleteObject(clip);
+     }
+-    return track && pb.unhandled == 3 ? S_FALSE : S_OK;
++    return track && pb.unhandled ? S_FALSE : S_OK;
+ }
+ 
+ 

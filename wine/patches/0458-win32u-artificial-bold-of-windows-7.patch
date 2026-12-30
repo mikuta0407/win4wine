@@ -1,0 +1,30 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: artificial bold text as wide as on Windows 7
+
+Purpose: bold text in fonts without a bold face, as the titles of some
+dialogs.
+Windows behavior: the outline gets wider by a fiftieth of the size, rounded up
+to whole pixels, and the advance by one pixel.
+Wine before: another width, the same in both directions.
+Change: Windows' width.
+Evidence: tests/bold-shades.c on Windows 7 SP1 x64 and here.
+Scope: the Windows 7 shell and those that run as it.
+---
+ dlls/win32u/freetype.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/dlls/win32u/freetype.c b/dlls/win32u/freetype.c
+index b763a4c..593bbd5 100644
+--- a/dlls/win32u/freetype.c
++++ b/dlls/win32u/freetype.c
+@@ -2414,6 +2414,10 @@
+         err = pFT_Outline_EmboldenXY(&glyph->outline, 1 << 6, 0);
+         if (!err) pFT_Outline_Translate(&glyph->outline, 1 << 5, 0);
+     }
++    /* Windows 7 widens it by a fiftieth of the size, rounded up to whole pixels
++       (tests/bold-shades.c); the advance gets one pixel. */
++    else if (win4wine_shell() == WIN4WINE_SHELL_WIN7)
++        err = pFT_Outline_EmboldenXY(&glyph->outline, max(1, (ppem + 49) / 50) << 6, 0);
+     else
+     {
+         strength = pFT_MulDiv(ppem, 1 << 6, 24);

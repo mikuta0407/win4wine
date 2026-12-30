@@ -1,0 +1,1255 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: Aero wizards (PSH_AEROWIZARD)
+
+Purpose: "Connect to a network", "Set up a connection", "Create Shortcut" and
+other wizards of Windows Vista to 10.
+Windows behavior: a glass title with the Back button and the wizard's title, a
+plain body with the page's heading, and a band with the buttons below;
+keyboard, buttons and messages (PSM_SETNEXTTEXT, PSM_SHOWWIZBUTTONS,
+PSWIZB_CANCEL) have rules of their own, and a page that could not be created
+is left out.
+Wine before: PSH_AEROWIZARD was not known, and a sheet of the old kind
+appeared or none at all.
+Change: such a wizard in the Common Controls 6, drawn with the theme's class
+AeroWizard; the band is always there.
+Evidence: places, sizes, colours, texts and messages of wizards on Windows
+Vista, 7, 8, 8.1 and 10 and here.
+Scope: programs with the Common Controls 6. The order of some colour messages
+and extra style bits differ.
+---
+ dlls/comctl32/propsheet.c    | 912 +++++++++++++++++++++++++++++++++++++++++++++++-
+ dlls/comctl32_v6/Makefile.in |   2 +-
+ dlls/uxtheme/dialog.c        |   8 +-
+ include/prsht.h              |   6 +
+ 4 files changed, 898 insertions(+), 30 deletions(-)
+
+diff --git a/dlls/comctl32/propsheet.c b/dlls/comctl32/propsheet.c
+index 2b5b8d4..c5a7dc9 100644
+--- a/dlls/comctl32/propsheet.c
++++ b/dlls/comctl32/propsheet.c
+@@ -58,6 +58,12 @@
+ #include "commctrl.h"
+ #include "prsht.h"
+ #include "comctl32.h"
++#if __WINE_COMCTL32_VERSION == 6
++#include "dwmapi.h"
++#include "winreg.h"
++#include "wine/win4wine.h"
++#include "wine/glass.h"
++#endif
+ 
+ #include "wine/debug.h"
+ 
+@@ -140,6 +146,7 @@
+    * context, the caller's, in which its pages are created */
+   BOOL in_own_actctx;
+   HANDLE caller_actctx;
++  struct aero_wizard *aero;  /* win4wine: an Aero wizard */
+ } PropSheetInfo;
+ 
+ typedef struct
+@@ -152,6 +159,8 @@
+  * Defines and global variables
+  */
+ 
++static BOOL PROPSHEET_Back(HWND hwndDlg);
++
+ static const WCHAR PropSheetInfoStr[] = L"PropertySheetInfo";
+ 
+ #define MAX_CAPTION_LENGTH 255
+@@ -594,6 +603,742 @@
+         DrawTextA(hdc, text, -1, r, format);
+ }
+ 
++#if __WINE_COMCTL32_VERSION == 6
++/******************************************************************************
++ * Aero wizards (win4wine)
++ *
++ * With PSH_AEROWIZARD, Windows Vista's comctl32 6 and later show a wizard with
++ * its title, icon and a round Back button on the glass of the frame, a large
++ * heading (the page's pszHeaderTitle), the page on the theme's white area and
++ * the Next, Finish and Cancel buttons in a grey bar. The areas, their margins
++ * and fonts are the theme's (classes AeroWizard, AeroWizardStyle and
++ * Navigation); the sizes for no theme and the rules between them are measured
++ * on Windows Vista, 7, 8.1 and 10. The window grows with a page that needs
++ * more room, and never shrinks.
++ */
++#define AERO_BUTTON_MIN_WIDTH 68  /* and at least 16 pixels on each side of the text */
++#define AERO_BUTTON_MARGIN    7
++
++struct aero_wizard
++{
++  HTHEME theme, style, navigation;
++  HFONT title_font, heading_font, button_font;
++  COLORREF heading_color;
++  BOOL composited;
++  BOOL active;
++  int glow;
++  MARGINS title_pad, header_pad, content_pad, command_pad;
++  int title_height, command_height;
++  int content_top, command_top;     /* laid out: below the heading, above the buttons */
++  RECT back, icon, title, heading;
++  int page;                         /* the page whose heading is shown */
++  BOOL no_back;                     /* hidden with PSM_SHOWWIZBUTTONS */
++  BOOL hot, pressed, tracking;
++};
++
++static BOOL PROPSHEET_IsAero(const PropSheetInfo *psInfo)
++{
++  return psInfo->aero != NULL;
++}
++
++static int aero_scale(HWND hwnd, int size)
++{
++  return MulDiv(size, GetDpiForWindow(hwnd), 96);
++}
++
++static HFONT aero_font(struct aero_wizard *aero, int part, int points)
++{
++  NONCLIENTMETRICSW metrics = { sizeof(metrics) };
++  LOGFONTW lf;
++
++  if (!aero->style || FAILED(GetThemeFont(aero->style, NULL, part, 0, TMT_FONT, &lf)))
++  {
++    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(metrics), &metrics, 0);
++    lf = metrics.lfMessageFont;
++    if (points)
++    {
++      HDC hdc = GetDC(0);
++      lf.lfHeight = -MulDiv(points, GetDeviceCaps(hdc, LOGPIXELSY), 72);
++      ReleaseDC(0, hdc);
++    }
++  }
++  return CreateFontIndirectW(&lf);
++}
++
++static void aero_margins(HWND hwnd, const struct aero_wizard *aero, int part, int state, MARGINS *margins,
++                         int left, int top, int right, int bottom)
++{
++  if (aero->theme && SUCCEEDED(GetThemeMargins(aero->theme, NULL, part, state, TMT_CONTENTMARGINS, NULL, margins)))
++    return;
++  margins->cxLeftWidth = aero_scale(hwnd, left);
++  margins->cyTopHeight = aero_scale(hwnd, top);
++  margins->cxRightWidth = aero_scale(hwnd, right);
++  margins->cyBottomHeight = aero_scale(hwnd, bottom);
++}
++
++static void aero_close_theme(struct aero_wizard *aero)
++{
++  if (aero->theme) CloseThemeData(aero->theme);
++  if (aero->style) CloseThemeData(aero->style);
++  if (aero->navigation) CloseThemeData(aero->navigation);
++  DeleteObject(aero->title_font);
++  DeleteObject(aero->heading_font);
++  DeleteObject(aero->button_font);
++  aero->theme = aero->style = aero->navigation = NULL;
++  aero->title_font = aero->heading_font = aero->button_font = NULL;
++}
++
++static int aero_text_height(HFONT font, const WCHAR *text, int width, UINT flags, int *text_width)
++{
++  RECT rc = { 0, 0, width, 0 };
++  HDC hdc = GetDC(0);
++  HGDIOBJ old = SelectObject(hdc, font);
++
++  DrawTextW(hdc, text, -1, &rc, DT_CALCRECT | flags);
++  SelectObject(hdc, old);
++  ReleaseDC(0, hdc);
++  if (text_width) *text_width = rc.right;
++  return rc.bottom;
++}
++
++static void aero_open_theme(HWND hwnd, struct aero_wizard *aero, BOOL no_margin)
++{
++  static const int buttons[] = { IDC_NEXT_BUTTON, IDC_FINISH_BUTTON, IDCANCEL, IDHELP };
++  WTA_OPTIONS options = { WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON | WTNCA_NOSYSMENU,
++                          WTNCA_NODRAWCAPTION | WTNCA_NODRAWICON | WTNCA_NOSYSMENU };
++  int size, i;
++
++  aero_close_theme(aero);
++  aero->theme = OpenThemeData(hwnd, VSCLASS_AEROWIZARD);
++  aero->style = OpenThemeData(hwnd, VSCLASS_AEROWIZARDSTYLE);
++  aero->navigation = OpenThemeData(hwnd, L"Navigation");
++  aero->title_font = aero_font(aero, AW_TITLEBAR, 0);
++  aero->heading_font = aero_font(aero, AW_HEADERAREA, 12);
++  aero->button_font = aero_font(aero, AW_BUTTON, 0);
++  if (!aero->style ||
++      FAILED(GetThemeColor(aero->style, AW_HEADERAREA, 0, TMT_TEXTCOLOR, &aero->heading_color)))
++    aero->heading_color = GetSysColor(COLOR_WINDOWTEXT);
++  if (FAILED(DwmIsCompositionEnabled(&aero->composited)) || !aero->theme) aero->composited = FALSE;
++
++  if (!aero->theme || FAILED(GetThemeInt(aero->theme, AW_TITLEBAR, 0, TMT_TEXTGLOWSIZE, &aero->glow)))
++    aero->glow = aero_scale(hwnd, 10);
++  if (aero->composited)
++    aero_margins(hwnd, aero, AW_TITLEBAR, 0, &aero->title_pad, 0, 0, 30, 2);
++  else
++  {
++    memset(&aero->title_pad, 0, sizeof(aero->title_pad));
++    aero->title_pad.cxRightWidth = aero_scale(hwnd, 30);
++    aero->title_pad.cyBottomHeight = aero_scale(hwnd, 2);
++  }
++  aero_margins(hwnd, aero, AW_HEADERAREA, no_margin ? AW_S_HEADERAREA_NOMARGIN : 0, &aero->header_pad, 38, 19, 22, 19);
++  if (no_margin && !aero->theme) memset(&aero->content_pad, 0, sizeof(aero->content_pad));
++  else aero_margins(hwnd, aero, AW_CONTENTAREA, no_margin ? AW_S_CONTENTAREA_NOMARGIN : 0, &aero->content_pad, 38, 0, 22, 19);
++  aero_margins(hwnd, aero, AW_COMMANDAREA, 0, &aero->command_pad, 10, 9, 10, 9);
++
++  size = max(aero_scale(hwnd, 30), aero_text_height(aero->title_font, L"X", 0, DT_SINGLELINE, NULL) + 2 * aero->glow);
++  aero->title_height = max(size + aero->title_pad.cyTopHeight + aero->title_pad.cyBottomHeight, aero_scale(hwnd, 32));
++  if (!aero->theme || FAILED(GetThemeMetric(aero->theme, NULL, AW_BUTTON, 0, TMT_HEIGHT, &size)))
++    size = aero_scale(hwnd, 23);
++  aero->command_height = size + aero->command_pad.cyTopHeight + aero->command_pad.cyBottomHeight;
++
++  for (i = 0; i < ARRAY_SIZE(buttons); i++)
++    SendDlgItemMessageW(hwnd, buttons[i], WM_SETFONT, (WPARAM)aero->button_font, FALSE);
++
++  if (aero->composited)
++  {
++    MARGINS glass = { 0, 0, aero->title_height, 0 };
++    DwmExtendFrameIntoClientArea(hwnd, &glass);
++  }
++  SetWindowThemeAttribute(hwnd, WTA_NONCLIENT, &options, sizeof(options));
++}
++
++/* the heading of the page that is shown (NULL: none) */
++static const WCHAR *aero_heading(const PropSheetInfo *psInfo, WCHAR *buffer, int size)
++{
++  HPROPSHEETPAGE hpsp;
++  const WCHAR *title;
++
++  buffer[0] = 0;
++  if (psInfo->aero->page < 0 || psInfo->aero->page >= psInfo->nPages) return buffer;
++  hpsp = psInfo->proppage[psInfo->aero->page].hpage;
++  if (!(HPSP_get_flags(hpsp) & PSP_USEHEADERTITLE)) return buffer;
++  if (!hpsp->unicode)
++  {
++    if (IS_INTRESOURCE(hpsp->pspA.pszHeaderTitle))
++      LoadStringW(hpsp->pspA.hInstance, LOWORD(hpsp->pspA.pszHeaderTitle), buffer, size);
++    else
++      MultiByteToWideChar(CP_ACP, 0, hpsp->pspA.pszHeaderTitle, -1, buffer, size);
++    buffer[size - 1] = 0;
++    return buffer;
++  }
++  title = hpsp->pspW.pszHeaderTitle;
++  if (!IS_INTRESOURCE(title)) return title;
++  LoadStringW(hpsp->pspW.hInstance, LOWORD(title), buffer, size);
++  return buffer;
++}
++
++static int aero_heading_height(const PropSheetInfo *psInfo, int width)
++{
++  WCHAR buffer[256];
++  const WCHAR *heading = aero_heading(psInfo, buffer, ARRAY_SIZE(buffer));
++
++  if (!heading[0]) return 0;
++  width -= psInfo->aero->header_pad.cxLeftWidth + psInfo->aero->header_pad.cxRightWidth;
++  return aero_text_height(psInfo->aero->heading_font, heading, max(width, 1), DT_WORDBREAK | DT_NOPREFIX, NULL);
++}
++
++/* the client area that the largest page needs, with the heading wrapped at WIDTH
++ * (0: at the page's own width) */
++static SIZE aero_needed(HWND hwnd, const PropSheetInfo *psInfo, int width)
++{
++  const struct aero_wizard *aero = psInfo->aero;
++  SIZE size;
++  RECT rc;
++
++  SetRect(&rc, 0, 0, psInfo->width, psInfo->height);
++  MapDialogRect(hwnd, &rc);
++  if (psInfo->own_font_size.cx) rc.right = psInfo->own_font_size.cx;
++  if (psInfo->own_font_size.cy) rc.bottom = psInfo->own_font_size.cy + 1;
++
++  size.cx = width ? width : rc.right + aero->content_pad.cxLeftWidth + aero->content_pad.cxRightWidth;
++  size.cy = aero->title_height + aero->header_pad.cyTopHeight + aero_heading_height(psInfo, size.cx) +
++            aero->header_pad.cyBottomHeight + aero->content_pad.cyTopHeight + rc.bottom +
++            aero->content_pad.cyBottomHeight + aero->command_height;
++  return size;
++}
++
++static void aero_window_size(HWND hwnd, SIZE *size)
++{
++  RECT rc = { 0, 0, size->cx, size->cy };
++
++  AdjustWindowRectEx(&rc, GetWindowLongW(hwnd, GWL_STYLE), FALSE, GetWindowLongW(hwnd, GWL_EXSTYLE));
++  size->cx = rc.right - rc.left;
++  size->cy = rc.bottom - rc.top;
++}
++
++static BOOL aero_back_enabled(HWND hwnd)
++{
++  return IsWindowEnabled(GetDlgItem(hwnd, IDC_BACK_BUTTON));
++}
++
++static HICON aero_icon(HWND hwnd)
++{
++  return (HICON)SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0);
++}
++
++/* the parts of the title in the client area. Windows' margins overlap: the
++ * larger one counts, and a negative one pulls the next element back. */
++static void aero_layout_title(HWND hwnd, const PropSheetInfo *psInfo)
++{
++  struct aero_wizard *aero = psInfo->aero;
++  int top = aero->title_pad.cyTopHeight, bottom = aero->title_height - aero->title_pad.cyBottomHeight;
++  int cx = GetSystemMetrics(SM_CXSMICON), cy = GetSystemMetrics(SM_CYSMICON);
++  int size = aero_scale(hwnd, 30), margin = aero_scale(hwnd, 7), x = aero->title_pad.cxLeftWidth, width;
++  WCHAR text[MAX_CAPTION_LENGTH];
++
++  SetRect(&aero->back, x, top + (bottom - top - size) / 2, x + size, top + (bottom - top - size) / 2 + size);
++  if (!aero->no_back) x += size + margin;
++  SetRect(&aero->icon, x, top + (bottom - top - cy) / 2, x + cx, top + (bottom - top - cy) / 2 + cy);
++  x += cx + (aero->composited && !win4wine_vista_glass() ? -margin : margin);
++  GetWindowTextW(hwnd, text, ARRAY_SIZE(text));
++  aero_text_height(aero->title_font, text, 0, DT_SINGLELINE | DT_NOPREFIX, &width);
++  SetRect(&aero->title, x + aero->glow, top, x + aero->glow + width, bottom);
++}
++
++static void aero_layout(HWND hwnd, const PropSheetInfo *psInfo)
++{
++  static const int buttons[] = { IDCANCEL, IDC_FINISH_BUTTON, IDC_NEXT_BUTTON };
++  struct aero_wizard *aero = psInfo->aero;
++  int width = aero_scale(hwnd, AERO_BUTTON_MIN_WIDTH), i, x, height;
++  WCHAR text[MAX_BUTTONTEXT_LENGTH];
++  HWND button;
++  RECT rc;
++
++  GetClientRect(hwnd, &rc);
++  if (!rc.right || !rc.bottom) return;  /* minimized */
++  aero_layout_title(hwnd, psInfo);
++
++  SetRect(&aero->heading, aero->header_pad.cxLeftWidth, aero->title_height + aero->header_pad.cyTopHeight,
++          rc.right - aero->header_pad.cxRightWidth, 0);
++  aero->heading.bottom = aero->heading.top + aero_heading_height(psInfo, rc.right);
++  aero->content_top = aero->heading.bottom + aero->header_pad.cyBottomHeight;
++  aero->command_top = rc.bottom - aero->command_height;
++
++  /* the buttons are as wide as the widest that is shown */
++  for (i = 0; i < ARRAY_SIZE(buttons); i++)
++  {
++    int text_width;
++
++    button = GetDlgItem(hwnd, buttons[i]);
++    if (!(GetWindowLongW(button, GWL_STYLE) & WS_VISIBLE)) continue;
++    GetWindowTextW(button, text, ARRAY_SIZE(text));
++    aero_text_height(aero->button_font, text, 0, DT_SINGLELINE, &text_width);
++    width = max(width, text_width + 2 * aero_scale(hwnd, 16));
++  }
++  height = aero->command_height - aero->command_pad.cyTopHeight - aero->command_pad.cyBottomHeight;
++  for (i = 0, x = rc.right - aero->command_pad.cxRightWidth; i < ARRAY_SIZE(buttons); i++)
++  {
++    button = GetDlgItem(hwnd, buttons[i]);
++    if (!(GetWindowLongW(button, GWL_STYLE) & WS_VISIBLE)) continue;
++    SetWindowPos(button, 0, x - width, aero->command_top + aero->command_pad.cyTopHeight, width, height,
++                 SWP_NOZORDER | SWP_NOACTIVATE);
++    x -= width + aero_scale(hwnd, AERO_BUTTON_MARGIN);
++  }
++  InvalidateRect(hwnd, NULL, FALSE);
++}
++
++static void aero_page_rect(HWND hwnd, const PropSheetInfo *psInfo, RECT *rc)
++{
++  const struct aero_wizard *aero = psInfo->aero;
++
++  GetClientRect(hwnd, rc);
++  rc->left += aero->content_pad.cxLeftWidth;
++  rc->right = max(rc->left, rc->right - aero->content_pad.cxRightWidth);
++  rc->top = aero->content_top + aero->content_pad.cyTopHeight;
++  rc->bottom = max(rc->top, aero->command_top - aero->content_pad.cyBottomHeight);
++}
++
++static void aero_place_page(HWND hwnd, const PropSheetInfo *psInfo)
++{
++  RECT rc;
++
++  if (psInfo->aero->page < 0 || psInfo->aero->page >= psInfo->nPages) return;
++  aero_page_rect(hwnd, psInfo, &rc);
++  SetWindowPos(psInfo->proppage[psInfo->aero->page].hwndPage, 0, rc.left, rc.top, rc.right - rc.left,
++               rc.bottom - rc.top, SWP_NOZORDER | SWP_NOACTIVATE);
++}
++
++/* the smallest client area of a resizable wizard: all of its title, and the
++ * page below a heading that is as narrow */
++static SIZE aero_minimum(HWND hwnd, const PropSheetInfo *psInfo)
++{
++  const struct aero_wizard *aero = psInfo->aero;
++
++  int width = aero->title.right + 1 + aero->glow + aero->title_pad.cxRightWidth;
++
++  if (aero->no_back) width += aero_scale(hwnd, 30 + 7);
++  return aero_needed(hwnd, psInfo, width);
++}
++
++/* Shows the heading of page INDEX, with room for the largest page below it */
++static void aero_set_page(HWND hwnd, const PropSheetInfo *psInfo, int index)
++{
++  BOOL changed = psInfo->aero->page != index;
++  SIZE needed;
++  RECT rc;
++
++  psInfo->aero->page = index;
++  GetClientRect(hwnd, &rc);
++  needed = aero_needed(hwnd, psInfo, rc.right);
++  if (changed && (GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME))
++    needed.cy = max(needed.cy, aero_minimum(hwnd, psInfo).cy);
++  if (rc.right && rc.bottom && (needed.cx > rc.right || needed.cy > rc.bottom))
++  {
++    needed.cx = max(needed.cx, rc.right);
++    needed.cy = max(needed.cy, rc.bottom);
++    aero_window_size(hwnd, &needed);
++    SetWindowPos(hwnd, 0, 0, 0, needed.cx, needed.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
++  }
++  aero_layout(hwnd, psInfo);
++  aero_place_page(hwnd, psInfo);
++}
++
++static void aero_init(HWND hwnd, PropSheetInfo *psInfo)
++{
++  static const int hidden[] = { IDC_BACK_BUTTON, IDHELP, IDC_SUNKEN_LINE, IDC_SUNKEN_LINEHEADER, IDC_TABCONTROL };
++  static const int buttons[] = { IDC_NEXT_BUTTON, IDC_FINISH_BUTTON };
++  MONITORINFO info = { sizeof(info) };
++  HWND owner = GetWindow(hwnd, GW_OWNER);
++  WCHAR text[MAX_BUTTONTEXT_LENGTH];
++  RECT around;
++  SIZE size;
++  int i, len;
++
++  psInfo->aero->page = psInfo->active_page;
++  for (i = 0; i < ARRAY_SIZE(hidden); i++) ShowWindow(GetDlgItem(hwnd, hidden[i]), SW_HIDE);
++  for (i = 0; i < ARRAY_SIZE(buttons); i++)
++  {
++    /* "&Next >" of the older wizards */
++    GetDlgItemTextW(hwnd, buttons[i], text, ARRAY_SIZE(text));
++    for (len = lstrlenW(text); len && (text[len - 1] == '>' || text[len - 1] == ' '); len--) text[len - 1] = 0;
++    SetDlgItemTextW(hwnd, buttons[i], text);
++  }
++  aero_open_theme(hwnd, psInfo->aero, psInfo->ppshheader.dwFlags & PSH_NOMARGIN);
++
++  size = aero_needed(hwnd, psInfo, 0);
++  aero_window_size(hwnd, &size);
++  GetMonitorInfoW(MonitorFromWindow(owner ? owner : hwnd, MONITOR_DEFAULTTOPRIMARY), &info);
++  if (!owner || !IsWindowVisible(owner) || IsIconic(owner) || !GetWindowRect(owner, &around)) around = info.rcWork;
++  around.left += (around.right - around.left - size.cx + 1) / 2;
++  around.top += (around.bottom - around.top - size.cy + 1) / 2;
++  around.left = max(info.rcWork.left, min(around.left, info.rcWork.right - size.cx));
++  around.top = max(info.rcWork.top, min(around.top, info.rcWork.bottom - size.cy));
++  SetWindowPos(hwnd, 0, around.left, around.top, size.cx, size.cy, SWP_NOZORDER | SWP_NOACTIVATE);
++  aero_layout(hwnd, psInfo);
++}
++
++static void aero_fill(const struct aero_wizard *aero, HDC hdc, int part, const RECT *rc, BOOL border)
++{
++  RECT edge = *rc;
++
++  if (aero->theme && SUCCEEDED(DrawThemeBackground(aero->theme, hdc, part, 0, rc, NULL))) return;
++  FillRect(hdc, rc, GetSysColorBrush(COLOR_3DFACE));
++  if (!border) return;
++  edge.right = edge.left + 1;
++  FillRect(hdc, &edge, GetSysColorBrush(COLOR_3DSHADOW));
++  edge.left = rc->right - 1;
++  edge.right = rc->right;
++  FillRect(hdc, &edge, GetSysColorBrush(COLOR_3DSHADOW));
++}
++
++/* an icon without alpha has none on glass: give its pixels full alpha */
++static void aero_draw_icon(HPAINTBUFFER buffer, HDC hdc, const RECT *rc, HICON icon)
++{
++  RGBQUAD *bits;
++  int x, y, row;
++
++  DrawIconEx(hdc, rc->left, rc->top, icon, rc->right - rc->left, rc->bottom - rc->top, 0, NULL, DI_NORMAL);
++  if (!buffer || FAILED(GetBufferedPaintBits(buffer, &bits, &row))) return;
++  for (y = rc->top; y < rc->bottom; y++)
++    for (x = rc->left; x < rc->right; x++)
++      if (bits[y * row + x].rgbReserved) return;
++  for (y = rc->top; y < rc->bottom; y++)
++    for (x = rc->left; x < rc->right; x++)
++    {
++      RGBQUAD *pixel = &bits[y * row + x];
++      if (pixel->rgbRed || pixel->rgbGreen || pixel->rgbBlue) pixel->rgbReserved = 255;
++    }
++}
++
++static void aero_paint_title(HWND hwnd, const PropSheetInfo *psInfo, HDC target)
++{
++  const struct aero_wizard *aero = psInfo->aero;
++  BP_PAINTPARAMS params = { sizeof(params), BPPF_ERASE };
++  WCHAR text[MAX_CAPTION_LENGTH];
++  HPAINTBUFFER buffer = NULL;
++  HICON icon = aero_icon(hwnd);
++  HDC hdc = target;
++  COLORREF color;
++  RECT rc;
++
++  GetClientRect(hwnd, &rc);
++  rc.bottom = aero->title_height;
++  if (aero->composited && !(buffer = BeginBufferedPaint(target, &rc, BPBF_TOPDOWNDIB, &params, &hdc))) hdc = target;
++  if (!aero->composited)
++  {
++    FillRect(hdc, &rc, GetSysColorBrush(COLOR_3DFACE));
++    if (aero->theme)
++      DrawThemeBackground(aero->theme, hdc, AW_TITLEBAR,
++                          aero->active ? AW_S_TITLEBAR_ACTIVE : AW_S_TITLEBAR_INACTIVE, &rc, NULL);
++  }
++
++  if (!aero->no_back)
++  {
++    BOOL enabled = aero_back_enabled(hwnd);
++
++    if (aero->navigation)
++      DrawThemeBackground(aero->navigation, hdc, NAV_BACKBUTTON,
++                          !enabled ? NAV_BB_DISABLED : aero->pressed && aero->hot ? NAV_BB_PRESSED :
++                          aero->hot ? NAV_BB_HOT : NAV_BB_NORMAL, &aero->back, NULL);
++    else
++    {
++      RECT back = aero->back;
++      int size = GetSystemMetrics(SM_CXHSCROLL);
++
++      InflateRect(&back, (size - (back.right - back.left)) / 2, (size - (back.bottom - back.top)) / 2);
++      DrawFrameControl(hdc, &back, DFC_SCROLL, DFCS_SCROLLLEFT | (enabled ? 0 : DFCS_INACTIVE) |
++                       (aero->pressed && aero->hot ? DFCS_PUSHED : 0));
++    }
++  }
++  if (icon) aero_draw_icon(buffer, hdc, &aero->icon, icon);
++
++  if (GetWindowTextW(hwnd, text, ARRAY_SIZE(text)))
++  {
++    const UINT flags = DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX | DT_END_ELLIPSIS;
++    HGDIOBJ old = SelectObject(hdc, aero->title_font);
++
++    if (!aero->theme || FAILED(GetThemeColor(aero->theme, AW_TITLEBAR,
++                                             aero->active ? AW_S_TITLEBAR_ACTIVE : AW_S_TITLEBAR_INACTIVE,
++                                             TMT_TEXTCOLOR, &color)))
++      color = GetSysColor(COLOR_WINDOWTEXT);
++    rc = aero->title;
++    rc.right = psInfo->aero->title.right + aero->glow;
++    if (buffer)
++    {
++      DTTOPTS options = { sizeof(options), DTT_COMPOSITED | DTT_TEXTCOLOR };
++
++      options.crText = color;
++      if (aero->glow)
++      {
++        options.dwFlags |= DTT_GLOWSIZE;
++        options.iGlowSize = aero->glow;
++      }
++      DrawThemeTextEx(aero->theme, hdc, AW_TITLEBAR, 0, text, -1, flags, &rc, &options);
++    }
++    else
++    {
++      SetBkMode(hdc, TRANSPARENT);
++      SetTextColor(hdc, color);
++      DrawTextW(hdc, text, -1, &rc, flags);
++    }
++    SelectObject(hdc, old);
++  }
++  if (buffer) EndBufferedPaint(buffer, TRUE);
++}
++
++static void aero_paint(HWND hwnd, const PropSheetInfo *psInfo, HDC target)
++{
++  const struct aero_wizard *aero = psInfo->aero;
++  WCHAR buffer[256];
++  const WCHAR *heading = aero_heading(psInfo, buffer, ARRAY_SIZE(buffer));
++  HPAINTBUFFER paint;
++  RECT client, rc;
++  HDC hdc;
++
++  GetClientRect(hwnd, &client);
++  SetRect(&rc, 0, 0, client.right, aero->title_height);
++  if (RectVisible(target, &rc)) aero_paint_title(hwnd, psInfo, target);
++
++  SetRect(&rc, 0, aero->title_height, client.right, client.bottom);
++  if (!RectVisible(target, &rc)) return;
++  if (!(paint = BeginBufferedPaint(target, &rc, BPBF_COMPATIBLEBITMAP, NULL, &hdc))) hdc = target;
++  SetRect(&rc, 0, aero->title_height, client.right, aero->content_top);
++  aero_fill(aero, hdc, AW_HEADERAREA, &rc, TRUE);
++  if (!aero->theme)
++  {
++    rc.bottom = rc.top + 1;
++    FillRect(hdc, &rc, GetSysColorBrush(COLOR_3DSHADOW));
++  }
++  SetRect(&rc, 0, aero->content_top, client.right, aero->command_top);
++  aero_fill(aero, hdc, AW_CONTENTAREA, &rc, TRUE);
++  if (!aero->theme)
++  {
++    rc.top = rc.bottom - 1;
++    FillRect(hdc, &rc, GetSysColorBrush(COLOR_3DSHADOW));
++  }
++  SetRect(&rc, 0, aero->command_top, client.right, client.bottom);
++  aero_fill(aero, hdc, AW_COMMANDAREA, &rc, FALSE);
++  if (heading[0])
++  {
++    HGDIOBJ old = SelectObject(hdc, aero->heading_font);
++
++    rc = aero->heading;
++    SetBkMode(hdc, TRANSPARENT);
++    SetTextColor(hdc, aero->heading_color);
++    DrawTextW(hdc, heading, -1, &rc, DT_WORDBREAK | DT_NOPREFIX);
++    SelectObject(hdc, old);
++  }
++  if (paint) EndBufferedPaint(paint, TRUE);
++}
++
++static void aero_invalidate_title(HWND hwnd, const PropSheetInfo *psInfo)
++{
++  RECT rc;
++
++  aero_layout_title(hwnd, psInfo);
++  GetClientRect(hwnd, &rc);
++  rc.bottom = psInfo->aero->title_height;
++  InvalidateRect(hwnd, &rc, FALSE);
++}
++
++static BOOL aero_over_back(HWND hwnd, const struct aero_wizard *aero, LPARAM pos)
++{
++  POINT pt = { (short)LOWORD(pos), (short)HIWORD(pos) };
++
++  return !aero->no_back && PtInRect(&aero->back, pt) && aero_back_enabled(hwnd);
++}
++
++/* PSM_SHOWWIZBUTTONS, PSM_ENABLEWIZBUTTONS: the buttons of MASK as in FLAGS */
++static void aero_wizard_buttons(HWND hwnd, const PropSheetInfo *psInfo, DWORD flags, DWORD mask, BOOL show)
++{
++  static const struct { DWORD flag; int id; } buttons[] =
++      {{ PSWIZB_BACK, IDC_BACK_BUTTON }, { PSWIZB_NEXT, IDC_NEXT_BUTTON },
++       { PSWIZB_FINISH, IDC_FINISH_BUTTON }, { PSWIZB_CANCEL, IDCANCEL }};
++  int i;
++
++  for (i = 0; i < ARRAY_SIZE(buttons); i++)
++  {
++    if (!(mask & buttons[i].flag)) continue;
++    if (!show) EnableWindow(GetDlgItem(hwnd, buttons[i].id), !!(flags & buttons[i].flag));
++    else if (buttons[i].flag == PSWIZB_BACK) psInfo->aero->no_back = !(flags & PSWIZB_BACK);
++    else ShowWindow(GetDlgItem(hwnd, buttons[i].id), flags & buttons[i].flag ? SW_SHOWNA : SW_HIDE);
++  }
++  aero_layout(hwnd, psInfo);
++}
++
++/* the wizard's part of PROPSHEET_DialogProc: whether it took the message */
++static BOOL aero_message(HWND hwnd, PropSheetInfo *psInfo, UINT msg, WPARAM wparam, LPARAM lparam)
++{
++  struct aero_wizard *aero = psInfo->aero;
++  LRESULT result = 0;
++
++  switch (msg)
++  {
++    case WM_ERASEBKGND:
++      result = TRUE;
++      break;
++
++    case WM_PRINTCLIENT:
++      aero_paint(hwnd, psInfo, (HDC)wparam);
++      break;
++
++    case WM_PAINT:
++    {
++      PAINTSTRUCT ps;
++
++      aero_paint(hwnd, psInfo, BeginPaint(hwnd, &ps));
++      EndPaint(hwnd, &ps);
++      break;
++    }
++
++    case WM_ACTIVATE:
++      aero->active = LOWORD(wparam) != WA_INACTIVE;
++      aero_invalidate_title(hwnd, psInfo);
++      return FALSE;
++
++    case WM_SETTEXT:
++      result = IsWindowUnicode(hwnd) ? DefWindowProcW(hwnd, msg, wparam, lparam) : DefWindowProcA(hwnd, msg, wparam, lparam);
++      aero_invalidate_title(hwnd, psInfo);
++      break;
++
++    case WM_SIZE:
++      if (wparam == SIZE_MINIMIZED) return FALSE;
++      aero_layout(hwnd, psInfo);
++      aero_place_page(hwnd, psInfo);
++      return FALSE;
++
++    case WM_GETMINMAXINFO:
++    {
++      MINMAXINFO *info = (MINMAXINFO *)lparam;
++      SIZE size;
++
++      if (!(GetWindowLongW(hwnd, GWL_STYLE) & WS_THICKFRAME) || !aero->title.right) return FALSE;
++      size = aero_minimum(hwnd, psInfo);
++      aero_window_size(hwnd, &size);
++      info->ptMinTrackSize.x = size.cx;
++      info->ptMinTrackSize.y = size.cy;
++      break;
++    }
++
++    case WM_NCHITTEST:
++    {
++      POINT pt = { (short)LOWORD(lparam), (short)HIWORD(lparam) };
++
++      result = DefWindowProcW(hwnd, msg, wparam, lparam);
++      ScreenToClient(hwnd, &pt);
++      if (result == HTCLIENT && pt.y < aero->title_height && !aero_over_back(hwnd, aero, MAKELPARAM(pt.x, pt.y)))
++        result = HTCAPTION;
++      /* WTNCA_NOSYSMENU: there is no icon to double-click */
++      else if (result == HTSYSMENU) result = HTCAPTION;
++      break;
++    }
++
++    case WM_MOUSEMOVE:
++    case WM_MOUSELEAVE:
++    {
++      BOOL hot = msg == WM_MOUSEMOVE && aero_over_back(hwnd, aero, lparam);
++
++      if (msg == WM_MOUSELEAVE) aero->tracking = FALSE;
++      else if (!aero->tracking)
++      {
++        TRACKMOUSEEVENT track = { sizeof(track), TME_LEAVE, hwnd };
++        aero->tracking = TrackMouseEvent(&track);
++      }
++      if (hot != aero->hot)
++      {
++        aero->hot = hot;
++        aero_invalidate_title(hwnd, psInfo);
++      }
++      return FALSE;
++    }
++
++    case WM_LBUTTONDOWN:
++    case WM_LBUTTONDBLCLK:
++      if (!aero_over_back(hwnd, aero, lparam)) return FALSE;
++      aero->pressed = aero->hot = TRUE;
++      SetCapture(hwnd);
++      aero_invalidate_title(hwnd, psInfo);
++      break;
++
++    case WM_LBUTTONUP:
++      if (!aero->pressed) return FALSE;
++      ReleaseCapture();
++      if (aero_over_back(hwnd, aero, lparam)) PROPSHEET_Back(hwnd);
++      break;
++
++    case WM_CAPTURECHANGED:
++      if (!aero->pressed) return FALSE;
++      aero->pressed = FALSE;
++      aero_invalidate_title(hwnd, psInfo);
++      break;
++
++    case WM_THEMECHANGED:
++    case WM_DWMCOMPOSITIONCHANGED:
++      aero_open_theme(hwnd, aero, psInfo->ppshheader.dwFlags & PSH_NOMARGIN);
++      aero_set_page(hwnd, psInfo, aero->page);
++      return FALSE;
++
++    case PSM_GETTABCONTROL:
++      break;
++
++    case PSM_SHOWWIZBUTTONS:
++    case PSM_ENABLEWIZBUTTONS:
++      aero_wizard_buttons(hwnd, psInfo, wparam, lparam, msg == PSM_SHOWWIZBUTTONS);
++      break;
++
++    case PSM_SETNEXTTEXTW:
++    case PSM_SETBUTTONTEXTW:
++    {
++      int id = IDC_NEXT_BUTTON;
++
++      if (msg == PSM_SETBUTTONTEXTW)
++        id = wparam & PSWIZB_NEXT ? IDC_NEXT_BUTTON : wparam & PSWIZB_FINISH ? IDC_FINISH_BUTTON :
++             wparam & PSWIZB_CANCEL ? IDCANCEL : IDC_BACK_BUTTON;
++      SetDlgItemTextW(hwnd, id, (const WCHAR *)lparam);
++      aero_layout(hwnd, psInfo);
++      break;
++    }
++
++    case PSM_RECALCPAGESIZES:
++      aero_set_page(hwnd, psInfo, aero->page);
++      result = TRUE;
++      break;
++
++    default:
++      return FALSE;
++  }
++  SetWindowLongPtrW(hwnd, DWLP_MSGRESULT, result);
++  return TRUE;
++}
++
++/* PSH_AEROWIZARD alone makes a wizard */
++static void PROPSHEET_CollectAero(PropSheetInfo *psInfo)
++{
++  if (!(psInfo->ppshheader.dwFlags & PSH_AEROWIZARD) || !(psInfo->aero = Alloc(sizeof(*psInfo->aero)))) return;
++  psInfo->ppshheader.dwFlags &= ~(PSH_WIZARD97_OLD | PSH_WIZARD97_NEW | PSH_WIZARD_LITE | PSH_WATERMARK | PSH_HEADER);
++  psInfo->ppshheader.dwFlags |= PSH_WIZARD;
++  psInfo->aero->page = -1;
++}
++
++/* the window of an Aero wizard: its frame, without the older ones' dialog frame */
++static void PROPSHEET_AeroStyle(const PropSheetInfo *psInfo, DWORD *style, DWORD *ex_style)
++{
++  *style &= ~DS_MODALFRAME;
++  *style |= WS_CLIPCHILDREN;
++  if (psInfo->ppshheader.dwFlags & PSH_RESIZABLE)
++  {
++    *style &= ~WS_POPUP;
++    *style |= WS_OVERLAPPEDWINDOW;
++  }
++  *ex_style |= WS_EX_APPWINDOW;
++}
++#else
++static BOOL PROPSHEET_IsAero(const PropSheetInfo *psInfo)
++{
++  return FALSE;
++}
++#endif
++
+ #define add_flag(a) if (dwFlags & a) {strcat(string, #a );strcat(string," ");}
+ 
+ static void PROPSHEET_SetInitialFocus(HWND hwndDlg, int index, PropSheetInfo* psInfo)
+@@ -609,12 +1354,13 @@
+     psn.hdr.code = PSN_QUERYINITIALFOCUS;
+     psn.hdr.hwndFrom = hwndDlg;
+     psn.hdr.idFrom = 0;
+-    psn.lParam = 0;
++    psn.lParam = PROPSHEET_IsAero(psInfo) ? (LPARAM)focusable_item : 0;
+     initial_focus = (HWND)SendMessageW(psInfo->proppage[index].hwndPage, WM_NOTIFY, 0, (LPARAM)&psn);
+-    if (initial_focus)
+-        SetFocus(initial_focus);
+-    else if (focusable_item)
+-        SetFocus(focusable_item);
++    if (!initial_focus) initial_focus = focusable_item;
++    SetFocus(initial_focus);
++    /* as the dialog manager: an edit control's text is selected */
++    if (PROPSHEET_IsAero(psInfo) && (SendMessageW(initial_focus, WM_GETDLGCODE, 0, 0) & DLGC_HASSETSEL))
++        SendMessageW(initial_focus, EM_SETSEL, 0, -1);
+ }
+ 
+ /******************************************************************************
+@@ -719,6 +1465,14 @@
+ static void PROPSHEET_GetPageRect(const PropSheetInfo * psInfo, HWND hwndDlg,
+                                   RECT *rc, HPROPSHEETPAGE hpsp)
+ {
++#if __WINE_COMCTL32_VERSION == 6
++    if (PROPSHEET_IsAero(psInfo))
++    {
++        aero_set_page(hwndDlg, psInfo, PROPSHEET_GetPageIndex(hpsp, psInfo, 0));
++        aero_page_rect(hwndDlg, psInfo, rc);
++        return;
++    }
++#endif
+     if (psInfo->ppshheader.dwFlags & INTRNL_ANY_WIZARD) {     
+         HWND hwndChild;
+         RECT r;
+@@ -810,11 +1564,14 @@
+   psInfo->useCallback = (dwFlags & PSH_USECALLBACK )&& (lppsh->pfnCallback);
+ 
+   memcpy(&psInfo->ppshheader,lppsh,dwSize);
++#if __WINE_COMCTL32_VERSION == 6
++  PROPSHEET_CollectAero(psInfo);
++#endif
+   TRACE("\n** PROPSHEETHEADER **\ndwSize\t\t%ld\ndwFlags\t\t%#lx\nhwndParent\t%p\nhInstance\t%p\npszCaption\t'%s'\nnPages\t\t%d\npfnCallback\t%p\n",
+ 	lppsh->dwSize, lppsh->dwFlags, lppsh->hwndParent, lppsh->hInstance,
+ 	debugstr_a(lppsh->pszCaption), lppsh->nPages, lppsh->pfnCallback);
+ 
+-  if (lppsh->dwFlags & INTRNL_ANY_WIZARD)
++  if ((lppsh->dwFlags & INTRNL_ANY_WIZARD) && !PROPSHEET_IsAero(psInfo))
+      psInfo->ppshheader.pszCaption = NULL;
+   else
+   {
+@@ -854,10 +1611,13 @@
+   psInfo->useCallback = (dwFlags & PSH_USECALLBACK) && (lppsh->pfnCallback);
+ 
+   memcpy(&psInfo->ppshheader,lppsh,dwSize);
++#if __WINE_COMCTL32_VERSION == 6
++  PROPSHEET_CollectAero(psInfo);
++#endif
+   TRACE("\n** PROPSHEETHEADER **\ndwSize\t\t%ld\ndwFlags\t\t%#lx\nhwndParent\t%p\nhInstance\t%p\npszCaption\t%s\nnPages\t\t%d\npfnCallback\t%p\n",
+       lppsh->dwSize, lppsh->dwFlags, lppsh->hwndParent, lppsh->hInstance, debugstr_w(lppsh->pszCaption), lppsh->nPages, lppsh->pfnCallback);
+ 
+-  if (lppsh->dwFlags & INTRNL_ANY_WIZARD)
++  if ((lppsh->dwFlags & INTRNL_ANY_WIZARD) && !PROPSHEET_IsAero(psInfo))
+      psInfo->ppshheader.pszCaption = NULL;
+   else
+   {
+@@ -951,7 +1711,9 @@
+   width  = (WORD)*p; p++;
+   height = (WORD)*p; p++;
+ 
+-  if (HPSP_get_flags(hpsp) & (PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE))
++  /* an Aero wizard shows its title even with PSP_HIDEHEADER, the older ones no header at all */
++  if ((HPSP_get_flags(hpsp) & (PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE)) &&
++      !(HPSP_get_flags(hpsp) & PSP_HIDEHEADER) && !PROPSHEET_IsAero(psInfo))
+     psInfo->ppshheader.dwFlags |= PSH_HEADER;
+ 
+   /* Special calculation for interior wizard pages so the largest page is
+@@ -965,7 +1727,7 @@
+       height += 2 * WIZARD_PADDING + WIZARD_HEADER_HEIGHT;
+       width += 2 * WIZARD_PADDING;
+   }
+-  if (psInfo->ppshheader.dwFlags & PSH_WIZARD)
++  if ((psInfo->ppshheader.dwFlags & PSH_WIZARD) && !PROPSHEET_IsAero(psInfo))
+   {
+       height += 2 * WIZARD_PADDING;
+       width += 2 * WIZARD_PADDING;
+@@ -1016,8 +1778,8 @@
+   if (dwFlags & PSP_USETITLE)
+       psInfo->proppage[index].pszText = HPSP_get_title(hpsp, p);
+ 
+-  if (resize && COMCTL32_IsWin7Shell() &&
+-      !(psInfo->ppshheader.dwFlags & (PSH_WIZARD | PSH_WIZARD97_OLD | PSH_WIZARD97_NEW)))
++  if (resize && (PROPSHEET_IsAero(psInfo) || (COMCTL32_IsWin7Shell() &&
++      !(psInfo->ppshheader.dwFlags & (PSH_WIZARD | PSH_WIZARD97_OLD | PSH_WIZARD97_NEW)))))
+       PROPSHEET_PageFontSize(psInfo, style, istemplateex, p + lstrlenW( p ) + 1, width, height);
+ 
+   /*
+@@ -1133,7 +1895,18 @@
+       ((DLGTEMPLATE*)temp)->style |= DS_CONTEXTHELP;
+   }
+ 
+-  if (psInfo->useCallback)
++#if __WINE_COMCTL32_VERSION == 6
++  if (PROPSHEET_IsAero(psInfo))
++  {
++    if (((MyDLGTEMPLATEEX*)temp)->signature == 0xFFFF)
++      PROPSHEET_AeroStyle(psInfo, &((MyDLGTEMPLATEEX*)temp)->style, &((MyDLGTEMPLATEEX*)temp)->exStyle);
++    else
++      PROPSHEET_AeroStyle(psInfo, &((DLGTEMPLATE*)temp)->style, &((DLGTEMPLATE*)temp)->dwExtendedStyle);
++  }
++#endif
++
++  /* Windows does not call it for an Aero wizard */
++  if (psInfo->useCallback && !PROPSHEET_IsAero(psInfo))
+     (*(psInfo->ppshheader.pfnCallback))(0, PSCB_PRECREATE, (LPARAM)temp);
+ 
+ #if __WINE_COMCTL32_VERSION == 6
+@@ -1782,6 +2555,8 @@
+ #if __WINE_COMCTL32_VERSION == 6
+   if (!(psInfo->ppshheader.dwFlags & INTRNL_ANY_WIZARD))
+       EnableThemeDialogTexture (hwndPage, ETDT_ENABLETAB);
++  else if (PROPSHEET_IsAero(psInfo))
++      EnableThemeDialogTexture (hwndPage, ETDT_ENABLEAEROWIZARDTAB);
+ #endif
+ 
+   return TRUE;
+@@ -1843,6 +2618,7 @@
+   /* A wizard page without a title keeps the wizard's title (XP's Add
+    * Network Place Wizard titles only its first page). */
+   if ((psInfo->ppshheader.dwFlags & INTRNL_ANY_WIZARD) &&
++      !(PROPSHEET_IsAero(psInfo) && psInfo->ppshheader.pszCaption) &&
+       psInfo->proppage[index].pszText && *psInfo->proppage[index].pszText)
+   {
+      PROPSHEET_SetTitleW(hwndDlg, psInfo->ppshheader.dwFlags,
+@@ -1852,6 +2628,11 @@
+   if (psInfo->active_page != -1)
+      ShowWindow(psInfo->proppage[psInfo->active_page].hwndPage, SW_HIDE);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++  /* PSN_SETACTIVE may have changed the heading */
++  if (PROPSHEET_IsAero(psInfo)) aero_set_page(hwndDlg, psInfo, index);
++#endif
++
+   ShowWindow(psInfo->proppage[index].hwndPage, SW_SHOW);
+ 
+   /* Synchronize current selection with tab control
+@@ -1912,8 +2693,11 @@
+   {
+      if (PROPSHEET_CanSetCurSel(hwndDlg))
+      {
+-        SetFocus(GetDlgItem(hwndDlg, IDC_BACK_BUTTON));
+-        SendMessageW(hwndDlg, DM_SETDEFID, IDC_BACK_BUTTON, 0);
++        if (!PROPSHEET_IsAero(psInfo))
++        {
++           SetFocus(GetDlgItem(hwndDlg, IDC_BACK_BUTTON));
++           SendMessageW(hwndDlg, DM_SETDEFID, IDC_BACK_BUTTON, 0);
++        }
+         PROPSHEET_SetCurSel(hwndDlg, idx, -1, 0);
+      }
+   }
+@@ -2343,7 +3127,7 @@
+     psn.hdr.code     = PSN_SETACTIVE;
+     psn.hdr.hwndFrom = hwndDlg;
+     psn.hdr.idFrom   = 0;
+-    psn.lParam       = 0;
++    psn.lParam       = PROPSHEET_IsAero(psInfo) ? index : 0;
+ 
+     if (!psInfo->proppage[index].hwndPage) {
+       if(!PROPSHEET_CreatePage(hwndDlg, index, psInfo, psInfo->proppage[index].hpage)) {
+@@ -2532,7 +3316,7 @@
+   /* Make it default pushbutton */
+   SendMessageW(hwndDlg, DM_SETDEFID, IDC_FINISH_BUTTON, 0);
+ 
+-  /* Hide Back button */
++  /* Hide Back button (an Aero wizard's own stays) */
+   hwndButton = GetDlgItem(hwndDlg, IDC_BACK_BUTTON);
+   ShowWindow(hwndButton, SW_HIDE);
+ 
+@@ -2542,6 +3326,9 @@
+     hwndButton = GetDlgItem(hwndDlg, IDC_NEXT_BUTTON);
+     ShowWindow(hwndButton, SW_HIDE);
+   }
++#if __WINE_COMCTL32_VERSION == 6
++  if (PROPSHEET_IsAero(psInfo)) aero_layout(hwndDlg, psInfo);
++#endif
+ }
+ 
+ /******************************************************************************
+@@ -2561,7 +3348,7 @@
+   /* Make it default pushbutton */
+   SendMessageW(hwndDlg, DM_SETDEFID, IDC_FINISH_BUTTON, 0);
+ 
+-  /* Hide Back button */
++  /* Hide Back button (an Aero wizard's own stays) */
+   hwndButton = GetDlgItem(hwndDlg, IDC_BACK_BUTTON);
+   ShowWindow(hwndButton, SW_HIDE);
+ 
+@@ -2571,6 +3358,9 @@
+     hwndButton = GetDlgItem(hwndDlg, IDC_NEXT_BUTTON);
+     ShowWindow(hwndButton, SW_HIDE);
+   }
++#if __WINE_COMCTL32_VERSION == 6
++  if (PROPSHEET_IsAero(psInfo)) aero_layout(hwndDlg, psInfo);
++#endif
+ }
+ 
+ /******************************************************************************
+@@ -2831,6 +3621,8 @@
+     SendMessageW(hwndDlg, DM_SETDEFID, IDC_FINISH_BUTTON, 0);
+   else if (dwFlags & PSWIZB_NEXT)
+     SendMessageW(hwndDlg, DM_SETDEFID, IDC_NEXT_BUTTON, 0);
++  else if (PROPSHEET_IsAero(psInfo))
++    ;  /* the default button stays, disabled */
+   else if (dwFlags & PSWIZB_BACK)
+     SendMessageW(hwndDlg, DM_SETDEFID, IDC_BACK_BUTTON, 0);
+   else
+@@ -2854,6 +3646,13 @@
+       ShowWindow(hwndNext, SW_SHOW);
+     }
+   }
++#if __WINE_COMCTL32_VERSION == 6
++  if (PROPSHEET_IsAero(psInfo))
++  {
++    psInfo->aero->no_back = FALSE;  /* shown again */
++    if (psInfo->aero->button_font) aero_layout(hwndDlg, psInfo);
++  }
++#endif
+ }
+ 
+ /******************************************************************************
+@@ -2869,6 +3668,9 @@
+         return;
+ 
+     HPSP_set_header_title(psInfo->proppage[page_index].hpage, title);
++#if __WINE_COMCTL32_VERSION == 6
++    if (PROPSHEET_IsAero(psInfo) && page_index == psInfo->aero->page) aero_set_page(hwndDlg, psInfo, page_index);
++#endif
+ }
+ 
+ /******************************************************************************
+@@ -3094,6 +3896,13 @@
+       (!(psInfo->ppshheader.dwFlags & PSH_USEHBMHEADER)) )
+       DeleteObject(psInfo->ppshheader.hbmHeader);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++  if (PROPSHEET_IsAero(psInfo))
++  {
++    aero_close_theme(psInfo->aero);
++    Free(psInfo->aero);
++  }
++#endif
+   Free(psInfo->proppage);
+   Free(psInfo->strPropertiesFor);
+   ImageList_Destroy(psInfo->hImageList);
+@@ -3112,6 +3921,29 @@
+    if (!psInfo || (hwnd != lpMsg->hwnd && !IsChild(hwnd, lpMsg->hwnd)))
+       return FALSE;
+ 
++#if __WINE_COMCTL32_VERSION == 6
++   if (PROPSHEET_IsAero(psInfo))
++   {
++      if (lpMsg->message == WM_SYSKEYDOWN && lpMsg->wParam == VK_LEFT &&
++          !psInfo->aero->no_back && aero_back_enabled(hwnd))
++      {
++         PROPSHEET_Back(hwnd);
++         return TRUE;
++      }
++      /* nothing to cancel with */
++      if ((lpMsg->message == WM_KEYDOWN || lpMsg->message == WM_KEYUP) && lpMsg->wParam == VK_ESCAPE &&
++          !(GetWindowLongW(GetDlgItem(hwnd, IDCANCEL), GWL_STYLE) & WS_VISIBLE)) return TRUE;
++      if (lpMsg->message >= WM_KEYFIRST && lpMsg->message <= WM_KEYLAST && psInfo->active_page >= 0)
++      {
++         PSHNOTIFY psn = { { hwnd, 0, PSN_TRANSLATEACCELERATOR }, (LPARAM)lpMsg };
++
++         if (SendMessageW(psInfo->proppage[psInfo->active_page].hwndPage, WM_NOTIFY, 0, (LPARAM)&psn) ==
++             PSNRET_MESSAGEHANDLED) return TRUE;
++      }
++      return IsDialogMessageW(hwnd, lpMsg);
++   }
++#endif
++
+    if (lpMsg->message == WM_KEYDOWN && (GetKeyState(VK_CONTROL) & 0x8000))
+    {
+       int new_page = 0;
+@@ -3242,8 +4074,14 @@
+   {
+     if (!psInfo->usePropPage)
+     {
+-        if (psInfo->ppshheader.phpage[i] &&
+-                psInfo->ppshheader.phpage[i]->magic == HPROPSHEETPAGE_MAGIC)
++        /* Windows leaves out a page that could not be made */
++        if (!psInfo->ppshheader.phpage[i])
++        {
++            n--;
++            psInfo->nPages--;
++            continue;
++        }
++        if (psInfo->ppshheader.phpage[i]->magic == HPROPSHEETPAGE_MAGIC)
+         {
+             psInfo->proppage[n].hpage = psInfo->ppshheader.phpage[i];
+         }
+@@ -3293,8 +4131,14 @@
+   {
+     if (!psInfo->usePropPage)
+     {
+-        if (psInfo->ppshheader.phpage[i] &&
+-                psInfo->ppshheader.phpage[i]->magic == HPROPSHEETPAGE_MAGIC)
++        /* Windows leaves out a page that could not be made */
++        if (!psInfo->ppshheader.phpage[i])
++        {
++            n--;
++            psInfo->nPages--;
++            continue;
++        }
++        if (psInfo->ppshheader.phpage[i]->magic == HPROPSHEETPAGE_MAGIC)
+         {
+             psInfo->proppage[n].hpage = psInfo->ppshheader.phpage[i];
+         }
+@@ -3368,9 +4212,6 @@
+             ppsp->pszTitle = heap_strdupA( lpPropSheetPage->pszTitle );
+     }
+ 
+-    if (ppsp->dwFlags & PSP_HIDEHEADER)
+-        ppsp->dwFlags &= ~(PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE);
+-
+     if (ppsp->dwFlags & PSP_USEHEADERTITLE)
+     {
+         if (!IS_INTRESOURCE( ppsp->pszHeaderTitle ))
+@@ -3424,9 +4265,6 @@
+             ppsp->pszTitle = heap_strdupW( lpPropSheetPage->pszTitle );
+     }
+ 
+-    if (ppsp->dwFlags & PSP_HIDEHEADER)
+-        ppsp->dwFlags &= ~(PSP_USEHEADERTITLE | PSP_USEHEADERSUBTITLE);
+-
+     if (ppsp->dwFlags & PSP_USEHEADERTITLE)
+     {
+         if (!IS_INTRESOURCE( ppsp->pszHeaderTitle ))
+@@ -3772,6 +4610,16 @@
+ {
+   TRACE("hwnd %p, msg=0x%04x, wparam %Ix, lparam %Ix\n", hwnd, uMsg, wParam, lParam);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++  if (uMsg != WM_INITDIALOG)
++  {
++    PropSheetInfo *psInfo = GetPropW(hwnd, PropSheetInfoStr);
++
++    if (psInfo && PROPSHEET_IsAero(psInfo) && psInfo->aero->button_font &&
++        aero_message(hwnd, psInfo, uMsg, wParam, lParam)) return TRUE;
++  }
++#endif
++
+   switch (uMsg)
+   {
+     case WM_INITDIALOG:
+@@ -3833,6 +4681,11 @@
+       if (psInfo->ppshheader.dwFlags & PSH_USEHICON)
+         SendMessageW(hwnd, WM_SETICON, 0, (LPARAM)psInfo->ppshheader.hIcon);
+ 
++#if __WINE_COMCTL32_VERSION == 6
++      if (PROPSHEET_IsAero(psInfo))
++        SendMessageW(hwnd, WM_SETICON, ICON_BIG, SendMessageW(hwnd, WM_GETICON, ICON_SMALL, 0));
++#endif
++
+       psInfo->strPropertiesFor = strCaption;
+ 
+       GetWindowTextW(hwnd, psInfo->strPropertiesFor, MAX_CAPTION_LENGTH);
+@@ -3844,7 +4697,12 @@
+       if (psInfo->ppshheader.dwFlags & INTRNL_ANY_WIZARD)
+       {
+         ShowWindow(hwndTabCtrl, SW_HIDE);
++#if __WINE_COMCTL32_VERSION == 6
++        if (PROPSHEET_IsAero(psInfo)) aero_init(hwnd, psInfo);
++        else
++#endif
+         PROPSHEET_AdjustSizeWizard(hwnd, psInfo);
++        if (!PROPSHEET_IsAero(psInfo))
+         PROPSHEET_AdjustButtonsWizard(hwnd, psInfo);
+         SetFocus(GetDlgItem(hwnd, IDC_NEXT_BUTTON));
+       }
+diff --git a/dlls/comctl32_v6/Makefile.in b/dlls/comctl32_v6/Makefile.in
+index 39fd46d..8698f84 100644
+--- a/dlls/comctl32_v6/Makefile.in
++++ b/dlls/comctl32_v6/Makefile.in
+@@ -1,6 +1,6 @@
+ MODULE    = comctl32_v6.dll
+ IMPORTS   = uuid user32 gdi32 advapi32 imm32 kernelbase oleaut32
+-DELAYIMPORTS = oleacc winmm uxtheme
++DELAYIMPORTS = oleacc winmm uxtheme dwmapi
+ EXTRADEFS = -D_COMCTL32_ -D__WINE_COMCTL32_VERSION=6
+ PARENTSRC = ../comctl32
+ 
+diff --git a/dlls/uxtheme/dialog.c b/dlls/uxtheme/dialog.c
+index a27382a..a9ca2a0 100644
+--- a/dlls/uxtheme/dialog.c
++++ b/dlls/uxtheme/dialog.c
+@@ -41,6 +41,7 @@
+     HRESULT hr;
+     RECT rect;
+     SIZE size;
++    int part;
+ 
+     if (!IsThemeActive())
+         return NULL;
+@@ -60,7 +61,10 @@
+     if (!theme)
+         return NULL;
+ 
+-    hr = GetThemePartSize(theme, NULL, TABP_BODY, 0, NULL, TS_TRUE, &size);
++    /* a page of an Aero wizard has its own body: Windows 7's is plain white */
++    part = flag == ETDT_ENABLEAEROWIZARDTAB && IsThemePartDefined(theme, TABP_AEROWIZARDBODY, 0)
++           ? TABP_AEROWIZARDBODY : TABP_BODY;
++    hr = GetThemePartSize(theme, NULL, part, 0, NULL, TS_TRUE, &size);
+     if (FAILED(hr))
+     {
+         size.cx = 10;
+@@ -75,7 +79,7 @@
+     SetRect(&rect, 0, 0, size.cx, size.cy);
+     /* FIXME: XP draws the tab body bitmap directly without transparency even if there is */
+     FillRect(hdc, &rect, GetSysColorBrush(COLOR_3DFACE));
+-    hr = DrawThemeBackground(theme, hdc, TABP_BODY, 0, &rect, NULL);
++    hr = DrawThemeBackground(theme, hdc, part, 0, &rect, NULL);
+     if (SUCCEEDED(hr))
+     {
+         brush = CreatePatternBrush(bitmap);
+diff --git a/include/prsht.h b/include/prsht.h
+index 1d61979..af81c93 100644
+--- a/include/prsht.h
++++ b/include/prsht.h
+@@ -439,6 +439,7 @@
+ #define PSNRET_NOERROR              0
+ #define PSNRET_INVALID              1
+ #define PSNRET_INVALID_NOCHANGEPAGE 2
++#define PSNRET_MESSAGEHANDLED       3
+ 
+ 
+ #define PSM_SETCURSEL           (WM_USER + 101)
+@@ -478,11 +479,16 @@
+ #define PSM_INDEXTOID           (WM_USER + 134)
+ #define PSM_GETRESULT           (WM_USER + 135)
+ #define PSM_RECALCPAGESIZES     (WM_USER + 136)
++#define PSM_SETNEXTTEXTW        (WM_USER + 137)
++#define PSM_SHOWWIZBUTTONS      (WM_USER + 138)
++#define PSM_ENABLEWIZBUTTONS    (WM_USER + 139)
++#define PSM_SETBUTTONTEXTW      (WM_USER + 140)
+ 
+ #define PSWIZB_BACK             0x00000001
+ #define PSWIZB_NEXT             0x00000002
+ #define PSWIZB_FINISH           0x00000004
+ #define PSWIZB_DISABLEDFINISH   0x00000008
++#define PSWIZB_CANCEL           0x00000010
+ 
+ #define PSBTN_BACK              0
+ #define PSBTN_NEXT              1

@@ -1,0 +1,65 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: icons that name explorer.exe come from the shell's file
+
+Purpose: the icons of Computer, folders and pinned Explorer windows.
+Windows behavior: registry and shortcuts name %SystemRoot%\explorer.exe, which
+has them.
+Wine before: Windows XP's Explorer was looked up only; the file in the Windows
+folder is Wine's, without the icons.
+Change: the file of the shell that runs: C:\xp\xp-explorer.exe or
+C:\w7\w7-explorer.exe.
+Evidence: the icons in Default Programs, Notification Area Icons and jump
+lists on Windows 7, 8.1 and 10 and here.
+Scope: win4wine's sessions of XP and later.
+---
+ dlls/user32/exticon.c | 23 +++++++++++++----------
+ 1 file changed, 13 insertions(+), 10 deletions(-)
+
+diff --git a/dlls/user32/exticon.c b/dlls/user32/exticon.c
+index cf54629..107ed46 100644
+--- a/dlls/user32/exticon.c
++++ b/dlls/user32/exticon.c
+@@ -236,22 +236,25 @@
+ 	return 0;
+ }
+ 
+-/* win4wine: XP's icon locations name its shell, %SystemRoot%\explorer.exe
+- * (My Computer's DefaultIcon, also written by Display Properties' themes).
+- * That file is Wine's desktop manager here; XP's explorer is renamed. */
+-static void get_xp_shell_icon_file( WCHAR *path, DWORD size )
++/* win4wine: icon locations name the shell, %SystemRoot%\explorer.exe (XP's My
++ * Computer, also written by Display Properties' themes; the shortcuts that
++ * Windows 7 and later pin to the taskbar). That file is Wine's desktop manager
++ * here; the shell's own explorer is renamed. */
++static void get_shell_icon_file( WCHAR *path, DWORD size )
+ {
+-    static const WCHAR xp_explorer[] = L"C:\\xp\\xp-explorer.exe";
++    const WCHAR *shell;
+     WCHAR explorer[MAX_PATH];
+     UINT len;
+ 
+-    if (win4wine_shell() != WIN4WINE_SHELL_XP) return;
++    if (win4wine_shell() == WIN4WINE_SHELL_XP) shell = L"C:\\xp\\xp-explorer.exe";
++    else if (win4wine_shell() == WIN4WINE_SHELL_WIN7) shell = L"C:\\w7\\w7-explorer.exe";
++    else return;
+     len = GetSystemWindowsDirectoryW( explorer, ARRAY_SIZE(explorer) );
+     if (!len || len + wcslen( L"\\explorer.exe" ) >= ARRAY_SIZE(explorer)) return;
+     lstrcatW( explorer, L"\\explorer.exe" );
+-    if (wcsicmp( path, explorer ) || GetFileAttributesW( xp_explorer ) == INVALID_FILE_ATTRIBUTES) return;
+-    TRACE( "%s -> %s\n", debugstr_w(path), debugstr_w(xp_explorer) );
+-    lstrcpynW( path, xp_explorer, size );
++    if (wcsicmp( path, explorer ) || GetFileAttributesW( shell ) == INVALID_FILE_ATTRIBUTES) return;
++    TRACE( "%s -> %s\n", debugstr_w(path), debugstr_w(shell) );
++    lstrcpynW( path, shell, size );
+ }
+ 
+ /*************************************************************************
+@@ -325,7 +328,7 @@
+             WARN("File %s not found or path too long\n", debugstr_w(lpszExeFileName));
+             return -1;
+         }
+-        get_xp_shell_icon_file( szExePath, ARRAY_SIZE(szExePath) );
++        get_shell_icon_file( szExePath, ARRAY_SIZE(szExePath) );
+ 
+ map:
+ 	hFile = CreateFileW(szExePath, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, 0);

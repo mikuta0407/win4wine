@@ -1,0 +1,179 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32_v6: which button looks like the default one, and its pulse
+
+Purpose: the look of OK and other default buttons.
+Windows behavior: the focus alone does not make a button look like the default
+one; on Windows Vista and 7 the default button of the active window fades to
+its animated look and back in two seconds, also a split button or command
+link; on Windows 8 and later it does not.
+Wine before: a focused button looked like the default one, and all versions'
+push buttons pulsed.
+Change: as described. Without the pulse, the dialogs of Windows 8 and later
+are no longer painted thirty times a second.
+Evidence: buttons photographed on Windows Vista, 7, 8, 8.1 and 10; 24 instead
+of 532 paint messages in ten seconds of Character Map on Windows 10's shell.
+Scope: the Common Controls 6 in the Windows 7 shell and those that run as it.
+---
+ dlls/comctl32_v6/button.c | 87 +++++++++++++++++++++++++++++++-----------------
+ 1 file changed, 57 insertions(+), 30 deletions(-)
+
+diff --git a/dlls/comctl32_v6/button.c b/dlls/comctl32_v6/button.c
+index acc6d0a..19599b2 100644
+--- a/dlls/comctl32_v6/button.c
++++ b/dlls/comctl32_v6/button.c
+@@ -446,8 +446,9 @@
+         state = STATE_PRESSED;
+     else if (infoPtr->state & BST_HOT)
+         state = STATE_HOT;
+-    else if (infoPtr->state & BST_FOCUS || type == BS_DEFPUSHBUTTON || type == BS_DEFSPLITBUTTON
+-             || (type == BS_DEFCOMMANDLINK && !(style & BS_PUSHLIKE)))
++    /* (Windows 7: the focus alone doesn't show a button as the default one) */
++    else if ((infoPtr->state & BST_FOCUS && !COMCTL32_IsWin7Shell()) || type == BS_DEFPUSHBUTTON ||
++             type == BS_DEFSPLITBUTTON || (type == BS_DEFCOMMANDLINK && !(style & BS_PUSHLIKE)))
+         state = STATE_DEFAULTED;
+     else
+         state = STATE_NORMAL;
+@@ -474,6 +475,7 @@
+                                    : rb_states[check_state][state];
+     case BS_GROUPBOX:
+         return style & BS_PUSHLIKE ? pb_states[state] : gb_states[state];
++
+     default:
+         WARN("Unsupported button type 0x%08x\n", type);
+         return PBS_NORMAL;
+@@ -643,8 +645,8 @@
+             int drawState = get_draw_state(infoPtr);
+             UINT dtflags = BUTTON_BStoDT(style, GetWindowLongW(hWnd, GWL_EXSTYLE)) | accel_format(hWnd);
+ 
+-            if (!infoPtr->pulse_start && (btn_type == BS_PUSHBUTTON || btn_type == BS_DEFPUSHBUTTON) &&
+-                win7_pulse(infoPtr, drawState))
++            if (!infoPtr->pulse_start && (btn_type == BS_DEFPUSHBUTTON || btn_type == BS_DEFSPLITBUTTON ||
++                                          btn_type == BS_DEFCOMMANDLINK) && win7_pulse(infoPtr, drawState))
+             {
+                 infoPtr->pulse_start = GetTickCount() | 1;
+                 SetTimer(hWnd, PULSE_TIMER, 30, NULL);
+@@ -2971,23 +2973,66 @@
+ /**********************************************************************
+  *       Themed Paint Functions
+  */
+-/* Windows 7's default button pulses while its window is active: measured on
++/* The default button pulses while its window is active: measured on Windows 7
+  * SP1, its defaulted look fades linearly into the animating one and back in
+- * PULSE_PERIOD milliseconds. */
++ * PULSE_PERIOD milliseconds, first after half of that. Windows Vista's does the
++ * same, Windows 8's and later ones do not. */
+ static BOOL win7_pulse(const BUTTON_INFO *infoPtr, int state)
+ {
+     return state == PBS_DEFAULTED && COMCTL32_IsWin7Shell() && IsWindowEnabled(infoPtr->hwnd) &&
+-           GetActiveWindow() == GetAncestor(infoPtr->hwnd, GA_ROOT);
++           GetActiveWindow() == GetAncestor(infoPtr->hwnd, GA_ROOT) &&
++           !win4wine_shell_version_is("8");  /* 8, 8.1 and 10 */
+ }
+ 
+ static BYTE pulse_alpha(const BUTTON_INFO *infoPtr)
+ {
+-    DWORD phase = (GetTickCount() - infoPtr->pulse_start) % PULSE_PERIOD;
++    DWORD phase = GetTickCount() - infoPtr->pulse_start;
+ 
++    if (phase < PULSE_PERIOD / 2) return 0;
++    phase = (phase - PULSE_PERIOD / 2) % PULSE_PERIOD;
+     if (phase >= PULSE_PERIOD / 2) phase = PULSE_PERIOD - phase;
+     return phase * 255 / (PULSE_PERIOD / 2);
+ }
+ 
++/* a push button's or command link's background with the default one's pulse */
++static void draw_button_background(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hdc, int part, int state,
++                                   const RECT *rect, const RECT *clip)
++{
++    BYTE alpha = infoPtr->pulse_start && win7_pulse(infoPtr, state) ? pulse_alpha(infoPtr) : 0;
++
++    if (alpha && !clip)
++    {
++        /* the animating look over the background, blended over the defaulted one */
++        int width = rect->right - rect->left, height = rect->bottom - rect->top;
++        BLENDFUNCTION blend = { AC_SRC_OVER, 0, alpha, 0 };
++        HDC mem = CreateCompatibleDC(hdc);
++        HBITMAP bitmap = CreateCompatibleBitmap(hdc, width, height), old = SelectObject(mem, bitmap);
++        RECT mem_rect = { 0, 0, width, height };
++
++        BitBlt(mem, 0, 0, width, height, hdc, rect->left, rect->top, SRCCOPY);
++        DrawThemeBackground(theme, mem, part, PBS_DEFAULTED_ANIMATING, &mem_rect, NULL);
++        DrawThemeBackground(theme, hdc, part, state, rect, NULL);
++        GdiAlphaBlend(hdc, rect->left, rect->top, width, height, mem, 0, 0, width, height, blend);
++        SelectObject(mem, old);
++        DeleteObject(bitmap);
++        DeleteDC(mem);
++    }
++    else
++        DrawThemeBackground(theme, hdc, part, state, rect, clip);
++}
++
++/* The parent's background, and over it the brush that the parent answers for the control.
++ * Since Vista only a parent that leaves WM_PRINTCLIENT to DefWindowProc() gets the brush
++ * drawn (S_FALSE; tests/button-erase.c): the Power Options plans have no grey bars. */
++static void draw_parent_background(const BUTTON_INFO *infoPtr, HDC hdc, HWND parent, RECT *rect, UINT msg)
++{
++    HRESULT hr = DrawThemeParentBackground(infoPtr->hwnd, hdc, rect);
++    HBRUSH brush = (HBRUSH)SendMessageW(parent, msg, (WPARAM)hdc, (LPARAM)infoPtr->hwnd);
++
++    if (!COMCTL32_IsWin7Shell() || hr == S_FALSE)
++        FillRect(hdc, rect, brush ? brush : GetSysColorBrush(COLOR_BTNFACE));
++}
++
+ static void PB_ThemedPaint(HTHEME theme, const BUTTON_INFO *infoPtr, HDC hDC, int state, UINT dtFlags, BOOL focused)
+ {
+     RECT bgRect, labelRect, imageRect, textRect, focusRect;
+@@ -3024,25 +3069,7 @@
+             FillRect(hDC, &bgRect, brush ? brush : GetSysColorBrush(COLOR_BTNFACE));
+         }
+     }
+-    if (infoPtr->pulse_start && win7_pulse(infoPtr, state) && pulse_alpha(infoPtr))
+-    {
+-        /* the animating look over the background, blended over the defaulted one */
+-        int width = bgRect.right - bgRect.left, height = bgRect.bottom - bgRect.top;
+-        BLENDFUNCTION blend = { AC_SRC_OVER, 0, pulse_alpha(infoPtr), 0 };
+-        HDC mem = CreateCompatibleDC(hDC);
+-        HBITMAP bitmap = CreateCompatibleBitmap(hDC, width, height), old = SelectObject(mem, bitmap);
+-        RECT rect = { 0, 0, width, height };
+-
+-        BitBlt(mem, 0, 0, width, height, hDC, bgRect.left, bgRect.top, SRCCOPY);
+-        DrawThemeBackground(theme, mem, BP_PUSHBUTTON, PBS_DEFAULTED_ANIMATING, &rect, NULL);
+-        DrawThemeBackground(theme, hDC, BP_PUSHBUTTON, state, &bgRect, NULL);
+-        GdiAlphaBlend(hDC, bgRect.left, bgRect.top, width, height, mem, 0, 0, width, height, blend);
+-        SelectObject(mem, old);
+-        DeleteObject(bitmap);
+-        DeleteDC(mem);
+-    }
+-    else
+-        DrawThemeBackground(theme, hDC, BP_PUSHBUTTON, state, &bgRect, NULL);
++    draw_button_background(theme, infoPtr, hDC, BP_PUSHBUTTON, state, &bgRect, NULL);
+ 
+     if (cdrf & CDRF_NOTIFYPOSTERASE)
+     {
+@@ -3320,7 +3347,7 @@
+     if (infoPtr->split_style & BCSS_NOSPLIT)
+     {
+         push_rect = rc;
+-        DrawThemeBackground(theme, hDC, BP_PUSHBUTTON, state, &rc, NULL);
++        draw_button_background(theme, infoPtr, hDC, BP_PUSHBUTTON, state, &rc, NULL);
+         GetThemeBackgroundContentRect(theme, hDC, BP_PUSHBUTTON, state, &push_rect, &focus_rect);
+     }
+     else
+@@ -3335,7 +3362,7 @@
+             DrawThemeBackground(theme, hDC, BP_PUSHBUTTON, PBS_PRESSED, &rc, &dropdown_rect);
+             clip = &push_rect;
+         }
+-        DrawThemeBackground(theme, hDC, BP_PUSHBUTTON, state, &rc, clip);
++        draw_button_background(theme, infoPtr, hDC, BP_PUSHBUTTON, state, &rc, clip);
+ 
+         /* Draw the separator */
+         DrawThemeEdge(theme, hDC, BP_PUSHBUTTON, state, &r, EDGE_ETCHED, edge, NULL);
+@@ -3410,7 +3437,7 @@
+     part = GetWindowLongW(infoPtr->hwnd, GWL_STYLE) & BS_PUSHLIKE ? BP_PUSHBUTTON : BP_COMMANDLINK;
+     if (IsThemeBackgroundPartiallyTransparent(theme, part, state))
+         DrawThemeParentBackground(infoPtr->hwnd, hDC, NULL);
+-    DrawThemeBackground(theme, hDC, part, state, &rc, NULL);
++    draw_button_background(theme, infoPtr, hDC, part, state, &rc, NULL);
+ 
+     if (cdrf & CDRF_NOTIFYPOSTERASE)
+     {

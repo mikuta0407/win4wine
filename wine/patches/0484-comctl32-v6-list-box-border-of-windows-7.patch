@@ -1,0 +1,146 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32_v6: the list box's themed border
+
+Purpose: list boxes with the border that input fields have.
+Windows behavior: the styles of Windows 7 and later frame a list box, with
+states for the mouse over it, the focus and a disabled one.
+Wine before: an old border of the classic colours.
+Change: the theme's part for these states.
+Evidence: list boxes on Windows 7, 8, 8.1 and 10 and here.
+Scope: the Common Controls 6 in the Windows 7 shell and those that run as it.
+---
+ dlls/comctl32_v6/listbox.c | 78 +++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 77 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/comctl32_v6/listbox.c b/dlls/comctl32_v6/listbox.c
+index 8beb40d..1be5e4d 100644
+--- a/dlls/comctl32_v6/listbox.c
++++ b/dlls/comctl32_v6/listbox.c
+@@ -88,6 +88,7 @@
+     BOOL        caret_on;       /* Is caret on? */
+     BOOL        captured;       /* Is mouse captured? */
+     BOOL        in_focus;
++    BOOL        hot;            /* the mouse is over it (Windows 7's border) */
+     HFONT       font;           /* Current font */
+     LCID        locale;         /* Current locale for string comparisons */
+     HEADCOMBO  *lphc;           /* ComboLBox */
+@@ -2645,6 +2646,73 @@
+ }
+ 
+ 
++/* The styles of Windows 7 and later frame a list box with a thin border by the
++ * list box's border part for its scroll bars, hot under the mouse and else
++ * focused with the focus. The list of a combo box keeps its plain border. */
++static int win7_border( const LB_DESCR *descr, HTHEME theme, int *state )
++{
++    DWORD style = GetWindowLongW( descr->self, GWL_STYLE );
++
++    if (!theme || !COMCTL32_IsWin7Shell() || !(style & WS_BORDER) || (style & (WS_DLGFRAME | LBS_COMBOBOX)) ||
++        (GetWindowLongW( descr->self, GWL_EXSTYLE ) & WS_EX_CLIENTEDGE) ||
++        !IsThemePartDefined( theme, LBCP_BORDER_NOSCROLL, 0 )) return 0;
++    if (!IsWindowEnabled( descr->self )) *state = LBPSN_DISABLED;
++    else if (descr->hot) *state = LBPSN_HOT;
++    else if (GetFocus() == descr->self) *state = LBPSN_FOCUSED;
++    else *state = LBPSN_NORMAL;
++    if ((style & (WS_HSCROLL | WS_VSCROLL)) == (WS_HSCROLL | WS_VSCROLL)) return LBCP_BORDER_HVSCROLL;
++    if (style & WS_VSCROLL) return LBCP_BORDER_VSCROLL;
++    if (style & WS_HSCROLL) return LBCP_BORDER_HSCROLL;
++    return LBCP_BORDER_NOSCROLL;
++}
++
++static void redraw_win7_border( const LB_DESCR *descr )
++{
++    int state;
++
++    if (win7_border( descr, GetWindowTheme( descr->self ), &state ))
++        RedrawWindow( descr->self, NULL, NULL, RDW_FRAME | RDW_INVALIDATE | RDW_NOCHILDREN );
++}
++
++static void track_hot( LB_DESCR *descr, BOOL hot )
++{
++    TRACKMOUSEEVENT event = { sizeof(event), TME_LEAVE, descr->self, 0 };
++    int state;
++
++    if (descr->hot == hot || !win7_border( descr, GetWindowTheme( descr->self ), &state )) return;
++    descr->hot = hot;
++    if (hot) TrackMouseEvent( &event );
++    redraw_win7_border( descr );
++}
++
++static LRESULT LISTBOX_NCPaint( const LB_DESCR *descr, WPARAM wp, LPARAM lp )
++{
++    HTHEME theme = GetWindowTheme( descr->self );
++    int part, state, cx = GetSystemMetrics( SM_CXBORDER ), cy = GetSystemMetrics( SM_CYBORDER );
++    HRGN region = (HRGN)wp, clip;
++    RECT rect;
++    HDC hdc;
++
++    if (!(part = win7_border( descr, theme, &state ))) return COMCTL32_NCPaint( descr->self, wp, lp, NULL );
++
++    GetWindowRect( descr->self, &rect );
++    clip = CreateRectRgn( rect.left + cx, rect.top + cy, rect.right - cx, rect.bottom - cy );
++    if (region != (HRGN)1) CombineRgn( clip, clip, region, RGN_AND );
++    OffsetRect( &rect, -rect.left, -rect.top );
++
++    hdc = GetWindowDC( descr->self );
++    ExcludeClipRect( hdc, cx, cy, rect.right - cx, rect.bottom - cy );
++    if (IsThemeBackgroundPartiallyTransparent( theme, part, state ))
++        DrawThemeParentBackground( descr->self, hdc, &rect );
++    DrawThemeBackground( theme, hdc, part, state, &rect, NULL );
++    ReleaseDC( descr->self, hdc );
++
++    /* the scroll bars */
++    DefWindowProcW( descr->self, WM_NCPAINT, (WPARAM)clip, 0 );
++    DeleteObject( clip );
++    return 0;
++}
++
+ /***********************************************************************
+  *           ListBoxWndProc_common
+  */
+@@ -2950,6 +3018,7 @@
+ 
+     case WM_ENABLE:
+         InvalidateRect( descr->self, NULL, TRUE );
++        redraw_win7_border( descr );
+         return 0;
+ 
+     case WM_UPDATEUISTATE:
+@@ -2975,7 +3044,7 @@
+         return ret;
+ 
+     case WM_NCPAINT:
+-        return COMCTL32_NCPaint( descr->self, wParam, lParam, NULL );
++        return LISTBOX_NCPaint( descr, wParam, lParam );
+ 
+     case WM_GETOBJECT:
+         if ((LONG)lParam == OBJID_QUERYCLASSNAMEIDX)
+@@ -2998,6 +3067,7 @@
+         descr->caret_on = TRUE;
+         if (descr->focus_item != -1)
+             LISTBOX_DrawFocusRect( descr, TRUE );
++        redraw_win7_border( descr );
+         SEND_NOTIFICATION( descr, LBN_SETFOCUS );
+         return 0;
+     case WM_KILLFOCUS:
+@@ -3006,6 +3076,7 @@
+         descr->wheel_remain = 0;
+         if ((descr->focus_item != -1) && descr->caret_on)
+             LISTBOX_RepaintItem( descr, descr->focus_item, ODA_FOCUS );
++        redraw_win7_border( descr );
+         SEND_NOTIFICATION( descr, LBN_KILLFOCUS );
+         return 0;
+     case WM_HSCROLL:
+@@ -3032,7 +3103,12 @@
+         if (descr->style & LBS_NOTIFY)
+             SEND_NOTIFICATION( descr, LBN_DBLCLK );
+         return 0;
++    case WM_MOUSELEAVE:
++        track_hot( descr, FALSE );
++        break;
++
+     case WM_MOUSEMOVE:
++        track_hot( descr, TRUE );
+         if ( lphc && ((lphc->dwStyle & CBS_DROPDOWNLIST) != CBS_SIMPLE) )
+         {
+             BOOL    captured = descr->captured;

@@ -1,0 +1,149 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, comctl32: Wine's basic controls for Windows' Common Controls
+
+Purpose: buttons, lists and input fields in the disc's libraries that look and
+work like all others.
+Windows behavior: one implementation of these classes for all windows of a
+program.
+Wine before: windows of the disc's Common Controls 6 used its own classes for
+Button, ComboBox, Edit, ListBox and Static, which paint with functions of
+Windows' user32 that Wine does not have.
+Change: when that library registers them, user32 puts Wine's of version 6 in
+their place.
+Evidence: the pages of the Control Panel, file dialogs and wizards of the five
+shells.
+Scope: the Windows 7 shell and those that run as it.
+---
+ dlls/comctl32/commctrl.c |  4 ++-
+ dlls/user32/class.c      | 74 +++++++++++++++++++++++++++++++++++++-----------
+ 2 files changed, 60 insertions(+), 18 deletions(-)
+
+diff --git a/dlls/comctl32/commctrl.c b/dlls/comctl32/commctrl.c
+index 35d487e..88e9ab7 100644
+--- a/dlls/comctl32/commctrl.c
++++ b/dlls/comctl32/commctrl.c
+@@ -210,7 +210,9 @@
+     WCHAR alias[32];
+     WNDCLASSW wc;
+ 
+-    if (!COMCTL32_IsExternalAlias()) return FALSE;
++    /* With the shells of Windows Vista to 10, a program that uses Wine's
++     * Common Controls 6 itself has this module under its usual name. */
++    if (!COMCTL32_IsExternalAlias() && !COMCTL32_IsWin7Shell()) return FALSE;
+     lstrcpyW(alias, L"Win4Wine");
+     lstrcatW(alias, class);
+     if (GetClassInfoW(COMCTL32_hModule, alias, &wc)) return TRUE;
+diff --git a/dlls/user32/class.c b/dlls/user32/class.c
+index 05e21b8..2d17eec 100644
+--- a/dlls/user32/class.c
++++ b/dlls/user32/class.c
+@@ -395,28 +395,71 @@
+ }
+ 
+ 
++static const WCHAR *const shell_controls[] = { L"Button", L"ComboBox", L"ComboLBox", L"Edit", L"ListBox", L"Static" };
++
++/* The index of a control in shell_controls, or -1 */
++static int find_shell_control( const WCHAR *name )
++{
++    unsigned int i;
++
++    if (IS_INTRESOURCE( name )) return -1;
++    for (i = 0; i < ARRAY_SIZE(shell_controls); i++) if (!wcsicmp( name, shell_controls[i] )) return i;
++    return -1;
++}
++
++/* Wine's themed (Common Controls 6) implementation of a control, from the
++ * separately named controls module */
++static BOOL get_wine_control( int control, WNDCLASSEXW *wc )
++{
++    BOOL (WINAPI *register_control)(const WCHAR *);
++    HMODULE controls = LoadLibraryW( L"win4wine-controls.dll" );
++    WCHAR plain[32];
++
++    if (!controls) return FALSE;
++    register_control = (void *)GetProcAddress( controls, "Win4WineRegisterControl" );
++    lstrcpyW( plain, L"Win4Wine" );
++    lstrcatW( plain, shell_controls[control] );
++    wc->cbSize = sizeof(*wc);
++    return register_control && register_control( shell_controls[control] ) && GetClassInfoExW( controls, plain, wc );
++}
++
++/* Windows Vista's to 10's Common Controls 6 (C:\w7\comctl32.dll, which their shell and its DLLs use)
++ * registers these controls too, but they read the state and styles of a window from Windows' own
++ * window structure (GWLP_WOWWORDS), which Wine does not have. Its registration gives Wine's
++ * implementation instead, under the same name and version. */
++static BOOL get_windows_control( const WNDCLASSEXW *wc, WNDCLASSEXW *ret )
++{
++    const WCHAR *native = sizeof(void *) == 8 ? L"C:\\w7\\comctl32.dll" : L"C:\\w7\\wow64\\comctl32.dll";
++    int control = find_shell_control( wc->lpszClassName );
++
++    if (control < 0 || win4wine_shell() != WIN4WINE_SHELL_WIN7) return FALSE;
++    if (!wc->hInstance || wc->hInstance != GetModuleHandleW( native )) return FALSE;
++    if (!get_wine_control( control, ret )) return FALSE;
++    ret->hInstance = wc->hInstance;
++    ret->lpszClassName = wc->lpszClassName;
++    ret->lpszMenuName = NULL;
++    return TRUE;
++}
++
+ /* For the opted-in external XP shell running the native comctl32 without its
+  * SxS activation context: the XP shell's controls are themed v6 controls.
+  * Register Wine's from the separately named controls module as
+  * "win4wine!" + name, versioned so that GetClassName still returns name, and
+- * return that class name; NULL when it is not available. */
++ * return that class name; NULL when it is not available. The shells of Vista
++ * to 10 and their DLLs have their context (get_windows_control). */
+ const WCHAR *external_shell_control_class( const WCHAR *name )
+ {
+     static const WCHAR prefix[] = L"win4wine!";
+-    static const WCHAR *names[] = { L"Button", L"ComboBox", L"ComboLBox", L"Edit", L"ListBox", L"Static" };
+-    static WCHAR classes[ARRAY_SIZE(names)][32];
++    static WCHAR classes[ARRAY_SIZE(shell_controls)][32];
+     static const char signature[] = "Wine builtin DLL";
+-    HMODULE comctl32, controls;
+-    BOOL (WINAPI *register_control)(const WCHAR *);
+-    WCHAR plain[32];
++    HMODULE comctl32;
+     WNDCLASSEXW wc = {sizeof(wc)};
+     struct client_menu_name menu_name;
+     UNICODE_STRING class_name, version;
+-    unsigned int i;
++    int i;
+ 
+-    if (IS_INTRESOURCE( name ) || !win4wine_external_shell()) return NULL;
+-    for (i = 0; i < ARRAY_SIZE(names); i++) if (!wcsicmp( name, names[i] )) break;
+-    if (i == ARRAY_SIZE(names)) return NULL;
++    if (!win4wine_external_shell() || win4wine_shell() == WIN4WINE_SHELL_WIN7) return NULL;
++    if ((i = find_shell_control( name )) < 0) return NULL;
+     if (classes[i][0]) return classes[i];
+     /* Only where XP's comctl32 is loaded; Wine's own finds its classes itself.
+      * A shell process such as rundll32 running XP's Display Properties may
+@@ -433,14 +476,9 @@
+             !memcmp( (IMAGE_DOS_HEADER *)comctl32 + 1, signature, sizeof(signature) ))
+             return NULL;
+     }
+-    if (!(controls = LoadLibraryW( L"win4wine-controls.dll" ))) return NULL;
+-    register_control = (void *)GetProcAddress( controls, "Win4WineRegisterControl" );
+-    lstrcpyW( plain, L"Win4Wine" );
+-    lstrcatW( plain, names[i] );
+-    if (!register_control || !register_control( names[i] ) || !GetClassInfoExW( controls, plain, &wc ))
+-        return NULL;
++    if (!get_wine_control( i, &wc )) return NULL;
+     lstrcpyW( classes[i], prefix );
+-    lstrcatW( classes[i], names[i] );
++    lstrcatW( classes[i], shell_controls[i] );
+     wc.lpszClassName = classes[i];
+     wc.lpszMenuName = NULL;
+     RtlInitUnicodeString( &class_name, classes[i] );
+@@ -467,8 +505,10 @@
+     struct client_menu_name menu_name;
+     WCHAR nameW[MAX_ATOM_LEN + 1];
+     UNICODE_STRING name = RTL_CONSTANT_STRING(nameW), version;
++    WNDCLASSEXW control;
+     ATOM atom;
+ 
++    if (get_windows_control( wc, &control )) wc = &control;
+     init_class_name( &name, wc->lpszClassName );
+     get_class_version( &name, &version, FALSE );
+ 
