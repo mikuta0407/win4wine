@@ -151,7 +151,8 @@ var files = concat(
 		"trebuc.ttf", "trebucbd.ttf", "trebucit.ttf", "trebucbi.ttf", "arial.ttf"), "fonts"),
 	group("themes/Luna", "luna.msstyles"), group("themes", "luna.theme"),
 	// XP's default wallpaper and its 23 default user account pictures (48x48).
-	group("web/wallpaper", "bliss.jpg"),
+	// The other wallpapers are in shl_img.inf (copyWallpapers).
+	group("web/wallpaper", "bliss.jpg", "shl_img.inf"),
 	// Only the cursors are read from user32.dll (greeter/cursors.c); it is kept out of
 	// system32, whose DLLs `w4w create` copies into the prefix.
 	group("resources", "user32.dll"),
@@ -240,7 +241,11 @@ const serviceCab = "sp3.cab"
 // them to an earlier extraction (--only).
 var AddedGroups = []string{"cpl", "tray", "ie", "wmp", "inf", "shell", "media", "duser", "intl", "themes",
 	"screensavers", "com", "network", "credui", "print", "settings", "connections", "fonts", "data", "accessories",
-	"midi", "search", HelpGroup}
+	"midi", "search", wallpaperGroup, HelpGroup}
+
+// wallpaperGroup holds XP's wallpapers. setup.sh leaves it out when the medium
+// is gone, as it does the help.
+const wallpaperGroup = "web/wallpaper"
 
 // HelpGroup holds the .hlp files (HelpFiles). setup.sh leaves it out when the
 // medium is gone: only the help of the dialogs needs it.
@@ -371,7 +376,8 @@ func missingGroups(output string) []string {
 		"accessories": {"accessories/accessor.inf", "accessories/mspaint.exe", "accessories/appwiz.cpl",
 			"accessories/eudcedit.exe", "accessories/banana.ani", "accessories/cmd.exe", "accessories/taskmgr.exe"},
 		"midi": {"midi/gm.dls"}, "search": {"search/srchui.dll", "search/agentsvr.exe", "search/msxml3.dll", "search/query.dll"},
-		HelpGroup: {"help/windows.hlp"},
+		wallpaperGroup: {"web/wallpaper/shl_img.inf"},
+		HelpGroup:      {"help/windows.hlp"},
 	}
 	var out []string
 	for _, g := range AddedGroups {
@@ -526,6 +532,33 @@ func (x *extractor) copyAccessories() {
 	}
 }
 
+// wallpapers are the pictures that INF (shl_img.inf) installs into
+// %windir%\Web\Wallpaper, and the names setup gives them, in the medium's
+// language ("Moon flower.jpg" for moon.jpg). Without Bliss, which `w4w stage`
+// knows by its name on the medium.
+func wallpapers(inf *xpcomponents.Inf) *omap.Map[string, string] {
+	out := omap.New[string, string]()
+	for _, c := range inf.Copies("DefaultInstall") {
+		if c.Directory == "10" && pystr.Lower(c.Subfolder) == `web\wallpaper` && c.Source != "bliss.jpg" {
+			out.Set(c.Source, c.Target)
+		}
+	}
+	return out
+}
+
+func (x *extractor) copyWallpapers() {
+	p := filepath.Join(x.output, wallpaperGroup, "shl_img.inf")
+	if !IsFile(p) {
+		return
+	}
+	inf, err := xpcomponents.Read(p)
+	Must(err)
+	for name, target := range wallpapers(inf).All() {
+		x.renamed.Set(name, target)
+		x.copyOne(name, wallpaperGroup)
+	}
+}
+
 // checkMedia ends the extraction unless the media is Windows XP with SP3, before anything
 // is written to the output. SP2 looks the same up to here, but lacks files that the prefix
 // needs: it would fail much later, or give a desktop that does not work.
@@ -618,6 +651,9 @@ func run(source, output string, only []string) {
 		if groups["accessories"] {
 			x.copyAccessories()
 		}
+		if groups[wallpaperGroup] {
+			x.copyWallpapers()
+		}
 		listed := filepath.Join(output, "manifest.json")
 		var old []any
 		if IsFile(listed) {
@@ -647,6 +683,7 @@ func run(source, output string, only []string) {
 	}
 	x.copyMap(filesMap())
 	x.copyAccessories()
+	x.copyWallpapers()
 	for name := range sounds.All() {
 		x.copyOne(name, "media")
 	}

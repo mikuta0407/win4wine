@@ -111,7 +111,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/shown-file-system.c` | プログラムには C: が NTFS のまま見え、シェルのプロパティに出す名前は Linux のもの（引数: `C:\ ext4 Z:\dev\shm tmpfs`） |
 | `tests/ncm-frames.c` | `SPI_SETNONCLIENTMETRICS` でタイトル バーを高くしたとき、開いている窓（`WM_SETTINGCHANGE` を DefWindowProc に渡さない窓、渡す窓、子プロセスの窓）の枠が変わり、クライアント領域の大きさが変わらないか（`win32u-refit-frames`。参照機の Windows 7、XP、Windows 2000 と同じ。どのシェルのセッションでも。終わりに元の高さに戻す。PASS/FAIL） |
 | `tests/desktop-listview.c` | user32 の序数 2000 が TRUE を返し、デスクトップのリスト ビューが透明（`CLR_NONE`、`LVS_EX_TRANSPARENTBKGND`）か（`user32-ordinal-2000`。参照機の Windows 7 と同じ。デスクトップのあるセッションで。PASS/FAIL） |
-| `tests/foreign-child.c` | ほかのプロセスの子の窓（スクリーン セーバーのプレビュー）が描いたものが画面に出て、`WS_CLIPCHILDREN` の親が描き直しても残るか（`win32u-win7-other-process-children`。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
+| `tests/foreign-child.c` | ほかのプロセスの子の窓（スクリーン セーバーのプレビュー）が描いたものが画面に出て、`WS_CLIPCHILDREN` の親が描き直しても残るか（`win32u-win7-other-process-children`。参照機の Windows 7、実機の XP と同じ。Windows 7 か XP のセッションで。PASS/FAIL） |
 | `tests/replace-attributes.c` | `ReplaceFile` で入れ替えたファイルの属性と日時の一覧（`kernelbase-replacefile-keep-attributes`。参照機の Windows 7 では元のファイルの属性が残る） |
 | `tests/registry-values-by-name.c` | 値を名前で読む答えが、まとめて受け取る場合と 1 つずつの場合で同じか（`ntdll-external-registry-values-by-name`。シェルのセッションの環境で `tests/registry-values-list.sh WINE registry-values-by-name.exe`） |
 | `tests/thread-token.c` | スレッドのトークンの有無を正しく答えるか。自分、別のスレッド、別のプロセス、パイプの相手から受け取る場合（`ntdll-server-external-no-token-known`。PASS/FAIL） |

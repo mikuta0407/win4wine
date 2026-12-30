@@ -822,8 +822,8 @@ if [[ $shell == xp ]]; then
     fi
     # Files that XP Explorer's additions brought, for an extraction made before them.
     read -r -a added <<< "$("$w4w" extract --missing "$assets")"
-    if [[ -z $media && ${added[*]} == help ]]; then
-        printf 'The help of the dialogs ("What'"'"'s This?") needs the ISO: give it with --media to add it\n'
+    if [[ -z $media && ${added[*]} =~ ^(web/wallpaper|help|web/wallpaper help)$ ]]; then
+        printf 'XP'"'"'s other wallpapers or the help of the dialogs ("What'"'"'s This?") need the ISO: give it with --media to add them\n'
     elif ((${#added[@]})); then
         need_media
         printf 'Adding %s to the extraction\n' "${added[*]}"

@@ -277,7 +277,7 @@ func StageFonts(prefix, wine string) {
 	}
 }
 
-// StageMedia copies XP's default wallpaper and user picture from the local
+// StageMedia copies XP's wallpapers and user picture from the local
 // extraction. The files are copied unchanged to the places XP uses;
 // existing files, including a user's own picture, are never replaced.
 func StageMedia(prefix, wine string) {
@@ -302,6 +302,14 @@ func StageMedia(prefix, wine string) {
 		if pyshutil.IsFile(pair[0]) && !pyshutil.Exists(pair[1]) {
 			must(os.MkdirAll(filepath.Dir(pair[1]), 0o777))
 			must(pyshutil.CopyFile(pair[0], pair[1]))
+		}
+	}
+	// XP's other wallpapers, under the names XP's setup gives them.
+	for _, source := range pyshutil.Sorted(pyshutil.Glob(filepath.Join(assets, "web/wallpaper"), "*.jpg")) {
+		target := filepath.Join(prefix, "drive_c/windows/Web/Wallpaper", filepath.Base(source))
+		if filepath.Base(source) != "bliss.jpg" && !pyshutil.Exists(target) {
+			must(os.MkdirAll(filepath.Dir(target), 0o777))
+			must(pyshutil.CopyFile(source, target))
 		}
 	}
 	// Fonts that a later extraction added (MS Mincho in Japanese XP's).

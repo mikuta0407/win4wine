@@ -340,6 +340,12 @@ func Stage(prefix string) {
 			}
 		}
 	}
+	// XP has imgutil.dll in system32. mshtml.dll loads it by its name alone to
+	// decode PNG pictures, so outside iexplore.exe's folder it was not found:
+	// Display Properties' Desktop tab did not show a PNG wallpaper.
+	if source := filepath.Join(ie, "imgutil.dll"); pyshutil.IsFile(source) && !same(source, filepath.Join(system, "imgutil.dll")) {
+		replaceVia(source, filepath.Join(system, ".imgutil.xp"), filepath.Join(system, "imgutil.dll"))
+	}
 	// XP's shell32 runs Control Panel items with C:\windows\rundll32.exe.
 	windows := filepath.Join(prefix, "drive_c/windows")
 	if pyshutil.IsFile(filepath.Join(system, "rundll32.exe")) && !pyshutil.IsFile(filepath.Join(windows, "rundll32.exe")) {

@@ -78,7 +78,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "69"
+const Version = "70"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -363,6 +363,8 @@ func registry(language string) *xpprefix.Reg {
 	// XP's .theme files name their visual style with %ResourceDir%.
 	r.Add(`HKLM\System\CurrentControlSet\Control\Session Manager\Environment`, "ResourceDir",
 		`%SystemRoot%\resources`, "REG_EXPAND_SZ")
+	// Where Display Properties' Desktop tab looks for wallpapers, besides the Windows folder.
+	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion`, "WallPaperDir", `%SystemRoot%\Web\Wallpaper`, "REG_EXPAND_SZ")
 	// The folder task pane, Display Properties' pages and the Start menu's
 	// other classes (xpprefix.Servers).
 	for _, s := range xpprefix.Servers {
