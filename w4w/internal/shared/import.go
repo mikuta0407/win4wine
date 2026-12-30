@@ -1,9 +1,7 @@
 package shared
 
 import (
-	"bytes"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -11,6 +9,7 @@ import (
 	"strings"
 
 	"win4wine/w4w/internal/exit"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/wineinstall"
 )
 
@@ -261,7 +260,7 @@ func (p Prefix) importFiles(old string, roots []string, manifest Manifest, syste
 				return err
 			}
 		}
-		if strings.HasPrefix(low, "drive_c/windows/") && wineFile(path) {
+		if strings.HasPrefix(low, "drive_c/windows/") && shellprefix.WineFile(path) {
 			return nil
 		}
 		// Windows Installer keeps each package under a random name: one that an
@@ -358,19 +357,4 @@ func private(low string) bool {
 func personal(low string) bool {
 	return strings.HasPrefix(low, "drive_c/users/") && !strings.Contains(low, "/start menu/") &&
 		filepath.Base(low) != "desktop.ini"
-}
-
-// wineFile tells whether PATH is one of Wine's own modules, which come with
-// the template.
-func wineFile(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	head := make([]byte, 0x60)
-	if _, err := io.ReadFull(f, head); err != nil {
-		return false
-	}
-	return bytes.Contains(head[0x40:], []byte("Wine builtin DLL")) || bytes.Contains(head[0x40:], []byte("Wine placeholder DLL"))
 }

@@ -7,6 +7,7 @@
 package shellprefix
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"io/fs"
@@ -294,6 +295,20 @@ func Place(source, target, prefix string) {
 	defer os.Remove(path)
 	CopyFile(source, path)
 	Must(os.Rename(path, target))
+}
+
+// WineFile tells whether PATH is one of Wine's own modules.
+func WineFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	head := make([]byte, 0x60)
+	if _, err := io.ReadFull(f, head); err != nil {
+		return false
+	}
+	return bytes.Contains(head[0x40:], []byte("Wine builtin DLL")) || bytes.Contains(head[0x40:], []byte("Wine placeholder DLL"))
 }
 
 // ReadText is Path.read_text() in a UTF-8 locale: strict UTF-8 (a decode

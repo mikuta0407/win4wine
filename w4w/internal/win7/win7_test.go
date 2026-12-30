@@ -86,3 +86,29 @@ func TestFontsSettled(t *testing.T) {
 		}
 	}
 }
+
+// Windows 7's files replace Wine's of the same name, and nothing else.
+func TestThemeFilesReplaceWine(t *testing.T) {
+	dest, assets := t.TempDir(), t.TempDir()
+	write := func(path, text string) string {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	themes := filepath.Join(dest, "drive_c/windows/resources/themes")
+	wine := write(filepath.Join(themes, "aero/aero.msstyles"), "MZ"+strings.Repeat("\x00", 0x3e)+"Wine builtin DLL"+strings.Repeat("\x00", 0x40))
+	own := write(filepath.Join(themes, "nature.theme"), "changed by the user")
+	write(filepath.Join(assets, "themes/Aero/aero.msstyles"), "windows")
+	write(filepath.Join(assets, "themes/nature.theme"), "windows")
+	themeFiles(dest, assets)
+	for path, want := range map[string]string{wine: "windows", own: "changed by the user"} {
+		if got, err := os.ReadFile(path); err != nil || string(got) != want {
+			t.Errorf("%s = %q, %v, want %q", path, got, err, want)
+		}
+	}
+}

@@ -1040,7 +1040,8 @@ func startPanelDefaults(p *prefix, assets string) {
 	}
 }
 
-// themeFiles places Personalization's themes and their backgrounds, where missing.
+// themeFiles places Personalization's themes and their backgrounds, where
+// missing or Wine's own (Wine 12 has an aero.msstyles in the same place).
 func themeFiles(dest, assets string) {
 	windows := filepath.Join(dest, "drive_c/windows")
 	old := filepath.Join(windows, "Resources")
@@ -1080,9 +1081,9 @@ func themeFiles(dest, assets string) {
 				continue
 			}
 			place := folder(pypath.Join(st[1], shellprefix.Relative(path, source)))
-			if !shellprefix.Exists(place) {
+			if !shellprefix.Exists(place) || shellprefix.WineFile(place) {
 				shellprefix.Must(os.MkdirAll(filepath.Dir(place), 0o777))
-				shellprefix.CopyFile(path, place)
+				shellprefix.Place(path, place, tempPrefix)
 			}
 			if pystr.Lower(filepath.Base(path)) == "desktop.ini" {
 				dosAttributes(filepath.Dir(place), 0x1)

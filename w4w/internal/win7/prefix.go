@@ -354,6 +354,15 @@ func (p *prefix) registrations() {
 		p.reg(nt+`\FontSubstitutes`, "MS Shell Dlg", "Microsoft Sans Serif")
 		p.reg(nt+`\FontSubstitutes`, "MS Shell Dlg 2", "Tahoma")
 	}
+	// The pen input of Sticky Notes and the Snipping Tool: Wine 12 has a stub of
+	// the same class, which an update of the prefix registers instead.
+	ink := `Program Files/Common Files/Microsoft Shared/Ink/rtscom.dll`
+	if shellprefix.IsFile(filepath.Join(p.Path, "drive_c", ink)) {
+		for _, view := range []string{"/reg:64", "/reg:32"} {
+			p.Run("reg", "add", `HKLM\Software\Classes\CLSID\{E26B366D-F998-43CE-836F-CB6D904432B0}\InprocServer32`, "/ve",
+				"/t", "REG_EXPAND_SZ", "/d", `%CommonProgramFiles%\Microsoft Shared\Ink\rtscom.dll`, "/f", view)
+		}
+	}
 	for _, kv := range names {
 		for _, view := range []string{"/reg:64", "/reg:32"} {
 			p.Run("reg", "add", `HKCR\CLSID\`+kv[0], "/v", "LocalizedString", "/t", "REG_EXPAND_SZ",
