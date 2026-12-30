@@ -1134,6 +1134,43 @@ static void wait_welcome(double timeout)
     }
 }
 
+/* Wait until the shell has drawn its desktop, which is black at first: its taskbar is
+ * there sooner. A desktop that really is black waits for the whole TIMEOUT. Where X does
+ * not keep the pictures of covered windows, this may end too early, never too late. */
+static void wait_desktop(double timeout)
+{
+    double end = monotonic() + timeout;
+    while (S.welcome && !proc_poll(S.welcome) && !S.stopping && monotonic() < end) {
+        int n;
+        xcb_window_t *windows = top_level(&n);
+        bool drawn = false;
+        for (int i = 0; i < n && !drawn; i++) {
+            xcb_get_property_reply_t *p = property(windows[i], S.class_atom);
+            char *name = p ? g_strndup(xcb_get_property_value(p), xcb_get_property_value_length(p)) : NULL;
+            free(p);
+            bool desktop = name && !g_ascii_strcasecmp(name, "progman") && viewable(windows[i]);
+            g_free(name);
+            xcb_get_geometry_reply_t *g =
+                desktop ? xcb_get_geometry_reply(S.x, xcb_get_geometry(S.x, windows[i]), NULL) : NULL;
+            /* Three lines across it are enough. */
+            for (int part = 1; g && part < 4 && !drawn; part++) {
+                xcb_get_image_reply_t *image = xcb_get_image_reply(
+                    S.x, xcb_get_image(S.x, XCB_IMAGE_FORMAT_Z_PIXMAP, windows[i], 0, g->height * part / 4, g->width, 1,
+                                       0xffffff), NULL);
+                const uint8_t *data = image ? xcb_get_image_data(image) : NULL;
+                for (int k = 0; image && k < xcb_get_image_data_length(image) && !drawn; k++)
+                    drawn = k % 4 != 3 && data[k]; /* not the unused byte */
+                free(image);
+            }
+            free(g);
+        }
+        g_free(windows);
+        if (drawn)
+            return;
+        sleep_seconds(0.03);
+    }
+}
+
 /* Change the line of the log-off screen ('saving', 'shutdown'). */
 static void tell_welcome(const char *word)
 {
@@ -1435,7 +1472,6 @@ static void apply_logon_options(void)
     g_strfreev(lock);
 }
 
-/* Screen savers, the lock screen and the permission prompt, once the shell is up. */
 /* Whether the display manager shows XP's logon screen: greeter/install.sh writes
  * the shown one's desktop file, and removes it with --remove. With another
  * logon screen Win+L only locks, as in the other shells. */
@@ -1447,6 +1483,7 @@ static bool welcome_screen(void)
     return shown;
 }
 
+/* Screen savers, the lock screen and the permission prompt, once the shell is up. */
 static void start_guard(void)
 {
     if (!S.guarded || S.guard)
@@ -2320,6 +2357,8 @@ static void run(void)
                 char *extra = g_strdup_printf(",\n  \"attempt\": %d", attempt);
                 status_write("xp-shell", extra);
                 g_free(extra);
+                if (!S.compositor)
+                    wait_desktop(1.5);
                 hide_welcome();
                 if (attempt == 1)
                     play_logon_sound();
