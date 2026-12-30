@@ -1,0 +1,207 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, hhctrl.ocx, hh, itss: Help in the sessions of Windows 95 to Me
+
+Purpose: the disc's own viewers for its help files.
+Windows behavior: WinHelp and HtmlHelp show a file in WINHLP32.EXE and HH.EXE, which
+draw with the HTML engine of their time.
+Wine before: winhlp32 and hh of Wine, whose HTML needs Gecko: empty windows.
+Change: programs' help opens in C:\win2k\help32.exe and hh.exe, if the disc had them.
+The small windows for one control of a dialog stay Wine's. An address of the its:
+protocol may name a page of another file in place of its own.
+Evidence: Help of 95, 98 and Me, from the Start menu and from programs.
+Scope: WIN4WINE_SHELL_VERSION is 95, 98 or me; its: all processes.
+---
+ dlls/hhctrl.ocx/hhctrl.c | 41 +++++++++++++++++++++++++++++++++++++++++
+ dlls/itss/protocol.c     |  7 ++++++-
+ dlls/user32/winhelp.c    | 37 +++++++++++++++++++++++++++++++++++++
+ programs/hh/main.c       | 15 +++++++++++++++
+ 4 files changed, 99 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/hhctrl.ocx/hhctrl.c b/dlls/hhctrl.ocx/hhctrl.c
+index 14e18bb..b933ce6 100644
+--- a/dlls/hhctrl.ocx/hhctrl.c
++++ b/dlls/hhctrl.ocx/hhctrl.c
+@@ -20,6 +20,7 @@
+  */
+ 
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ #include <stdarg.h>
+ 
+@@ -154,6 +155,44 @@ static BOOL resolve_filename(const WCHAR *env_filename, WCHAR *fullname, DWORD b
+     return TRUE;
+ }
+ 
++/* win4wine: a Windows 9x shell has its own viewer, with the disc's HTML engine beside it, that shows
++ * a program's help in a process of its own */
++static BOOL shell_help_viewer( const WCHAR *filename, UINT command, DWORD_PTR data )
++{
++    static const WCHAR viewer[] = L"C:\\win2k\\hh.exe";
++    WCHAR fullname[MAX_PATH], line[3 * MAX_PATH], *default_index = NULL, *window = NULL;
++    const WCHAR *topic = NULL;
++    STARTUPINFOW startup = { .cb = sizeof(startup) };
++    PROCESS_INFORMATION process;
++    BOOL ret;
++
++    if (!win4wine_shell_is_9x() || GetFileAttributesW( viewer ) == INVALID_FILE_ATTRIBUTES) return FALSE;
++    if (command != HH_DISPLAY_TOPIC && command != HH_DISPLAY_TOC && command != HH_DISPLAY_INDEX &&
++        command != HH_DISPLAY_SEARCH && command != HH_HELP_CONTEXT) return FALSE;
++    if (!resolve_filename( filename, fullname, MAX_PATH, &default_index, &window )) return FALSE;
++    topic = default_index;
++    if (command <= HH_DISPLAY_TOC && data)
++    {
++        topic = wcsstr( (const WCHAR *)data, L"::" );
++        topic = topic ? topic + 2 : (const WCHAR *)data;
++    }
++    if (command == HH_HELP_CONTEXT && data)
++        swprintf( line, ARRAY_SIZE(line), L"\"%s\" -mapid %u %s", viewer, (unsigned int)data, fullname );
++    else if (topic && *topic && lstrlenW( topic ) < MAX_PATH)
++        swprintf( line, ARRAY_SIZE(line), L"\"%s\" %s::%s%s", viewer, fullname, *topic == '/' ? L"" : L"/", topic );
++    else
++        swprintf( line, ARRAY_SIZE(line), L"\"%s\" %s", viewer, fullname );
++    free( default_index );
++    free( window );
++    ret = CreateProcessW( viewer, line, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process );
++    if (ret)
++    {
++        CloseHandle( process.hThread );
++        CloseHandle( process.hProcess );
++    }
++    return ret;
++}
++
+ /******************************************************************
+  *		HtmlHelpW (HHCTRL.OCX.15)
+  */
+@@ -165,6 +204,8 @@ HWND WINAPI HtmlHelpW(HWND caller, LPCWSTR filename, UINT command, DWORD_PTR dat
+           caller, debugstr_w( filename ),
+           command_to_string( command ), data);
+ 
++    if (filename && shell_help_viewer( filename, command, data )) return caller ? caller : GetDesktopWindow();
++
+     switch (command)
+     {
+     case HH_DISPLAY_TOPIC:
+diff --git a/dlls/itss/protocol.c b/dlls/itss/protocol.c
+index f3bd10b..b12ff55 100644
+--- a/dlls/itss/protocol.c
++++ b/dlls/itss/protocol.c
+@@ -225,7 +225,7 @@ static HRESULT WINAPI ITSProtocol_Start(IInternetProtocol *iface, LPCWSTR szUrl,
+     BINDINFO bindinfo;
+     DWORD bindf = 0, len;
+     LPWSTR file_name, mime, object_name, p;
+-    LPCWSTR ptr;
++    LPCWSTR ptr, inner;
+     struct chmFile *chm_file;
+     struct chmUnitInfo chm_object;
+     int res;
+@@ -238,6 +238,11 @@ static HRESULT WINAPI ITSProtocol_Start(IInternetProtocol *iface, LPCWSTR szUrl,
+     if(!ptr)
+         return INET_E_USE_DEFAULT_PROTOCOLHANDLER;
+ 
++    /* a page of another file, by its whole url in the place of the page (Windows Me's Help) */
++    for(inner = wcsstr(ptr, L"::/"); inner; inner = wcsstr(inner + 1, L"::/"))
++        if(skip_schema(inner + 3))
++            ptr = skip_schema(inner + 3);
++
+     memset(&bindinfo, 0, sizeof(bindinfo));
+     bindinfo.cbSize = sizeof(BINDINFO);
+     hres = IInternetBindInfo_GetBindInfo(pOIBindInfo, &bindf, &bindinfo);
+diff --git a/dlls/user32/winhelp.c b/dlls/user32/winhelp.c
+index b689cff..b141eb7 100644
+--- a/dlls/user32/winhelp.c
++++ b/dlls/user32/winhelp.c
+@@ -30,6 +30,7 @@
+ #include "winuser.h"
+ #include "winnls.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(win);
+ 
+@@ -67,6 +68,40 @@ typedef struct
+  */
+ #define WINHELP_MAGIC   0xA1DE505
+ 
++/* win4wine: a Windows 9x shell shows a program's help file in its own viewers, C:\\win2k\\help32.exe
++ * (the disc's winhlp32.exe) or, for a help file that this Windows has as an HTML one, hh.exe. The
++ * small windows of a dialog's controls stay with Wine's winhlp32.exe. */
++static BOOL shell_help_viewer( const char *file, UINT command, ULONG_PTR data )
++{
++    static const char viewer[] = "C:\\win2k\\help32.exe", html[] = "C:\\win2k\\hh.exe";
++    char path[MAX_PATH], line[2 * MAX_PATH], *p;
++    const char *name;
++
++    if (!file || !*file || strlen( file ) > MAX_PATH - 32 || !win4wine_shell_is_9x()) return FALSE;
++    if (command != HELP_CONTEXT && command != HELP_CONTENTS && command != HELP_FINDER &&
++        command != HELP_FORCEFILE && command != HELP_HELPONHELP) return FALSE;
++
++    if ((name = strrchr( file, '\\' ))) name++;
++    else name = file;
++    sprintf( path, "C:\\windows\\help\\%s", name );
++    if (!(p = strrchr( path, '.' )) || strchr( p, '\\' )) p = path + strlen( path );
++    strcpy( p, ".chm" );
++    if (command != HELP_CONTEXT && GetFileAttributesA( path ) != INVALID_FILE_ATTRIBUTES &&
++        GetFileAttributesA( html ) != INVALID_FILE_ATTRIBUTES)
++    {
++        sprintf( line, "%s %s", html, path );
++        return WinExec( line, SW_SHOWNORMAL ) >= 32;
++    }
++    strcpy( p, ".hlp" );
++    if (GetFileAttributesA( file ) != INVALID_FILE_ATTRIBUTES) strcpy( path, file );
++    else if (GetFileAttributesA( path ) == INVALID_FILE_ATTRIBUTES) return FALSE;
++    if (GetFileAttributesA( viewer ) == INVALID_FILE_ATTRIBUTES) return FALSE;
++    if (command == HELP_HELPONHELP) strcpy( path, "winhlp32.hlp" );
++    if (command == HELP_CONTEXT) sprintf( line, "%s -n %lu %s", viewer, (unsigned long)data, path );
++    else sprintf( line, "%s %s", viewer, path );
++    return WinExec( line, SW_SHOWNORMAL ) >= 32;
++}
++
+ /**********************************************************************
+  *		WinHelpA (USER32.@)
+  */
+@@ -78,6 +113,8 @@ BOOL WINAPI WinHelpA( HWND hWnd, LPCSTR lpHelpFile, UINT wCommand, ULONG_PTR dwD
+     WINHELP*            lpwh;
+     LRESULT             ret;
+ 
++    if (shell_help_viewer( lpHelpFile, wCommand, dwData )) return TRUE;
++
+     hDest = FindWindowA("MS_WINHELP", NULL);
+     if (!hDest) 
+     {
+diff --git a/programs/hh/main.c b/programs/hh/main.c
+index 8a00e60..f463265 100644
+--- a/programs/hh/main.c
++++ b/programs/hh/main.c
+@@ -19,15 +19,30 @@
+ #define WIN32_LEAN_AND_MEAN
+ 
+ #include <windows.h>
++#include <stdio.h>
++#include "wine/win4wine.h"
+ 
+ typedef int WINAPI DOWINMAIN(HMODULE hMod, LPSTR cmdline);
+ 
+ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrevInst, LPSTR cmdline, int cmdshow)
+ {
+ 
++    static const char shell_viewer[] = "C:\\win2k\\hh.exe";
+     HMODULE hModule;
+     DOWINMAIN *doWinMain;
+ 
++    /* win4wine: a Windows 9x shell has its own viewer, beside the HTML engine that it needs */
++    if (win4wine_shell_is_9x() && GetFileAttributesA(shell_viewer) != INVALID_FILE_ATTRIBUTES)
++    {
++        char *line = malloc(strlen(cmdline) + 2 * MAX_PATH);
++
++        /* (Windows 98's Help names the file with a variable) */
++        sprintf(line, "%s ", shell_viewer);
++        ExpandEnvironmentStringsA(cmdline, line + strlen(line), strlen(cmdline) + MAX_PATH);
++        if (WinExec(line, cmdshow) >= 32) return 0;
++        free(line);
++    }
++
+     hModule = LoadLibraryA("hhctrl.ocx");
+     doWinMain = (DOWINMAIN*) GetProcAddress(hModule, "doWinMain");
+ 

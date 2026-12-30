@@ -1,0 +1,30 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Windows 2000 refits the frames of all windows too
+
+Purpose: a color scheme with another title font in Windows 2000's Display
+Properties.
+Windows behavior: every open window takes the new fonts and sizes.
+Wine before: each process kept the metrics it read first; the title bars of
+the Linux windows (win4wine's proxy) kept the regular font of the start.
+Change: SPI_SETNONCLIENTMETRICS notifies the windows (0373) in Windows 2000's
+sessions as well.
+Evidence: bold set and unset with a Linux and a Wine window open.
+Scope: Windows 2000's shell.
+---
+ dlls/win32u/sysparams.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 510f9a1..d5119ef 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -6417,7 +6417,8 @@ BOOL WINAPI NtUserSystemParametersInfo( UINT action, UINT val, void *ptr, UINT w
+                   set_entry( &entry_SMCAPTIONLOGFONT, 0, &nm->lfSmCaptionFont, winini ) &&
+                   set_entry( &entry_STATUSLOGFONT, 0, &nm->lfStatusFont, winini ) &&
+                   set_entry( &entry_MESSAGELOGFONT, 0, &nm->lfMessageFont, winini );
+-            if (ret && win4wine_shell() == WIN4WINE_SHELL_WIN7) notify_nc_metrics();
++            if (ret && (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_WIN2K))
++                notify_nc_metrics();
+         }
+         break;
+     }

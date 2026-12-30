@@ -1,0 +1,104 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll, wow64cpu, wow64: data segments of 16-bit code on 64 bits
+
+Purpose: 16-bit programs in a WoW64 build, where a signal or a system call of theirs
+lost the data segments.
+Windows behavior: ds and es are part of a thread's context.
+Wine before: the 32-bit context always had the flat segment in both. After a signal in
+16-bit code, or a system call from a thunk with 16-bit segments, the next access went to
+another place. wow64 also rounded the address of 64-bit arguments up to 8 bytes, where
+i386 has them on 4, or on 2 when 16-bit code made the stack.
+Change: contexts of 16-bit code (whose stack segment is not the flat one) have its data
+segments; the 32-bit side gets them back when they are still valid, else null, as
+Windows does with a freed selector; arguments are read where they are.
+Evidence: the programs of Windows 1.01, 2.11 and 3.11 and the 16-bit parts of 95 to Me,
+in test sessions of all six.
+Scope: all processes. Nothing changes for 32-bit code, whose segments are flat.
+---
+ dlls/ntdll/unix/signal_x86_64.c | 14 ++++++++++----
+ dlls/wow64/wow64_private.h      |  4 +++-
+ dlls/wow64cpu/cpu.c             | 12 ++++++++++++
+ 3 files changed, 25 insertions(+), 5 deletions(-)
+
+diff --git a/dlls/ntdll/unix/signal_x86_64.c b/dlls/ntdll/unix/signal_x86_64.c
+index fa89ec0..22f4f50 100644
+--- a/dlls/ntdll/unix/signal_x86_64.c
++++ b/dlls/ntdll/unix/signal_x86_64.c
+@@ -1405,12 +1405,16 @@ NTSTATUS set_thread_wow64_context( HANDLE handle, const void *ctx, ULONG size )
+         wow_frame->EFlags = context->EFlags;
+         wow_frame->SegCs  = context->SegCs;
+         wow_frame->SegSs  = context->SegSs;
++        if (LOWORD(wow_frame->SegSs) == ds64_sel) wow_frame->SegDs = wow_frame->SegEs = ds64_sel;
+         cpu->Flags |= WOW64_CPURESERVED_FLAG_RESET_STATE;
+     }
+     if (flags & CONTEXT_I386_SEGMENTS)
+     {
+-        wow_frame->SegDs = ds64_sel;
+-        wow_frame->SegEs = ds64_sel;
++        /* only 16-bit code has other data segments than the flat one */
++        BOOL is_16bit = LOWORD(wow_frame->SegSs) != ds64_sel;
++
++        wow_frame->SegDs = is_16bit ? LOWORD(context->SegDs) : ds64_sel;
++        wow_frame->SegEs = is_16bit ? LOWORD(context->SegEs) : ds64_sel;
+         wow_frame->SegFs = amd64_thread_data()->fs;
+         wow_frame->SegGs = ds64_sel;
+     }
+@@ -1507,8 +1511,10 @@ NTSTATUS get_thread_wow64_context( HANDLE handle, void *ctx, ULONG size )
+     }
+     if (needed_flags & CONTEXT_I386_SEGMENTS)
+     {
+-        context->SegDs = ds64_sel;
+-        context->SegEs = ds64_sel;
++        BOOL is_16bit = LOWORD(wow_frame->SegSs) != ds64_sel;
++
++        context->SegDs = is_16bit ? LOWORD(wow_frame->SegDs) : ds64_sel;
++        context->SegEs = is_16bit ? LOWORD(wow_frame->SegEs) : ds64_sel;
+         context->SegFs = amd64_thread_data()->fs;
+         context->SegGs = ds64_sel;
+         context->ContextFlags |= CONTEXT_I386_SEGMENTS;
+diff --git a/dlls/wow64/wow64_private.h b/dlls/wow64/wow64_private.h
+index deca72d..337726e 100644
+--- a/dlls/wow64/wow64_private.h
++++ b/dlls/wow64/wow64_private.h
+@@ -84,7 +84,9 @@ static inline ULONG64 get_ulong64( UINT **args )
+ {
+     ULONG64 ret;
+ 
+-    *args = (UINT *)(((ULONG_PTR)*args + args_alignment - 1) & ~(args_alignment - 1));
++    /* on i386 the arguments follow each other, wherever the stack is: 16-bit code aligns it to words */
++    if (args_alignment > sizeof(UINT))
++        *args = (UINT *)(((ULONG_PTR)*args + args_alignment - 1) & ~(args_alignment - 1));
+     ret = *(ULONG64 *)*args;
+     *args += 2;
+     return ret;
+diff --git a/dlls/wow64cpu/cpu.c b/dlls/wow64cpu/cpu.c
+index 4a49989..b783790 100644
+--- a/dlls/wow64cpu/cpu.c
++++ b/dlls/wow64cpu/cpu.c
+@@ -218,7 +218,17 @@ __ASM_GLOBAL_FUNC( syscall_32to64,
+                    "movl 0xac(%r13),%ecx\n\t"   /* context->Ecx */
+                    "movl 0xc8(%r13),%eax\n\t"   /* context->SegSs */
+                    "movq %rax,0x20(%rsp)\n\t"
++                   "movl 0x98(%r13),%eax\n\t"   /* context->SegDs */
++                   "verr %ax\n\t"               /* (16-bit code may have freed it) */
++                   "jz .Lsyscall_32to64_ds\n\t"
++                   "xorl %eax,%eax\n"
++                   ".Lsyscall_32to64_ds:\n\t"
+                    "mov %ax,%ds\n\t"
++                   "movl 0x94(%r13),%eax\n\t"   /* context->SegEs */
++                   "verr %ax\n\t"
++                   "jz .Lsyscall_32to64_es\n\t"
++                   "xorl %eax,%eax\n"
++                   ".Lsyscall_32to64_es:\n\t"
+                    "mov %ax,%es\n\t"
+                    "mov 0x90(%r13),%fs\n\t"     /* context->SegFs */
+                    "movl 0xc4(%r13),%eax\n\t"   /* context->Esp */
+@@ -296,6 +306,8 @@ __ASM_GLOBAL_FUNC( BTCpuSimulate,
+                    "movl %eax,0xbc(%r13)\n\t"   /* context->SegCs */
+                    "movl ss32_sel(%rip),%eax\n\t"
+                    "movl %eax,0xc8(%r13)\n\t"   /* context->SegSs */
++                   "movl %eax,0x98(%r13)\n\t"   /* context->SegDs */
++                   "movl %eax,0x94(%r13)\n\t"   /* context->SegEs */
+                    "jmp syscall_32to64_return\n" )
+ 
+ 

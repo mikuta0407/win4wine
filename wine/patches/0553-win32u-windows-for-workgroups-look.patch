@@ -1,0 +1,261 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user32: the frames of Windows for Workgroups 3.11
+
+Purpose: 3.11's windows, which are NT 3.51's but for some pixels.
+Windows behavior: the arrows of the boxes and the texts of icons are one pixel further;
+menu bars have their texts on byte boundaries in windows that want their contents there;
+icons in an MDI window count without their title for the scroll bars.
+Wine before: 0427's and 0428's frames only for NT 3.51.
+Change: win4wine_nt351() holds for 3.11, 2.11 and 1.01 too, with the differences of
+3.11. All its 16-bit programs count as made for Windows before 4.0. The shapes of 2.11
+and 1.01 come here; 0554 uses them.
+Evidence: Program Manager, File Manager, Control Panel and Write next to a virtual
+machine of 3.11, dot by dot.
+Scope: WIN4WINE_SHELL_VERSION=wfw311.
+---
+ dlls/user32/mdi.c       |  5 ++++
+ dlls/win32u/defwnd.c    | 14 ++++++++--
+ dlls/win32u/menu.c      |  7 +++++
+ dlls/win32u/sysparams.c |  3 +-
+ dlls/win32u/window.c    |  7 +++++
+ include/wine/nt351.h    | 73 +++++++++++++++++++++++++++++++++++++------------
+ 6 files changed, 88 insertions(+), 21 deletions(-)
+
+diff --git a/dlls/user32/mdi.c b/dlls/user32/mdi.c
+index 12cc8d1..d2fa724 100644
+--- a/dlls/user32/mdi.c
++++ b/dlls/user32/mdi.c
+@@ -1678,6 +1678,11 @@ void WINAPI CalcChildScroll( HWND hwnd, INT scroll )
+             {
+                 RECT rect;
+                 NtUserGetChildRect( list[i], &rect );
++                if ((style & WS_MINIMIZE) && win4wine_nt351()) /* its title is no part of an icon */
++                {
++                    InflateRect( &rect, -(rect.right - rect.left - GetSystemMetrics( SM_CXICON ) - 4) / 2, 0 );
++                    rect.bottom = rect.top + GetSystemMetrics( SM_CYICON ) + 4;
++                }
+                 UnionRect( &childRect, &rect, &childRect );
+             }
+         }
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 44a1872..7e4adc4 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1453,7 +1453,8 @@ static BOOL nt351_caption_box( HWND hwnd, int hittest, RECT *rect )
+ static void nt351_draw_sys_box( HDC hdc, const RECT *rect, BOOL child, BOOL down )
+ {
+     nt351_fill( hdc, rect->left, rect->top, rect->right, rect->bottom, COLOR_BTNFACE );
+-    nt351_shape( hdc, rect, child ? nt351_child_sysmenu : nt351_sysmenu, 0, 0, (rect->bottom - rect->top) / 18 );
++    nt351_shape( hdc, rect, child ? nt351_child_sysmenu : nt351_sysmenu, child && win4wine_nt351_version_is( "wfw311" ), 0,
++                 (rect->bottom - rect->top) / 18 );
+     if (down) NtGdiPatBlt( hdc, rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top, DSTINVERT );
+ }
+ 
+@@ -1461,6 +1462,7 @@ static BOOL nt351_draw_box( HWND hwnd, HDC hdc, int hittest, BOOL down )
+ {
+     DWORD style = get_window_long( hwnd, GWL_STYLE );
+     const char *const *shape;
++    int x = down ? 0 : -1, y = down ? 1 : 0;
+     RECT rect;
+ 
+     if (!nt351_caption_box( hwnd, hittest, &rect )) return FALSE;
+@@ -1473,7 +1475,12 @@ static BOOL nt351_draw_box( HWND hwnd, HDC hdc, int hittest, BOOL down )
+     if (hittest == HTMINBUTTON) shape = nt351_minimize;
+     else shape = (style & WS_MAXIMIZE) ? nt351_restore : nt351_maximize;
+     nt351_face( hdc, &rect, down );
+-    nt351_shape( hdc, &rect, shape, down ? 0 : -1, down ? 1 : 0, (rect.bottom - rect.top) / 18 );
++    if (win4wine_nt351_version_is( "wfw311" ))  /* (its bitmaps have them one pixel away) */
++    {
++        x++;
++        if (shape == nt351_maximize) y--;
++    }
++    nt351_shape( hdc, &rect, shape, x, y, (rect.bottom - rect.top) / 18 );
+     nt351_fill( hdc, rect.left - 1, rect.top, rect.left, rect.bottom, COLOR_WINDOWFRAME );
+     return TRUE;
+ }
+@@ -1578,7 +1585,8 @@ static void nt351_draw_icon( HWND hwnd, HDC hdc, const RECT *rect, BOOL active )
+     if (!icon) icon = LoadImageW( 0, (LPCWSTR)IDI_APPLICATION, IMAGE_ICON, size, size, LR_DEFAULTCOLOR | LR_SHARED );
+ 
+     fill_rect( hdc, rect, get_sys_color_brush( COLOR_APPWORKSPACE ));
+-    NtUserDrawIconEx( hdc, (rect->left + rect->right - size) / 2, rect->top, icon, size, size, 0, 0, DI_NORMAL );
++    if (win4wine_nt351_version_is( "wfw311" )) OffsetRect( &text, 1, 0 );
++    NtUserDrawIconEx( hdc, (text.left + text.right + 1 - size) / 2, rect->top, icon, size, size, 0, 0, DI_NORMAL );
+     text.top += size + 2;
+     if (get_window_text( hwnd, buffer, ARRAY_SIZE( buffer )))
+     {
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 24d0235..4b024e4 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -2416,6 +2416,11 @@ static void calc_menu_item_size( HDC hdc, struct menu_item *item, HWND owner, IN
+             item_height = max( max( item_height, txt_height ),
+                                get_system_metrics( SM_CYMENU ) - 1 );
+             item->rect.right +=  2 * menucharsize.cx;
++            /* Windows 3.1 has the menu bar's texts on byte boundaries when the window wants
++             * its contents there, as Program Manager does */
++            if (win4wine_nt351() && win4wine_nt351_version_is( "wfw311" ) &&
++                (get_class_long( owner, GCL_STYLE, FALSE ) & CS_BYTEALIGNCLIENT))
++                item->rect.right = item->rect.left + ((item->rect.right - item->rect.left + 4) & ~7);
+         }
+         else
+         {
+@@ -3279,6 +3284,8 @@ bk_mode_set:
+             if (item->hbmpItem != HBMMENU_CALLBACK)
+                 rect.left += menucharsize.cx;
+             rect.right -= menucharsize.cx;
++            /* (an item rounded to a byte boundary begins where it would without that) */
++            if (win4wine_nt351()) format ^= DT_CENTER;
+         }
+ 
+         for (i = 0; item->text[i]; i++)
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 0c5d04f..e327976 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -7339,7 +7339,8 @@ int get_system_metrics( int index )
+     case SM_CYMINIMIZED:
+         ncm.cbSize = sizeof(ncm);
+         NtUserSystemParametersInfo( SPI_GETNONCLIENTMETRICS, 0, &ncm, 0 );
+-        if (win4wine_nt351()) return get_system_metrics( SM_CYICONSPACING ) - 8;
++        if (win4wine_nt351())
++            return get_system_metrics( SM_CYICONSPACING ) - (win4wine_nt351_version_is( "wfw311" ) ? 5 : 8);
+         return ncm.iCaptionHeight + 6;
+     case SM_CXMAXTRACK:
+     case SM_CYMAXTRACK:
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 840838c..d9638f3 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -32,6 +32,7 @@
+ #include "ntuser_private.h"
+ #include "wine/opengl_driver.h"
+ #include "wine/server.h"
++#include "wine/nt351.h"
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
+ 
+@@ -5276,6 +5277,12 @@ static POINT get_minimized_pos( HWND hwnd, POINT pt )
+         pt.y >= parent_rect.top  && (pt.y + get_system_metrics( SM_CYMINIMIZED ) < parent_rect.bottom))
+         return pt;  /* The icon already has a suitable position */
+ 
++    /* Program Manager restores its groups while its window has a scroll bar for a moment:
++     * the place it saved stays theirs, as on Windows 3.1 */
++    if (win4wine_nt351() && pt.x >= parent_rect.left && pt.x < parent_rect.right &&
++        pt.y >= parent_rect.top && pt.y < parent_rect.bottom)
++        return pt;
++
+     width  = get_system_metrics( SM_CXMINIMIZED );
+     height = get_system_metrics( SM_CYMINIMIZED );
+ 
+diff --git a/include/wine/nt351.h b/include/wine/nt351.h
+index 66481e7..f2124c4 100644
+--- a/include/wine/nt351.h
++++ b/include/wine/nt351.h
+@@ -1,9 +1,11 @@
+ /*
+  * The look of Windows NT 3.51 (win4wine)
+  *
+- * In a session with Windows NT 3.51's shell (WIN4WINE_SHELL is win2k and
+- * WIN4WINE_SHELL_VERSION nt351) windows have the frames, buttons, scroll
+- * bars and menus of Windows 3.1. The shapes are those of the bitmaps in NT
++ * In a session with Windows NT 3.51's shell or Windows for Workgroups 3.11's
++ * (WIN4WINE_SHELL is win2k and WIN4WINE_SHELL_VERSION nt351 or wfw311) windows have the frames, buttons, scroll
++ * bars and menus of Windows 3.1. With Windows 2.11's or 1.0's (win211 and
++ * win101, win4wine_win2()) they are like that too, but flat, with the shapes
++ * of those versions' display drivers. The shapes are those of the bitmaps in NT
+  * 3.51's winsrv.dll, drawn here in the system colours. win32u (Unix) and
+  * user32 (PE) both draw with these functions.
+  */
+@@ -13,29 +15,31 @@
+ 
+ #include "wine/win4wine.h"
+ 
+-static inline BOOL win4wine_nt351(void)
++static inline BOOL win4wine_nt351_version_is( const char *expected )
+ {
+-    static int nt351 = -1;
+-
+-    if (nt351 < 0)
+-    {
+ #ifdef WINE_UNIX_LIB
+-        const char *version = getenv( "WIN4WINE_SHELL_VERSION" );
+-        nt351 = win4wine_shell() == WIN4WINE_SHELL_WIN2K && version && !strcmp( version, "nt351" );
++    const char *version = getenv( "WIN4WINE_SHELL_VERSION" );
++    return version && !strcmp( version, expected );
+ #else
+-        WCHAR version[8];
+-        nt351 = win4wine_shell() == WIN4WINE_SHELL_WIN2K &&
+-                GetEnvironmentVariableW( L"WIN4WINE_SHELL_VERSION", version, ARRAY_SIZE(version) ) == 5 &&
+-                win4wine_shell_name_is( version, 5, "nt351" );
++    return win4wine_shell_version_is( expected );
+ #endif
+-    }
++}
++
++static inline BOOL win4wine_nt351(void)
++{
++    static int nt351 = -1;
++
++    if (nt351 < 0) nt351 = win4wine_shell() == WIN4WINE_SHELL_WIN2K &&
++                           (win4wine_nt351_version_is( "nt351" ) || win4wine_nt351_version_is( "wfw311" ) || win4wine_win2());
+     return nt351;
+ }
+ 
+-/* A program made for Windows before 4.0: its dialogs are white. */
++/* A program made for Windows before 4.0: its dialogs are white. The 16-bit
++ * ones run in a program of Wine's own. */
+ static inline BOOL win4wine_nt351_program(void)
+ {
+-    return win4wine_nt351() && NtCurrentTeb()->Peb->ImageSubSystemMajorVersion < 4;
++    return win4wine_nt351() && (NtCurrentTeb()->Peb->ImageSubSystemMajorVersion < 4 || win4wine_nt351_version_is( "wfw311" ) ||
++                                win4wine_win2());
+ }
+ 
+ static inline void nt351_fill( HDC hdc, int left, int top, int right, int bottom, int color )
+@@ -62,6 +66,7 @@ static inline void nt351_frame( HDC hdc, const RECT *rect, int width, int color
+ static inline void nt351_face( HDC hdc, const RECT *r, BOOL pressed )
+ {
+     nt351_fill( hdc, r->left, r->top, r->right, r->bottom, COLOR_BTNFACE );
++    if (win4wine_win2()) return;
+     if (pressed)
+     {
+         nt351_fill( hdc, r->left, r->top, r->right, r->top + 1, COLOR_BTNSHADOW );
+@@ -114,4 +119,38 @@ static const char *const nt351_restore[] = { "   #   ", "  ###  ", " ##### ", "#
+ static const char *const nt351_sysmenu[] = { "############# ", "#...........#o", "#############o", " ooooooooooooo", NULL };
+ static const char *const nt351_child_sysmenu[] = { "####### ", "#.....#o", "#######o", " ooooooo", NULL };
+ 
++/* A shape at X, Y */
++static inline void nt351_shape_at( HDC hdc, int x, int y, const char *const *rows )
++{
++    RECT rect = { x, y, x, y };
++
++    while (rows[rect.bottom - y]) rect.bottom++;
++    while (rows[0][rect.right - x]) rect.right++;
++    nt351_shape( hdc, &rect, rows, 0, 0, 1 );
++}
++
++/* Windows 2.11 */
++static const char *const win2_sysmenu[] = { "#################### ", "#                  ##", "#                  ##",
++                                           "#####################", " ####################", NULL };
++static const char *const win2_minimize[] =
++{
++    "   #####    ", "   #   #    ", "   #   ##   ", "   #   ##   ", "   #   ##   ", "   #   ##   ", "   #   ##   ", "   #   ##   ",
++    "####   #### ", " #       ###", "  #     ### ", "   #   ###  ", "    # ###   ", "     ###    ", "      #     ", NULL
++};
++static const char *const win2_maximize[] =
++{
++    "     #      ", "    # ##    ", "   #   ##   ", "  #     ##  ", " #       ## ", "####   #####", "   #   #### ", "   #   ##   ",
++    "   #   ##   ", "   #   ##   ", "   #   ##   ", "   #   ##   ", "   #   ##   ", "   ######   ", "    #####   ", NULL
++};
++static const char *const win2_restore[] =
++{
++    "   #####      #      ", "   #   ##    # ##    ", "   #   ##   #   ##   ", "   #   ##  #     ##  ", "   #   ## #       ## ",
++    "   #   ######   #####", "   #   ##   #   #### ", "   #   ##   #   ##   ", "####   ######   ##   ", " #       ####   ##   ",
++    "  #     ### #   ##   ", "   #   ###  #   ##   ", "    # ###   #   ##   ", "     ###    ######   ", "      #      #####   ", NULL
++};
++/* Windows 1.0 */
++static const char *const win1_sysmenu[] = { "#########", "#########", "         ", "         ", "#########", "#########",
++                                           "         ", "         ", "#########", "#########", NULL };
++static const char *const win1_size[] = { "########", "########", "     ###", "     ###", "     ###", "     ###", "     ###", "     ###", NULL };
++
+ #endif  /* __WINE_WINE_NT351_H */

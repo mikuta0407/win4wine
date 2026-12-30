@@ -1,0 +1,149 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] shell.dll16: the shell hook and the About box of Windows 3.1
+
+Purpose: Task List and About in Windows for Workgroups 3.11.
+Windows behavior: RegisterShellHook tells a window about all top-level windows.
+SHELL.DLL draws the About box with the version, the owner and the memory.
+Wine before: a WH_SHELL hook in shell32.dll, which other processes do not load: nothing
+came. The About box was Wine's.
+Change: an event hook, which runs in the process that asked; in that session the About
+box of the disk's own SHELL.DLL, which is kept under another name.
+Evidence: Program Manager's About box next to the real one.
+Scope: RegisterShellHook: 16-bit programs. About: WIN4WINE_SHELL_VERSION=wfw311.
+---
+ dlls/shell.dll16/shell.c          | 70 +++++++++++++++++++++++++++++++++------
+ dlls/shell.dll16/shell.dll16.spec |  2 +-
+ 2 files changed, 61 insertions(+), 11 deletions(-)
+
+diff --git a/dlls/shell.dll16/shell.c b/dlls/shell.dll16/shell.c
+index 6b7e67a..e24ee33 100644
+--- a/dlls/shell.dll16/shell.c
++++ b/dlls/shell.dll16/shell.c
+@@ -40,6 +40,7 @@
+ #include "wine/winuser16.h"
+ 
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(shell);
+ 
+@@ -62,7 +63,7 @@ static const char lpstrMsgWndDestroyed[] = "OTHERWINDOWDESTROYED";
+ static const char lpstrMsgShellActivate[] = "ACTIVATESHELLWINDOW";
+ 
+ static HWND	SHELL_hWnd = 0;
+-static HHOOK	SHELL_hHook = 0;
++static HWINEVENTHOOK SHELL_hHook = 0;
+ static UINT	uMsgWndCreated = 0;
+ static UINT	uMsgWndDestroyed = 0;
+ static UINT	uMsgShellActivate = 0;
+@@ -232,10 +233,36 @@ BOOL16 WINAPI AboutDlgProc16( HWND16 hWnd, UINT16 msg, WPARAM16 wParam,
+ /*************************************************************************
+  *             ShellAbout   (SHELL.22)
+  */
+-BOOL16 WINAPI ShellAbout16( HWND16 hWnd, LPCSTR szApp, LPCSTR szOtherStuff, HICON16 icon16 )
++BOOL16 WINAPI ShellAbout16( HWND16 hWnd, SEGPTR szApp, SEGPTR szOtherStuff, HICON16 icon16 )
+ {
+-    HICON icon = icon16 ? convert_icon_to_32( icon16 ) : 0;
+-    BOOL ret = ShellAboutA( HWND_32(hWnd), szApp, szOtherStuff, icon );
++    HICON icon;
++    BOOL ret;
++
++    /* Windows 3.1 has the box in SHELL.DLL: the shell session keeps that file under another name */
++    if (win4wine_shell_version_is( "wfw311" ))
++    {
++        HMODULE16 module = LoadLibrary16( "C:\\win2k\\res\\about.dll" );
++        FARPROC16 proc = module > 32 ? GetProcAddress16( module, MAKEINTRESOURCEA(22) ) : NULL;
++
++        if (proc)
++        {
++            WORD args[6];
++            DWORD result = 0;
++
++            args[5] = hWnd;
++            args[4] = SELECTOROF( szApp );
++            args[3] = OFFSETOF( szApp );
++            args[2] = SELECTOROF( szOtherStuff );
++            args[1] = OFFSETOF( szOtherStuff );
++            args[0] = icon16;
++            WOWCallback16Ex( (DWORD)proc, WCB16_PASCAL, sizeof(args), args, &result );
++            FreeLibrary16( module );
++            return LOWORD(result);
++        }
++        if (module > 32) FreeLibrary16( module );
++    }
++    icon = icon16 ? convert_icon_to_32( icon16 ) : 0;
++    ret = ShellAboutA( HWND_32(hWnd), MapSL( szApp ), MapSL( szOtherStuff ), icon );
+     DestroyIcon( icon );
+     return ret;
+ }
+@@ -466,11 +493,11 @@ DWORD WINAPI DoEnvironmentSubst16(LPSTR str,WORD length)
+ /*************************************************************************
+  *				SHELL_HookProc
+  *
+- * 32-bit version of the system-wide WH_SHELL hook.
++ * What the system-wide WH_SHELL hook tells the shell's window.
+  */
+-static LRESULT WINAPI SHELL_HookProc(INT code, WPARAM wParam, LPARAM lParam)
++static LRESULT SHELL_HookProc(INT code, WPARAM wParam, LPARAM lParam)
+ {
+-    TRACE("%i, %x, %08Ix\n", code, wParam, lParam );
++    TRACE("%i, %Ix, %08Ix\n", code, wParam, lParam );
+ 
+     if (SHELL_hWnd)
+     {
+@@ -487,7 +514,30 @@ static LRESULT WINAPI SHELL_HookProc(INT code, WPARAM wParam, LPARAM lParam)
+             break;
+         }
+     }
+-    return CallNextHookEx( SHELL_hHook, code, wParam, lParam );
++    return 0;
++}
++
++/* The hook itself: an event hook, whose calls come to this process. A real
++ * WH_SHELL hook would be called in the others, where this DLL is not loaded. */
++static void CALLBACK shell_window_event( HWINEVENTHOOK hook, DWORD event, HWND hwnd, LONG object, LONG child,
++                                         DWORD thread, DWORD time )
++{
++    static HWND known[256];
++    unsigned int i;
++
++    if (object != OBJID_WINDOW || child) return;
++    for (i = 0; i < ARRAY_SIZE(known) && known[i] != hwnd; i++) {}
++    if (event == EVENT_OBJECT_CREATE)
++    {
++        if (i < ARRAY_SIZE(known) || GetAncestor( hwnd, GA_PARENT ) != GetDesktopWindow() || GetWindow( hwnd, GW_OWNER )) return;
++        for (i = 0; i < ARRAY_SIZE(known); i++) if (!known[i]) { known[i] = hwnd; break; }
++        SHELL_HookProc( HSHELL_WINDOWCREATED, (WPARAM)hwnd, 0 );
++    }
++    else if (event == EVENT_OBJECT_DESTROY && i < ARRAY_SIZE(known))
++    {
++        known[i] = NULL;
++        SHELL_HookProc( HSHELL_WINDOWDESTROYED, (WPARAM)hwnd, 0 );
++    }
+ }
+ 
+ /*************************************************************************
+@@ -511,8 +561,8 @@ BOOL WINAPI RegisterShellHook16(HWND16 hWnd, UINT16 uAction)
+     case 2:  /* register hWnd as a shell window */
+         if( !SHELL_hHook )
+         {
+-            SHELL_hHook = SetWindowsHookExA( WH_SHELL, SHELL_HookProc,
+-                                             GetModuleHandleA("shell32.dll"), 0 );
++            SHELL_hHook = SetWinEventHook( EVENT_OBJECT_CREATE, EVENT_OBJECT_DESTROY, NULL,
++                                           shell_window_event, 0, 0, WINEVENT_OUTOFCONTEXT );
+             if ( SHELL_hHook )
+             {
+                 uMsgWndCreated = RegisterWindowMessageA( lpstrMsgWndCreated );
+diff --git a/dlls/shell.dll16/shell.dll16.spec b/dlls/shell.dll16/shell.dll16.spec
+index df03ace..f543cc0 100644
+--- a/dlls/shell.dll16/shell.dll16.spec
++++ b/dlls/shell.dll16/shell.dll16.spec
+@@ -12,7 +12,7 @@
+  13 pascal -ret16 DragQueryPoint(word ptr) DragQueryPoint16
+  20 pascal -ret16 ShellExecute(word str str str str s_word) ShellExecute16
+  21 pascal -ret16 FindExecutable(str str ptr) FindExecutable16
+- 22 pascal -ret16 ShellAbout(word ptr ptr word) ShellAbout16
++ 22 pascal -ret16 ShellAbout(word segptr segptr word) ShellAbout16
+  33 pascal -ret16 AboutDlgProc(word word word long) AboutDlgProc16
+  34 pascal -ret16 ExtractIcon(word str s_word) ExtractIcon16
+  36 pascal -ret16 ExtractAssociatedIcon(word ptr ptr) ExtractAssociatedIcon16

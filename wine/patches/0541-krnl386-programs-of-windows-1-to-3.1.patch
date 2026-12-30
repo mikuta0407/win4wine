@@ -1,0 +1,345 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] krnl386.exe16: programs of Windows 1, 2 and 3.1
+
+Purpose: the programs on the disks of Windows 1.01, 2.11 and for Workgroups 3.11.
+Windows behavior: lstrcpy and lstrcat return the end of the string before Windows 3.0.
+GlobalMasterHandle gives the list of the memory blocks. DOS gives names in capital
+letters and short paths, keeps a directory for each drive, runs a program with its
+arguments and a way to show the window, and leaves AX = 0100h where Write looks for the
+end of a path. The linkers for Windows 1 and 2 left some fields of the header empty or
+undefined.
+Wine before: Write cut its paths, the MS-DOS Executive crashed on its About box and
+listed long or lower case names, documents did not open, files with such headers were
+refused or got a wrong expected version, and Net Watcher's library ended the process
+because nothing can be mapped at address 0.
+Change: as described. Low memory that the system does not allow to map is read from
+Wine's copy of it. WINEPS.DRV is found by its 16-bit name.
+Evidence: all applications of the three versions, compared with virtual machines of
+them; documents opened from the Executive and File Manager, files saved and read again.
+Scope: all 16-bit programs; the changes for old programs depend on their own version.
+---
+ dlls/krnl386.exe16/dosmem.c           | 18 ++++++------
+ dlls/krnl386.exe16/file.c             |  3 ++
+ dlls/krnl386.exe16/global.c           | 53 +++++++++++++++++++++++++++++++++--
+ dlls/krnl386.exe16/int21.c            | 40 ++++++++++++++++++++++++--
+ dlls/krnl386.exe16/int31.c            |  4 +--
+ dlls/krnl386.exe16/kernel.c           |  2 ++
+ dlls/krnl386.exe16/kernel16_private.h |  2 +-
+ dlls/krnl386.exe16/ne_module.c        | 15 +++++++++-
+ 8 files changed, 121 insertions(+), 16 deletions(-)
+
+diff --git a/dlls/krnl386.exe16/dosmem.c b/dlls/krnl386.exe16/dosmem.c
+index 7ed86e1..67fdb3f 100644
+--- a/dlls/krnl386.exe16/dosmem.c
++++ b/dlls/krnl386.exe16/dosmem.c
+@@ -667,11 +667,15 @@ UINT DOSMEM_Available(void)
+ }
+ 
+ /******************************************************************
+- *		DOSMEM_MapDosLayout
++ *		DOSMEM_MapLowMemory
+  *
+- * Initialize the first MB of memory to look like a real DOS setup
++ * The linear address for one in the first 64 KB: initializes the first MB of
++ * memory to look like a real DOS setup. When the system lets nothing be mapped
++ * down there (vm.mmap_min_addr on Linux) it is in Wine's copy of that memory:
++ * programs such as the network library of Windows for Workgroups 3.11 only
++ * read the interrupt vectors and the BIOS data area.
+  */
+-BOOL DOSMEM_MapDosLayout(void)
++DWORD DOSMEM_MapLowMemory( DWORD base )
+ {
+     static BOOL already_mapped;
+     DWORD old_prot;
+@@ -679,10 +683,8 @@ BOOL DOSMEM_MapDosLayout(void)
+     if (!already_mapped)
+     {
+         if (DOSMEM_dosmem || !VirtualProtect( NULL, DOSMEM_SIZE, PAGE_EXECUTE_READWRITE, &old_prot ))
+-        {
+-            ERR( "Need full access to the first megabyte for DOS mode\n" );
+-            ExitProcess(1);
+-        }
++            return (DWORD)DOSMEM_sysmem + base;
++
+         /* copy the BIOS and ISR area down */
+         memcpy( DOSMEM_dosmem, DOSMEM_sysmem, 0x400 + 0x100 );
+         DOSMEM_sysmem = DOSMEM_dosmem;
+@@ -693,5 +695,5 @@ BOOL DOSMEM_MapDosLayout(void)
+         DOSMEM_MakeIsrStubs();
+         already_mapped = TRUE;
+     }
+-    return TRUE;
++    return base;
+ }
+diff --git a/dlls/krnl386.exe16/file.c b/dlls/krnl386.exe16/file.c
+index 01cf4ac..a8c744b 100644
+--- a/dlls/krnl386.exe16/file.c
++++ b/dlls/krnl386.exe16/file.c
+@@ -502,7 +502,10 @@ UINT16 WINAPI GetTempFileName16( BYTE drive, LPCSTR prefix, UINT16 unique,
+     if (drive & TF_FORCEDRIVE)
+         sprintf(temppath,"%c:", drive & ~TF_FORCEDRIVE );
+     else
++    {
+         GetTempPathA( MAX_PATH, temppath );
++        GetShortPathNameA( temppath, temppath, sizeof(temppath) ); /* old programs end a name at a space */
++    }
+ 
+     if (prefix)
+     {
+diff --git a/dlls/krnl386.exe16/global.c b/dlls/krnl386.exe16/global.c
+index 8006792..5976f30 100644
+--- a/dlls/krnl386.exe16/global.c
++++ b/dlls/krnl386.exe16/global.c
+@@ -906,11 +906,60 @@ HANDLE16 WINAPI FarGetOwner16( HGLOBAL16 handle )
+  * pGlobalHeap and hGlobalHeap.
+  * As Wine doesn't have this structure, we return both values as zero
+  * Applications should interpret this as "No Global Heap"
++ *
++ * Programs for Windows 2 look at it without that check (the MS-DOS Executive
++ * for the free memory in its About box): they get one of three blocks, the
++ * middle one free and as large as the memory of a PC, the last the end mark.
+  */
++#include "pshpack1.h"
++struct real_mode_arena
++{
++    BYTE type;    /* 'M', 'Z' for the last one */
++    WORD owner;   /* 0 for a free block */
++    WORD size;    /* in paragraphs */
++    BYTE unused;
++    WORD prev;
++    WORD next;
++    WORD handle;
++    BYTE pad[4];
++};
++#include "poppack.h"
++
+ DWORD WINAPI GlobalMasterHandle16(void)
+ {
+-    FIXME(": stub\n");
+-    return 0;
++    static WORD master;
++
++    if (GetExeVersion16() >= 0x0300)
++    {
++        FIXME(": stub\n");
++        return 0;
++    }
++    if (!master)
++    {
++        static const WORD sizes[] = { 0, 0x9c00, 0 };
++        HGLOBAL16 handle = GlobalAlloc16( GMEM_FIXED | GMEM_ZEROINIT, 0x40 + 3 * sizeof(struct real_mode_arena) );
++        BYTE *heap = GlobalLock16( handle );
++        struct real_mode_arena *arena = (struct real_mode_arena *)(heap + 0x40);
++        WORD sel[3];
++        int i;
++
++        if (!heap) return 0;
++        for (i = 0; i < 3; i++) sel[i] = SELECTOR_AllocBlock( arena + i, sizeof(*arena), data_segment );
++        for (i = 0; i < 3; i++)
++        {
++            arena[i].type = i < 2 ? 'M' : 'Z';
++            arena[i].owner = i == 1 ? 0 : 0xffff;
++            arena[i].size = sizes[i];
++            arena[i].prev = sel[max( i - 1, 0 )];
++            arena[i].next = sel[min( i + 1, 2 )];
++        }
++        *(WORD *)(heap + 0x04) = 3;       /* the number of blocks */
++        *(WORD *)(heap + 0x06) = sel[0];  /* the first */
++        *(WORD *)(heap + 0x08) = sel[2];  /* the last */
++        *(WORD *)(heap + 0x24) = 0xffff;  /* no expanded memory */
++        master = GlobalHandleToSel16( handle );
++    }
++    return MAKELONG( master, master );
+ }
+ 
+ /***********************************************************************
+diff --git a/dlls/krnl386.exe16/int21.c b/dlls/krnl386.exe16/int21.c
+index e8f1361..9f1ddf3 100644
+--- a/dlls/krnl386.exe16/int21.c
++++ b/dlls/krnl386.exe16/int21.c
+@@ -334,9 +334,16 @@ static BYTE INT21_MapDrive( BYTE drive )
+ static void INT21_SetCurrentDrive( BYTE drive )
+ {
+     WCHAR drivespec[] = {'A', ':', 0};
++    WCHAR current[MAX_PATH];
+ 
+     drivespec[0] += drive;
+ 
++    /* the drive that is left keeps its directory; a process gets only one */
++    if (GetCurrentDirectoryW( MAX_PATH, current ) && current[1] == ':')
++    {
++        WCHAR env_var[4] = { '=', current[0], ':', 0 };
++        SetEnvironmentVariableW( env_var, current );
++    }
+     if (!SetCurrentDirectoryW( drivespec ))
+         TRACE( "Failed to set current drive.\n" );
+ }
+@@ -697,6 +704,7 @@ static BOOL INT21_GetCurrentDirectory( CONTEXT *context, BOOL islong )
+      * Convert into OEM string.
+      */
+     
++    if (!islong) LCMapStringW( LOCALE_SYSTEM_DEFAULT, LCMAP_UPPERCASE, ptr, -1, ptr, lstrlenW( ptr ) + 1 );
+     if (!WideCharToMultiByte(CP_OEMCP, 0, ptr, -1, pathA, 
+                              MAX_PATH, NULL, NULL))
+     {
+@@ -3598,7 +3606,11 @@ static BOOL INT21_FindNext( CONTEXT *context )
+             WideCharToMultiByte(CP_OEMCP, 0, entry.cAlternateFileName, -1,
+                                 dta->filename, 13, NULL, NULL);
+         else
++        {
++            /* DOS has only capital letters */
++            LCMapStringW( LOCALE_SYSTEM_DEFAULT, LCMAP_UPPERCASE, entry.cFileName, -1, entry.cFileName, MAX_PATH );
+             WideCharToMultiByte(CP_OEMCP, 0, entry.cFileName, -1, dta->filename, 13, NULL, NULL);
++        }
+ 
+         if (!memchr(dta->mask,'?',11))
+         {
+@@ -4463,7 +4475,10 @@ void WINAPI DOSVM_Int21Handler( CONTEXT *context )
+         if (!INT21_GetCurrentDirectory( context, FALSE ))
+             bSetDOSExtendedError = TRUE;
+         else
++        {
++            SET_AX( context, 0x0100 ); /* what DOS leaves; Write looks for the end of the path with AL */
+             RESET_CFLAG(context);
++        }
+         break;
+ 
+     case 0x48: /* ALLOCATE MEMORY */
+@@ -4515,12 +4530,33 @@ void WINAPI DOSVM_Int21Handler( CONTEXT *context )
+     case 0x4b: /* "EXEC" - LOAD AND/OR EXECUTE PROGRAM */
+         {
+             char *program = ldt_get_ptr(context->SegDs, context->Edx);
++            char cmdline[MAX_PATH + 260];
++            WORD show = SW_NORMAL;
+             HINSTANCE16 instance;
+ 
+-            TRACE( "EXEC %s\n", program );
++            lstrcpynA( cmdline, program, MAX_PATH );
++            /* the arguments, with their length first, and the parameter for ShowWindow */
++            if (!AL_reg(context) && ldt_is_valid( context->SegEs ))
++            {
++                const LOADPARAMS16 *params = ldt_get_ptr( context->SegEs, context->Ebx );
++                const BYTE *text = ldt_is_valid( SELECTOROF(params->cmdLine) ) ? MapSL( params->cmdLine ) : NULL;
++                const WORD *cmd = ldt_is_valid( SELECTOROF(params->showCmd) ) ? MapSL( params->showCmd ) : NULL;
++
++                if (text)
++                {
++                    int i, len = strlen( cmdline );
++
++                    cmdline[len] = ' ';
++                    for (i = 0; i < text[0] && text[i + 1] && text[i + 1] != '\r'; i++) cmdline[len + i + 1] = text[i + 1];
++                    cmdline[i ? len + i + 1 : len] = 0;
++                }
++                if (cmd && cmd[0] == 2) show = cmd[1];
++            }
++
++            TRACE( "EXEC %s\n", debugstr_a(cmdline) );
+ 
+             RESET_CFLAG(context);
+-            instance = WinExec16( program, SW_NORMAL );
++            instance = WinExec16( cmdline, show );
+             if (instance < 32)
+             {
+                 SET_CFLAG( context );
+diff --git a/dlls/krnl386.exe16/int31.c b/dlls/krnl386.exe16/int31.c
+index ac79f0f..715926d 100644
+--- a/dlls/krnl386.exe16/int31.c
++++ b/dlls/krnl386.exe16/int31.c
+@@ -57,7 +57,7 @@ typedef struct
+     WORD  ss;
+ } REALMODECALL;
+ 
+-static void *real_mode_ptr( WORD seg, WORD off ) { return (void *)((int)seg * 16 + off); }
++static void *real_mode_ptr( WORD seg, WORD off ) { return DOSMEM_MapRealToLinear( MAKELONG( off, seg )); }
+ 
+ static void simulate_real_mode_interrupt( REALMODECALL *ctx, int num )
+ {
+@@ -292,7 +292,7 @@ void WINAPI DOSVM_Int31Handler( CONTEXT *context )
+             TRACE( "set selector base address (0x%04x,0x%08lx)\n", sel, base );
+ 
+             /* check if Win16 app wants to access lower 64K of DOS memory */
+-            if (base < 0x10000) DOSMEM_MapDosLayout();
++            if (base < 0x10000) base = DOSMEM_MapLowMemory( base );
+ 
+             SetSelectorBase( sel, base );
+         }
+diff --git a/dlls/krnl386.exe16/kernel.c b/dlls/krnl386.exe16/kernel.c
+index 72a9cab..8d7dfa8 100644
+--- a/dlls/krnl386.exe16/kernel.c
++++ b/dlls/krnl386.exe16/kernel.c
+@@ -271,6 +271,7 @@ INT16 WINAPI KERNEL_lstrcmp16( LPCSTR str1, LPCSTR str2 )
+ SEGPTR WINAPI lstrcpy16( SEGPTR dst, LPCSTR src )
+ {
+     if (!lstrcpyA( MapSL(dst), src )) dst = 0;
++    else if (GetExeVersion16() < 0x0300) dst += strlen( MapSL(dst) ); /* the end, before Windows 3.0 */
+     return dst;
+ }
+ 
+@@ -281,6 +282,7 @@ SEGPTR WINAPI lstrcat16( SEGPTR dst, LPCSTR src )
+ {
+     /* Windows does not check for NULL pointers here, so we don't either */
+     strcat( MapSL(dst), src );
++    if (GetExeVersion16() < 0x0300) dst += strlen( MapSL(dst) ); /* the end, before Windows 3.0 */
+     return dst;
+ }
+ 
+diff --git a/dlls/krnl386.exe16/kernel16_private.h b/dlls/krnl386.exe16/kernel16_private.h
+index 2fed2f6..7d05358 100644
+--- a/dlls/krnl386.exe16/kernel16_private.h
++++ b/dlls/krnl386.exe16/kernel16_private.h
+@@ -201,7 +201,7 @@ extern BOOL   DOSMEM_InitDosMemory(void);
+ extern LPVOID DOSMEM_MapRealToLinear(DWORD); /* real-mode to linear */
+ extern LPVOID DOSMEM_MapDosToLinear(UINT);   /* linear DOS to Wine */
+ extern UINT   DOSMEM_MapLinearToDos(LPVOID); /* linear Wine to DOS */
+-extern BOOL   DOSMEM_MapDosLayout(void);
++extern DWORD  DOSMEM_MapLowMemory(DWORD);
+ extern LPVOID DOSMEM_AllocBlock(UINT size, WORD* p);
+ extern BOOL   DOSMEM_FreeBlock(void* ptr);
+ extern UINT   DOSMEM_ResizeBlock(void* ptr, UINT size, BOOL exact);
+diff --git a/dlls/krnl386.exe16/ne_module.c b/dlls/krnl386.exe16/ne_module.c
+index aeb0a2e..f3ca3e9 100644
+--- a/dlls/krnl386.exe16/ne_module.c
++++ b/dlls/krnl386.exe16/ne_module.c
+@@ -568,7 +568,9 @@ static HMODULE16 build_module( const void *mapping, SIZE_T mapping_size, LPCSTR
+      * FIXME: should this check be reversed in order to be less strict?
+      * (only fail for OS/2 ne_exetyp 0x01 here?) */
+     if ((ne_header->ne_exetyp != 0x02 /* Windows */)
+-        && (ne_header->ne_exetyp != 0x04) /* Windows 386 */)
++        && (ne_header->ne_exetyp != 0x04) /* Windows 386 */
++        && (ne_header->ne_exetyp != 0x00) /* the linkers for Windows 2 set none */
++        && ne_header->ne_ver != 4) /* those for Windows 1 left something there */
+         return ERROR_BAD_FORMAT;
+ 
+     size = sizeof(NE_MODULE) +
+@@ -605,6 +607,12 @@ static HMODULE16 build_module( const void *mapping, SIZE_T mapping_size, LPCSTR
+     /* check programs for default minimal stack size */
+     if (!(pModule->ne_flags & NE_FFLAGS_LIBMODULE) && (pModule->ne_stack < 0x1400))
+         pModule->ne_stack = 0x1400;
++    if (ne_header->ne_ver == 4) /* made for Windows 1, whose linkers left anything in the last fields */
++    {
++        pModule->ne_exetyp = 0x02;
++        pModule->ne_flagsothers = 0;
++        pModule->ne_expver = 0x0101;
++    }
+ 
+     pModule->self         = hModule;
+     pModule->mapping      = mapping;
+@@ -625,6 +633,8 @@ static HMODULE16 build_module( const void *mapping, SIZE_T mapping_size, LPCSTR
+     for (i = ne_header->ne_cseg; i > 0; i--, pSeg++)
+     {
+         memcpy( pData, pSeg, sizeof(*pSeg) );
++        /* the high bits were a priority for discarding it, before one of them was for 32-bit code */
++        if (ne_header->ne_ver == 4) ((SEGTABLEENTRY *)pData)->flags &= ~0xe000;
+         pData += sizeof(SEGTABLEENTRY);
+     }
+ 
+@@ -1113,6 +1123,9 @@ HINSTANCE16 WINAPI LoadModule16( LPCSTR name, LPVOID paramBlock )
+ 
+     TRACE("name %s, paramBlock %p\n", name, paramBlock);
+ 
++    /* WIN.INI names the 32-bit driver of a printer; the 16-bit one has another name */
++    if (lib_only && !stricmp( name, "wineps.drv" )) name = "wineps16.drv";
++
+     /* Load module */
+ 
+     if ( (hModule = NE_GetModuleByFilename(name) ) != 0 )

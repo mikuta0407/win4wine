@@ -1,0 +1,127 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] cmd, conhost: the MS-DOS Prompt of the older desktops
+
+Purpose: the first lines, the title and the icon of the command prompt.
+Windows behavior: COMMAND.COM says its version and copyright; the window is called
+"MS-DOS Prompt" and has the MS-DOS icon; Windows 3.1 shows a box with hints first.
+Wine before: "Microsoft Windows 5.0.2195", with Wine's icon.
+Change: the words of Windows Me, 98, 95 and of MS-DOS 6.22 (3.11) and 3.30 (2.11, 1.01).
+The box leaves out the line on Alt+Enter, which does nothing here.
+Evidence: the real prompts of the virtual machines.
+Scope: by WIN4WINE_SHELL_VERSION.
+---
+ programs/cmd/wcmdmain.c   | 36 ++++++++++++++++++++++++++++++++++--
+ programs/conhost/window.c | 13 +++++++++++--
+ 2 files changed, 45 insertions(+), 4 deletions(-)
+
+diff --git a/programs/cmd/wcmdmain.c b/programs/cmd/wcmdmain.c
+index a47a624..08da386 100644
+--- a/programs/cmd/wcmdmain.c
++++ b/programs/cmd/wcmdmain.c
+@@ -30,6 +30,7 @@
+ #include "wcmd.h"
+ #include "shellapi.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(cmd);
+ 
+@@ -60,7 +61,7 @@ WCHAR quals[MAXSTRING], param1[MAXSTRING], param2[MAXSTRING];
+ FOR_CONTEXT *forloopcontext; /* The 'for' loop context */
+ BOOL delayedsubst = FALSE; /* The current delayed substitution setting */
+ 
+-WCHAR anykey[100], version_string[100];
++WCHAR anykey[100], version_string[128];
+ 
+ static BOOL unicodeOutput = FALSE;
+ 
+@@ -4937,6 +4938,19 @@ static void WCMD_setup(void)
+     cmd = WCMD_format_string(WCMD_LoadMessage(WCMD_VERSION), osver);
+     lstrcpyW(version_string, cmd);
+     LocalFree(cmd);
++    /* Windows 95's to Me's command prompt starts with COMMAND.COM's words */
++    if (win4wine_shell_version_is("me"))
++        lstrcpyW(version_string, L"Microsoft(R) Windows Millennium\r\n   (C)Copyright Microsoft Corp 1981-1999.\r\n");
++    else if (win4wine_shell_version_is("98"))
++        lstrcpyW(version_string, L"Microsoft(R) Windows 98\r\n   (C)Copyright Microsoft Corp 1981-1999.\r\n");
++    else if (win4wine_shell_version_is("95"))
++        lstrcpyW(version_string, L"Microsoft(R) Windows 95\r\n   (C)Copyright Microsoft Corp 1981-1996.\r\n");
++    else if (win4wine_shell_version_is("wfw311"))
++        lstrcpyW(version_string, L"\r\nMicrosoft(R) MS-DOS(R) Version 6.22\r\n"
++                                 L"             (C)Copyright Microsoft Corp 1981-1994.\r\n");
++    else if (win4wine_shell_version_is("win211") || win4wine_shell_version_is("win101"))
++        lstrcpyW(version_string, L"\r\nMicrosoft(R) MS-DOS(R)  Version 3.30\r\n"
++                                 L"             (C)Copyright Microsoft Corp 1981-1987\r\n");
+ 
+     /* init for loop context */
+     forloopcontext = NULL;
+@@ -4974,7 +4988,9 @@ int __cdecl wmain(int argc, WCHAR *argvW[])
+     }
+ 
+     GetStartupInfoW(&startupInfo);
+-    SetConsoleTitleW(startupInfo.lpTitle ? startupInfo.lpTitle : WCMD_LoadMessage(WCMD_CONSTITLE));
++    if (win4wine_shell_is_9x() || win4wine_shell_version_is("wfw311")) SetConsoleTitleW(L"MS-DOS Prompt");
++    else if (win4wine_shell_version_is("win211") || win4wine_shell_version_is("win101")) SetConsoleTitleW(L"COMMAND");
++    else SetConsoleTitleW(startupInfo.lpTitle ? startupInfo.lpTitle : WCMD_LoadMessage(WCMD_CONSTITLE));
+ 
+     /* Note: cmd.exe /c dir does not get a new color, /k dir does */
+     set_console_default_color(parameters.default_color);
+@@ -4986,7 +5002,23 @@ int __cdecl wmain(int argc, WCHAR *argvW[])
+             return errorlevel;
+     }
+     else
++    {
++        /* what Windows 3.11 says first (without its line on Alt+Enter, which does nothing here) */
++        if (win4wine_shell_version_is("wfw311"))
++            WCMD_output_asis(L"\r\n"
++                L"       \x2554\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550"
++                L"\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550"
++                L"\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550"
++                L"\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2557\r\n"
++                L"       \x2551  \x25a0 Type EXIT and press ENTER to quit this MS-DOS prompt and    \x2551\r\n"
++                L"       \x2551    return to Windows.                                          \x2551\r\n"
++                L"       \x2551  \x25a0 Press ALT+TAB to switch to Windows or another application.  \x2551\r\n"
++                L"       \x255a\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550"
++                L"\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550"
++                L"\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550"
++                L"\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x2550\x255d\r\n");
+         WCMD_output_asis(version_string);
++    }
+ 
+     /* Loop forever getting commands and executing them. */
+     if (echo_mode) WCMD_output_asis(L"\r\n");
+diff --git a/programs/conhost/window.c b/programs/conhost/window.c
+index a2768a3..85ecf4d 100644
+--- a/programs/conhost/window.c
++++ b/programs/conhost/window.c
+@@ -2533,19 +2533,28 @@ static void set_program_icon( struct console *console )
+     HANDLE process;
+     HICON icon;
+     BOOL ret;
+-    int i;
++    int i, index = 0;
+ 
+     if (NtQueryInformationProcess( GetCurrentProcess(), ProcessBasicInformation, &info, sizeof(info), NULL )) return;
+     if (!(process = OpenProcess( PROCESS_QUERY_LIMITED_INFORMATION, FALSE, info.InheritedFromUniqueProcessId ))) return;
+     ret = QueryFullProcessImageNameW( process, 0, path, &len );
+     CloseHandle( process );
+     if (!ret) return;
++    /* Windows 9x's prompt has the MS-DOS icon */
++    if (win4wine_shell_is_9x() && len > 8 && !wcsicmp( path + len - 8, L"\\cmd.exe" ))
++        wcscpy( path, L"C:\\windows\\system32\\pifmgr.dll" );
++    /* and Windows 3.1's the one that Program Manager has for it */
++    if (win4wine_shell_version_is( "wfw311" ) && len > 8 && !wcsicmp( path + len - 8, L"\\cmd.exe" ))
++    {
++        wcscpy( path, L"C:\\windows\\progman.exe" );
++        index = 9;
++    }
+ 
+     for (i = 0; i < ARRAY_SIZE(icons); i++)
+     {
+         int size = GetSystemMetrics( icons[i].metric );
+         icon = NULL;
+-        if (PrivateExtractIconsW( path, 0, size, size, &icon, NULL, 1, 0 ) == 1 && icon)
++        if (PrivateExtractIconsW( path, index, size, size, &icon, NULL, 1, 0 ) == 1 && icon)
+             SendMessageW( console->win, WM_SETICON, icons[i].type, (LPARAM)icon );
+     }
+ }

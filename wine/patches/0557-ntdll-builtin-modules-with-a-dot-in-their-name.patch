@@ -1,0 +1,40 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: updates of built-in modules with a dot in their name
+
+Purpose: that a prefix gets the new windows.ui.dll, twinapi.appcore.dll and others of a
+newer Wine.
+Wine before: such a module calls itself windows.ui, without .dll. The loader took that
+for another module than the file's name says, and used the old copy in system32 for
+ever.
+Change: a name that lacks only the extension is the same one.
+Evidence: windows.ui.dll and twinapi.appcore.dll of this build in an old prefix.
+Scope: built-in modules whose own name ends without .dll.
+---
+ dlls/ntdll/unix/loader.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/dlls/ntdll/unix/loader.c b/dlls/ntdll/unix/loader.c
+index cb700dd..07bfabb 100644
+--- a/dlls/ntdll/unix/loader.c
++++ b/dlls/ntdll/unix/loader.c
+@@ -1258,6 +1258,20 @@ static NTSTATUS find_builtin_dll( UNICODE_STRING *nt_name, ANSI_STRING *exp_name
+ 
+     InitializeObjectAttributes( &attr, nt_name, 0, 0, NULL );
+ 
++    /* a module like windows.ui.dll calls itself windows.ui */
++    if (exp_name && exp_name->Length && nt_name->Length >= (exp_name->Length + 4) * sizeof(WCHAR))
++    {
++        static const char dllW[] = ".dll";
++        const WCHAR *name = nt_name->Buffer + nt_name->Length / sizeof(WCHAR) - 4 - exp_name->Length;
++
++        for (i = 0; i < exp_name->Length + 4; i++)
++        {
++            char c = i < exp_name->Length ? exp_name->Buffer[i] : dllW[i - exp_name->Length];
++            if ((name[i] | 0x20) != (c | 0x20)) break;
++        }
++        if (i == exp_name->Length + 4) exp_name = NULL;
++    }
++
+     if (!exp_name || !exp_name->Length)
+     {
+         len = nt_name->Length / sizeof(WCHAR);

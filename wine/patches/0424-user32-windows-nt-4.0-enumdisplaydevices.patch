@@ -1,0 +1,95 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: EnumDisplayDevices as Windows NT 4.0 had it
+
+Purpose: the Settings page of Windows NT 4.0's Display applet.
+Windows behavior: EnumDisplayDevices of Windows NT 4.0 has three parameters,
+without the flags, and counts from 1. Since Windows 2000 it has four and counts
+from 0.
+Wine before: the call took four parameters off the stack of a caller that had
+pushed three, and the applet ended.
+Change: a caller whose module has the image and system version 4.0, in a
+process whose Windows version is NT 4.0, gets the old function. Every other
+caller, EnumDisplayDevicesA too, goes to the function as before.
+Evidence: the page shows the screen's modes.
+Scope: 32-bit modules of version 4.0 in Windows NT 4.0 processes.
+---
+ dlls/user32/sysparams.c | 48 ++++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 44 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
+index d8ec07d..0773e4a 100644
+--- a/dlls/user32/sysparams.c
++++ b/dlls/user32/sysparams.c
+@@ -1125,6 +1125,13 @@ NTSTATUS WINAPI User32CallEnumDisplayMonitor( void *args, ULONG size )
+     return NtCallbackReturn( &ret, sizeof(ret), STATUS_SUCCESS );
+ }
+ 
++BOOL WINAPI enum_display_devices( LPCWSTR device, DWORD index, DISPLAY_DEVICEW *info, DWORD flags )
++{
++    UNICODE_STRING str;
++    RtlInitUnicodeString( &str, device );
++    return NT_SUCCESS(NtUserEnumDisplayDevices( &str, index, info, flags ));
++}
++
+ /***********************************************************************
+  *		EnumDisplayDevicesA (USER32.@)
+  */
+@@ -1140,7 +1147,7 @@ BOOL WINAPI EnumDisplayDevicesA( LPCSTR device, DWORD index, DISPLAY_DEVICEA *in
+         deviceW.Buffer = NULL;
+ 
+     ddW.cb = sizeof(ddW);
+-    ret = EnumDisplayDevicesW( deviceW.Buffer, index, &ddW, flags );
++    ret = enum_display_devices( deviceW.Buffer, index, &ddW, flags );
+     RtlFreeUnicodeString( &deviceW );
+ 
+     if (!ret)
+@@ -1161,13 +1168,46 @@ BOOL WINAPI EnumDisplayDevicesA( LPCSTR device, DWORD index, DISPLAY_DEVICEA *in
+ /***********************************************************************
+  *		EnumDisplayDevicesW (USER32.@)
+  */
++#ifdef __i386__
++
++/* Windows NT 4.0's function had three parameters, without the flags, and
++ * counted from 1. Its own modules (image and system version 4.0), such as the
++ * Display applet, call it so in a process with that Windows version. */
++BOOL WINAPI enum_display_devices_abi( const void *caller )
++{
++    const TEB *teb = NtCurrentTeb();
++    const IMAGE_NT_HEADERS *nt;
++    HMODULE module;
++
++    if (teb->Peb->OSMajorVersion != 4 || teb->Peb->OSPlatformId != VER_PLATFORM_WIN32_NT) return FALSE;
++    if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                             caller, &module ) || !(nt = RtlImageNtHeader( module ))) return FALSE;
++    return nt->OptionalHeader.MajorImageVersion == 4 && !nt->OptionalHeader.MinorImageVersion &&
++           nt->OptionalHeader.MajorOperatingSystemVersion == 4;
++}
++
++BOOL WINAPI enum_display_devices_nt4( LPCWSTR device, DWORD index, DISPLAY_DEVICEW *info )
++{
++    return index && enum_display_devices( device, index - 1, info, 0 );
++}
++
++__ASM_STDCALL_FUNC( EnumDisplayDevicesW, 16,
++                    "pushl (%esp)\n\t"
++                    "call " __ASM_STDCALL("enum_display_devices_abi",4) "\n\t"
++                    "testl %eax,%eax\n\t"
++                    "jnz 1f\n\t"
++                    "jmp " __ASM_STDCALL("enum_display_devices",16) "\n"
++                    "1:\tjmp " __ASM_STDCALL("enum_display_devices_nt4",12) )
++
++#else
++
+ BOOL WINAPI EnumDisplayDevicesW( LPCWSTR device, DWORD index, DISPLAY_DEVICEW *info, DWORD flags )
+ {
+-    UNICODE_STRING str;
+-    RtlInitUnicodeString( &str, device );
+-    return NT_SUCCESS(NtUserEnumDisplayDevices( &str, index, info, flags ));
++    return enum_display_devices( device, index, info, flags );
+ }
+ 
++#endif
++
+ /**********************************************************************
+  *              GetAutoRotationState [USER32.@]
+  */

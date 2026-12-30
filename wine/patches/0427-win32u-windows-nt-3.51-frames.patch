@@ -1,0 +1,724 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: the frames and menus of Windows NT 3.51
+
+Purpose: Windows NT 3.51's shell (--shell nt351).
+Windows behavior: windows have the frame of Windows 3.1: a coloured border with
+the marks of its corners, a centred title, the system menu's box at the left
+and the minimize and maximize buttons at the right; minimized windows inside
+another are icons with their title; menus are flat.
+Wine before: the frame of Windows 95 and later only.
+Change: in a session with WIN4WINE_SHELL_VERSION=nt351 these parts are drawn so,
+in the system colours. include/wine/nt351.h has the shapes for win32u and
+user32.
+Evidence: Program Manager, File Manager and dialogs compared with the bitmaps
+in the CD's winsrv.dll and with pictures of Windows NT 3.51.
+Scope: Windows NT 3.51's sessions only.
+---
+ dlls/win32u/defwnd.c    | 275 ++++++++++++++++++++++++++++++++++++++++++++++--
+ dlls/win32u/menu.c      |  41 ++++++--
+ dlls/win32u/sysparams.c |   4 +
+ include/Makefile.in     |   1 +
+ include/wine/nt351.h    | 117 ++++++++++++++++++++
+ 5 files changed, 420 insertions(+), 18 deletions(-)
+ create mode 100644 include/wine/nt351.h
+
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 87b3956..80caa4f 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -28,6 +28,7 @@
+ #include "ntuser_private.h"
+ #include "wine/server.h"
+ #include "wine/win4wine.h"
++#include "wine/nt351.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(win);
+ 
+@@ -109,6 +110,18 @@ static BOOL has_static_outer_frame( UINT ex_style )
+     return (ex_style & (WS_EX_STATICEDGE|WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE;
+ }
+ 
++/* Windows NT 3.51's frames. The sizing frame is a black line, the border's
++ * colour and another black line; a dialog's (WS_EX_DLGMODALFRAME, or
++ * WS_DLGFRAME alone) a black line and a band in the caption's colour; any
++ * other window with a caption has a line only. */
++static int nt351_frame_width( DWORD style, DWORD ex_style )
++{
++    if (style & WS_THICKFRAME) return get_system_metrics( SM_CXFRAME );
++    if ((ex_style & WS_EX_DLGMODALFRAME) || (style & WS_CAPTION) == WS_DLGFRAME) return 5;
++    if ((style & WS_BORDER) || (ex_style & WS_EX_STATICEDGE) || !(style & (WS_CHILD | WS_POPUP))) return 1;
++    return 0;
++}
++
+ static BOOL has_menu( HWND hwnd, UINT style )
+ {
+     return (style & (WS_CHILD | WS_POPUP)) != WS_CHILD && get_menu( hwnd );
+@@ -302,6 +315,15 @@ BOOL adjust_window_rect( RECT *rect, DWORD style, BOOL menu, DWORD ex_style, UIN
+ 
+     NtUserSystemParametersInfoForDpi( SPI_GETNONCLIENTMETRICS, 0, &ncm, 0, dpi );
+ 
++    if (win4wine_nt351())
++    {
++        /* (WS_OVERLAPPED alone is a window without a frame here, as below) */
++        if ((style & (WS_THICKFRAME | WS_CAPTION)) || (ex_style & (WS_EX_DLGMODALFRAME | WS_EX_STATICEDGE)))
++            adjust = nt351_frame_width( style, ex_style );
++    }
++    else
++    {
++
+     if ((ex_style & (WS_EX_STATICEDGE|WS_EX_DLGMODALFRAME)) == WS_EX_STATICEDGE)
+         adjust = 1; /* for the outer frame always present */
+     else if ((ex_style & WS_EX_DLGMODALFRAME) || (style & (WS_THICKFRAME|WS_DLGFRAME)))
+@@ -312,6 +334,7 @@ BOOL adjust_window_rect( RECT *rect, DWORD style, BOOL menu, DWORD ex_style, UIN
+ 
+     if ((style & (WS_BORDER|WS_DLGFRAME)) || (ex_style & WS_EX_DLGMODALFRAME))
+         adjust++; /* The other border */
++    }
+ 
+     InflateRect( rect, adjust, adjust );
+ 
+@@ -1224,7 +1247,12 @@ static void get_inside_rect( HWND hwnd, enum coords_relative relative, RECT *rec
+     get_window_rect_rel( hwnd, relative, rect, get_thread_dpi() );
+ 
+     /* Remove frame from rectangle */
+-    if (has_thick_frame( style, ex_style ) || has_wide_frame( style, ex_style ))
++    if (win4wine_nt351())
++    {
++        int width = nt351_frame_width( style, ex_style );
++        InflateRect( rect, -width, -width );
++    }
++    else if (has_thick_frame( style, ex_style ) || has_wide_frame( style, ex_style ))
+     {
+         InflateRect( rect, -get_system_metrics( SM_CXFRAME ), -get_system_metrics( SM_CYFRAME ));
+     }
+@@ -1394,10 +1422,197 @@ static void draw_caption_bar( HDC hdc, const RECT *rect, DWORD style, BOOL activ
+     }
+ }
+ 
++/* The boxes in a Windows NT 3.51 caption: the system menu's on the left, and
++ * Minimize and Maximize, each only when the window has it, on the right,
++ * with a black line between. */
++static BOOL nt351_caption_box( HWND hwnd, int hittest, RECT *rect )
++{
++    DWORD style = get_window_long( hwnd, GWL_STYLE );
++    DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
++    int size = get_system_metrics( ex_style & WS_EX_TOOLWINDOW ? SM_CYSMCAPTION : SM_CYCAPTION ) - 1;
++
++    if ((style & WS_CAPTION) != WS_CAPTION) return FALSE;
++    get_inside_rect( hwnd, COORDS_WINDOW, rect, style, ex_style );
++    rect->bottom = rect->top + size;
++    if (hittest == HTSYSMENU)
++    {
++        rect->right = rect->left + size;
++        return (style & WS_SYSMENU) != 0;
++    }
++    if (ex_style & WS_EX_TOOLWINDOW) return FALSE;
++    if (hittest == HTMINBUTTON)
++    {
++        if (style & WS_MAXIMIZEBOX) rect->right -= size + 1;
++        rect->left = rect->right - size;
++        return (style & WS_MINIMIZEBOX) != 0;
++    }
++    rect->left = rect->right - size;
++    return (style & WS_MAXIMIZEBOX) != 0;
++}
++
++static void nt351_draw_sys_box( HDC hdc, const RECT *rect, BOOL child, BOOL down )
++{
++    nt351_fill( hdc, rect->left, rect->top, rect->right, rect->bottom, COLOR_BTNFACE );
++    nt351_shape( hdc, rect, child ? nt351_child_sysmenu : nt351_sysmenu, 0, 0, (rect->bottom - rect->top) / 18 );
++    if (down) NtGdiPatBlt( hdc, rect->left, rect->top, rect->right - rect->left, rect->bottom - rect->top, DSTINVERT );
++}
++
++static BOOL nt351_draw_box( HWND hwnd, HDC hdc, int hittest, BOOL down )
++{
++    DWORD style = get_window_long( hwnd, GWL_STYLE );
++    const char *const *shape;
++    RECT rect;
++
++    if (!nt351_caption_box( hwnd, hittest, &rect )) return FALSE;
++    if (hittest == HTSYSMENU)
++    {
++        nt351_draw_sys_box( hdc, &rect, (style & WS_CHILD) != 0, down );
++        nt351_fill( hdc, rect.right, rect.top, rect.right + 1, rect.bottom, COLOR_WINDOWFRAME );
++        return TRUE;
++    }
++    if (hittest == HTMINBUTTON) shape = nt351_minimize;
++    else shape = (style & WS_MAXIMIZE) ? nt351_restore : nt351_maximize;
++    nt351_face( hdc, &rect, down );
++    nt351_shape( hdc, &rect, shape, down ? 0 : -1, down ? 1 : 0, (rect.bottom - rect.top) / 18 );
++    nt351_fill( hdc, rect.left - 1, rect.top, rect.left, rect.bottom, COLOR_WINDOWFRAME );
++    return TRUE;
++}
++
++/* The frame; RECT becomes what is inside it. */
++static void nt351_draw_frame( HDC hdc, RECT *rect, BOOL active, DWORD style, DWORD ex_style )
++{
++    int width = nt351_frame_width( style, ex_style );
++
++    if (!width) return;
++    nt351_frame( hdc, rect, 1, COLOR_WINDOWFRAME );
++    if (style & WS_THICKFRAME)
++    {
++        int corner = width + get_system_metrics( SM_CYSIZE );
++        RECT inner = *rect;
++
++        InflateRect( &inner, -1, -1 );
++        nt351_frame( hdc, &inner, width - 2, active ? COLOR_ACTIVEBORDER : COLOR_INACTIVEBORDER );
++        InflateRect( &inner, 2 - width, 2 - width );
++        nt351_frame( hdc, &inner, 1, COLOR_WINDOWFRAME );
++        /* the corners' notches */
++        if (rect->right - rect->left > 2 * corner)
++        {
++            nt351_fill( hdc, rect->left + corner, rect->top, rect->left + corner + 1, inner.top, COLOR_WINDOWFRAME );
++            nt351_fill( hdc, rect->right - corner - 1, rect->top, rect->right - corner, inner.top, COLOR_WINDOWFRAME );
++            nt351_fill( hdc, rect->left + corner, inner.bottom, rect->left + corner + 1, rect->bottom, COLOR_WINDOWFRAME );
++            nt351_fill( hdc, rect->right - corner - 1, inner.bottom, rect->right - corner, rect->bottom, COLOR_WINDOWFRAME );
++        }
++        if (rect->bottom - rect->top > 2 * corner)
++        {
++            nt351_fill( hdc, rect->left, rect->top + corner, inner.left, rect->top + corner + 1, COLOR_WINDOWFRAME );
++            nt351_fill( hdc, rect->left, rect->bottom - corner - 1, inner.left, rect->bottom - corner, COLOR_WINDOWFRAME );
++            nt351_fill( hdc, inner.right, rect->top + corner, rect->right, rect->top + corner + 1, COLOR_WINDOWFRAME );
++            nt351_fill( hdc, inner.right, rect->bottom - corner - 1, rect->right, rect->bottom - corner, COLOR_WINDOWFRAME );
++        }
++    }
++    else if (width > 1)
++    {
++        RECT band = *rect;
++        InflateRect( &band, -1, -1 );
++        nt351_frame( hdc, &band, width - 1, active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION );
++    }
++    InflateRect( rect, -width, -width );
++}
++
++static void nt351_draw_caption( HWND hwnd, HDC hdc, const RECT *rect, BOOL active, DWORD style, DWORD ex_style )
++{
++    NONCLIENTMETRICSW ncm = { .cbSize = sizeof(ncm) };
++    RECT text = *rect, box;
++    WCHAR buffer[256];
++
++    text.bottom--;
++    nt351_fill( hdc, rect->left, text.bottom, rect->right, rect->bottom, COLOR_WINDOWFRAME );
++    fill_rect( hdc, &text, get_sys_color_brush( active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION ));
++    if (nt351_draw_box( hwnd, hdc, HTSYSMENU, FALSE )) text.left += text.bottom - text.top + 1;
++    if (nt351_draw_box( hwnd, hdc, HTMAXBUTTON, FALSE ) && nt351_caption_box( hwnd, HTMAXBUTTON, &box ))
++        text.right = box.left - 1;
++    if (nt351_draw_box( hwnd, hdc, HTMINBUTTON, FALSE ) && nt351_caption_box( hwnd, HTMINBUTTON, &box ))
++        text.right = box.left - 1;
++
++    if (get_window_text( hwnd, buffer, ARRAY_SIZE( buffer )))
++    {
++        HFONT font, prev;
++        RECT extent = text;
++        LOGFONTW *lf = ex_style & WS_EX_TOOLWINDOW ? &ncm.lfSmCaptionFont : &ncm.lfCaptionFont;
++
++        NtUserSystemParametersInfo( SPI_GETNONCLIENTMETRICS, 0, &ncm, 0 );
++        font = NtGdiHfontCreate( lf, sizeof(*lf), 0, 0, NULL );
++        prev = NtGdiSelectFont( hdc, font );
++        NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor,
++                               get_sys_color( active ? COLOR_CAPTIONTEXT : COLOR_INACTIVECAPTIONTEXT ), NULL );
++        NtGdiGetAndSetDCDword( hdc, NtGdiSetBkMode, TRANSPARENT, NULL );
++        /* a title that does not fit begins at the left */
++        DrawTextW( hdc, buffer, -1, &extent, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT );
++        text.left += 2;
++        text.right -= 2;
++        DrawTextW( hdc, buffer, -1, &text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX |
++                   (extent.right - extent.left > text.right - text.left ? DT_LEFT : DT_CENTER) );
++        NtGdiDeleteObjectApp( NtGdiSelectFont( hdc, prev ));
++    }
++}
++
++/* A minimized child window: its icon and below it its title. (A top level
++ * window's icon is on the desktop, which win4wine's nt351-shell.exe draws.) */
++static void nt351_draw_icon( HWND hwnd, HDC hdc, const RECT *rect, BOOL active )
++{
++    ICONMETRICSW im = { .cbSize = sizeof(im) };
++    RECT text = *rect, extent;
++    int size = get_system_metrics( SM_CXICON );
++    HICON icon = 0;
++    WCHAR buffer[256];
++    WND *win = get_win_ptr( hwnd );
++
++    if (win && win != WND_OTHER_PROCESS && win != WND_DESKTOP)
++    {
++        icon = win->hIcon;
++        release_win_ptr( win );
++    }
++    if (!icon) icon = (HICON)get_class_long_ptr( hwnd, GCLP_HICON, FALSE );
++    /* (Program Manager's groups) */
++    if (!icon) icon = (HICON)send_message( hwnd, WM_QUERYDRAGICON, 0, 0 );
++    if (!icon) icon = LoadImageW( 0, (LPCWSTR)IDI_APPLICATION, IMAGE_ICON, size, size, LR_DEFAULTCOLOR | LR_SHARED );
++
++    fill_rect( hdc, rect, get_sys_color_brush( COLOR_APPWORKSPACE ));
++    NtUserDrawIconEx( hdc, (rect->left + rect->right - size) / 2, rect->top, icon, size, size, 0, 0, DI_NORMAL );
++    text.top += size + 2;
++    if (get_window_text( hwnd, buffer, ARRAY_SIZE( buffer )))
++    {
++        COLORREF back = get_sys_color( COLOR_APPWORKSPACE );
++        HFONT font, prev;
++
++        NtUserSystemParametersInfo( SPI_GETICONMETRICS, sizeof(im), &im, 0 );
++        font = NtGdiHfontCreate( &im.lfFont, sizeof(im.lfFont), 0, 0, NULL );
++        prev = NtGdiSelectFont( hdc, font );
++        NtGdiGetAndSetDCDword( hdc, NtGdiSetBkMode, TRANSPARENT, NULL );
++        extent = text;
++        DrawTextW( hdc, buffer, -1, &extent, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX | DT_CALCRECT );
++        if (active)
++        {
++            OffsetRect( &extent, (text.right - text.left - (extent.right - extent.left)) / 2, 0 );
++            extent.left = max( extent.left - 2, text.left );
++            extent.right = min( extent.right + 2, text.right );
++            extent.bottom = min( extent.bottom, text.bottom );
++            fill_rect( hdc, &extent, get_sys_color_brush( COLOR_ACTIVECAPTION ));
++        }
++        NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, active ? get_sys_color( COLOR_CAPTIONTEXT ) :
++                               GetRValue(back) + GetGValue(back) + GetBValue(back) > 3 * 127 ? RGB(0,0,0) : RGB(255,255,255), NULL );
++        DrawTextW( hdc, buffer, -1, &text, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX );
++        NtGdiDeleteObjectApp( NtGdiSelectFont( hdc, prev ));
++    }
++}
++
+ /* Draw the system icon */
+ BOOL draw_nc_sys_button( HWND hwnd, HDC hdc, BOOL down )
+ {
+-    HICON icon = get_nc_icon_for_window( hwnd );
++    HICON icon;
++
++    if (win4wine_nt351()) return nt351_draw_box( hwnd, hdc, HTSYSMENU, down );
++    icon = get_nc_icon_for_window( hwnd );
+ 
+     if (icon)
+     {
+@@ -1672,6 +1887,7 @@ static void draw_close_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
+     DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
+     UINT flags = DFCS_CAPTIONCLOSE;
+ 
++    if (win4wine_nt351()) return;
+     get_inside_rect( hwnd, COORDS_WINDOW, &rect, style, ex_style );
+ 
+     /* A tool window has a smaller Close button */
+@@ -1708,6 +1924,11 @@ static void draw_max_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
+     DWORD style = get_window_long( hwnd, GWL_STYLE );
+     DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
+ 
++    if (win4wine_nt351())
++    {
++        nt351_draw_box( hwnd, hdc, HTMAXBUTTON, down );
++        return;
++    }
+     /* never draw maximize box when window has WS_EX_TOOLWINDOW style */
+     if (ex_style & WS_EX_TOOLWINDOW) return;
+ 
+@@ -1731,6 +1952,11 @@ static void draw_min_button( HWND hwnd, HDC hdc, BOOL down, BOOL grayed )
+     DWORD style = get_window_long( hwnd, GWL_STYLE );
+     DWORD ex_style = get_window_long( hwnd, GWL_EXSTYLE );
+ 
++    if (win4wine_nt351())
++    {
++        nt351_draw_box( hwnd, hdc, HTMINBUTTON, down );
++        return;
++    }
+     /* never draw minimize box when window has WS_EX_TOOLWINDOW style */
+     if (ex_style & WS_EX_TOOLWINDOW) return;
+ 
+@@ -2028,12 +2254,21 @@ static void nc_paint( HWND hwnd, HRGN clip, HDC target )
+ 
+     NtGdiSelectPen( hdc, get_sys_color_pen( COLOR_WINDOWFRAME ));
+ 
+-    if (has_static_outer_frame( ex_style ))
++    if (win4wine_nt351())
++    {
++        if (style & WS_MINIMIZE)
++        {
++            if (style & WS_CHILD) nt351_draw_icon( hwnd, hdc, &rect, active );
++            goto done;
++        }
++        nt351_draw_frame( hdc, &rect, active, style, ex_style );
++    }
++    else if (has_static_outer_frame( ex_style ))
+         draw_rect_edge( hdc, &rect, BDR_SUNKENOUTER, BF_RECT | BF_ADJUST, 1 );
+     else if (has_big_frame( style, ex_style ))
+         draw_rect_edge( hdc, &rect, EDGE_RAISED, BF_RECT | BF_ADJUST, 1 );
+ 
+-    draw_nc_frame( hdc, &rect, active, style, ex_style );
++    if (!win4wine_nt351()) draw_nc_frame( hdc, &rect, active, style, ex_style );
+ 
+     if ((style & WS_CAPTION) == WS_CAPTION)
+     {
+@@ -2048,7 +2283,9 @@ static void nc_paint( HWND hwnd, HRGN clip, HDC target )
+             rect.top += get_system_metrics( SM_CYCAPTION );
+         }
+ 
+-        if (intersect_rect( &rfuzz, &r, &clip_rect ))
++        if (!intersect_rect( &rfuzz, &r, &clip_rect )) /* nothing to draw */;
++        else if (win4wine_nt351()) nt351_draw_caption( hwnd, hdc, &r, active, style, ex_style );
++        else
+             draw_nc_caption( hdc, &r, hwnd, style, ex_style, active );
+     }
+ 
+@@ -2097,6 +2334,7 @@ static void nc_paint( HWND hwnd, HRGN clip, HDC target )
+         }
+     }
+ 
++done:
+     if (target) NtGdiRestoreDC( hdc, saved );
+     else NtUserReleaseDC( hwnd, hdc );
+ }
+@@ -2213,6 +2451,9 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
+     style = get_window_long( hwnd, GWL_STYLE );
+     ex_style = get_window_long( hwnd, GWL_EXSTYLE );
+ 
++    /* an icon is all caption */
++    if (win4wine_nt351() && (style & WS_MINIMIZE)) return HTCAPTION;
++
+     if (PtInRect( &rects.client, pt )) return HTCLIENT;
+ 
+     /* Check borders */
+@@ -2263,7 +2504,12 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
+     }
+     else  /* No thick frame */
+     {
+-        if (has_wide_frame( style, ex_style ))
++        if (win4wine_nt351())
++        {
++            int width = nt351_frame_width( style, ex_style );
++            InflateRect( &rects.window, -width, -width );
++        }
++        else if (has_wide_frame( style, ex_style ))
+             InflateRect( &rects.window, -get_system_metrics( SM_CXFRAME ),
+                          -get_system_metrics( SM_CYFRAME ));
+         else if (has_dialog_frame( style, ex_style ))
+@@ -2285,6 +2531,20 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
+         if (!PtInRect( &rects.window, pt ))
+         {
+             BOOL min_or_max_box = (style & WS_SYSMENU) && (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX));
++            if (win4wine_nt351())
++            {
++                static const int boxes[] = { HTSYSMENU, HTMINBUTTON, HTMAXBUTTON };
++                RECT window, box;
++                int i;
++
++                get_window_rect( hwnd, &window, get_thread_dpi() );
++                for (i = 0; i < ARRAY_SIZE(boxes); i++)
++                {
++                    if (!nt351_caption_box( hwnd, boxes[i], &box )) continue;
++                    if (pt.x >= window.left + box.left && pt.x < window.left + box.right) return boxes[i];
++                }
++                return HTCAPTION;
++            }
+             if (ex_style & WS_EX_LAYOUTRTL)
+             {
+                 /* Check system menu */
+@@ -2669,11 +2929,12 @@ static HBRUSH handle_control_color( HDC hdc, UINT type )
+ 
+     if (type == CTLCOLOR_EDIT || type == CTLCOLOR_LISTBOX)
+         NtGdiGetAndSetDCDword( hdc, NtGdiSetBkColor, get_sys_color( COLOR_WINDOW ), NULL );
+-    else
++    else if (!win4wine_nt351_program()) /* (whose dialogs are white) */
+     {
+         NtGdiGetAndSetDCDword( hdc, NtGdiSetBkColor, get_sys_color( COLOR_3DFACE ), NULL);
+         return get_sys_color_brush( COLOR_3DFACE );
+     }
++    else NtGdiGetAndSetDCDword( hdc, NtGdiSetBkColor, get_sys_color( COLOR_WINDOW ), NULL );
+ 
+     return get_sys_color_brush( COLOR_WINDOW );
+ }
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index f23ca66..5b37ab6 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -29,6 +29,7 @@
+ #include "wine/server.h"
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
++#include "wine/nt351.h"
+ #include "vssym32.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(menu);
+@@ -130,6 +131,12 @@ typedef struct
+ /* Margins for popup menus */
+ #define MENU_MARGIN  3
+ 
++/* (NT 3.51's popup menus have a black line around them, no edge) */
++static int menu_margin(void)
++{
++    return win4wine_nt351() ? 1 : MENU_MARGIN;
++}
++
+ #define ITEM_PREV  -1
+ #define ITEM_NEXT  1
+ 
+@@ -2190,7 +2197,7 @@ static void get_bitmap_item_size( struct menu_item *item, SIZE *size, HWND owner
+     case (INT_PTR)HBMMENU_MBAR_MINIMIZE_D:
+     case (INT_PTR)HBMMENU_MBAR_CLOSE:
+     case (INT_PTR)HBMMENU_MBAR_CLOSE_D:
+-        size->cx = get_system_metrics( SM_CYMENU ) - 4;
++        size->cx = get_system_metrics( SM_CYMENU ) - (win4wine_nt351() ? 1 : 4);
+         size->cy = size->cx;
+         return;
+     case (INT_PTR)HBMMENU_POPUP_CLOSE:
+@@ -2550,6 +2557,14 @@ static void draw_bitmap_item( HWND hwnd, HDC hdc, struct menu_item *item, const
+             }
+             goto got_bitmap;
+         case (INT_PTR)HBMMENU_MBAR_RESTORE:
++            if (win4wine_nt351())
++            {
++                r = *rect;
++                nt351_face( hdc, &r, item->fState & MF_HILITE );
++                nt351_shape( hdc, &r, nt351_restore, -1, 0, 1 );
++                nt351_fill( hdc, r.left - 1, r.top, r.left, r.bottom, COLOR_WINDOWFRAME );
++                return;
++            }
+             type = MENU_RESTORE_BUTTON;
+             break;
+         case (INT_PTR)HBMMENU_MBAR_MINIMIZE:
+@@ -2848,7 +2863,7 @@ static void draw_menu_item( HWND hwnd, struct menu *menu, HWND owner, HDC hdc,
+     /* Setup colors */
+     if (item->fState & MF_HILITE)
+     {
+-        if (menu_bar && !flat_menu)
++        if (menu_bar && !flat_menu && !win4wine_nt351())
+         {
+             NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, get_sys_color(COLOR_MENUTEXT), NULL );
+             NtGdiGetAndSetDCDword( hdc, NtGdiSetBkColor, get_sys_color(COLOR_MENU), NULL );
+@@ -2943,7 +2958,7 @@ static void draw_menu_item( HWND hwnd, struct menu *menu, HWND owner, HDC hdc,
+         }
+         else
+         {
+-            if (menu_bar)
++            if (menu_bar && !win4wine_nt351())
+             {
+                 if (xp_style_bar && !get_user_thread_info()->classic_menu_bar)
+                     fill_rect( hdc, &rect, get_sys_color_brush( COLOR_MENU ));
+@@ -2985,6 +3000,7 @@ bk_mode_set:
+         }
+         else
+             draw_rect_edge( hdc, &rc, EDGE_ETCHED, BF_LEFT, 1 );
++        if (win4wine_nt351()) nt351_fill( hdc, rc.left, 0, rc.left + 1, menu->Height, COLOR_WINDOWFRAME );
+     }
+ 
+     /* horizontal separator */
+@@ -2995,7 +3011,9 @@ bk_mode_set:
+ 
+         InflateRect( &rc, -1, 0 );
+         rc.top = ( rc.top + rc.bottom) / 2;
+-        if (flat_menu)
++        if (win4wine_nt351())
++            nt351_fill( hdc, rect.left, rc.top, rect.right, rc.top + 1, COLOR_WINDOWFRAME );
++        else if (flat_menu)
+         {
+             oldPen = NtGdiSelectPen( hdc, get_sys_color_pen( COLOR_BTNSHADOW ));
+             NtGdiMoveTo( hdc, rc.left, rc.top, NULL );
+@@ -3237,7 +3255,7 @@ DWORD draw_menu_bar_temp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle, HFONT fo
+         RECT line = { rect->left, rect->bottom - 1, rect->right, rect->bottom };
+         fill_rect( hdc, &line, get_sys_color_brush( COLOR_MENU ));
+     }
+-    NtGdiSelectPen( hdc, get_sys_color_pen( COLOR_3DFACE ));
++    NtGdiSelectPen( hdc, get_sys_color_pen( win4wine_nt351() ? COLOR_WINDOWFRAME : COLOR_3DFACE ));
+     NtGdiMoveTo( hdc, rect->left, rect->bottom, NULL );
+     NtGdiLineTo( hdc, rect->right, rect->bottom );
+ 
+@@ -3361,7 +3379,7 @@ static void draw_popup_menu( HWND hwnd, HDC hdc, HMENU hmenu )
+             if (menu && menu->bScrolling)
+             {
+                 RECT r = rect;
+-                InflateRect( &r, -MENU_MARGIN, -MENU_MARGIN );
++                InflateRect( &r, -menu_margin(), -menu_margin() );
+                 draw_menu_part( hwnd, hdc, MENU_POPUPBACKGROUND, 0, &r );
+             }
+         }
+@@ -3374,6 +3392,7 @@ static void draw_popup_menu( HWND hwnd, HDC hdc, HMENU hmenu )
+ 
+             NtUserSystemParametersInfo( SPI_GETFLATMENU, 0, &flat_menu, 0 );
+             if (themed_menus()) /* the border is drawn */;
++            else if (win4wine_nt351()) nt351_frame( hdc, &rect, 1, COLOR_WINDOWFRAME );
+             else if (flat_menu)
+                 frame_rect( hdc, &rect, get_sys_color_brush( COLOR_BTNSHADOW ));
+             else
+@@ -3553,9 +3572,9 @@ static void calc_popup_menu_size( struct menu *menu, UINT max_height )
+     menu->nTotalHeight = menu->items_rect.bottom;
+ 
+     /* space for the border */
+-    OffsetRect( &menu->items_rect, MENU_MARGIN, MENU_MARGIN - (xp_popup_menus() ? 1 : 0) );
+-    menu->Height = menu->items_rect.bottom + MENU_MARGIN + (xp_popup_menus() ? 1 : 0);
+-    menu->Width = menu->items_rect.right + MENU_MARGIN;
++    OffsetRect( &menu->items_rect, menu_margin(), menu_margin() - (xp_popup_menus() ? 1 : 0) );
++    menu->Height = menu->items_rect.bottom + menu_margin() + (xp_popup_menus() ? 1 : 0);
++    menu->Width = menu->items_rect.right + menu_margin();
+ 
+     /* Adjust popup height if it exceeds maximum */
+     if (menu->Height >= max_height)
+@@ -3980,9 +3999,9 @@ static HMENU show_sub_popup( HWND owner, HMENU hmenu, BOOL select_first, UINT fl
+                 rect.left += get_system_metrics( SM_CXBORDER );
+             else
+                 rect.left += item_rect.right - get_system_metrics( SM_CXBORDER );
+-            rect.top += item_rect.top - MENU_MARGIN + (xp_popup_menus() ? 1 : 0);
++            rect.top += item_rect.top - menu_margin() + (xp_popup_menus() ? 1 : 0);
+             rect.right = item_rect.left - item_rect.right + get_system_metrics( SM_CXBORDER );
+-            rect.bottom = item_rect.top - item_rect.bottom - 2 * MENU_MARGIN;
++            rect.bottom = item_rect.top - item_rect.bottom - 2 * menu_margin();
+         }
+         else
+         {
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 652cbdd..510f9a1 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -37,6 +37,7 @@
+ #include "wine/wingdi16.h"
+ #include "wine/server.h"
+ #include "wine/win4wine.h"
++#include "wine/nt351.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(system);
+ 
+@@ -7313,10 +7314,13 @@ int get_system_metrics( int index )
+     case SM_CXMINIMIZED:
+         mm.cbSize = sizeof(mm);
+         NtUserSystemParametersInfo( SPI_GETMINIMIZEDMETRICS, sizeof(mm), &mm, 0 );
++        /* (NT 3.51: an icon with its title, nt351_draw_icon in defwnd.c) */
++        if (win4wine_nt351()) return get_system_metrics( SM_CXICONSPACING );
+         return mm.iWidth + 6;
+     case SM_CYMINIMIZED:
+         ncm.cbSize = sizeof(ncm);
+         NtUserSystemParametersInfo( SPI_GETNONCLIENTMETRICS, 0, &ncm, 0 );
++        if (win4wine_nt351()) return get_system_metrics( SM_CYICONSPACING ) - 8;
+         return ncm.iCaptionHeight + 6;
+     case SM_CXMAXTRACK:
+         return get_system_metrics( SM_CXVIRTUALSCREEN ) + 4 + 2 * get_system_metrics( SM_CXFRAME );
+diff --git a/include/Makefile.in b/include/Makefile.in
+index 600517b..1b520f1 100644
+--- a/include/Makefile.in
++++ b/include/Makefile.in
+@@ -983,6 +983,7 @@ SOURCES = \
+ 	wine/mscvpdb.h \
+ 	wine/mssign.h \
+ 	wine/nsi.h \
++	wine/nt351.h \
+ 	wine/opengl_driver.h \
+ 	wine/orpc.idl \
+ 	wine/plugplay.idl \
+diff --git a/include/wine/nt351.h b/include/wine/nt351.h
+new file mode 100644
+index 0000000..66481e7
+--- /dev/null
++++ b/include/wine/nt351.h
+@@ -0,0 +1,117 @@
++/*
++ * The look of Windows NT 3.51 (win4wine)
++ *
++ * In a session with Windows NT 3.51's shell (WIN4WINE_SHELL is win2k and
++ * WIN4WINE_SHELL_VERSION nt351) windows have the frames, buttons, scroll
++ * bars and menus of Windows 3.1. The shapes are those of the bitmaps in NT
++ * 3.51's winsrv.dll, drawn here in the system colours. win32u (Unix) and
++ * user32 (PE) both draw with these functions.
++ */
++
++#ifndef __WINE_WINE_NT351_H
++#define __WINE_WINE_NT351_H
++
++#include "wine/win4wine.h"
++
++static inline BOOL win4wine_nt351(void)
++{
++    static int nt351 = -1;
++
++    if (nt351 < 0)
++    {
++#ifdef WINE_UNIX_LIB
++        const char *version = getenv( "WIN4WINE_SHELL_VERSION" );
++        nt351 = win4wine_shell() == WIN4WINE_SHELL_WIN2K && version && !strcmp( version, "nt351" );
++#else
++        WCHAR version[8];
++        nt351 = win4wine_shell() == WIN4WINE_SHELL_WIN2K &&
++                GetEnvironmentVariableW( L"WIN4WINE_SHELL_VERSION", version, ARRAY_SIZE(version) ) == 5 &&
++                win4wine_shell_name_is( version, 5, "nt351" );
++#endif
++    }
++    return nt351;
++}
++
++/* A program made for Windows before 4.0: its dialogs are white. */
++static inline BOOL win4wine_nt351_program(void)
++{
++    return win4wine_nt351() && NtCurrentTeb()->Peb->ImageSubSystemMajorVersion < 4;
++}
++
++static inline void nt351_fill( HDC hdc, int left, int top, int right, int bottom, int color )
++{
++    RECT rect = { left, top, right, bottom };
++    if (left >= right || top >= bottom) return;
++#ifdef WINE_UNIX_LIB
++    fill_rect( hdc, &rect, get_sys_color_brush( color ));
++#else
++    FillRect( hdc, &rect, GetSysColorBrush( color ));
++#endif
++}
++
++static inline void nt351_frame( HDC hdc, const RECT *rect, int width, int color )
++{
++    nt351_fill( hdc, rect->left, rect->top, rect->right, rect->top + width, color );
++    nt351_fill( hdc, rect->left, rect->bottom - width, rect->right, rect->bottom, color );
++    nt351_fill( hdc, rect->left, rect->top + width, rect->left + width, rect->bottom - width, color );
++    nt351_fill( hdc, rect->right - width, rect->top + width, rect->right, rect->bottom - width, color );
++}
++
++/* A button's face without its black outline: a highlight of one pixel and a
++ * shadow of two, or when pressed a shadow of one at the top and left. */
++static inline void nt351_face( HDC hdc, const RECT *r, BOOL pressed )
++{
++    nt351_fill( hdc, r->left, r->top, r->right, r->bottom, COLOR_BTNFACE );
++    if (pressed)
++    {
++        nt351_fill( hdc, r->left, r->top, r->right, r->top + 1, COLOR_BTNSHADOW );
++        nt351_fill( hdc, r->left, r->top, r->left + 1, r->bottom, COLOR_BTNSHADOW );
++        return;
++    }
++    nt351_fill( hdc, r->left, r->top, r->right - 1, r->top + 1, COLOR_BTNHIGHLIGHT );
++    nt351_fill( hdc, r->left, r->top, r->left + 1, r->bottom - 1, COLOR_BTNHIGHLIGHT );
++    nt351_fill( hdc, r->right - 1, r->top, r->right, r->bottom, COLOR_BTNSHADOW );
++    nt351_fill( hdc, r->right - 2, r->top + 1, r->right - 1, r->bottom, COLOR_BTNSHADOW );
++    nt351_fill( hdc, r->left, r->bottom - 1, r->right, r->bottom, COLOR_BTNSHADOW );
++    nt351_fill( hdc, r->left + 1, r->bottom - 2, r->right, r->bottom - 1, COLOR_BTNSHADOW );
++}
++
++/* ROWS of a shape: '#' and other letters have their colours below, ' ' is
++ * left alone. In the middle of RECT, X and Y pixels away. */
++static inline void nt351_shape( HDC hdc, const RECT *rect, const char *const *rows, int x, int y, int scale )
++{
++    int width = 0, height = 0, row, i, start, color;
++
++    if (scale < 1) scale = 1;
++    while (rows[height]) height++;
++    while (height && rows[0][width]) width++;
++    x += rect->left + (rect->right - rect->left - width * scale) / 2;
++    y += rect->top + (rect->bottom - rect->top - height * scale) / 2;
++    for (row = 0; row < height; row++)
++    {
++        for (i = 0; i < width; i = start)
++        {
++            char c = rows[row][i];
++            for (start = i + 1; start < width && rows[row][start] == c; ) start++;
++            switch (c)
++            {
++            case '#': color = COLOR_WINDOWFRAME; break;
++            case '.': color = COLOR_BTNHIGHLIGHT; break;
++            case 'o': color = COLOR_BTNSHADOW; break;
++            case '-': color = COLOR_BTNFACE; break;
++            case 'w': color = COLOR_WINDOW; break;
++            default: continue;
++            }
++            nt351_fill( hdc, x + i * scale, y + row * scale, x + start * scale, y + (row + 1) * scale, color );
++        }
++    }
++}
++
++static const char *const nt351_minimize[] = { "#######", " ##### ", "  ###  ", "   #   ", NULL };
++static const char *const nt351_maximize[] = { "   #   ", "  ###  ", " ##### ", "#######", NULL };
++static const char *const nt351_restore[] = { "   #   ", "  ###  ", " ##### ", "#######", "       ", "       ",
++                                             "#######", " ##### ", "  ###  ", "   #   ", NULL };
++static const char *const nt351_sysmenu[] = { "############# ", "#...........#o", "#############o", " ooooooooooooo", NULL };
++static const char *const nt351_child_sysmenu[] = { "####### ", "#.....#o", "#######o", " ooooooo", NULL };
++
++#endif  /* __WINE_WINE_NT351_H */

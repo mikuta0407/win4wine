@@ -1,0 +1,468 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user.exe16: icons as memory, pictures of Windows 1 and 2, help programs
+
+Purpose: Program Manager's icons, the resources of programs for Windows 1 and 2, and
+Help in Windows for Workgroups 3.11.
+Windows behavior: an icon's handle is memory: Program Manager stores the bits in its
+group files and writes others into a handle to draw them. Icons, pointers and bitmaps
+for Windows 1 and 2 are single resources, some of them for any display, of double size.
+Menu templates of that time have a flag for the item at the right. WinHelp sends the
+running help program a message with a global block.
+Wine before: a changed icon was drawn as it was before; DumpIcon gave a wrong size;
+those resources were not found; help opened Wine's viewer for every topic.
+Change: as described. Icons have 256 colours in 3.11's session, as groups are 64 KB at
+most.
+Evidence: the groups with 111 Linux programs, pictures of the About boxes, Paint's tools
+and pointers of 1.01 and 2.11 compared dot by dot with the real ones; Help of 3.11.
+Scope: 16-bit programs; 256 colours and help: WIN4WINE_SHELL_VERSION=wfw311.
+---
+ dlls/user.exe16/user.c | 311 +++++++++++++++++++++++++++++++++++++++++++++----
+ 1 file changed, 290 insertions(+), 21 deletions(-)
+
+diff --git a/dlls/user.exe16/user.c b/dlls/user.exe16/user.c
+index 256536a..e784616 100644
+--- a/dlls/user.exe16/user.c
++++ b/dlls/user.exe16/user.c
+@@ -36,6 +36,8 @@
+ #include "user_private.h"
+ #include "ntuser.h"
+ #include "wine/list.h"
++#include "wine/win4wine.h"
++#include "wine/nt351.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(user);
+@@ -270,11 +272,20 @@ static struct list icon_cache = LIST_INIT( icon_cache );
+ 
+ static const WORD ICON_HOTSPOT = 0x4242;
+ 
++/* what follows an icon's bits: its 32-bit counterpart, and what the bits were
++ * then. To a 16-bit program an icon is memory: Program Manager writes the
++ * picture of each of its items into one and draws that. */
++struct icon_32
++{
++    HICON icon;
++    DWORD bits;
++};
++
+ static HICON16 alloc_icon_handle( unsigned int size )
+ {
+-    HGLOBAL16 handle = GlobalAlloc16( GMEM_MOVEABLE, size + sizeof(ULONG_PTR) );
++    HGLOBAL16 handle = GlobalAlloc16( GMEM_MOVEABLE, size + sizeof(struct icon_32) );
+     char *ptr = GlobalLock16( handle );
+-    memset( ptr + size, 0, sizeof(ULONG_PTR) );
++    memset( ptr + size, 0, sizeof(struct icon_32) );
+     GlobalUnlock16( handle );
+     FarSetOwner16( handle, 0 );
+     return handle;
+@@ -297,6 +308,18 @@ static NTSTATUS WINAPI free_icon_callback( void *args, ULONG size )
+     return STATUS_SUCCESS;
+ }
+ 
++static struct icon_32 *get_icon_32_ptr( HICON16 icon16, CURSORICONINFO *ptr, DWORD *bits )
++{
++    unsigned int size = sizeof(*ptr) + ptr->nHeight * (get_bitmap_width_bytes( ptr->nWidth, 1 ) +
++                                                       get_bitmap_width_bytes( ptr->nWidth, ptr->bBitsPerPixel ));
++    const BYTE *data = (const BYTE *)ptr;
++    unsigned int i;
++
++    if (GlobalSize16( icon16 ) < size + sizeof(struct icon_32)) return NULL;
++    for (i = 0, *bits = 0x811c9dc5; i < size; i++) *bits = (*bits ^ data[i]) * 0x01000193;
++    return (struct icon_32 *)((char *)ptr + size);
++}
++
+ static HICON store_icon_32( HICON16 icon16, HICON icon )
+ {
+     HICON ret = 0;
+@@ -304,12 +327,12 @@ static HICON store_icon_32( HICON16 icon16, HICON icon )
+ 
+     if (ptr)
+     {
+-        unsigned int and_size = ptr->nHeight * get_bitmap_width_bytes( ptr->nWidth, 1 );
+-        unsigned int xor_size = ptr->nHeight * get_bitmap_width_bytes( ptr->nWidth, ptr->bBitsPerPixel );
+-        if (GlobalSize16( icon16 ) >= sizeof(*ptr) + sizeof(ULONG_PTR) + and_size + xor_size )
++        struct icon_32 *icon_32, new_icon = { icon };
++
++        if ((icon_32 = get_icon_32_ptr( icon16, ptr, &new_icon.bits )))
+         {
+-            memcpy( &ret, (char *)(ptr + 1) + and_size + xor_size, sizeof(ret) );
+-            memcpy( (char *)(ptr + 1) + and_size + xor_size, &icon, sizeof(icon) );
++            memcpy( &ret, &icon_32->icon, sizeof(ret) );
++            memcpy( icon_32, &new_icon, sizeof(new_icon) );
+             NtUserSetIconParam( icon, icon16, free_icon_callback );
+         }
+         release_icon_ptr( icon16, ptr );
+@@ -333,11 +356,22 @@ HICON get_icon_32( HICON16 icon16 )
+ 
+     if (ptr)
+     {
+-        unsigned int and_size = ptr->nHeight * get_bitmap_width_bytes( ptr->nWidth, 1 );
+-        unsigned int xor_size = ptr->nHeight * get_bitmap_width_bytes( ptr->nWidth, ptr->bBitsPerPixel );
+-        if (GlobalSize16( icon16 ) >= sizeof(*ptr) + sizeof(ULONG_PTR) + xor_size + and_size )
++        struct icon_32 *icon_32, cur;
++        DWORD bits;
++
++        if ((icon_32 = get_icon_32_ptr( icon16, ptr, &bits )))
+         {
+-            memcpy( &ret, (char *)(ptr + 1) + xor_size + and_size, sizeof(ret) );
++            memcpy( &cur, icon_32, sizeof(cur) );
++            ret = cur.icon;
++            if (ret && cur.bits != bits)
++            {
++                if (NtUserGetIconParam( ret ) == icon16)
++                {
++                    NtUserSetIconParam( ret, 0, NULL );  /* it doesn't take the memory along */
++                    DestroyIcon( ret );
++                }
++                ret = 0;
++            }
+             if (!ret)
+             {
+                 ICONINFO iinfo;
+@@ -347,11 +381,13 @@ HICON get_icon_32( HICON16 icon16 )
+                 iinfo.yHotspot = ptr->ptHotSpot.y;
+                 iinfo.hbmMask  = CreateBitmap( ptr->nWidth, ptr->nHeight, 1, 1, ptr + 1 );
+                 iinfo.hbmColor = CreateBitmap( ptr->nWidth, ptr->nHeight, ptr->bPlanes, ptr->bBitsPerPixel,
+-                                               (char *)(ptr + 1) + and_size );
++                                               (char *)(ptr + 1) + ptr->nHeight * get_bitmap_width_bytes( ptr->nWidth, 1 ));
+                 ret = CreateIconIndirect( &iinfo );
+                 DeleteObject( iinfo.hbmMask );
+                 DeleteObject( iinfo.hbmColor );
+-                memcpy( (char *)(ptr + 1) + xor_size + and_size, &ret, sizeof(ret) );
++                cur.icon = ret;
++                cur.bits = bits;
++                memcpy( icon_32, &cur, sizeof(cur) );
+                 NtUserSetIconParam( ret, icon16, free_icon_callback );
+             }
+         }
+@@ -360,6 +396,41 @@ HICON get_icon_32( HICON16 icon16 )
+     return ret;
+ }
+ 
++/* Program Manager of Windows 3.1 keeps the icons' bits in its group files, which
++ * have room for 64 KB: such a session gives them 256 colors, as the display
++ * drivers of its time did. The icon still draws with all of its colors. */
++static BYTE *get_256_colors( HBITMAP bitmap, BITMAP *bm )
++{
++    BITMAPINFO *info;
++    BYTE *bits, *ret = NULL;
++    UINT stride = (bm->bmWidth + 3) & ~3, width_bytes = get_bitmap_width_bytes( bm->bmWidth, 8 );
++    HDC hdc;
++    INT y;
++
++    if (!(info = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, FIELD_OFFSET( BITMAPINFO, bmiColors[256] )))) return NULL;
++    info->bmiHeader.biSize = sizeof(info->bmiHeader);
++    info->bmiHeader.biWidth = bm->bmWidth;
++    info->bmiHeader.biHeight = -bm->bmHeight;
++    info->bmiHeader.biPlanes = 1;
++    info->bmiHeader.biBitCount = 8;
++    if ((bits = HeapAlloc( GetProcessHeap(), 0, stride * bm->bmHeight )))
++    {
++        hdc = GetDC( 0 );
++        if (GetDIBits( hdc, bitmap, 0, bm->bmHeight, bits, info, DIB_RGB_COLORS ) &&
++            (ret = HeapAlloc( GetProcessHeap(), 0, width_bytes * bm->bmHeight )))
++        {
++            for (y = 0; y < bm->bmHeight; y++) memcpy( ret + y * width_bytes, bits + y * stride, width_bytes );
++            bm->bmWidthBytes = width_bytes;
++            bm->bmPlanes = 1;
++            bm->bmBitsPixel = 8;
++        }
++        ReleaseDC( 0, hdc );
++        HeapFree( GetProcessHeap(), 0, bits );
++    }
++    HeapFree( GetProcessHeap(), 0, info );
++    return ret;
++}
++
+ /* retrieve the 16-bit counterpart of a 32-bit icon, creating it if needed */
+ HICON16 get_icon_16( HICON icon )
+ {
+@@ -381,9 +452,13 @@ HICON16 get_icon_16( HICON icon )
+         if (info.hbmColor)
+         {
+             GetObjectW( info.hbmColor, sizeof(bm), &bm );
+-            xor_size = bm.bmHeight * bm.bmWidthBytes;
+-            if (!(xor_bits = HeapAlloc( GetProcessHeap(), 0, xor_size ))) goto done;
+-            GetBitmapBits( info.hbmColor, xor_size, xor_bits );
++            if (bm.bmBitsPixel <= 8 || !win4wine_shell_version_is( "wfw311" ) ||
++                !(xor_bits = get_256_colors( info.hbmColor, &bm )))
++            {
++                xor_size = bm.bmHeight * bm.bmWidthBytes;
++                if (!(xor_bits = HeapAlloc( GetProcessHeap(), 0, xor_size ))) goto done;
++                GetBitmapBits( info.hbmColor, xor_size, xor_bits );
++            }
+         }
+         else
+         {
+@@ -1151,6 +1226,73 @@ INT16 WINAPI GetMenuString16( HMENU16 hMenu, UINT16 wItemID,
+ }
+ 
+ 
++/* Windows 3.1's USER tells a help program of the same system what to show: a message with a global
++ * block, which only programs in the same virtual machine can read.  Its window's class is MS_WINHELP. */
++static HWND find_help_window(void)
++{
++    HWND hwnd = 0;
++    DWORD pid;
++
++    while ((hwnd = FindWindowExA( 0, hwnd, "MS_WINHELP", NULL )))
++    {
++        GetWindowThreadProcessId( hwnd, &pid );
++        if (pid == GetCurrentProcessId()) return hwnd;
++    }
++    return 0;
++}
++
++static BOOL start_help_program( HWND16 hwnd, const char *file, UINT16 command, SEGPTR data )
++{
++    struct help
++    {
++        WORD  size;
++        WORD  command;
++        DWORD data;
++        DWORD reserved;
++        WORD  file;
++        WORD  extra;
++    } *help;
++    HWND viewer = find_help_window();
++    unsigned int size = sizeof(*help), extra = 0;
++    HGLOBAL16 handle;
++    int i;
++
++    if (!viewer)
++    {
++        if (command == HELP_QUIT) return TRUE;
++        if (WinExec16( "winhelp.exe -x", SW_SHOW ) <= 32) return FALSE;
++        for (i = 0; i < 100 && !(viewer = find_help_window()); i++)
++        {
++            K32WOWYield16();
++            Sleep( 20 );
++        }
++        if (!viewer) return FALSE;
++    }
++    if (file) size += strlen( file ) + 1;
++    if (HIBYTE(command) == 1) extra = strlen( MapSL( data )) + 1;
++    else if (HIBYTE(command) == 2) extra = *(WORD *)MapSL( data );
++
++    if (!(handle = GlobalAlloc16( GMEM_DDESHARE | GMEM_MOVEABLE | GMEM_ZEROINIT, size + extra ))) return FALSE;
++    help = GlobalLock16( handle );
++    help->size = size + extra;
++    help->command = command;
++    if (file)
++    {
++        help->file = sizeof(*help);
++        strcpy( (char *)(help + 1), file );
++    }
++    if (extra)
++    {
++        help->extra = size;
++        memcpy( (char *)help + size, MapSL( data ), extra );
++    }
++    else help->data = data;
++    GlobalUnlock16( handle );
++    SendMessage16( HWND_16(viewer), RegisterWindowMessageA( "WM_WINHELP" ), hwnd, handle );
++    GlobalFree16( handle );
++    return TRUE;
++}
++
+ /**********************************************************************
+  *		WinHelp (USER.171)
+  */
+@@ -1160,10 +1302,16 @@ BOOL16 WINAPI WinHelp16( HWND16 hWnd, LPCSTR lpHelpFile, UINT16 wCommand,
+     BOOL ret;
+     DWORD mutex_count;
+ 
++    if (win4wine_shell_version_is( "wfw311" ) && start_help_program( hWnd, lpHelpFile, wCommand, dwData ))
++        return TRUE;
++
++    /* a context's number is not an address */
++    if (HIBYTE(wCommand) || wCommand == HELP_CONTEXTMENU || wCommand == HELP_WM_HELP) dwData = (DWORD)MapSL( dwData );
++
+     /* We might call WinExec() */
+     ReleaseThunkLock(&mutex_count);
+ 
+-    ret = WinHelpA(WIN_Handle32(hWnd), lpHelpFile, wCommand, (DWORD)MapSL(dwData));
++    ret = WinHelpA(WIN_Handle32(hWnd), lpHelpFile, wCommand, dwData);
+ 
+     RestoreThunkLock(mutex_count);
+     return ret;
+@@ -1479,6 +1627,8 @@ static LPCSTR parse_menu_resource( LPCSTR res, HMENU hMenu, BOOL oldFormat )
+         {
+             flags = GET_BYTE(res);
+             res += sizeof(BYTE);
++            if (flags & MF_BITMAP) /* no template can have one: at the right of the bar */
++                flags = (flags & ~MF_BITMAP) | MF_HELP;
+         }
+         else
+         {
+@@ -2144,6 +2294,93 @@ DWORD WINAPI GetMenuContextHelpId16( HMENU16 hMenu )
+ }
+ 
+ 
++/* The icons, cursors and bitmaps of programs for Windows 1 and 2 are single resources, not
++ * device-independent bitmaps: a byte with the kind, one that is 1 when they are for every
++ * display (an icon is then of 64x64), and the bits. */
++struct old_image
++{
++    BYTE   kind;         /* 1 icon, 2 bitmap, 3 cursor */
++    BYTE   independent;
++    INT16  hot_x, hot_y;
++    INT16  width, height, width_bytes;
++    WORD   color;
++    BYTE   bits[1];      /* the AND mask, then the XOR mask */
++};
++
++/* half of the size, a dot is black if one of the four was */
++static void halve_old_bits( BYTE *dst, const BYTE *src, INT width, INT height, INT width_bytes, INT dst_bytes )
++{
++    INT x, y;
++
++    for (y = 0; y < height / 2; y++, dst += dst_bytes, src += 2 * width_bytes)
++        for (x = 0; x < width / 2; x++)
++        {
++            BYTE two = src[x / 4] & src[x / 4 + width_bytes];
++            if (((two >> (6 - 2 * (x % 4))) & 3) == 3) dst[x / 8] |= 0x80 >> (x % 8);
++        }
++}
++
++static HICON16 create_old_icon( HINSTANCE16 instance, const struct old_image *image, DWORD size, UINT16 type, INT cx )
++{
++    CURSORICONINFO info;
++    INT width_bytes, plane = image->height * image->width_bytes;
++    const BYTE *and = image->bits, *xor = and + plane;
++    BYTE *bits = NULL;
++    HICON16 ret;
++
++    if (image->kind != (type == IMAGE_ICON ? 1 : 3) || image->height <= 0 || image->width_bytes <= 0 ||
++        image->width_bytes * 8 < image->width || size < FIELD_OFFSET( struct old_image, bits[2 * plane] )) return 0;
++
++    info.ptHotSpot.x = type == IMAGE_ICON ? ICON_HOTSPOT : image->hot_x;
++    info.ptHotSpot.y = type == IMAGE_ICON ? ICON_HOTSPOT : image->hot_y;
++    info.nWidth = image->width;
++    info.nHeight = image->height;
++    info.nWidthBytes = 0;
++    info.bPlanes = 1;
++    info.bBitsPerPixel = 1;
++    if (cx && image->width >= 2 * cx)
++    {
++        info.nWidth /= 2;
++        info.nHeight /= 2;
++        width_bytes = get_bitmap_width_bytes( info.nWidth, 1 );
++        if (!(bits = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, 2 * info.nHeight * width_bytes ))) return 0;
++        halve_old_bits( bits, and, image->width, image->height, image->width_bytes, width_bytes );
++        halve_old_bits( bits + info.nHeight * width_bytes, xor, image->width, image->height, image->width_bytes, width_bytes );
++        if (type == IMAGE_CURSOR)
++        {
++            info.ptHotSpot.x /= 2;
++            info.ptHotSpot.y /= 2;
++        }
++        and = bits;
++        xor = bits + info.nHeight * width_bytes;
++    }
++    ret = CreateCursorIconIndirect16( instance, &info, and, xor );
++    HeapFree( GetProcessHeap(), 0, bits );
++    return ret;
++}
++
++static HBITMAP create_old_bitmap( const BYTE *data, DWORD size )
++{
++    const BITMAP16 *bm = (const BITMAP16 *)(data + 2);
++
++    if (size < 2 + sizeof(*bm) || data[0] != 2 || bm->bmPlanes != 1 || bm->bmBitsPixel != 1 ||
++        size < 2 + sizeof(*bm) + bm->bmHeight * bm->bmWidthBytes) return 0;
++    /* a picture that is not made for one display is reduced like the icons are */
++    if (data[1] == 1 && win4wine_win2())
++    {
++        int width = bm->bmWidth / 2, height = bm->bmHeight / 2, width_bytes = get_bitmap_width_bytes( width, 1 );
++        BYTE *bits = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, height * width_bytes );
++        HBITMAP ret;
++
++        if (!bits) return 0;
++        halve_old_bits( bits, (const BYTE *)(bm + 1), bm->bmWidth, bm->bmHeight, bm->bmWidthBytes, width_bytes );
++        ret = CreateBitmap( width, height, 1, 1, bits );
++        HeapFree( GetProcessHeap(), 0, bits );
++        return ret;
++    }
++    return CreateBitmap( bm->bmWidth, bm->bmHeight, 1, 1, bm + 1 );
++}
++
+ /***********************************************************************
+  *		LoadImage (USER.389)
+  */
+@@ -2193,6 +2430,7 @@ HANDLE16 WINAPI LoadImage16(HINSTANCE16 hinst, LPCSTR name, UINT16 type, INT16 c
+         if (!(handle = LoadResource16( hinst, hRsrc ))) return 0;
+         if (!(ptr = LockResource16( handle ))) goto done;
+         size = SizeofResource16( hinst, hRsrc );
++        if ((ret = create_old_bitmap( (BYTE *)ptr, size ))) goto done;
+ 
+         header.bfType = 0x4d42; /* 'BM' */
+         header.bfReserved1 = 0;
+@@ -2228,7 +2466,17 @@ HANDLE16 WINAPI LoadImage16(HINSTANCE16 hinst, LPCSTR name, UINT16 type, INT16 c
+ 
+         if (!(hRsrc = FindResource16( hinst, name,
+                                       (LPCSTR)(type == IMAGE_ICON ? RT_GROUP_ICON : RT_GROUP_CURSOR ))))
+-            return 0;
++        {
++            /* without a directory of them: a program for Windows 1 or 2 */
++            if (!(hRsrc = FindResource16( hinst, name, (LPCSTR)(type == IMAGE_ICON ? RT_ICON : RT_CURSOR) ))) return 0;
++            if ((flags & LR_SHARED) && (hIcon = find_shared_icon( hinst, hRsrc ) ) != 0) return hIcon;
++            if (!(handle = LoadResource16( hinst, hRsrc ))) return 0;
++            if ((bits = LockResource16( handle )))
++                hIcon = create_old_icon( hinst, (struct old_image *)bits, SizeofResource16( hinst, hRsrc ), type, cx );
++            FreeResource16( handle );
++            if (hIcon && (flags & LR_SHARED)) add_shared_icon( hinst, hRsrc, 0, hIcon );
++            return hIcon;
++        }
+         hGroupRsrc = hRsrc;
+ 
+         if (!(handle = LoadResource16( hinst, hRsrc ))) return 0;
+@@ -2398,6 +2646,27 @@ HGLOBAL16 WINAPI CreateCursorIconIndirect16( HINSTANCE16 hInstance,
+ 
+     hInstance = GetExePtr( hInstance );  /* Make it a module handle */
+     if (!lpXORbits || !lpANDbits || info->bPlanes != 1) return 0;
++
++    if (info->bBitsPerPixel > 8 && win4wine_shell_version_is( "wfw311" ))
++    {
++        ICONINFO iinfo = { info->ptHotSpot.x == ICON_HOTSPOT && info->ptHotSpot.y == ICON_HOTSPOT,
++                           info->ptHotSpot.x, info->ptHotSpot.y };
++        CURSORICONINFO small = *info;
++        BYTE *bits = NULL;
++        BITMAP bm;
++
++        iinfo.hbmMask = CreateBitmap( info->nWidth, info->nHeight, 1, 1, lpANDbits );
++        iinfo.hbmColor = CreateBitmap( info->nWidth, info->nHeight, 1, info->bBitsPerPixel, lpXORbits );
++        if (GetObjectW( iinfo.hbmColor, sizeof(bm), &bm )) bits = get_256_colors( iinfo.hbmColor, &bm );
++        small.bBitsPerPixel = 8;
++        handle = bits ? CreateCursorIconIndirect16( hInstance, &small, lpANDbits, bits ) : 0;
++        if (handle) store_icon_32( handle, CreateIconIndirect( &iinfo ));
++        HeapFree( GetProcessHeap(), 0, bits );
++        DeleteObject( iinfo.hbmMask );
++        DeleteObject( iinfo.hbmColor );
++        if (handle) return handle;
++    }
++
+     info->nWidthBytes = get_bitmap_width_bytes(info->nWidth,info->bBitsPerPixel);
+     sizeXor = info->nHeight * info->nWidthBytes;
+     sizeAnd = info->nHeight * get_bitmap_width_bytes( info->nWidth, 1 );
+@@ -3025,18 +3294,18 @@ BOOL16 WINAPI DestroyCursor16(HCURSOR16 hCursor)
+  *		DumpIcon (USER.459)
+  */
+ DWORD WINAPI DumpIcon16( SEGPTR pInfo, WORD *lpLen,
+-                       SEGPTR *lpXorBits, SEGPTR *lpAndBits )
++                       SEGPTR *lpAndBits, SEGPTR *lpXorBits )
+ {
+     CURSORICONINFO *info = MapSL( pInfo );
+     int sizeAnd, sizeXor;
+ 
++    if (lpLen) *lpLen = sizeof(CURSORICONINFO);
+     if (!info) return 0;
+     sizeXor = info->nHeight * info->nWidthBytes;
+     sizeAnd = info->nHeight * get_bitmap_width_bytes( info->nWidth, 1 );
+     if (lpAndBits) *lpAndBits = pInfo + sizeof(CURSORICONINFO);
+     if (lpXorBits) *lpXorBits = pInfo + sizeof(CURSORICONINFO) + sizeAnd;
+-    if (lpLen) *lpLen = sizeof(CURSORICONINFO) + sizeAnd + sizeXor;
+-    return MAKELONG( sizeXor, sizeXor );
++    return MAKELONG( sizeAnd, sizeXor );
+ }
+ 
+ 

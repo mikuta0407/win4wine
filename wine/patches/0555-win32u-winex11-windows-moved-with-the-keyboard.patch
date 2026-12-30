@@ -1,0 +1,91 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, winex11: windows moved with the keyboard, active icons, restored places
+
+Purpose: Move and Size of the window menu, and the desktops without a taskbar.
+Windows behavior: the arrow keys move or size a window until Enter or Esc. An icon can
+be active: Alt+Space opens its menu, Enter restores it. A window can be restored to
+another rectangle than it had.
+Wine before: the loop ended at once, as no mouse button is held. Keys for an active icon
+went to the desktop, whose X window has the keyboard. A window that was maximized from
+an icon kept its old size under the session's window manager.
+Change: as described.
+Evidence: Move and Size by keys in the sessions of 1.01, 2.11, NT 3.51 and 2000, in
+Windows and Linux programs' windows; icons of 1.01 to NT 3.51 opened with the keyboard.
+Scope: the loop: all processes. Icons: the shells without a taskbar. The rectangle:
+sessions with an external shell.
+---
+ dlls/win32u/defwnd.c        |  7 ++++---
+ dlls/winex11.drv/keyboard.c | 15 +++++++++++++++
+ dlls/winex11.drv/window.c   |  6 +++++-
+ 3 files changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 9cca98a..2e3cde9 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -837,7 +837,7 @@ static BOOL restore_moving_window( HWND hwnd, RECT *sizing_rect, POINT capture_p
+ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+ {
+     DWORD msg_pos = NtUserGetThreadInfo()->message_pos;
+-    BOOL thickframe, drag_full_windows = TRUE, moved = FALSE, snap, zoomed;
++    BOOL thickframe, drag_full_windows = TRUE, moved = FALSE, snap, zoomed, keyboard = !(wparam & 0x0f);
+     RECT sizing_rect, mouse_rect, orig_rect, pointer_rect, rect;
+     MONITORINFO info;
+     BOOL outside_work_area = FALSE;
+@@ -977,8 +977,9 @@ static void sys_command_size_move( HWND hwnd, WPARAM wparam )
+             NtUserDispatchMessage( &msg );
+ 
+             /* It's possible that the window proc that handled the dispatch consumed a
+-             * WM_LBUTTONUP. Detect that and terminate the loop as if we'd gotten it. */
+-            if (!(NtUserGetKeyState( VK_LBUTTON ) & 0x8000))
++             * WM_LBUTTONUP. Detect that and terminate the loop as if we'd gotten it.
++             * Nothing holds the button when the window is moved with the keyboard. */
++            if (!keyboard && !(NtUserGetKeyState( VK_LBUTTON ) & 0x8000))
+             {
+                 DWORD last_pos = NtUserGetThreadInfo()->message_pos;
+                 pt.x = ((int)(short)LOWORD( last_pos ));
+diff --git a/dlls/winex11.drv/keyboard.c b/dlls/winex11.drv/keyboard.c
+index 25836fe..6392f81 100644
+--- a/dlls/winex11.drv/keyboard.c
++++ b/dlls/winex11.drv/keyboard.c
+@@ -1130,8 +1130,23 @@ static WORD EVENT_event_to_vkey( XIC xic, XKeyEvent *e)
+  */
+ static void X11DRV_send_keyboard_input( HWND hwnd, WORD vkey, WORD scan, UINT flags, UINT time )
+ {
++    static int no_taskbar = -1;
+     INPUT input;
+ 
++    /* win4wine: an active icon of the shells without a taskbar has no X window
++     * to get the keyboard; the one that draws it, the desktop's, has it */
++    if (no_taskbar < 0)
++    {
++        const char *version = getenv( "WIN4WINE_SHELL_VERSION" );
++        no_taskbar = version && (!strcmp( version, "nt351" ) || !strcmp( version, "wfw311" ) ||
++                                 !strcmp( version, "win211" ) || !strcmp( version, "win101" ));
++    }
++    if (no_taskbar)
++    {
++        HWND active = NtUserGetForegroundWindow();
++        if (active && (NtUserGetWindowLongW( active, GWL_STYLE ) & WS_MINIMIZE)) hwnd = active;
++    }
++
+     TRACE_(key)( "hwnd %p vkey=%04x scan=%04x flags=%04x\n", hwnd, vkey, scan, flags );
+ 
+     input.type           = INPUT_KEYBOARD;
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+index 5697ea3..8808d30 100644
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2537,7 +2537,11 @@ static void sync_window_position( struct x11drv_win_data *data, UINT swp_flags,
+     RECT new_rect, window_rect;
+     BOOL above = FALSE;
+ 
+-    if (data->managed && ((style & WS_MINIMIZE) || data->desired_state.wm_state == IconicState)) return;
++    /* win4wine: a window that is restored from an icon to another rectangle than
++     * it had (maximized, or a tile of Windows 1.0) has to ask for it; the
++     * session's window manager doesn't choose it */
++    if (data->managed && ((style & WS_MINIMIZE) ||
++                          (data->desired_state.wm_state == IconicState && !win4wine_external_shell()))) return;
+ 
+     if (!(swp_flags & SWP_NOZORDER) || (swp_flags & SWP_SHOWWINDOW))
+     {

@@ -1,0 +1,63 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: the shared sections of the Windows 9x shell's DLLs
+
+Purpose: Windows Me's, 98's and 95's Explorer in more than one process.
+Windows behavior: their comctl32, shell32, linkinfo and comdlg32 keep handles of a heap,
+pointers and thunks in shared sections. On Windows 9x such DLLs, their heap and their
+16-bit halves are at one address in all processes. The builds for NT share none of it.
+Wine before: a second program that loads them got the first one's pointers, and crashed.
+Change: these four DLLs get their writable shared sections for each process alone.
+Evidence: folder windows, the control panel's programs and dialogs of all three open
+while Explorer runs.
+Scope: WIN4WINE_SHELL_VERSION is me, 98 or 95.
+---
+ dlls/ntdll/unix/virtual.c | 29 ++++++++++++++++++++++++++++-
+ 1 file changed, 28 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/unix/virtual.c b/dlls/ntdll/unix/virtual.c
+index 111849d..17f7025 100644
+--- a/dlls/ntdll/unix/virtual.c
++++ b/dlls/ntdll/unix/virtual.c
+@@ -3011,6 +3011,33 @@ static IMAGE_BASE_RELOCATION *process_relocation_block( char *page, IMAGE_BASE_R
+ }
+ 
+ 
++/* win4wine: the comctl32.dll and shell32.dll of Windows 95, 98 and Me keep
++ * their variables in a shared section: handles of a heap, pointers and thunks
++ * into their 16-bit halves. These hold in every process there, as Windows 9x
++ * has such DLLs, their heap and its 16-bit code at one address in all of them.
++ * Here each process has its own, as on Windows NT, whose builds of the same
++ * DLLs share none of it. */
++static BOOL is_private_shared_section( const UNICODE_STRING *nt_name )
++{
++    static const WCHAR names[][16] =
++    {
++        {'c','o','m','c','t','l','3','2','.','d','l','l',0},
++        {'s','h','e','l','l','3','2','.','d','l','l',0},
++        {'l','i','n','k','i','n','f','o','.','d','l','l',0},
++        {'c','o','m','d','l','g','3','2','.','d','l','l',0},
++    };
++    const char *version = getenv( "WIN4WINE_SHELL_VERSION" );
++    unsigned int i, len, pos = nt_name->Length / sizeof(WCHAR);
++
++    if (!version || (strcmp( version, "me" ) && strcmp( version, "98" ) && strcmp( version, "95" ))) return FALSE;
++    while (pos && nt_name->Buffer[pos - 1] != '\\') pos--;
++    len = nt_name->Length / sizeof(WCHAR) - pos;
++    for (i = 0; i < ARRAY_SIZE(names); i++)
++        if (len == wcslen( names[i] ) && !wcsnicmp( nt_name->Buffer + pos, names[i], len )) return TRUE;
++    return FALSE;
++}
++
++
+ /***********************************************************************
+  *           map_image_into_view
+  *
+@@ -3118,7 +3145,7 @@ static NTSTATUS map_image_into_view( struct file_view *view, const UNICODE_STRIN
+         }
+ 
+         if ((sec[i].Characteristics & IMAGE_SCN_MEM_SHARED) &&
+-            (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE))
++            (sec[i].Characteristics & IMAGE_SCN_MEM_WRITE) && !is_private_shared_section( nt_name ))
+         {
+             TRACE_(module)( "%s mapping shared section %.8s at %p off %x (%x) size %lx (%lx) flags %x\n",
+                             debugstr_us(nt_name), sec[i].Name, ptr + sec[i].VirtualAddress,

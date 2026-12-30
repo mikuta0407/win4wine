@@ -1,0 +1,172 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: pointers of the older shells, classes of 16-bit programs, edit buffers
+
+Purpose: the pointers of Windows 3.11 to 1.01, and controls of 16-bit programs.
+Windows behavior: those versions' display drivers have their pointers. EM_GETHANDLE's
+text is the current one also within a notification, and a program may change the buffer.
+"(None)" is no pattern.
+Wine before: Wine's pointers; a 16-bit program's controls got the classes of the shell's
+common controls, which do not know the 16-bit message numbers; Notepad saved what was
+there before the last key; "(None)" gave black dots on the desktop.
+Change: the pointers from the shell's own file by their numbers, no replaced classes for
+a 16-bit instance, the buffer brought up to date and its length counted again.
+Evidence: pointers compared with the real ones; Notepad and Write of 1.01 to 3.11.
+Scope: pointers: sessions of NT 3.51 and before. The rest: all processes.
+---
+ dlls/user32/cursoricon.c | 48 +++++++++++++++++++++++++++++++++---------------
+ dlls/user32/desktop.c    |  2 +-
+ dlls/user32/edit.c       |  6 ++++++
+ dlls/user32/win.c        |  5 +++--
+ 4 files changed, 43 insertions(+), 18 deletions(-)
+
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index f4f67de..991491c 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -32,6 +32,7 @@
+ #include "wine/exception.h"
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
++#include "wine/nt351.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(cursor);
+ WINE_DECLARE_DEBUG_CHANNEL(icon);
+@@ -1489,11 +1490,27 @@ static struct { WORD id; INT width, height, depth; HICON icon; } shell_icons[32]
+ static unsigned int shell_icon_count;
+ static HMODULE shell_icon_module;
+ 
++static HMODULE get_shell_icon_module(void)
++{
++    static BOOL tried;
++
++    if (!tried)
++    {
++        const WCHAR *path = NULL;
++        tried = TRUE;
++        if (win4wine_shell() == WIN4WINE_SHELL_WIN7) path = L"C:\\w7\\res\\user32-w7.dll";
++        else if (win4wine_shell() == WIN4WINE_SHELL_XP) path = L"C:\\xp\\res\\user32-xp.dll";
++        else if (win4wine_shell() == WIN4WINE_SHELL_WIN2K) path = L"C:\\win2k\\res\\user32-win2k.dll";
++        if (path)
++            shell_icon_module = LoadLibraryExW( path, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE );
++    }
++    return shell_icon_module;
++}
++
+ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth, UINT loadflags )
+ {
+     /* IDI_APPLICATION, IDI_HAND, IDI_QUESTION, IDI_EXCLAMATION, IDI_ASTERISK, IDI_WINLOGO, IDI_SHIELD */
+     static const WORD ids[] = { 100, 103, 102, 101, 104, 105, 106 };
+-    static BOOL tried;
+     unsigned int i;
+     HICON icon;
+     WORD id;
+@@ -1505,17 +1522,7 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth,
+         id = LOWORD( name );
+     else
+         return 0;
+-    if (!tried)
+-    {
+-        const WCHAR *path = NULL;
+-        tried = TRUE;
+-        if (win4wine_shell() == WIN4WINE_SHELL_WIN7) path = L"C:\\w7\\res\\user32-w7.dll";
+-        else if (win4wine_shell() == WIN4WINE_SHELL_XP) path = L"C:\\xp\\res\\user32-xp.dll";
+-        else if (win4wine_shell() == WIN4WINE_SHELL_WIN2K) path = L"C:\\win2k\\res\\user32-win2k.dll";
+-        if (path)
+-            shell_icon_module = LoadLibraryExW( path, NULL, LOAD_LIBRARY_AS_DATAFILE | LOAD_LIBRARY_AS_IMAGE_RESOURCE );
+-    }
+-    if (!shell_icon_module) return 0;
++    if (!get_shell_icon_module()) return 0;
+     if (loadflags & LR_SHARED)
+         for (i = 0; i < shell_icon_count; i++)
+             if (shell_icons[i].id == id && shell_icons[i].width == width && shell_icons[i].height == height &&
+@@ -1612,6 +1619,17 @@ static HCURSOR load_scheme_file( unsigned int entry, const WCHAR *value, INT wid
+     return CURSORICON_LoadFromFile( path, width, height, depth, TRUE, loadflags & ~(LR_SHARED | LR_NOSCHEME) );
+ }
+ 
++/* The pointers of NT 3.51 and Windows 3.1 are in the same file as their icons, by their
++ * numbers; the later systems' are those of Wine's user32. */
++static HCURSOR load_own_cursor( LPCWSTR name, INT width, INT height, INT depth, UINT loadflags )
++{
++    HMODULE module = win4wine_nt351() ? get_shell_icon_module() : 0;
++
++    if (module && FindResourceW( module, name, (LPWSTR)RT_GROUP_CURSOR ))
++        return CURSORICON_Load( module, name, width, height, depth, TRUE, loadflags & ~(LR_SHARED | LR_NOSCHEME) );
++    return CURSORICON_Load( 0, name, width, height, depth, TRUE, loadflags | LR_NOSCHEME );
++}
++
+ static HCURSOR scheme_system_cursor( LPCWSTR name, INT width, INT height, INT depth, UINT loadflags )
+ {
+     WCHAR value[MAX_PATH];
+@@ -1632,7 +1650,7 @@ static HCURSOR scheme_system_cursor( LPCWSTR name, INT width, INT height, INT de
+     {
+         /* user32's own; a shared one is kept too, to be refilled later */
+         if (!(loadflags & LR_SHARED)) return 0;
+-        if (!(cursor = CURSORICON_Load( 0, name, width, height, depth, TRUE, loadflags | LR_NOSCHEME ))) return 0;
++        if (!(cursor = load_own_cursor( name, width, height, depth, loadflags ))) return 0;
+     }
+     if ((loadflags & LR_SHARED) && scheme_cursor_count < ARRAY_SIZE(scheme_cursors))
+     {
+@@ -1665,8 +1683,8 @@ void reload_scheme_cursors(void)
+         if (!wcscmp( value, scheme_cursors[i].value )) continue;
+         if (!(cursor = load_scheme_file( entry, value, scheme_cursors[i].width, scheme_cursors[i].height,
+                                          scheme_cursors[i].depth, flags )) &&
+-            !(cursor = CURSORICON_Load( 0, MAKEINTRESOURCEW( scheme_entries[entry].id ), scheme_cursors[i].width,
+-                                        scheme_cursors[i].height, scheme_cursors[i].depth, TRUE, flags | LR_NOSCHEME )))
++            !(cursor = load_own_cursor( MAKEINTRESOURCEW( scheme_entries[entry].id ), scheme_cursors[i].width,
++                                        scheme_cursors[i].height, scheme_cursors[i].depth, flags )))
+             continue;
+         /* the old picture goes to the new handle, which is then destroyed */
+         if (NtUserCallTwoParam( HandleToUlong( scheme_cursors[i].cursor ), HandleToUlong( cursor ),
+diff --git a/dlls/user32/desktop.c b/dlls/user32/desktop.c
+index d940c42..a32102b 100644
+--- a/dlls/user32/desktop.c
++++ b/dlls/user32/desktop.c
+@@ -55,7 +55,7 @@ static void set_pattern( const WCHAR *pattern )
+         WideCharToMultiByte( CP_ACP, 0, pattern, -1, buffer, sizeof(buffer), NULL, NULL );
+         if (sscanf( buffer, " %d %d %d %d %d %d %d %d",
+                     &pat[0], &pat[1], &pat[2], &pat[3],
+-                    &pat[4], &pat[5], &pat[6], &pat[7] ))
++                    &pat[4], &pat[5], &pat[6], &pat[7] ) > 0)
+         {
+             WORD ptrn[8];
+             HBITMAP hbitmap;
+diff --git a/dlls/user32/edit.c b/dlls/user32/edit.c
+index 58ca136..6134069 100644
+--- a/dlls/user32/edit.c
++++ b/dlls/user32/edit.c
+@@ -1264,6 +1264,7 @@ static void EDIT_LockBuffer(EDITSTATE *es)
+                 es->text = LocalLock(es->hloc32W);
+ 		MultiByteToWideChar(CP_ACP, 0, textA, -1, es->text, es->buffer_size + 1);
+                 LocalUnlock(es->hloc32A);
++                es->text_length = (UINT)-1; /* the program may have written to its buffer */
+ 	    }
+ 	    else es->text = LocalLock(es->hloc32W);
+ 	}
+@@ -2470,6 +2471,11 @@ static HLOCAL EDIT_EM_GetHandle(EDITSTATE *es)
+ 	}
+ 
+         EDIT_UnlockBuffer(es, TRUE);
++        if (es->lock_count) /* in the middle of another message, that still needs the text */
++        {
++            EDIT_LockBuffer(es);
++            es->lock_count--;
++        }
+ 
+         /* The text buffer handle belongs to the app */
+         es->hlocapp = hLocal;
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+index 55fe6fc..f19dbb7 100644
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -297,8 +297,9 @@ HWND WIN_CreateWindowEx( CREATESTRUCTW *cs, LPCWSTR className, HINSTANCE module,
+      * controls, as XP draws them with the theme. Native XP controls and their
+      * activation context are left unchanged. ReactOS's shell (WIN4WINE_SHELL
+      * is reactos) brings its own Common Controls 6 with its manifest and keeps
+-     * its controls. */
+-    if (!IS_INTRESOURCE(className) && win4wine_shell() && win4wine_shell() != WIN4WINE_SHELL_REACTOS)
++     * its controls. So do 16-bit programs, whose instance is a selector: their
++     * controls have messages of their own numbers, which USER.EXE knows. */
++    if (!IS_INTRESOURCE(className) && (!cs->hInstance || (ULONG_PTR)cs->hInstance >> 16) && win4wine_shell() && win4wine_shell() != WIN4WINE_SHELL_REACTOS)
+     {
+         const WCHAR *themed = NULL;
+         WCHAR parent_class[64];

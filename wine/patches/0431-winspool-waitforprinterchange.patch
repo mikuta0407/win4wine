@@ -1,0 +1,81 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winspool: WaitForPrinterChange
+
+Purpose: Windows NT 3.51's Print Manager.
+Windows behavior: WaitForPrinterChange waits until something about a printer
+changes, or ten minutes, and tells what.
+Wine before: a stub that raised an exception; Print Manager ended.
+Change: the printer's state and number of jobs are looked at every two seconds.
+Evidence: Print Manager opens and shows the printer's window.
+Scope: always; programs that called it could not go on before.
+---
+ dlls/winspool.drv/info.c            | 46 +++++++++++++++++++++++++++++++++++++
+ dlls/winspool.drv/winspool.drv.spec |  2 +-
+ 2 files changed, 47 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winspool.drv/info.c b/dlls/winspool.drv/info.c
+index e5cfc54..93d6ed6 100644
+--- a/dlls/winspool.drv/info.c
++++ b/dlls/winspool.drv/info.c
+@@ -8813,3 +8813,49 @@ BOOL WINAPI SeekPrinter(HANDLE printer, LARGE_INTEGER distance,
+     }
+     return backend->fpSeekPrinter(handle, distance, pos, method, bwrite);
+ }
++
++static BOOL get_printer_state( HANDLE printer, DWORD *status, DWORD *jobs )
++{
++    PRINTER_INFO_2W *info;
++    DWORD needed = 0;
++    BOOL ret;
++
++    GetPrinterW( printer, 2, NULL, 0, &needed );
++    if (!needed || !(info = malloc( needed ))) return FALSE;
++    if ((ret = GetPrinterW( printer, 2, (BYTE *)info, needed, &needed )))
++    {
++        *status = info->Status;
++        *jobs = info->cJobs;
++    }
++    free( info );
++    return ret;
++}
++
++/*****************************************************************************
++ *          WaitForPrinterChange (WINSPOOL.@)
++ *
++ * Windows NT 3.51's Print Manager waits with it. The printer's state and its
++ * number of jobs are looked at every two seconds, for ten minutes at most.
++ */
++DWORD WINAPI WaitForPrinterChange( HANDLE printer, DWORD flags )
++{
++    DWORD status, jobs, now_status, now_jobs, changed, i;
++
++    TRACE( "(%p,%#lx)\n", printer, flags );
++
++    /* (a print server's handle has no state) */
++    if (!get_printer_state( printer, &status, &jobs )) status = jobs = 0;
++    for (i = 0; i < 300; i++)
++    {
++        Sleep( 2000 );
++        if (!get_printer_state( printer, &now_status, &now_jobs )) continue;
++        changed = 0;
++        if (now_status != status) changed |= PRINTER_CHANGE_SET_PRINTER;
++        if (now_jobs > jobs) changed |= PRINTER_CHANGE_ADD_JOB;
++        if (now_jobs < jobs) changed |= PRINTER_CHANGE_DELETE_JOB;
++        if (changed & flags) return changed & flags;
++        status = now_status;
++        jobs = now_jobs;
++    }
++    return PRINTER_CHANGE_TIMEOUT;
++}
+diff --git a/dlls/winspool.drv/winspool.drv.spec b/dlls/winspool.drv/winspool.drv.spec
+index 0bfe017..595720b 100644
+--- a/dlls/winspool.drv/winspool.drv.spec
++++ b/dlls/winspool.drv/winspool.drv.spec
+@@ -186,6 +186,6 @@
+ @ stdcall StartPagePrinter(long)
+ @ stdcall UploadPrinterDriverPackageA(str str str long long ptr ptr)
+ @ stdcall UploadPrinterDriverPackageW(wstr wstr wstr long long ptr ptr)
+-@ stub WaitForPrinterChange
++@ stdcall WaitForPrinterChange(long long)
+ @ stdcall WritePrinter(long ptr long ptr)
+ @ stdcall XcvDataW(long wstr ptr long ptr long ptr ptr)

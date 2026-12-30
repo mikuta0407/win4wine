@@ -1,0 +1,95 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: a click on the active window's button minimizes it (Windows 2000)
+
+Purpose: Windows 2000's taskbar.
+Windows behavior: a click on the button of the active window minimizes it.
+Explorer does that when the clicked, selected button's window is not the
+foreground window (NM_CLICK in explorer.exe 5.0.3700).
+Wine before: the task buttons decline the activation (MA_NOACTIVATE), so the
+window always was the foreground window, and the click did nothing.
+Change: from the release of the mouse on a task button to the next message,
+NtUserGetForegroundWindow answers Explorer with the taskbar. The foreground
+window itself does not change. (Activating the taskbar instead makes Explorer
+unselect the button before the release.)
+Evidence: Notepad and xterm: click to activate, minimize, restore.
+Scope: Windows 2000's shell, a child of MSTaskSwWClass.
+---
+ dlls/win32u/input.c          |  4 +++-
+ dlls/win32u/message.c        | 22 ++++++++++++++++++++++
+ dlls/win32u/ntuser_private.h |  1 +
+ 3 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+index 6bcac6a..bcd1319 100644
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -555,7 +555,9 @@ HWND WINAPI NtUserGetForegroundWindow(void)
+     struct object_lock lock = OBJECT_LOCK_INIT;
+     const input_shm_t *input_shm;
+     NTSTATUS status;
+-    HWND hwnd = 0;
++    HWND hwnd = get_user_thread_info()->clicked_taskbar;
++
++    if (hwnd) return hwnd; /* win4wine, see is_win2k_task_button */
+ 
+     while ((status = get_shared_input( 0, &lock, &input_shm )) == STATUS_PENDING)
+         hwnd = wine_server_ptr_handle( input_shm->active );
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+index 2aeccbe..bd85dd6 100644
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2810,6 +2810,23 @@ static BOOL process_keyboard_message( MSG *msg, UINT hw_id, HWND hwnd_filter,
+     return TRUE;
+ }
+ 
++/* win4wine: a task button of Windows 2000's taskbar. Explorer minimizes the
++ * window of the clicked button only if that is not the foreground window, but
++ * its task buttons decline the activation, so that it always is. While
++ * Explorer handles the release of the button, NtUserGetForegroundWindow
++ * answers with the taskbar. */
++static BOOL is_win2k_task_button( HWND hwnd )
++{
++    static const WCHAR taskswW[] = {'M','S','T','a','s','k','S','w','W','C','l','a','s','s'};
++    WCHAR buffer[32];
++    UNICODE_STRING name = { .Buffer = buffer, .MaximumLength = sizeof(buffer) };
++    HWND parent;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN2K || !(parent = get_parent( hwnd ))) return FALSE;
++    return NtUserGetClassName( parent, FALSE, &name ) == ARRAY_SIZE(taskswW) &&
++           !wcsnicmp( buffer, taskswW, ARRAY_SIZE(taskswW) );
++}
++
+ /***********************************************************************
+  *          process_mouse_message
+  *
+@@ -2964,6 +2981,9 @@ static BOOL process_mouse_message( MSG *msg, UINT hw_id, ULONG_PTR extra_info, H
+ 
+     if (remove) accept_hardware_message( hw_id );
+ 
++    if (remove && msg->message == WM_LBUTTONUP && is_win2k_task_button( msg->hwnd ))
++        get_user_thread_info()->clicked_taskbar = NtUserGetAncestor( msg->hwnd, GA_ROOT );
++
+     if (!remove || info.hwndCapture)
+     {
+         msg->message = message;
+@@ -3124,6 +3144,8 @@ static int peek_message( MSG *msg, const struct peek_message_filter *filter )
+     if (!first && !last) last = ~0;
+     if (hwnd == HWND_BROADCAST) hwnd = HWND_TOPMOST;
+ 
++    thread_info->clicked_taskbar = 0;
++
+     for (;;)
+     {
+         NTSTATUS res;
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+index 36cfc98..7c90a28 100644
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -131,6 +131,7 @@ struct user_thread_info
+     struct mouse_tracking_info   *mouse_tracking_info;    /* NtUserTrackMouseEvent handling */
+     DWORD                         foreground_time;        /* win4wine: when the thread last made one of its windows the foreground window */
+     BOOL                          classic_menu_bar;       /* win4wine: DrawMenuBarTemp from a program draws a classic menu bar */
++    HWND                          clicked_taskbar;        /* win4wine: the taskbar whose button was clicked, while the click is handled */
+ };
+ 
+ C_ASSERT( sizeof(struct user_thread_info) <= sizeof(((TEB *)0)->Win32ClientInfo) );

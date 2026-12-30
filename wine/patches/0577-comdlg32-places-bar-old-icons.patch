@@ -1,0 +1,28 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comdlg32: pictures without an alpha channel in the places bar
+
+Purpose: the bar with Desktop, Documents and My Computer in the Open and Save As dialogs
+of Windows 2000 and Me.
+Wine before: its image list had no mask, so icons of 16 or 256 colors got a black
+background.
+Change: the list has a mask.
+Evidence: the icons of shell32.dll of Windows 2000 and Me in a 32-bit program; XP's as
+before.
+Scope: every program, no visible change for icons with an alpha channel.
+---
+ dlls/comdlg32/filedlg.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dlls/comdlg32/filedlg.c b/dlls/comdlg32/filedlg.c
+index 9d57375..827f04c 100644
+--- a/dlls/comdlg32/filedlg.c
++++ b/dlls/comdlg32/filedlg.c
+@@ -1595,7 +1595,7 @@ static LRESULT FILEDLG95_InitControls(HWND hwnd)
+       cx = rect.right - rect.left;
+ 
+       SendDlgItemMessageW(hwnd, IDC_TOOLBARPLACES, TB_SETBUTTONWIDTH, 0, MAKELPARAM(cx, cx));
+-      himl = ImageList_Create(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), ILC_COLOR32, 4, 1);
++      himl = ImageList_Create(GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), ILC_COLOR32 | ILC_MASK, 4, 1);
+ 
+       filedlg_collect_places_pidls(fodInfos);
+       for (i = 0; i < ARRAY_SIZE(fodInfos->places); i++)

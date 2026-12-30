@@ -1,0 +1,39 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: no message box while a Windows NT 3.51 program ends
+
+Purpose: File Manager and the Registry Editor of a checked (debug) build of
+Windows NT 3.51.
+Windows behavior: a message box asked for while the process ends does not
+appear.
+Wine before: netui2.dll of the checked build shows an assertion from its
+DllMain when these programs end; the box had nobody to answer it.
+Change: such a call returns 0.
+Evidence: both programs end without a box.
+Scope: programs made before Windows 4.0 in Windows NT 3.51's sessions.
+---
+ dlls/user32/msgbox.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/dlls/user32/msgbox.c b/dlls/user32/msgbox.c
+index 1d02906..10df9fc 100644
+--- a/dlls/user32/msgbox.c
++++ b/dlls/user32/msgbox.c
+@@ -29,6 +29,7 @@
+ #include "dlgs.h"
+ #include "user_private.h"
+ #include "wine/win4wine.h"
++#include "wine/nt351.h"
+ #include "resources.h"
+ #include "wine/debug.h"
+ 
+@@ -762,6 +763,10 @@ INT WINAPI MessageBoxIndirectW( LPMSGBOXPARAMSW msgbox )
+     UINT i;
+     struct ThreadWindows threadWindows;
+ 
++    /* A checked build's libraries (netui2.dll) assert as the process ends, where
++     * Windows NT 3.51 shows no window any more. */
++    if (win4wine_nt351_program() && RtlDllShutdownInProgress()) return 0;
++
+     if (!(hRes = FindResourceExW(user32_module, (LPWSTR)RT_DIALOG, L"MSGBOX", msgbox->dwLanguageId)))
+     {
+         if (!msgbox->dwLanguageId ||

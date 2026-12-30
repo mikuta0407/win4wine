@@ -1,0 +1,133 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] powrprof, winspool.drv, kernel32: strings and files of Windows 9x's programs
+
+Purpose: Power Options, printer settings and folder icons in the sessions of 95 to Me.
+Windows behavior: 9x's powrprof.dll takes and gives ANSI strings. A folder's desktop.ini
+names an icon of the running Windows.
+Wine before: schemes with one letter as a name; a program that is told an old Windows
+version looked for the "Windows 4.0" printer driver and found no settings; the folders
+that Windows 7 marked (My Documents, Pictures) had blank icons.
+Change: ANSI strings for a program that sees Windows 9x, the driver that the process can
+load, and a folder's usual icon for the four that these shell32.dll do not have.
+Evidence: Power Options of Me, the printer that Notepad and Write use, My Documents.
+Scope: by the version that the process sees; the icons: WIN4WINE_SHELL_VERSION 95 to me.
+---
+ dlls/kernel32/profile.c  |  7 +++++++
+ dlls/powrprof/powrprof.c | 30 ++++++++++++++++++++++++++++++
+ dlls/winspool.drv/info.c |  6 ++++--
+ 3 files changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/kernel32/profile.c b/dlls/kernel32/profile.c
+index 15663b2..c2fdaf5 100644
+--- a/dlls/kernel32/profile.c
++++ b/dlls/kernel32/profile.c
+@@ -30,6 +30,7 @@
+ #include "winternl.h"
+ #include "shlwapi.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(profile);
+ 
+@@ -1437,6 +1438,12 @@ INT WINAPI GetPrivateProfileStringW( LPCWSTR section, LPCWSTR entry,
+ 
+     HeapFree(GetProcessHeap(), 0, defval_tmp);
+ 
++    /* win4wine: a later Windows gives the user's folders icons (My Documents, Pictures,
++     * Music, Videos) that Windows 95's to Me's shell32.dll lacks; it shows the folder's */
++    if (ret == 4 && !wcsicmp( entry, L"IconIndex" ) && !wcsicmp( section, L".ShellClassInfo" ) &&
++        !wcsncmp( buffer, L"-23", 3 ) && buffer[3] >= '5' && buffer[3] <= '8' && win4wine_shell_is_9x())
++        ret = lstrlenW( lstrcpyW( buffer, L"-4" ));
++
+     TRACE("returning %s, %d\n", debugstr_w(buffer), ret);
+ 
+     return ret;
+diff --git a/dlls/powrprof/powrprof.c b/dlls/powrprof/powrprof.c
+index 7fd0a6c..e90dd28 100644
+--- a/dlls/powrprof/powrprof.c
++++ b/dlls/powrprof/powrprof.c
+@@ -26,6 +26,7 @@
+ #include "winbase.h"
+ #include "winnt.h"
+ #include "winreg.h"
++#include "winnls.h"
+ #include "winternl.h"
+ #include "powersetting.h"
+ #include "powrprof.h"
+@@ -216,6 +217,19 @@ BOOLEAN WINAPI DeletePwrScheme(UINT uiIndex)
+    return TRUE;
+ }
+ 
++/* Windows 9x's library takes and gives ANSI strings. */
++static BOOL is_win9x(void)
++{
++   return GetVersion() >> 31;
++}
++
++static WCHAR *from_ansi(const char *string, WCHAR *buffer, DWORD count)
++{
++   if (!string) return NULL;
++   if (!MultiByteToWideChar(CP_ACP, 0, string, -1, buffer, count)) buffer[count - 1] = 0;
++   return buffer;
++}
++
+ BOOLEAN WINAPI EnumPwrSchemes(PWRSCHEMESENUMPROC lpfnPwrSchemesEnumProc,
+ 			LPARAM lParam)
+ {
+@@ -242,6 +256,16 @@ BOOLEAN WINAPI EnumPwrSchemes(PWRSCHEMESENUMPROC lpfnPwrSchemesEnumProc,
+       description_size = scheme_string(scheme, L"Description", description, sizeof(description) - sizeof(WCHAR));
+       RegCloseKey(scheme);
+       any = TRUE;
++      if (is_win9x())
++      {
++         char nameA[256], descriptionA[512];
++
++         name_size = WideCharToMultiByte(CP_ACP, 0, name, -1, nameA, sizeof(nameA), NULL, NULL);
++         description_size = WideCharToMultiByte(CP_ACP, 0, description, -1, descriptionA, sizeof(descriptionA), NULL, NULL);
++         if (!lpfnPwrSchemesEnumProc(id, name_size, (WCHAR *)nameA, description_size, (WCHAR *)descriptionA,
++                                     &policy, lParam)) break;
++         continue;
++      }
+       if (!lpfnPwrSchemesEnumProc(id, name_size, name, description_size, description, &policy, lParam)) break;
+    }
+    RegCloseKey(schemes);
+@@ -469,9 +493,15 @@ BOOLEAN WINAPI WriteProcessorPwrScheme(UINT ID,
+ BOOLEAN WINAPI WritePwrScheme(PUINT puiID, LPWSTR lpszName, LPWSTR lpszDescription,
+ 	PPOWER_POLICY pPowerPolicy)
+ {
++   WCHAR name[256], description[512];
+    POWER_POLICY existing;
+    UINT last = 0;
+ 
++   if (is_win9x())
++   {
++      lpszName = from_ansi((const char *)lpszName, name, ARRAY_SIZE(name));
++      lpszDescription = from_ansi((const char *)lpszDescription, description, ARRAY_SIZE(description));
++   }
+    TRACE("(%p, %s, %s, %p)\n", puiID, debugstr_w(lpszName), debugstr_w(lpszDescription), pPowerPolicy);
+    if (!puiID || !pPowerPolicy) return failed(ERROR_INVALID_PARAMETER);
+    /* An index that has no scheme yet: the next one after LastID. */
+diff --git a/dlls/winspool.drv/info.c b/dlls/winspool.drv/info.c
+index 93d6ed6..dcedf30 100644
+--- a/dlls/winspool.drv/info.c
++++ b/dlls/winspool.drv/info.c
+@@ -437,7 +437,9 @@ static config_module_t *get_config_module(const WCHAR *device, BOOL grab)
+         goto ret;
+     }
+ 
+-    if (!(drivers_key = WINSPOOL_OpenDriverReg(NULL))) goto ret;
++    /* always the driver that this process can load: a program that is told an old Windows version
++     * gets the "Windows 4.0" files by default */
++    if (!(drivers_key = WINSPOOL_OpenDriverReg( env_arch.envname ))) goto ret;
+ 
+     res = RegOpenKeyW(drivers_key, driver_name, &driver_key);
+     RegCloseKey(drivers_key);
+@@ -447,7 +449,7 @@ static config_module_t *get_config_module(const WCHAR *device, BOOL grab)
+     }
+ 
+     size = sizeof(driver);
+-    if (!GetPrinterDriverDirectoryW(NULL, NULL, 1, (LPBYTE)driver, size, &size)) goto ret;
++    if (!GetPrinterDriverDirectoryW(NULL, (WCHAR *)env_arch.envname, 1, (LPBYTE)driver, size, &size)) goto ret;
+ 
+     len = size / sizeof(WCHAR) - 1;
+     driver[len++] = '\\';

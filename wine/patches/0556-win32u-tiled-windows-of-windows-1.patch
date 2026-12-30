@@ -1,0 +1,478 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user.exe16, krnl386.exe16: the tiled windows of Windows 1.01
+
+Purpose: Windows 1.01's windows, which do not overlap.
+Windows behavior: the screen above the icons has columns of tiles. A caption dragged to
+the upper or lower edge of a tile puts the window there, to the left or right edge into
+a new column, elsewhere they change places; on the row of icons it becomes one. The size
+box is dragged over the border it moves. A program started from the MS-DOS Executive
+takes its place: the Executive gives its window in place of a show command.
+Wine before: overlapping windows.
+Change: a window asks the session's desktop program (xp-explorer/helpers/nt351shell.c),
+which keeps the tiles, for its place before it is shown, and tells it where its caption
+or size box was dropped. The frames of Linux programs do the same (bridge-wm/proxy.c).
+Evidence: the rules were measured on a virtual machine with 1.01 (distances to the
+edges, which neighbour changes, keys); the same steps in both.
+Scope: WIN4WINE_SHELL_VERSION=win101: windows with a caption that are nobody's child or
+owned and have a size box or belong to a 16-bit program.
+---
+ dlls/krnl386.exe16/ne_module.c |  12 +++
+ dlls/user.exe16/window.c       |  14 +++
+ dlls/win32u/Makefile.in        |   1 +
+ dlls/win32u/defwnd.c           |  31 ++++++
+ dlls/win32u/menu.c             |   8 ++
+ dlls/win32u/tile.c             | 209 +++++++++++++++++++++++++++++++++++++++++
+ dlls/win32u/win32u_private.h   |   7 ++
+ dlls/win32u/window.c           |  22 +++++
+ 8 files changed, 304 insertions(+)
+
+diff --git a/dlls/krnl386.exe16/ne_module.c b/dlls/krnl386.exe16/ne_module.c
+index f3ca3e9..6825974 100644
+--- a/dlls/krnl386.exe16/ne_module.c
++++ b/dlls/krnl386.exe16/ne_module.c
+@@ -35,6 +35,8 @@
+ #include "ddk/ntddk.h"
+ #include "kernel16_private.h"
+ #include "wine/exception.h"
++#include "wine/win4wine.h"
++#include "winuser.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(module);
+@@ -1644,6 +1646,16 @@ HINSTANCE16 WINAPI WinExec16( LPCSTR lpCmdLine, UINT16 nCmdShow )
+     {
+         LOADPARAMS16 params;
+         WORD showCmd[2];
++
++        /* win4wine: Windows 1.0's MS-DOS Executive gives its window here, for
++         * the program's to take the place of (see ShowWindow16). A 32-bit
++         * program doesn't know that: the session's desktop program does it for
++         * the next window that opens (WM_TILE_NEXT of nt351shell.c). */
++        if (nCmdShow > 15 && win4wine_shell_version_is( "win101" ))
++        {
++            SendNotifyMessageA( GetShellWindow(), WM_APP + 0x117, nCmdShow, 0 );
++            nCmdShow = SW_SHOWNORMAL;
++        }
+         showCmd[0] = 2;
+         showCmd[1] = nCmdShow;
+ 
+diff --git a/dlls/user.exe16/window.c b/dlls/user.exe16/window.c
+index f5bd1e7..0a967be 100644
+--- a/dlls/user.exe16/window.c
++++ b/dlls/user.exe16/window.c
+@@ -436,6 +436,20 @@ HWND16 WINAPI CreateWindow16( LPCSTR className, LPCSTR windowName,
+  */
+ BOOL16 WINAPI ShowWindow16( HWND16 hwnd, INT16 cmd )
+ {
++    /* Windows 1.0 has a further way to show a window: instead of another one,
++     * whose handle CMD is. The MS-DOS Executive gives a program its own. The
++     * session's desktop program keeps the tiles; it makes that one an icon. */
++    if ((UINT16)cmd > 15 && win4wine_win2() == 1)
++    {
++        HWND other = WIN_Handle32( cmd );
++
++        cmd = SW_SHOWNORMAL;
++        if (IsWindowVisible( other ) && !IsIconic( other ))
++        {
++            if (IsZoomed( other )) cmd = SW_SHOWMAXIMIZED;
++            SetPropA( WIN_Handle32(hwnd), "Win4WineTileInstead", other );
++        }
++    }
+     return ShowWindow( WIN_Handle32(hwnd), cmd );
+ }
+ 
+diff --git a/dlls/win32u/Makefile.in b/dlls/win32u/Makefile.in
+index 454fb25..8636385 100644
+--- a/dlls/win32u/Makefile.in
++++ b/dlls/win32u/Makefile.in
+@@ -51,6 +51,7 @@ SOURCES = \
+ 	spy.c \
+ 	syscall.c \
+ 	sysparams.c \
++	tile.c \
+ 	systray.c \
+ 	vertical.c \
+ 	vulkan.c \
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 2e3cde9..d184a5d 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -586,6 +586,7 @@ static LONG handle_window_pos_changing( HWND hwnd, WINDOWPOS *winpos )
+     DWORD style = get_window_long( hwnd, GWL_STYLE );
+ 
+     if (winpos->flags & SWP_NOSIZE) return 0;
++    if (is_tiled_window( hwnd )) return 0; /* win4wine: a tile can be as small as its caption */
+     if ((style & WS_THICKFRAME) || ((style & (WS_POPUP | WS_CHILD)) == 0))
+     {
+         MINMAXINFO info = get_min_max_info( hwnd );
+@@ -1178,6 +1179,20 @@ static LRESULT handle_sys_command( HWND hwnd, WPARAM wparam, LPARAM lparam )
+     if (call_hooks( WH_CBT, HCBT_SYSCOMMAND, wparam, lparam, 0 ))
+         return 0;
+ 
++    if ((wparam & 0xfff0) == SC_MOVE && win4wine_win2() && is_iconic( hwnd ) && win4wine_external_shell())
++    {
++        NtUserSetForegroundWindow( get_shell_window() );
++        NtUserPostMessage( get_shell_window(), WM_APP + 0x119, (WPARAM)hwnd, 0 ); /* its icon (WM_TILE_ICON, tile.c) */
++        return 0;
++    }
++    if (((wparam & 0xfff0) == SC_SIZE || (wparam & 0xfff0) == SC_MOVE) && is_tiled_window( hwnd ))
++    {
++        track_tile( hwnd, wparam ); /* win4wine: a tile of Windows 1.0 */
++        return 0;
++    }
++    if ((wparam & 0xfff0) == SC_MAXIMIZE && is_zoomed( hwnd ) && is_tiled_window( hwnd ))
++        wparam = SC_RESTORE; /* "Zoom" again */
++
+     pos.x = (short)LOWORD( NtUserGetThreadInfo()->message_pos );
+     pos.y = (short)HIWORD( NtUserGetThreadInfo()->message_pos );
+     NtUserLogicalToPerMonitorDPIPhysicalPoint( hwnd, &pos );
+@@ -2906,6 +2921,12 @@ static LRESULT handle_nc_lbutton_down( HWND hwnd, WPARAM wparam, LPARAM lparam )
+         send_message( hwnd, WM_SYSCOMMAND, SC_SIZE + wparam - (HTLEFT - WMSZ_LEFT), lparam );
+         break;
+ 
++    case HTSIZE: /* win4wine: Windows 1.0's size box */
++        if (is_tiled_window( hwnd )) send_message( hwnd, WM_SYSCOMMAND, SC_SIZE + 9, lparam );
++        else if (win4wine_win2() == 1)
++            send_message( hwnd, WM_SYSCOMMAND, SC_SIZE + WMSZ_TOPRIGHT, lparam );
++        break;
++
+     case HTBORDER:
+         break;
+     }
+@@ -2954,7 +2975,17 @@ static LRESULT handle_nc_button_dbl_click( HWND hwnd, WPARAM wparam, LPARAM lpar
+ 
+     switch (wparam)  /* Hit test */
+     {
++    case HTSIZE: /* win4wine: Windows 1.0's size box */
++        if (is_tiled_window( hwnd ))
++            send_message( hwnd, WM_SYSCOMMAND, is_zoomed( hwnd ) ? SC_RESTORE : SC_MAXIMIZE, lparam );
++        break;
++
+     case HTCAPTION:
++        if (is_tiled_window( hwnd )) /* win4wine: Windows 1.0 makes an icon of it */
++        {
++            send_message( hwnd, WM_SYSCOMMAND, SC_MINIMIZE, lparam );
++            break;
++        }
+         /* stop processing if WS_MAXIMIZEBOX is missing */
+         if (get_window_long( hwnd, GWL_STYLE ) & WS_MAXIMIZEBOX)
+             send_message( hwnd, WM_SYSCOMMAND,
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 6adc4a0..dcc3618 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -4264,6 +4264,8 @@ static BOOL init_popup( HWND owner, HMENU hmenu, UINT flags )
+  */
+ static HMENU show_sub_popup( HWND owner, HMENU hmenu, BOOL select_first, UINT flags )
+ {
++    static const WCHAR icon_posW[] = {'W','i','n','4','W','i','n','e','I','c','o','n','P','o','s',0};
++    UINT_PTR icon_pos = 0;
+     struct menu *menu;
+     struct menu_item *item;
+     RECT rect;
+@@ -4308,12 +4310,16 @@ static HMENU show_sub_popup( HWND owner, HMENU hmenu, BOOL select_first, UINT fl
+         init_sys_menu_popup( item->hSubMenu,
+                              get_window_long( menu->hWnd, GWL_STYLE ),
+                              get_class_long( menu->hWnd, GCL_STYLE, FALSE ));
++        if (is_tiled_window( menu->hWnd )) tile_init_menu( menu->hWnd, item->hSubMenu );
+ 
+         get_sys_popup_pos( menu->hWnd, &rect );
+         if (flags & TPM_LAYOUTRTL) rect.left = rect.right;
+         rect.top = rect.bottom;
+         rect.right = get_system_metrics( SM_CXSIZE );
+         rect.bottom = get_system_metrics( SM_CYSIZE );
++        /* win4wine: above the icon that Windows 1.0's and 2.11's desktop program draws */
++        if (win4wine_win2() && is_iconic( menu->hWnd ) && (icon_pos = (UINT_PTR)NtUserGetProp( menu->hWnd, icon_posW )))
++            SetRect( &rect, LOWORD( icon_pos ) - 0x8000, HIWORD( icon_pos ) - 0x8000, 0, 0 );
+     }
+     else
+     {
+@@ -4350,6 +4356,8 @@ static HMENU show_sub_popup( HWND owner, HMENU hmenu, BOOL select_first, UINT fl
+ 
+     /* use default alignment for submenus */
+     flags &= ~(TPM_CENTERALIGN | TPM_RIGHTALIGN | TPM_VCENTERALIGN | TPM_BOTTOMALIGN);
++    if (icon_pos) flags |= TPM_BOTTOMALIGN;
++    if (win4wine_win2() == 1) select_first = FALSE; /* win4wine: Windows 1.0 selects none */
+     init_popup( owner, item->hSubMenu, flags );
+     show_popup( owner, item->hSubMenu, menu->FocusedItem, flags,
+                 rect.left, rect.top, rect.right, rect.bottom );
+diff --git a/dlls/win32u/tile.c b/dlls/win32u/tile.c
+new file mode 100644
+index 0000000..d17086e
+--- /dev/null
++++ b/dlls/win32u/tile.c
+@@ -0,0 +1,209 @@
++/*
++ * The tiled windows of Windows 1.0 (win4wine)
++ *
++ * In a session with Windows 1.0's shell (WIN4WINE_SHELL_VERSION=win101)
++ * overlapped windows do not overlap: they are tiles in columns that fill the
++ * screen down to the row of icons. The session's desktop program
++ * (nt351-shell.exe) keeps the tiles; a window asks it for its place before it
++ * is shown, and its caption and size box tell it where they were dragged.
++ */
++
++#if 0
++#pragma makedep unix
++#endif
++
++#include "win32u_private.h"
++#include "ntuser_private.h"
++#include "wine/nt351.h"
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(win);
++
++/* Messages to the desktop's window, WPARAM is the tile's window (nt351shell.c has them too) */
++#define WM_TILE_OPEN     (WM_APP + 0x110)  /* LPARAM: the show command; the place comes in the properties below */
++#define WM_TILE_TRACK    (WM_APP + 0x113)  /* LPARAM: the pointer, while the size box is dragged */
++#define WM_TILE_DROP     (WM_APP + 0x114)  /* LPARAM: where the window was dropped */
++#define WM_TILE_SIZE     (WM_APP + 0x115)  /* LPARAM: where the size box was let go */
++#define WM_TILE_CANCEL   (WM_APP + 0x116)
++#define WM_TILE_COUNT    (WM_APP + 0x118)
++#define WM_TILE_ICON     (WM_APP + 0x119)  /* the icon of the window is to be moved with the keyboard */
++#define WM_TILE_KEY      (WM_APP + 0x120)  /* + the arrow key (left, up, right, down), + 4 for the size box;
++                                            * LPARAM: the pointer; returns where it jumps to */
++
++static const WCHAR tile_posW[] = {'W','i','n','4','W','i','n','e','T','i','l','e','P','o','s',0};
++static const WCHAR tile_sizeW[] = {'W','i','n','4','W','i','n','e','T','i','l','e','S','i','z','e',0};
++
++static LRESULT tile_message( UINT msg, HWND hwnd, LPARAM lparam )
++{
++    return send_message_timeout( get_shell_window(), msg, (WPARAM)hwnd, lparam, SMTO_ABORTIFHUNG, 1000, FALSE );
++}
++
++/* An overlapped window that has a size box, or belongs to a 16-bit program */
++BOOL is_tiled_window( HWND hwnd )
++{
++    DWORD style;
++    HWND shell;
++
++    if (win4wine_win2() != 1 || !win4wine_external_shell()) return FALSE;
++    style = get_window_long( hwnd, GWL_STYLE );
++    if ((style & (WS_CHILD | WS_POPUP)) || (style & WS_CAPTION) != WS_CAPTION) return FALSE;
++    if (!(style & WS_THICKFRAME) && !NtCurrentTeb()->Tib.SubSystemTib) return FALSE;
++    if (get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_TOOLWINDOW) return FALSE;
++    if (get_window_relative( hwnd, GW_OWNER )) return FALSE;
++    return (shell = get_shell_window()) && shell != hwnd;
++}
++
++/* The window is about to be shown, or restored from an icon: put it at its tile */
++void tile_open_window( HWND hwnd, INT cmd )
++{
++    UINT_PTR pos, size;
++    RECT rect;
++    WND *win;
++
++    NtUserRemoveProp( hwnd, tile_posW );
++    NtUserRemoveProp( hwnd, tile_sizeW );
++    tile_message( WM_TILE_OPEN, hwnd, cmd );
++    pos = (UINT_PTR)NtUserRemoveProp( hwnd, tile_posW );
++    size = (UINT_PTR)NtUserRemoveProp( hwnd, tile_sizeW );
++    TRACE( "%p cmd %d: %08lx %08lx\n", hwnd, cmd, (long)pos, (long)size );
++    if (!size) return;
++
++    rect.left = LOWORD( pos ) - 0x8000;
++    rect.top = HIWORD( pos ) - 0x8000;
++    rect.right = rect.left + LOWORD( size );
++    rect.bottom = rect.top + HIWORD( size );
++    TRACE( "%p cmd %d at %s\n", hwnd, cmd, wine_dbgstr_rect( &rect ));
++
++    if (get_window_long( hwnd, GWL_STYLE ) & (WS_MINIMIZE | WS_MAXIMIZE))
++    {
++        if ((win = get_win_ptr( hwnd )) && win != WND_OTHER_PROCESS && win != WND_DESKTOP)
++        {
++            win->normal_rect = rect;
++            release_win_ptr( win );
++        }
++    }
++    else NtUserSetWindowPos( hwnd, 0, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top,
++                             SWP_NOZORDER | SWP_NOACTIVATE );
++}
++
++/* The items of its system menu: "Zoom" is there both ways, and the only tile stays where it is */
++void tile_init_menu( HWND hwnd, HMENU menu )
++{
++    BOOL zoomed = is_zoomed( hwnd ), icon = is_iconic( hwnd ), only = tile_message( WM_TILE_COUNT, hwnd, 0 ) < 2;
++
++    NtUserEnableMenuItem( menu, SC_SIZE, zoomed || only || icon ? MF_GRAYED : MF_ENABLED );
++    NtUserEnableMenuItem( menu, SC_MOVE, zoomed || (only && !icon) ? MF_GRAYED : MF_ENABLED );
++    NtUserEnableMenuItem( menu, SC_MINIMIZE, only && !icon ? MF_GRAYED : MF_ENABLED );
++    NtUserEnableMenuItem( menu, SC_MAXIMIZE, MF_ENABLED );
++}
++
++/* A tile stays below the windows that are none: the first of those above all the tiles */
++HWND tile_insert_after( HWND hwnd )
++{
++    HWND prev = 0, shell = get_shell_window(), next = get_window_relative( hwnd, GW_HWNDFIRST );
++
++    for (; next && next != shell; next = get_window_relative( next, GW_HWNDNEXT ))
++    {
++        DWORD style;
++        if (next == hwnd) continue;
++        style = get_window_long( next, GWL_STYLE );
++        if ((style & (WS_VISIBLE | WS_MINIMIZE)) != WS_VISIBLE) continue;
++        if (!(style & (WS_CHILD | WS_POPUP)) && (style & WS_THICKFRAME) && !get_window_relative( next, GW_OWNER )) break;
++        if (get_window_relative( next, GW_OWNER ) == hwnd) continue; /* (its own come with it) */
++        prev = next;
++    }
++    return prev;
++}
++
++/* The caption or the size box is dragged, or moved with the arrow keys. The
++ * pointer is the window's icon then, or the size box. */
++void track_tile( HWND hwnd, WPARAM wparam )
++{
++    BOOL move = (wparam & 0xfff0) == SC_MOVE, keyboard = !(wparam & 0x0f), moved = keyboard, done = FALSE;
++    DWORD msg_pos = NtUserGetThreadInfo()->message_pos;
++    POINT pt = { (short)LOWORD( msg_pos ), (short)HIWORD( msg_pos ) }, start = pt;
++    HCURSOR cursor = 0;
++    LRESULT where;
++    MSG msg;
++
++    if ((get_window_long( hwnd, GWL_STYLE ) & (WS_MAXIMIZE | WS_MINIMIZE | WS_VISIBLE)) != WS_VISIBLE) return;
++    if (move)
++    {
++        cursor = (HCURSOR)send_message( hwnd, WM_GETICON, ICON_BIG, 0 );
++        if (!cursor) cursor = (HCURSOR)NtUserGetClassLongPtrW( hwnd, GCLP_HICON );
++        if (!cursor) cursor = (HCURSOR)send_message( hwnd, WM_QUERYDRAGICON, 0, 0 );
++    }
++    if (!cursor)
++        cursor = LoadImageW( 0, (WCHAR *)(move ? IDC_ICON : IDC_SIZE), IMAGE_CURSOR, 0, 0, LR_SHARED | LR_DEFAULTSIZE );
++
++    NtUserClipCursor( NULL );
++    send_message( hwnd, WM_ENTERSIZEMOVE, 0, 0 );
++    set_capture_window( hwnd, GUI_INMOVESIZE, NULL );
++    if (keyboard)
++    {
++        /* from the middle of the caption, or the size box */
++        RECT rect;
++        get_window_rect( hwnd, &rect, get_thread_dpi() );
++        pt.x = move ? (rect.left + rect.right) / 2 : rect.right - 7;
++        pt.y = rect.top + get_system_metrics( SM_CYCAPTION ) / 2;
++        NtUserSetCursorPos( pt.x, pt.y );
++        if (cursor) NtUserSetCursor( cursor );
++    }
++
++    while (!done)
++    {
++        if (!NtUserGetMessage( &msg, 0, 0, 0 )) break;
++        if (NtUserCallMsgFilter( &msg, MSGF_SIZE )) continue;
++        if (get_capture() != hwnd) { moved = FALSE; break; }
++        switch (msg.message)
++        {
++        case WM_LBUTTONUP:
++            pt = msg.pt;
++            done = TRUE;
++            break;
++        case WM_LBUTTONDOWN:
++        case WM_LBUTTONDBLCLK:
++            break;
++        case WM_MOUSEMOVE:
++            pt = msg.pt;
++            if (!moved && abs( pt.x - start.x ) <= 2 && abs( pt.y - start.y ) <= 2) break;
++            moved = TRUE;
++            if (cursor) NtUserSetCursor( cursor );
++            if (!move) tile_message( WM_TILE_TRACK, hwnd, MAKELPARAM( pt.x, pt.y ));
++            break;
++        case WM_KEYDOWN:
++            switch (msg.wParam)
++            {
++            case VK_RETURN:
++                done = TRUE;
++                break;
++            case VK_ESCAPE:
++                moved = FALSE;
++                done = TRUE;
++                break;
++            case VK_LEFT:
++            case VK_RIGHT:
++            case VK_UP:
++            case VK_DOWN:
++                where = tile_message( WM_TILE_KEY + msg.wParam - VK_LEFT + (move ? 0 : 4), hwnd, MAKELPARAM( pt.x, pt.y ));
++                if (!where) break;
++                pt.x = (short)LOWORD( where );
++                pt.y = (short)HIWORD( where );
++                NtUserSetCursorPos( pt.x, pt.y );
++                if (!move) tile_message( WM_TILE_TRACK, hwnd, MAKELPARAM( pt.x, pt.y ));
++                break;
++            }
++            break;
++        default:
++            NtUserTranslateMessage( &msg, 0 );
++            NtUserDispatchMessage( &msg );
++            break;
++        }
++    }
++
++    set_capture_window( 0, GUI_INMOVESIZE, NULL );
++    if (cursor) NtUserSetCursor( LoadImageW( 0, (WCHAR *)IDC_ARROW, IMAGE_CURSOR, 0, 0, LR_SHARED | LR_DEFAULTSIZE ));
++    send_message( hwnd, WM_EXITSIZEMOVE, 0, 0 );
++    if (moved) tile_message( move ? WM_TILE_DROP : WM_TILE_SIZE, hwnd, MAKELPARAM( pt.x, pt.y ));
++    else tile_message( WM_TILE_CANCEL, hwnd, 0 );
++}
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 2fe2c45..bb78979 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -235,6 +235,13 @@ extern D3DKMT_HANDLE d3dkmt_create_sync( int fd, D3DKMT_HANDLE *global );
+ extern D3DKMT_HANDLE d3dkmt_open_sync( D3DKMT_HANDLE global, HANDLE shared );
+ extern NTSTATUS d3dkmt_destroy_sync( D3DKMT_HANDLE local );
+ 
++/* tile.c */
++extern BOOL is_tiled_window( HWND hwnd );
++extern void tile_open_window( HWND hwnd, INT cmd );
++extern HWND tile_insert_after( HWND hwnd );
++extern void tile_init_menu( HWND hwnd, HMENU menu );
++extern void track_tile( HWND hwnd, WPARAM wparam );
++
+ /* winstation.c */
+ 
+ struct object_lock
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index 3806e49..9f89270 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -4411,6 +4411,15 @@ static BOOL fixup_swp_flags( WINDOWPOS *winpos, const RECT *old_window_rect, int
+         }
+     }
+ 
++    if (!(winpos->flags & SWP_NOZORDER) && winpos->hwndInsertAfter == HWND_TOP && !(win->dwStyle & WS_MAXIMIZE) &&
++        is_tiled_window( winpos->hwnd ))
++    {
++        /* win4wine: Windows 1.0's tiles do not cover its other windows */
++        HWND after = tile_insert_after( winpos->hwnd );
++        if (after && get_window_relative( after, GW_HWNDNEXT ) == winpos->hwnd) winpos->flags |= SWP_NOZORDER;
++        else if (after) winpos->hwndInsertAfter = after;
++    }
++
+     /* Check hwndInsertAfter */
+     if (winpos->flags & SWP_NOZORDER) goto done;
+ 
+@@ -5174,6 +5183,13 @@ MINMAXINFO get_min_max_info( HWND hwnd )
+         }
+     }
+ 
++    if (is_tiled_window( hwnd ))
++    {
++        /* win4wine: Windows 1.0's zoomed windows show the line above the caption */
++        minmax.ptMaxPosition.y += yinc;
++        minmax.ptMaxSize.y -= yinc;
++    }
++
+     TRACE( "%d %d / %d %d / %d %d / %d %d\n",
+            minmax.ptMaxSize.x, minmax.ptMaxSize.y,
+            minmax.ptMaxPosition.x, minmax.ptMaxPosition.y,
+@@ -5567,6 +5583,12 @@ static BOOL show_window( HWND hwnd, INT cmd )
+         }
+     }
+ 
++    /* win4wine: Windows 1.0's windows are tiles */
++    if (win4wine_win2() == 1 && cmd != SW_HIDE && cmd != SW_SHOWMINNOACTIVE && cmd != SW_MINIMIZE &&
++        cmd != SW_FORCEMINIMIZE && cmd != SW_SHOWMINIMIZED && (!was_visible || (style & (WS_MINIMIZE | WS_MAXIMIZE))) &&
++        is_tiled_window( hwnd ))
++        tile_open_window( hwnd, cmd );
++
+     switch(cmd)
+     {
+     case SW_HIDE:

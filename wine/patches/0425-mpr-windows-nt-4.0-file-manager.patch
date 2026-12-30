@@ -1,0 +1,175 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mpr: what Windows NT 4.0's File Manager calls
+
+Purpose: Windows NT 4.0's File Manager.
+Windows behavior: mpr.dll has WNetConnectionDialog2, WNetDisconnectDialog2,
+WNetGetConnection2W, WNetGetDirectoryTypeW, WNetGetPropertyTextW and
+WNetPropertyDialogW, which File Manager finds by name.
+Wine before: they were missing, and File Manager did not start or show network
+drives.
+Change: the dialogs are those of the functions without the 2. The connection's
+name comes with its provider's. No network has directory pictures or property
+buttons of its own.
+Evidence: File Manager opens and shows its drives.
+Scope: always; new functions only.
+---
+ dlls/mpr/mpr.spec |   6 ++++
+ dlls/mpr/wnet.c   | 104 ++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 110 insertions(+)
+
+diff --git a/dlls/mpr/mpr.spec b/dlls/mpr/mpr.spec
+index 6d3b6dd..629d8c1 100644
+--- a/dlls/mpr/mpr.spec
++++ b/dlls/mpr/mpr.spec
+@@ -60,9 +60,11 @@
+ @ stdcall WNetConnectionDialog1A(ptr)
+ @ stdcall WNetConnectionDialog1W(ptr)
+ @ stdcall WNetConnectionDialog(long long)
++@ stdcall WNetConnectionDialog2(long long wstr long)
+ @ stdcall WNetDisconnectDialog1A(ptr)
+ @ stdcall WNetDisconnectDialog1W(ptr)
+ @ stdcall WNetDisconnectDialog(long long)
++@ stdcall WNetDisconnectDialog2(long long wstr long)
+ @ stdcall WNetEnumCachedPasswords(str long long ptr long)
+ @ stdcall WNetEnumResourceA(long ptr ptr ptr)
+ @ stdcall WNetEnumResourceW(long ptr ptr ptr)
+@@ -73,9 +75,11 @@
+ @ stdcall WNetFormatNetworkNameW(wstr wstr ptr ptr long long)
+ @ stdcall WNetGetCachedPassword(ptr long ptr ptr long)
+ @ stdcall WNetGetConnectionA(str ptr ptr)
++@ stdcall WNetGetConnection2W(wstr ptr ptr)
+ @ stdcall WNetGetConnection3W(ptr ptr ptr ptr ptr)
+ @ stdcall WNetGetConnectionW(wstr ptr ptr)
+ @ stub WNetGetDirectoryTypeA
++@ stdcall WNetGetDirectoryTypeW(wstr ptr long)
+ @ stub WNetGetHomeDirectoryA
+ @ stub WNetGetHomeDirectoryW
+ @ stdcall WNetGetLastErrorA(ptr ptr long ptr long)
+@@ -83,6 +87,7 @@
+ @ stdcall WNetGetNetworkInformationA(str ptr)
+ @ stdcall WNetGetNetworkInformationW(wstr ptr)
+ @ stub WNetGetPropertyTextA
++@ stdcall WNetGetPropertyTextW(long long wstr ptr long long)
+ @ stdcall WNetGetProviderNameA(long ptr ptr)
+ @ stdcall WNetGetProviderNameW(long ptr ptr)
+ @ stdcall WNetGetProviderTypeW(wstr ptr)
+@@ -103,6 +108,7 @@
+ @ stdcall WNetOpenEnumW(long long long ptr ptr)
+ @ stub WNetPasswordChangeNotify
+ @ stub WNetPropertyDialogA
++@ stdcall WNetPropertyDialogW(long long long wstr long)
+ @ stdcall WNetRemoveCachedPassword(ptr long long)
+ @ stub WNetRestoreConnection
+ @ stdcall WNetRestoreConnection2W(ptr ptr ptr ptr)
+diff --git a/dlls/mpr/wnet.c b/dlls/mpr/wnet.c
+index 6d32c05..9c3e5b8 100644
+--- a/dlls/mpr/wnet.c
++++ b/dlls/mpr/wnet.c
+@@ -3402,3 +3402,107 @@ DWORD WINAPI WNetGetProviderNameW( DWORD dwNetType,
+     TRACE("Returning %ld\n", ret);
+     return ret;
+ }
++
++/* What Windows NT 4.0's File Manager calls. */
++
++/*********************************************************************
++ * WNetConnectionDialog2 [MPR.@]
++ */
++DWORD WINAPI WNetConnectionDialog2( HWND hwnd, DWORD type, const WCHAR *help, DWORD context )
++{
++    TRACE( "(%p, %lx, %s, %lu)\n", hwnd, type, debugstr_w(help), context );
++    return WNetConnectionDialog( hwnd, type );
++}
++
++/*********************************************************************
++ * WNetDisconnectDialog2 [MPR.@]
++ */
++DWORD WINAPI WNetDisconnectDialog2( HWND hwnd, DWORD type, const WCHAR *help, DWORD context )
++{
++    TRACE( "(%p, %lx, %s, %lu)\n", hwnd, type, debugstr_w(help), context );
++    return WNetDisconnectDialog( hwnd, type );
++}
++
++/*********************************************************************
++ * WNetGetConnection2W [MPR.@]
++ *
++ * The connection's remote name and provider, whose strings follow the two
++ * pointers in the buffer. The size is in bytes.
++ */
++DWORD WINAPI WNetGetConnection2W( const WCHAR *local, void *buffer, DWORD *size )
++{
++    WCHAR remote[1024], provider[256];
++    DWORD remote_len = ARRAY_SIZE(remote), provider_len = ARRAY_SIZE(provider), needed, ret, type;
++    NETRESOURCEW *resource = NULL;
++    WCHAR **info = buffer, *str;
++    HANDLE handle;
++
++    TRACE( "(%s, %p, %p)\n", debugstr_w(local), buffer, size );
++
++    if (!local || !size) return ERROR_INVALID_PARAMETER;
++    if ((ret = WNetGetConnectionW( local, remote, &remote_len ))) return ret;
++
++    provider[0] = 0;
++    if (!WNetOpenEnumW( RESOURCE_CONNECTED, RESOURCETYPE_ANY, 0, NULL, &handle ))
++    {
++        type = 16384;
++        if ((resource = HeapAlloc( GetProcessHeap(), 0, type )))
++        {
++            DWORD i, count = ~0u, len = type;
++
++            while (!provider[0] && !WNetEnumResourceW( handle, &count, resource, &len ) && count)
++            {
++                for (i = 0; i < count; i++)
++                    if (resource[i].lpLocalName && resource[i].lpProvider && !wcsicmp( resource[i].lpLocalName, local ))
++                        lstrcpynW( provider, resource[i].lpProvider, provider_len );
++                count = ~0u;
++                len = type;
++            }
++            HeapFree( GetProcessHeap(), 0, resource );
++        }
++        WNetCloseEnum( handle );
++    }
++
++    needed = 2 * sizeof(*info) + (lstrlenW( remote ) + 1 + lstrlenW( provider ) + 1) * sizeof(WCHAR);
++    if (!buffer || *size < needed)
++    {
++        *size = needed;
++        return ERROR_MORE_DATA;
++    }
++    str = (WCHAR *)(info + 2);
++    info[0] = lstrcpyW( str, remote );
++    info[1] = lstrcpyW( str + lstrlenW( remote ) + 1, provider );
++    return NO_ERROR;
++}
++
++/*********************************************************************
++ * WNetGetDirectoryTypeW [MPR.@]
++ *
++ * Whether the network has a picture of its own for a directory: none has.
++ */
++DWORD WINAPI WNetGetDirectoryTypeW( const WCHAR *name, DWORD *type, BOOL flush )
++{
++    TRACE( "(%s, %p, %d)\n", debugstr_w(name), type, flush );
++    if (type) *type = 0;
++    return NO_ERROR;
++}
++
++/*********************************************************************
++ * WNetGetPropertyTextW [MPR.@]
++ *
++ * A button that the network adds to a file's properties: none has.
++ */
++DWORD WINAPI WNetGetPropertyTextW( DWORD button, DWORD property, const WCHAR *name, WCHAR *text, DWORD size, DWORD type )
++{
++    TRACE( "(%lu, %lx, %s, %p, %lu, %lu)\n", button, property, debugstr_w(name), text, size, type );
++    return ERROR_NOT_SUPPORTED;
++}
++
++/*********************************************************************
++ * WNetPropertyDialogW [MPR.@]
++ */
++DWORD WINAPI WNetPropertyDialogW( HWND hwnd, DWORD button, DWORD property, const WCHAR *name, DWORD type )
++{
++    TRACE( "(%p, %lu, %lx, %s, %lu)\n", hwnd, button, property, debugstr_w(name), type );
++    return ERROR_NOT_SUPPORTED;
++}

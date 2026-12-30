@@ -1,0 +1,555 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user.exe16: functions that Windows 95 added, and USER's strings
+
+Purpose: the 16-bit halves of Windows 95's, 98's and Me's control panels.
+Windows behavior: USER.EXE has the item information and default items of menus, the menu
+bar and colours of the Appearance page's picture, DrawTextEx, keyboard layouts,
+properties of 32 bits, functions for several monitors, SystemParametersInfo32,
+TranslateCharsetInfo and GetInternalIconHeader. Its strings hold the version and the
+owner, for System and for Windows 3.1's About box.
+Wine before: stubs, whose call ends the program; MENUITEMINFO16 had other sizes; no
+strings.
+Change: those functions, by user32's; the strings from the registry's values.
+Evidence: Appearance, Keyboard, Settings, System and Regional Settings of 95, 98 and Me;
+About Program Manager of 3.11.
+Scope: 16-bit programs.
+---
+ dlls/user.exe16/user.c          | 304 +++++++++++++++++++++++++++++++++++++++-
+ dlls/user.exe16/user.exe16.spec |  38 ++---
+ dlls/user.exe16/user_private.h  |   4 +
+ dlls/user.exe16/window.c        |  29 ++++
+ include/wine/winuser16.h        |  21 ++-
+ 5 files changed, 376 insertions(+), 20 deletions(-)
+
+diff --git a/dlls/user.exe16/user.c b/dlls/user.exe16/user.c
+index 799e4e3..256536a 100644
+--- a/dlls/user.exe16/user.c
++++ b/dlls/user.exe16/user.c
+@@ -31,6 +31,7 @@
+ #include "wine/winuser16.h"
+ #include "windef.h"
+ #include "winbase.h"
++#include "winreg.h"
+ #include "wownt32.h"
+ #include "user_private.h"
+ #include "ntuser.h"
+@@ -1208,7 +1209,29 @@ INT16 WINAPI LoadString16( HINSTANCE16 instance, UINT16 resource_id, LPSTR buffe
+     TRACE("inst=%04x id=%04x buff=%p len=%d\n", instance, resource_id, buffer, buflen);
+ 
+     hrsrc = FindResource16( instance, MAKEINTRESOURCEA((resource_id>>4)+1), (LPSTR)RT_STRING );
+-    if (!hrsrc) return 0;
++    if (!hrsrc)
++    {
++        OSVERSIONINFOW version = { sizeof(version) };
++
++        /* USER.EXE's strings that show in the System control panel (Windows 9x's version) and in
++         * Windows 3.1's About box (its version, the owner, the organization) */
++        if (resource_id < 514 || resource_id > 516 || !buffer || buflen < 24 ||
++            GetExePtr( instance ) != GetModuleHandle16( "USER" )) return 0;
++        if (win4wine_shell_version_is( "wfw311" ))
++        {
++            DWORD size = buflen;
++
++            if (resource_id == 516) return sprintf( buffer, "3.11" );
++            buffer[0] = 0;
++            if (RegGetValueA( HKEY_LOCAL_MACHINE, "Software\\Microsoft\\Windows NT\\CurrentVersion",
++                              resource_id == 514 ? "RegisteredOwner" : "RegisteredOrganization",
++                              RRF_RT_REG_SZ, NULL, buffer, &size )) return 0;
++            return strlen( buffer );
++        }
++        if (resource_id != 516) return 0;
++        GetVersionExW( &version );
++        return sprintf( buffer, "%lu.%02lu.%u", version.dwMajorVersion, version.dwMinorVersion, LOWORD(version.dwBuildNumber) );
++    }
+     hmem = LoadResource16( instance, hrsrc );
+     if (!hmem) return 0;
+ 
+@@ -2685,6 +2708,201 @@ BOOL16 WINAPI InsertMenuItem16( HMENU16 hmenu, UINT16 pos, BOOL16 byposition,
+ }
+ 
+ 
++/**********************************************************************
++ *	     GetMenuItemInfo    (USER.443)
++ */
++BOOL16 WINAPI GetMenuItemInfo16( HMENU16 hmenu, UINT16 item, BOOL16 bypos, MENUITEMINFO16 *mii )
++{
++    MENUITEMINFOA miia = { .cbSize = sizeof(miia), .fMask = mii->fMask };
++    BOOL string = (mii->fMask & (MIIM_TYPE | MIIM_STRING)) && mii->dwTypeData && mii->cch;
++
++    if (string)
++    {
++        miia.dwTypeData = MapSL( mii->dwTypeData );
++        miia.cch = mii->cch;
++    }
++    if (!GetMenuItemInfoA( HMENU_32(hmenu), item, bypos, &miia )) return FALSE;
++    if (mii->fMask & (MIIM_TYPE | MIIM_FTYPE)) mii->fType = miia.fType;
++    if (mii->fMask & MIIM_STATE) mii->fState = miia.fState;
++    if (mii->fMask & MIIM_ID) mii->wID = miia.wID;
++    if (mii->fMask & MIIM_SUBMENU) mii->hSubMenu = HMENU_16(miia.hSubMenu);
++    if (mii->fMask & MIIM_CHECKMARKS)
++    {
++        mii->hbmpChecked = HBITMAP_16(miia.hbmpChecked);
++        mii->hbmpUnchecked = HBITMAP_16(miia.hbmpUnchecked);
++    }
++    if (mii->fMask & MIIM_DATA) mii->dwItemData = miia.dwItemData;
++    if (mii->fMask & (MIIM_TYPE | MIIM_STRING))
++    {
++        if (!string && !IS_MENU_STRING_ITEM(miia.fType)) mii->dwTypeData = (SEGPTR)(ULONG_PTR)miia.dwTypeData;
++        mii->cch = miia.cch;
++    }
++    return TRUE;
++}
++
++
++/**********************************************************************
++ *	     SetMenuItemInfo    (USER.446)
++ */
++BOOL16 WINAPI SetMenuItemInfo16( HMENU16 hmenu, UINT16 item, BOOL16 bypos, const MENUITEMINFO16 *mii )
++{
++    MENUITEMINFOA miia = { .cbSize = sizeof(miia), .fMask = mii->fMask, .fType = mii->fType, .fState = mii->fState,
++                           .wID = mii->wID, .dwItemData = mii->dwItemData, .cch = mii->cch };
++
++    miia.hSubMenu      = HMENU_32(mii->hSubMenu);
++    miia.hbmpChecked   = HBITMAP_32(mii->hbmpChecked);
++    miia.hbmpUnchecked = HBITMAP_32(mii->hbmpUnchecked);
++    if (IS_MENU_STRING_ITEM(miia.fType)) miia.dwTypeData = MapSL( mii->dwTypeData );
++    else miia.dwTypeData = (LPSTR)(ULONG_PTR)mii->dwTypeData;
++    return SetMenuItemInfoA( HMENU_32(hmenu), item, bypos, &miia );
++}
++
++
++/**********************************************************************
++ *	     GetMenuDefaultItem    (USER.663)
++ */
++UINT16 WINAPI GetMenuDefaultItem16( HMENU16 hmenu, UINT16 bypos, UINT16 flags )
++{
++    return GetMenuDefaultItem( HMENU_32(hmenu), bypos, flags );
++}
++
++
++/**********************************************************************
++ *	     SetMenuDefaultItem    (USER.664)
++ */
++BOOL16 WINAPI SetMenuDefaultItem16( HMENU16 hmenu, UINT16 item, UINT16 bypos )
++{
++    return SetMenuDefaultItem( HMENU_32(hmenu), item == 0xffff ? ~0u : item, bypos );
++}
++
++
++/**********************************************************************
++ *	     DrawMenubarTemp    (USER.662)
++ */
++UINT16 WINAPI DrawMenubarTemp16( HWND16 hwnd, HDC16 hdc, RECT16 *rect, HMENU16 menu, HFONT16 font )
++{
++    RECT rect32;
++    UINT ret;
++
++    SetRect( &rect32, rect->left, rect->top, rect->right, rect->bottom );
++    ret = DrawMenuBarTemp( WIN_Handle32(hwnd), HDC_32(hdc), &rect32, HMENU_32(menu), HFONT_32(font) );
++    rect->left   = rect32.left;
++    rect->top    = rect32.top;
++    rect->right  = rect32.right;
++    rect->bottom = rect32.bottom;
++    return ret;
++}
++
++
++/**********************************************************************
++ *	     SetSysColorsTemp    (USER.661)
++ */
++WORD WINAPI SetSysColorsTemp16( const COLORREF *colors, const HBRUSH16 *brushes, UINT16 count )
++{
++    HBRUSH brushes32[64];
++    UINT i;
++
++    if (!colors || !brushes) return SetSysColorsTemp( NULL, NULL, 0 ) != 0;
++    count = min( count, ARRAY_SIZE(brushes32) );
++    for (i = 0; i < count; i++) brushes32[i] = HBRUSH_32( brushes[i] );
++    return SetSysColorsTemp( colors, brushes32, count ) != 0;
++}
++
++
++/**********************************************************************
++ *	     DrawTextEx    (USER.375)
++ */
++INT16 WINAPI DrawTextEx16( HDC16 hdc, SEGPTR str, INT16 count, RECT16 *rect, DWORD flags, DRAWTEXTPARAMS16 *params )
++{
++    DRAWTEXTPARAMS params32 = { .cbSize = sizeof(params32) };
++    RECT rect32;
++    INT16 ret;
++
++    SetRect( &rect32, rect->left, rect->top, rect->right, rect->bottom );
++    if (params)
++    {
++        params32.iTabLength = params->iTabLength;
++        params32.iLeftMargin = params->iLeftMargin;
++        params32.iRightMargin = params->iRightMargin;
++    }
++    ret = DrawTextExA( HDC_32(hdc), MapSL(str), count, &rect32, flags, params ? &params32 : NULL );
++    if (params) params->uiLengthDrawn = params32.uiLengthDrawn;
++    if (flags & DT_CALCRECT)
++    {
++        rect->left   = rect32.left;
++        rect->top    = rect32.top;
++        rect->right  = rect32.right;
++        rect->bottom = rect32.bottom;
++    }
++    return ret;
++}
++
++
++/**********************************************************************
++ *	     LoadKeyboardLayout    (USER.478)
++ */
++DWORD WINAPI LoadKeyboardLayout16( LPCSTR name, UINT16 flags )
++{
++    return HandleToULong( LoadKeyboardLayoutA( name, flags ));
++}
++
++
++/**********************************************************************
++ *	     ActivateKeyboardLayout    (USER.650)
++ */
++DWORD WINAPI ActivateKeyboardLayout16( DWORD layout, UINT16 flags )
++{
++    return HandleToULong( ActivateKeyboardLayout( ULongToHandle(layout), flags ));
++}
++
++
++/**********************************************************************
++ *	     GetKeyboardLayout    (USER.651)
++ */
++DWORD WINAPI GetKeyboardLayout16( DWORD thread )
++{
++    return HandleToULong( GetKeyboardLayout( thread ));
++}
++
++
++/**********************************************************************
++ *	     GetKeyboardLayoutList    (USER.652)
++ */
++UINT16 WINAPI GetKeyboardLayoutList16( INT16 size, DWORD *list )
++{
++    UINT i, count = GetKeyboardLayoutList( 0, NULL );
++    HKL *layouts;
++
++    if (size <= 0 || !list) return count;
++    if (!(layouts = HeapAlloc( GetProcessHeap(), 0, count * sizeof(*layouts) ))) return 0;
++    count = min( GetKeyboardLayoutList( count, layouts ), size );
++    for (i = 0; i < count; i++) list[i] = HandleToULong( layouts[i] );
++    HeapFree( GetProcessHeap(), 0, layouts );
++    return count;
++}
++
++
++/**********************************************************************
++ *	     UnloadKeyboardLayout    (USER.654)
++ */
++BOOL16 WINAPI UnloadKeyboardLayout16( DWORD layout )
++{
++    return UnloadKeyboardLayout( ULongToHandle(layout) );
++}
++
++
++/**********************************************************************
++ *	     GetInternalIconHeader    (USER.372)
++ *
++ * The header of an icon as Program Manager keeps it in a group file.
++ */
++BOOL16 WINAPI GetInternalIconHeader16( const CURSORICONINFO *icon, CURSORICONINFO *header )
++{
++    *header = *icon;
++    return TRUE;
++}
++
++
+ /**********************************************************************
+  *	     DrawState    (USER.449)
+  */
+@@ -3401,6 +3619,90 @@ BOOL16 WINAPI EnumDisplaySettings16( LPCSTR name, DWORD n, LPDEVMODEA devmode )
+     return EnumDisplaySettingsA( name, n, devmode );
+ }
+ 
++/**********************************************************************
++ *		MonitorFromPoint  (USER.295)
++ *
++ * Windows 98's functions for several monitors.
++ */
++WORD WINAPI MonitorFromPoint16( DWORD point, UINT16 flags )
++{
++    POINT pt = { (INT16)LOWORD(point), (INT16)HIWORD(point) };
++    return HandleToULong( MonitorFromPoint( pt, flags ));
++}
++
++
++/**********************************************************************
++ *		MonitorFromRect  (USER.296)
++ */
++WORD WINAPI MonitorFromRect16( const RECT16 *rect, UINT16 flags )
++{
++    RECT rect32;
++
++    SetRect( &rect32, rect->left, rect->top, rect->right, rect->bottom );
++    return HandleToULong( MonitorFromRect( &rect32, flags ));
++}
++
++
++/**********************************************************************
++ *		MonitorFromWindow  (USER.297)
++ */
++WORD WINAPI MonitorFromWindow16( HWND16 hwnd, UINT16 flags )
++{
++    return HandleToULong( MonitorFromWindow( WIN_Handle32( hwnd ), flags ));
++}
++
++
++static BOOL CALLBACK find_monitor_proc( HMONITOR monitor, HDC hdc, RECT *rect, LPARAM lparam )
++{
++    HMONITOR *found = (HMONITOR *)lparam;
++
++    if (LOWORD( monitor ) != LOWORD( *found )) return TRUE;
++    *found = monitor;
++    return FALSE;
++}
++
++
++/**********************************************************************
++ *		GetMonitorInfo  (USER.298)
++ *
++ * The structure has 32-bit rectangles here too.
++ */
++BOOL16 WINAPI GetMonitorInfo16( WORD monitor, MONITORINFO *info )
++{
++    HMONITOR monitor32 = ULongToHandle( monitor );
++
++    EnumDisplayMonitors( 0, NULL, find_monitor_proc, (LPARAM)&monitor32 );
++    return GetMonitorInfoA( monitor32, info );
++}
++
++
++/**********************************************************************
++ *		SystemParametersInfo32  (USER.828)
++ */
++BOOL16 WINAPI SystemParametersInfo32_16( UINT action, UINT16 param, SEGPTR ptr, UINT16 flags )
++{
++    /* the newer settings that are set pass their value in place of a pointer */
++    if (action >= 0x1000 && (action & 1)) return SystemParametersInfoA( action, param, ULongToPtr( ptr ), flags );
++    return SystemParametersInfoA( action, param, MapSL( ptr ), flags );
++}
++
++
++/**********************************************************************
++ *		TranslateCharsetInfo  (USER.831)
++ */
++BOOL16 WINAPI TranslateCharsetInfo16( DWORD src, CHARSETINFO16 *info, DWORD flags )
++{
++    DWORD *ptr = flags == TCI_SRCFONTSIG ? MapSL( src ) : ULongToPtr( src );
++    CHARSETINFO info32;
++
++    if (!TranslateCharsetInfo( ptr, &info32, flags )) return FALSE;
++    info->ciCharset = info32.ciCharset;
++    info->ciACP = info32.ciACP;
++    info->fs = info32.fs;
++    return TRUE;
++}
++
++
+ /**********************************************************************
+  *          DrawFrameControl  (USER.656)
+  */
+diff --git a/dlls/user.exe16/user.exe16.spec b/dlls/user.exe16/user.exe16.spec
+index 4798ccc..6dafc44 100644
+--- a/dlls/user.exe16/user.exe16.spec
++++ b/dlls/user.exe16/user.exe16.spec
+@@ -292,6 +292,10 @@
+ 292 pascal -ret16 UnhookWindowsHookEx(segptr) UnhookWindowsHookEx16
+ 293 pascal   CallNextHookEx(segptr s_word word long) CallNextHookEx16
+ 294 pascal -ret16 LockWindowUpdate(word) LockWindowUpdate16
++295 pascal -ret16 MonitorFromPoint(long word) MonitorFromPoint16
++296 pascal -ret16 MonitorFromRect(ptr word) MonitorFromRect16
++297 pascal -ret16 MonitorFromWindow(word word) MonitorFromWindow16
++298 pascal -ret16 GetMonitorInfo(word ptr) GetMonitorInfo16
+ 299 pascal -register mouse_event() mouse_event16
+ 300 stub UnloadInstalledDrivers # W1.1: USER_FARFRAME
+ 301 stub EDITWNDPROC # BOZOSLIVEHERE :-))
+@@ -349,14 +353,14 @@
+ 369 pascal -ret16 CopyCursor(word word) CopyCursor16
+ 370 pascal -ret16 GetWindowPlacement(word ptr) GetWindowPlacement16
+ 371 pascal -ret16 SetWindowPlacement(word ptr) SetWindowPlacement16
+-372 stub GetInternalIconHeader
++372 pascal -ret16 GetInternalIconHeader(ptr ptr) GetInternalIconHeader16
+ 373 pascal -ret16 SubtractRect(ptr ptr ptr) SubtractRect16
+ 374 pascal -ret16 DllEntryPoint(long word word word long word)
+-375 stub DrawTextEx
++375 pascal -ret16 DrawTextEx(word segptr s_word ptr long ptr) DrawTextEx16
+ 376 stub SetMessageExtraInfo
+-378 stub SetPropEx
+-379 stub GetPropEx
+-380 stub RemovePropEx
++378 pascal -ret16 SetPropEx(word str long) SetPropEx16
++379 pascal   GetPropEx(word str) GetPropEx16
++380 pascal   RemovePropEx(word str) RemovePropEx16
+ #381 stub UsrMPR_ThunkData16
+ 382 stub SetWindowContextHelpID
+ 383 stub GetWindowContextHelpID
+@@ -404,9 +408,9 @@
+ 437 pascal -ret16 AnsiUpperBuff(str word) AnsiUpperBuff16
+ 438 pascal -ret16 AnsiLowerBuff(str word) AnsiLowerBuff16
+ 441 pascal -ret16 InsertMenuItem(word word word ptr) InsertMenuItem16
+-443 stub GetMenuItemInfo
++443 pascal -ret16 GetMenuItemInfo(word word word ptr) GetMenuItemInfo16
+ 445 pascal   DefFrameProc(word word word word long) DefFrameProc16
+-446 stub SetMenuItemInfo
++446 pascal -ret16 SetMenuItemInfo(word word word ptr) SetMenuItemInfo16
+ 447 pascal   DefMDIChildProc(word word word long) DefMDIChildProc16
+ 448 pascal -ret16 DrawAnimatedRects(word word ptr ptr) DrawAnimatedRects16
+ 449 pascal -ret16 DrawState(word word segptr long word s_word s_word s_word s_word word) DrawState16
+@@ -433,7 +437,7 @@
+ 475 pascal -ret16 SetScrollInfo(word s_word ptr word) SetScrollInfo16
+ 476 pascal -ret16 GetScrollInfo(word s_word ptr) GetScrollInfo16
+ 477 pascal -ret16 GetKeyboardLayoutName(ptr) GetKeyboardLayoutName16
+-478 stub LoadKeyboardLayout
++478 pascal   LoadKeyboardLayout(str word) LoadKeyboardLayout16
+ 479 stub MenuItemFromPoint
+ 480 stub GetUserLocalObjType
+ #481 HARDWARE_EVENT
+@@ -500,20 +504,20 @@
+ 620 pascal   ChangeDisplaySettings(ptr long) ChangeDisplaySettings16
+ 621 pascal -ret16 EnumDisplaySettings(str long ptr) EnumDisplaySettings16
+ 640 pascal   MsgWaitForMultipleObjects(long ptr long long long) MsgWaitForMultipleObjects16
+-650 stub ActivateKeyboardLayout
+-651 stub GetKeyboardLayout
+-652 stub GetKeyboardLayoutList
+-654 stub UnloadKeyboardLayout
++650 pascal   ActivateKeyboardLayout(long word) ActivateKeyboardLayout16
++651 pascal   GetKeyboardLayout(long) GetKeyboardLayout16
++652 pascal -ret16 GetKeyboardLayoutList(s_word ptr) GetKeyboardLayoutList16
++654 pascal -ret16 UnloadKeyboardLayout(long) UnloadKeyboardLayout16
+ 655 stub PostPostedMessages
+ 656 pascal -ret16 DrawFrameControl(word ptr word word) DrawFrameControl16
+ 657 pascal -ret16 DrawCaptionTemp(word word ptr word word ptr word) DrawCaptionTemp16
+ 658 stub DispatchInput
+ 659 pascal -ret16 DrawEdge(word ptr word word) DrawEdge16
+ 660 pascal -ret16 DrawCaption(word word ptr word) DrawCaption16
+-661 stub SetSysColorsTemp
+-662 stub DrawMenubarTemp
+-663 stub GetMenuDefaultItem
+-664 stub SetMenuDefaultItem
++661 pascal -ret16 SetSysColorsTemp(ptr ptr word) SetSysColorsTemp16
++662 pascal -ret16 DrawMenubarTemp(word word ptr word word) DrawMenubarTemp16
++663 pascal -ret16 GetMenuDefaultItem(word word word) GetMenuDefaultItem16
++664 pascal -ret16 SetMenuDefaultItem(word word word) SetMenuDefaultItem16
+ 665 pascal -ret16 GetMenuItemRect(word word word ptr) GetMenuItemRect16
+ 666 pascal -ret16 CheckMenuRadioItem(word word word word word) CheckMenuRadioItem16
+ 667 stub TrackPopupMenuEx
+@@ -533,6 +537,8 @@
+ 825 stub PostMessage32
+ 826 stub PostThreadMessage32
+ 827 pascal -ret16 MessageBoxIndirect(ptr) MessageBoxIndirect16
++828 pascal -ret16 SystemParametersInfo32(long word segptr word) SystemParametersInfo32_16
++831 pascal -ret16 TranslateCharsetInfo(long ptr long) TranslateCharsetInfo16
+ 851 stub MsgThkConnectionDataLS
+ 853 stub FT_USRFTHKTHKCONNECTIONDATA
+ 854 stub FT__USRF2THKTHKCONNECTIONDATA
+diff --git a/dlls/user.exe16/user_private.h b/dlls/user.exe16/user_private.h
+index a6bde80..7a0cb0b 100644
+--- a/dlls/user.exe16/user_private.h
++++ b/dlls/user.exe16/user_private.h
+@@ -64,6 +64,10 @@ struct wow_handlers32
+ 
+ extern struct wow_handlers32 wow_handlers32;
+ 
++/* user32's own */
++extern INT WINAPI DrawMenuBarTemp( HWND hwnd, HDC hdc, RECT *rect, HMENU menu, HFONT font );
++extern DWORD_PTR WINAPI SetSysColorsTemp( const COLORREF *colors, const HBRUSH *brushes, DWORD_PTR count );
++
+ extern HWND create_window16(CREATESTRUCTW*,LPCWSTR,HINSTANCE,BOOL);
+ extern void free_module_classes(HINSTANCE16);
+ extern void register_wow_handlers(void);
+diff --git a/dlls/user.exe16/window.c b/dlls/user.exe16/window.c
+index 543ca87..cb5654f 100644
+--- a/dlls/user.exe16/window.c
++++ b/dlls/user.exe16/window.c
+@@ -188,6 +188,35 @@ BOOL16 WINAPI SetProp16( HWND16 hwnd, LPCSTR str, HANDLE16 handle )
+ }
+ 
+ 
++/**************************************************************************
++ *              SetPropEx   (USER.378)
++ *
++ * The Ex functions of Windows 95 keep 32 bits.
++ */
++BOOL16 WINAPI SetPropEx16( HWND16 hwnd, LPCSTR str, DWORD value )
++{
++    return SetPropA( WIN_Handle32(hwnd), str, ULongToHandle(value) );
++}
++
++
++/**************************************************************************
++ *              GetPropEx   (USER.379)
++ */
++DWORD WINAPI GetPropEx16( HWND16 hwnd, LPCSTR str )
++{
++    return HandleToULong( GetPropA( WIN_Handle32(hwnd), str ));
++}
++
++
++/**************************************************************************
++ *              RemovePropEx   (USER.380)
++ */
++DWORD WINAPI RemovePropEx16( HWND16 hwnd, LPCSTR str )
++{
++    return HandleToULong( RemovePropA( WIN_Handle32(hwnd), str ));
++}
++
++
+ /***********************************************************************
+  *              EnumProps   (USER.27)
+  */
+diff --git a/include/wine/winuser16.h b/include/wine/winuser16.h
+index 95835de..090f8c3 100644
+--- a/include/wine/winuser16.h
++++ b/include/wine/winuser16.h
+@@ -173,10 +173,9 @@ typedef struct
+     WORD   cmd;
+ } ACCEL16, *LPACCEL16;
+ 
+-/* FIXME: not sure this one is correct */
+ typedef struct {
+-  UINT16    cbSize;
+-  UINT16    fMask;
++  DWORD     cbSize;
++  DWORD     fMask;
+   UINT16    fType;
+   UINT16    fState;
+   UINT16    wID;
+@@ -188,6 +187,20 @@ typedef struct {
+   UINT16    cch;
+ } MENUITEMINFO16, *LPMENUITEMINFO16;
+ 
++typedef struct {
++  UINT16        ciCharset;
++  UINT16        ciACP;
++  FONTSIGNATURE fs;
++} CHARSETINFO16;
++
++typedef struct {
++  DWORD     cbSize;
++  INT16     iTabLength;
++  INT16     iLeftMargin;
++  INT16     iRightMargin;
++  UINT16    uiLengthDrawn;
++} DRAWTEXTPARAMS16, *LPDRAWTEXTPARAMS16;
++
+ /* DrawState defines ... */
+ typedef BOOL16 (CALLBACK *DRAWSTATEPROC16)(HDC16,LPARAM,WPARAM16,INT16,INT16);
+ 
+@@ -450,6 +463,8 @@ typedef struct
+ /* Static Control Messages */
+ #define STM_SETICON16       (WM_USER+0)
+ #define STM_GETICON16       (WM_USER+1)
++#define STM_SETIMAGE16      (WM_USER+2)
++#define STM_GETIMAGE16      (WM_USER+3)
+ 
+ /* Edit control messages */
+ #define EM_GETSEL16                (WM_USER+0)

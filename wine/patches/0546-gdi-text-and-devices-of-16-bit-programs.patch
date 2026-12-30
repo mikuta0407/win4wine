@@ -1,0 +1,110 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] gdi.exe16, gdi32: colours, handles and displays of 16-bit programs
+
+Purpose: Write and Paint of Windows 1.01 and 2.11.
+Windows behavior: a text colour of -1 is white. GetObject takes a 16-bit handle. The
+display drivers of those versions report 8 colours, their physical size and shape of a
+dot (EGA 640x350, VGA 640x480), by which programs choose fonts and pages. A font without
+a face name is the first of WIN.INI's list, Courier.
+Wine before: black text on black, no size for bitmaps, one of the screen's millimetres.
+Change: as described; the physical size grows with the screen, so that dots keep theirs.
+Evidence: the numbers read from the memory of virtual machines with 1.01 and 2.11;
+Paint's and Write's windows compared with them.
+Scope: white and handles: all processes. The displays: win4wine_win2().
+---
+ dlls/gdi.exe16/gdi.c | 33 +++++++++++++++++++++++++++++++++
+ dlls/gdi32/objects.c |  2 ++
+ 2 files changed, 35 insertions(+)
+
+diff --git a/dlls/gdi.exe16/gdi.c b/dlls/gdi.exe16/gdi.c
+index 564b048..288596d 100644
+--- a/dlls/gdi.exe16/gdi.c
++++ b/dlls/gdi.exe16/gdi.c
+@@ -27,6 +27,7 @@
+ #include "wownt32.h"
+ #include "wine/wingdi16.h"
+ #include "wine/list.h"
++#include "wine/win4wine.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(gdi);
+@@ -516,6 +517,7 @@ INT16 WINAPI SetTextCharacterExtra16( HDC16 hdc, INT16 extra )
+  */
+ COLORREF WINAPI SetTextColor16( HDC16 hdc, COLORREF color )
+ {
++    if (color == ~0u) color = RGB( 255, 255, 255 ); /* Write's way to say white: not a palette entry */
+     return SetTextColor( HDC_32(hdc), color );
+ }
+ 
+@@ -1284,6 +1286,15 @@ HFONT16 WINAPI CreateFont16(INT16 height, INT16 width, INT16 esc, INT16 orient,
+                                   strikeout, charset, outpres, clippres, quality, pitch, name ));
+ }
+ 
++/* 2 in a session with Windows 2.11's desktop, 1 with Windows 1.0's, else 0 */
++static int old_desktop(void)
++{
++    static int version = -1;
++
++    if (version < 0) version = win4wine_shell_version_is( "win101" ) ? 1 : win4wine_shell_version_is( "win211" ) ? 2 : 0;
++    return version;
++}
++
+ /***********************************************************************
+  *           CreateFontIndirect   (GDI.57)
+  */
+@@ -1295,6 +1306,9 @@ HFONT16 WINAPI CreateFontIndirect16( const LOGFONT16 *plf16 )
+     {
+         LOGFONTW lfW;
+         logfont_16_to_W( plf16, &lfW );
++        /* any font: the first one of WIN.INI's list, which has all its sizes */
++        if (!lfW.lfFaceName[0] && !lfW.lfPitchAndFamily && lfW.lfCharSet == ANSI_CHARSET && old_desktop())
++            lstrcpyW( lfW.lfFaceName, L"Courier" );
+         ret = CreateFontIndirectW( &lfW );
+     }
+     else ret = CreateFontIndirectW( NULL );
+@@ -1553,6 +1567,25 @@ DWORD WINAPI GetDCOrg16( HDC16 hdc )
+ INT16 WINAPI GetDeviceCaps16( HDC16 hdc, INT16 cap )
+ {
+     INT16 ret = GetDeviceCaps( HDC_32(hdc), cap );
++    int version = old_desktop();
++
++    /* The EGA display of Windows 1.01 and the VGA one of 2.11: programs choose their
++     * fonts and the size of a page with these numbers. The physical size grows with
++     * the resolution, the dots keep their size. */
++    if (version && GetDeviceCaps( HDC_32(hdc), TECHNOLOGY ) == DT_RASDISPLAY)
++    {
++        switch (cap)
++        {
++        case HORZSIZE: return MulDiv( GetDeviceCaps( HDC_32(hdc), HORZRES ), version == 1 ? 240 : 208, 640 );
++        case VERTSIZE: return MulDiv( GetDeviceCaps( HDC_32(hdc), VERTRES ), version == 1 ? 175 : 156, version == 1 ? 350 : 480 );
++        case NUMCOLORS: return 8;
++        case ASPECTX: return version == 1 ? 38 : 36;
++        case ASPECTY: return version == 1 ? 48 : 36;
++        case ASPECTXY: return version == 1 ? 61 : 51;
++        case LOGPIXELSX: return 96;
++        case LOGPIXELSY: return version == 1 ? 72 : 96;
++        }
++    }
+     /* some apps don't expect -1 and think it's a B&W screen */
+     if ((cap == NUMCOLORS) && (ret == -1)) ret = 2048;
+     return ret;
+diff --git a/dlls/gdi32/objects.c b/dlls/gdi32/objects.c
+index 2b80479..be37023 100644
+--- a/dlls/gdi32/objects.c
++++ b/dlls/gdi32/objects.c
+@@ -370,6 +370,7 @@ INT WINAPI GetObjectW( HGDIOBJ handle, INT count, void *buffer )
+ 
+     TRACE( "%p %d %p\n", handle, count, buffer );
+ 
++    handle = get_full_gdi_handle( handle );
+     result = NtGdiExtGetObjectW( handle, count, buffer );
+     if (!result && count)
+     {
+@@ -456,6 +457,7 @@ INT WINAPI GetObjectA( HGDIOBJ handle, INT count, void *buffer )
+ {
+     TRACE("%p %d %p\n", handle, count, buffer );
+ 
++    handle = get_full_gdi_handle( handle );
+     if (get_object_type( handle ) == NTGDI_OBJ_FONT)
+     {
+         LOGFONTA *lfA = buffer;

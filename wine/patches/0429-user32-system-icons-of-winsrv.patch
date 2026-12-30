@@ -1,0 +1,35 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: system icons from Windows NT 3.51's winsrv.dll
+
+Purpose: the pictures of message boxes in Windows NT 3.51's shell.
+Windows behavior: Windows NT 3.51 has the system icons in winsrv.dll, numbered
+as IDI_APPLICATION and the following; later versions have them in user32.dll,
+numbered from 100.
+Wine before: only the later numbers were looked for in the user's file.
+Change: a file without them is asked for the older numbers.
+Evidence: the icons in message boxes are the CD's.
+Scope: sessions with a file of icons of the user's; the later numbers go first.
+---
+ dlls/user32/cursoricon.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/user32/cursoricon.c b/dlls/user32/cursoricon.c
+index 0b81fe3..f4f67de 100644
+--- a/dlls/user32/cursoricon.c
++++ b/dlls/user32/cursoricon.c
+@@ -1522,7 +1522,14 @@ static HICON shell_system_icon( LPCWSTR name, INT width, INT height, INT depth,
+                 shell_icons[i].depth == depth)
+                 return shell_icons[i].icon;
+     if (!(icon = CURSORICON_Load( shell_icon_module, MAKEINTRESOURCEW( id ), width, height, depth, FALSE, loadflags )))
+-        return 0;
++    {
++        /* Windows NT 3.51's are in its winsrv.dll, by their own numbers. */
++        for (i = 0; i < ARRAY_SIZE(ids) && ids[i] != id; i++) {}
++        if (i == ARRAY_SIZE(ids) ||
++            !(icon = CURSORICON_Load( shell_icon_module, MAKEINTRESOURCEW( LOWORD( IDI_APPLICATION ) + i ),
++                                      width, height, depth, FALSE, loadflags )))
++            return 0;
++    }
+     if ((loadflags & LR_SHARED) && shell_icon_count < ARRAY_SIZE(shell_icons))
+     {
+         shell_icons[shell_icon_count].id = id;

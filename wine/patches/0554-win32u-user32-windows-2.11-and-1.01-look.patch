@@ -1,0 +1,1506 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user32, winex11, uxtheme: the look of Windows 2.11 and 1.01
+
+Purpose: the desktops of Windows 2.11 (VGA) and 1.01 (EGA), for all programs.
+Windows behavior: eight colours, others mixed of them; one fixed font; captions with a
+black box around the title; flat scroll bars of two mixed colours; round buttons; menus
+without a frame line, whose items invert; the window menus "Size Move Icon Zoom Close"
+and with Alt+F5 to Alt+F10; message boxes with left-aligned text; GetSystemMetrics of
+the drivers.
+Wine before: 0427's frames of Windows 3.1.
+Change: the 32-bit bitmaps of windows have pure 0 and 255; brushes mix the eight colours
+in the usual 8x8 order, and winex11 shows what is off as 85, as those displays do. The
+rest is drawn from shapes and numbers read from the drivers' bitmaps and the machines'
+memory.
+Evidence: the pictures of every application and dialog of both versions next to virtual
+machines with 1.01 and 2.11; most differ in the clock and the pointer only. Paint's
+canvas and Write's font follow the printer, which is another one here.
+Scope: win4wine_win2(): WIN4WINE_SHELL_VERSION is win211 or win101.
+---
+ dlls/user.exe16/user.c       |  15 ++++
+ dlls/user32/button.c         |  51 ++++++++++-
+ dlls/user32/controls.h       |   2 +
+ dlls/user32/edit.c           |   2 +
+ dlls/user32/msgbox.c         |  51 +++++++++++
+ dlls/user32/scroll.c         |  69 ++++++++++++++-
+ dlls/user32/uitools.c        | 197 +++++++++++++++++++++++++++++++++++++++++++
+ dlls/user32/user_main.c      |  29 ++++++-
+ dlls/uxtheme/window.c        |   1 +
+ dlls/win32u/defwnd.c         |  94 +++++++++++++++++++--
+ dlls/win32u/dibdrv/objects.c |  52 +++++++++++-
+ dlls/win32u/font.c           |   7 +-
+ dlls/win32u/gdiobj.c         |  19 ++++-
+ dlls/win32u/menu.c           | 174 +++++++++++++++++++++++++++++++++++++-
+ dlls/win32u/scroll.c         |  33 ++++++--
+ dlls/win32u/sysparams.c      |  41 ++++++++-
+ dlls/win32u/window.c         |  22 +++++
+ dlls/winex11.drv/bitblt.c    |  33 +++++++-
+ 18 files changed, 853 insertions(+), 39 deletions(-)
+
+diff --git a/dlls/user.exe16/user.c b/dlls/user.exe16/user.c
+index e784616..68e2ebc 100644
+--- a/dlls/user.exe16/user.c
++++ b/dlls/user.exe16/user.c
+@@ -1450,6 +1450,21 @@ HACCEL16 WINAPI LoadAccelerators16(HINSTANCE16 instance, LPCSTR lpTableName)
+  */
+ INT16 WINAPI GetSystemMetrics16( INT16 index )
+ {
++    /* what Windows 1.01 and 2.11 say on their EGA and VGA displays (0: not a fixed number) */
++    static const BYTE metrics[2][36] =
++    {
++        { 0, 0, 15, 13, 16, 1, 1, 5, 5, 18, 20, 32, 32, 32, 32, 15, 0, 0, 0, 0, 16, 20 },
++        { 0, 0, 15, 15, 21, 1, 1, 6, 6, 18, 20, 32, 32, 32, 32, 19, 0, 0, 0, 0, 15, 15,
++          0, 0, 0, 0, 0, 0, 167, 36, 25, 19, 6, 6, 167, 36 },
++    };
++    int version = win4wine_win2();
++
++    if (version && index >= 0 && index < ARRAY_SIZE(metrics[0]))
++    {
++        if (metrics[version - 1][index]) return metrics[version - 1][index];
++        if (index == SM_CXFULLSCREEN) return GetSystemMetrics( SM_CXSCREEN );
++        if (index == SM_CYFULLSCREEN) return GetSystemMetrics( SM_CYSCREEN ) - metrics[version - 1][SM_CYCAPTION];
++    }
+     return GetSystemMetrics( index );
+ }
+ 
+diff --git a/dlls/user32/button.c b/dlls/user32/button.c
+index dbddd5b..b57afe5 100644
+--- a/dlls/user32/button.c
++++ b/dlls/user32/button.c
+@@ -720,7 +720,7 @@ static void BUTTON_DrawLabel(HWND hwnd, HDC hdc, UINT dtFlags, const RECT *rc)
+    LPARAM lp;
+    WPARAM wp = 0;
+    HBRUSH hbr = 0;
+-   UINT flags = IsWindowEnabled(hwnd) ? DSS_NORMAL : DSS_DISABLED;
++   UINT flags = IsWindowEnabled(hwnd) ? DSS_NORMAL : win4wine_win2() ? DSS_UNION : DSS_DISABLED;
+    LONG state = get_button_state( hwnd );
+    LONG style = GetWindowLongW( hwnd, GWL_STYLE );
+    WCHAR *text = NULL;
+@@ -797,6 +797,33 @@ static void PB_Paint( HWND hwnd, HDC hDC, UINT action )
+     hOldBrush = SelectObject(hDC,GetSysColorBrush(COLOR_BTNFACE));
+     oldBkMode = SetBkMode(hDC, TRANSPARENT);
+ 
++    if (win4wine_win2())
++    {
++        BOOL def = get_button_type(style) == BS_DEFPUSHBUTTON;
++
++        FillRect( hDC, &rc, GetSysColorBrush( COLOR_WINDOW ));
++        if (!def) InflateRect( &rc, -1, -1 );
++        win2_draw_button( hDC, &rc, def );
++        r = rc;
++        if ((dtFlags = BUTTON_CalcLabelRect( hwnd, hDC, &r )) != (UINT)-1)
++        {
++            oldTxtColor = SetTextColor( hDC, GetSysColor( COLOR_BTNTEXT ));
++            BUTTON_DrawLabel( hwnd, hDC, dtFlags, &r );
++            SetTextColor( hDC, oldTxtColor );
++            if (!(state & BST_FOCUS)) /* nothing */;
++            else if (win4wine_win2() == 1) /* a line below the text */
++                nt351_fill( hDC, r.left, r.bottom - 1, r.right, r.bottom, COLOR_WINDOWFRAME );
++            else
++            {
++                InflateRect( &r, 2, 1 );
++                r.bottom++;
++                draw_button_focus( hwnd, hDC, &r );
++            }
++        }
++        if (pushedState) win2_invert_button( hDC, &rc, def );
++        goto cleanup;
++    }
++
+     if (get_button_type(style) == BS_DEFPUSHBUTTON)
+     {
+         if (action == ODA_FOCUS) /* only the focus rectangle */;
+@@ -904,6 +931,7 @@ static void CB_Paint( HWND hwnd, HDC hDC, UINT action )
+ 
+     checkBoxWidth  = 12 * GetDpiForWindow( hwnd ) / 96 + 1;
+     checkBoxHeight = 12 * GetDpiForWindow( hwnd ) / 96 + 1;
++    if (win4wine_win2() == 1) checkBoxWidth = checkBoxHeight = 14;
+ 
+     if ((hFont = get_button_font( hwnd ))) SelectObject( hDC, hFont );
+     GetCharWidthW( hDC, '0', '0', &text_offset );
+@@ -920,6 +948,7 @@ static void CB_Paint( HWND hwnd, HDC hDC, UINT action )
+ 
+     if (style & BS_LEFTTEXT || ex_style & WS_EX_RIGHT)
+     {
++        if (win4wine_win2()) rbox.right--;
+         rtext.right -= checkBoxWidth + text_offset;
+         rbox.left = rbox.right - checkBoxWidth;
+     }
+@@ -976,6 +1005,11 @@ static void CB_Paint( HWND hwnd, HDC hDC, UINT action )
+ 	    else rbox.top = max( client.bottom - checkBoxHeight, 0 ) / 2;
+ 	    rbox.bottom = rbox.top + checkBoxHeight;
+ 	}
++	else if (win4wine_win2()) /* in the middle of the line of text, which may be less high */
++	{
++	    rbox.top += delta >> 1;
++	    rbox.bottom = rbox.top + checkBoxHeight;
++	}
+ 	else if ((style & BS_VCENTER) == BS_TOP) {
+ 	    if (delta > 0) {
+ 		rbox.bottom = rbox.top + checkBoxHeight;
+@@ -1079,7 +1113,8 @@ static void GB_Paint( HWND hwnd, HDC hDC, UINT action )
+     hrgn = set_control_clipping( hDC, &rc );
+ 
+     GetTextMetricsW (hDC, &tm);
+-    rcFrame.top += (tm.tmHeight / 2) - 1;
++    /* (Windows 1.0 has the line and the label one dot lower) */
++    rcFrame.top += (tm.tmHeight / 2) - (win4wine_win2() == 1 ? 0 : 1);
+     if (win4wine_nt351()) nt351_frame( hDC, &rcFrame, 1, COLOR_WINDOWFRAME );
+     else
+     DrawEdge (hDC, &rcFrame, EDGE_ETCHED, BF_RECT | ((style & BS_FLAT) ? BF_FLAT : 0));
+@@ -1095,9 +1130,17 @@ static void GB_Paint( HWND hwnd, HDC hDC, UINT action )
+          */
+ 
+         /* There is 1-pixel margin at the left, right, and bottom */
+-        rc.left--; rc.right++; rc.bottom++;
++        /* (Windows 1.0: two, and the label begins one dot further right and two lower) */
++        int margin = 1;
++
++        if (win4wine_win2() == 1)
++        {
++            OffsetRect( &rc, 1, 2 );
++            margin = 2;
++        }
++        rc.left -= margin; rc.right += margin; rc.bottom++;
+         FillRect(hDC, &rc, hbr);
+-        rc.left++; rc.right--; rc.bottom--;
++        rc.left += margin; rc.right -= margin; rc.bottom--;
+ 
+         BUTTON_DrawLabel(hwnd, hDC, dtFlags, &rc);
+     }
+diff --git a/dlls/user32/controls.h b/dlls/user32/controls.h
+index 9ced488..782bf69 100644
+--- a/dlls/user32/controls.h
++++ b/dlls/user32/controls.h
+@@ -165,5 +165,7 @@ extern UINT hidden_cues( HWND hwnd );
+ /* Windows NT 3.51's look (uitools.c, include/wine/nt351.h) */
+ extern void nt351_draw_button( HDC dc, const RECT *rect, BOOL pressed, BOOL corners );
+ extern void nt351_draw_arrow( HDC dc, const RECT *rect, UINT flags );
++extern void win2_draw_button( HDC dc, const RECT *rect, BOOL def );
++extern void win2_invert_button( HDC dc, const RECT *rect, BOOL def );
+ 
+ #endif  /* __WINE_CONTROLS_H */
+diff --git a/dlls/user32/edit.c b/dlls/user32/edit.c
+index 6134069..f76a14f 100644
+--- a/dlls/user32/edit.c
++++ b/dlls/user32/edit.c
+@@ -31,6 +31,7 @@
+ #include "user_private.h"
+ #include "controls.h"
+ #include "usp10.h"
++#include "wine/win4wine.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(edit);
+@@ -2368,6 +2369,7 @@ static void EDIT_SetRectNP(EDITSTATE *es, const RECT *rc)
+ 	else if (es->style & WS_BORDER) {
+ 		bw = GetSystemMetrics(SM_CXBORDER) + 1;
+ 		bh = GetSystemMetrics(SM_CYBORDER) + 1;
++		if (win4wine_win2()) bw += 2, bh++; /* Windows 2.11 and 1.0 leave more room */
+                 InflateRect(&es->format_rect, -bw, 0);
+                 if (es->format_rect.bottom - es->format_rect.top >= es->line_height + 2 * bh)
+                     InflateRect(&es->format_rect, 0, -bh);
+diff --git a/dlls/user32/msgbox.c b/dlls/user32/msgbox.c
+index 2dac358..1dbb05f 100644
+--- a/dlls/user32/msgbox.c
++++ b/dlls/user32/msgbox.c
+@@ -309,6 +309,51 @@ static void MSGBOX_XPLayout( HWND hwnd, const MSGBOXPARAMSW *lpmb, const WCHAR *
+ #undef XP_CX
+ }
+ 
++/* Windows 2.11's and 1.0's, in pixels as their one font gives them: the icon,
++ * the text beside it and in its middle, buttons of eight characters, centred;
++ * in the middle of the screen, and nothing but the title in the caption. */
++static void MSGBOX_Win2Layout( HWND hwnd, const MSGBOXPARAMSW *lpmb, const WCHAR *text )
++{
++    static const struct { int icon_x, icon_y, text, right, top, bottom, button, gap; } sizes[] =
++    {
++        { 13, 14, 58, 11, 26, 6, 21, 13 },
++        { 24, 15, 82, 23, 20, 7, 26, 25 },
++    }, *size;
++    BOOL has_icon = (lpmb->dwStyle & MB_ICONMASK) != 0;
++    int left, bw = 64, total, width, height, top, bottom, x;
++    unsigned int i, count;
++    HWND buttons[10];
++    MONITORINFO info;
++    HFONT old_font;
++    RECT rc;
++    HDC hdc;
++
++    size = &sizes[win4wine_win2() - 1];
++    left = has_icon ? size->text : size->right;
++    hdc = NtUserGetDC( hwnd );
++    old_font = SelectObject( hdc, (HFONT)SendMessageW( hwnd, WM_GETFONT, 0, 0 ));
++    count = MSGBOX_GetButtons( hwnd, hdc, buttons, 14, &bw );
++    MSGBOX_GetMonitorInfo( lpmb, &info );
++    SetRect( &rc, 0, 0, (info.rcMonitor.right - info.rcMonitor.left) * 5 / 8, 0 );
++    DrawTextW( hdc, text, -1, &rc, DT_LEFT | DT_EXPANDTABS | DT_WORDBREAK | DT_CALCRECT | DT_NOPREFIX );
++    SelectObject( hdc, old_font );
++    NtUserReleaseDC( hwnd, hdc );
++
++    top = size->icon_y;
++    if (has_icon && rc.bottom < 32) top += (32 - rc.bottom) / 2;
++    bottom = max( top + rc.bottom, has_icon ? size->icon_y + 32 : 0 ) + size->top;
++    height = bottom + size->button + size->bottom;
++    total = (int)count * bw + ((int)count - 1) * size->gap;
++    width = max( left + rc.right + size->right, total + 2 * size->gap );
++
++    SetWindowLongW( hwnd, GWL_STYLE, GetWindowLongW( hwnd, GWL_STYLE ) & ~WS_SYSMENU );
++    MSGBOX_Center( hwnd, &info.rcMonitor, width, height );
++    MSGBOX_Move( GetDlgItem( hwnd, MSGBOX_IDICON ), size->icon_x, size->icon_y, 32, 32 );
++    MSGBOX_Move( GetDlgItem( hwnd, MSGBOX_IDTEXT ), left, top, rc.right, rc.bottom );
++    for (i = 0, x = (width - total) / 2; i < count; i++, x += bw + size->gap)
++        MSGBOX_PlaceButton( lpmb, buttons[i], i, x, bottom, bw, size->button );
++}
++
+ static void MSGBOX_OnInit(HWND hwnd, LPMSGBOXPARAMSW lpmb)
+ {
+     HFONT hPrevFont;
+@@ -465,6 +510,12 @@ static void MSGBOX_OnInit(HWND hwnd, LPMSGBOXPARAMSW lpmb)
+         HeapFree( GetProcessHeap(), 0, buffer );
+         return;
+     }
++    if (win4wine_win2())
++    {
++        MSGBOX_Win2Layout( hwnd, lpmb, lpszText );
++        HeapFree( GetProcessHeap(), 0, buffer );
++        return;
++    }
+     if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
+     {
+         MSGBOX_XPLayout( hwnd, lpmb, lpszText );
+diff --git a/dlls/user32/scroll.c b/dlls/user32/scroll.c
+index b126a6e..01d9e44 100644
+--- a/dlls/user32/scroll.c
++++ b/dlls/user32/scroll.c
+@@ -167,6 +167,53 @@ static void SCROLL_DrawInterior( HWND hwnd, HDC hdc, INT nBar,
+     SelectObject( hdc, hSaveBrush );
+ }
+ 
++/* Windows 2.11's and 1.0's scroll bars are like that, with other arrows and
++ * without shading; the lines at the sides of the thumb are outside it (see
++ * get_scroll_bar_rect in win32u). */
++static void draw_win2_arrow( HDC hdc, const RECT *box, BOOL vertical, BOOL second )
++{
++    static const char *const up[] = { "    #    ", "   ###   ", "  #####  ", " ####### ", "#########", "   ###   ", "   ###   ",
++                                      "   ###   ", "   ###   ", "   ###   ", NULL };
++    static const char *const down[] = { "   ###   ", "   ###   ", "   ###   ", "   ###   ", "   ###   ", "#########", " ####### ",
++                                        "  #####  ", "   ###   ", "    #    ", NULL };
++    static const char *const left[] = { "    #       ", "   ##       ", "  ###       ", " ###########", "############",
++                                        " ###########", "  ###       ", "   ##       ", "    #       ", NULL };
++    static const char *const right[] = { "       #    ", "       ##   ", "       ###  ", "########### ", "############",
++                                         "########### ", "       ###  ", "       ##   ", "       #    ", NULL };
++    static const char *const short_left[] = { "    #    ", "   ##    ", "  ###    ", " ########", "#########", " ########",
++                                              "  ###    ", "   ##    ", "    #    ", NULL };
++    static const char *const short_right[] = { "    #    ", "    ##   ", "    ###  ", "######## ", "#########", "######## ",
++                                               "    ###  ", "    ##   ", "    #    ", NULL };
++    BOOL old = win4wine_win2() == 1;
++    int x = box->left, y = box->top;
++
++    if (vertical)
++    {
++        x += (box->right - box->left - 9) / 2;
++        if (!second) nt351_shape_at( hdc, x, y + 2, up );
++        else nt351_shape_at( hdc, x, box->bottom - (old ? 12 : 11), old ? down : down + 1 );
++        return;
++    }
++    y += (box->bottom - box->top - 9) / 2;
++    if (!second) nt351_shape_at( hdc, x + (old ? 3 : 2), y, old ? left : short_left );
++    else nt351_shape_at( hdc, box->right - (old ? 15 : 11), y, old ? right : short_right );
++}
++
++/* The shape between two scroll bars of Windows 2.11 and 1.0 */
++static void draw_win2_size_box( HDC hdc, const RECT *rect )
++{
++    if (win4wine_win2() == 2)
++    {
++        nt351_fill( hdc, rect->left + 1, rect->top + 8, rect->left + 9, rect->top + 9, COLOR_WINDOWFRAME );
++        nt351_fill( hdc, rect->left + 8, rect->top + 1, rect->left + 9, rect->top + 9, COLOR_WINDOWFRAME );
++    }
++    else if (win4wine_win2())
++    {
++        nt351_fill( hdc, rect->left + 6, rect->top + 1, rect->left + 9, rect->top + 6, COLOR_WINDOWFRAME );
++        nt351_fill( hdc, rect->left + 1, rect->top + 6, rect->left + 9, rect->top + 8, COLOR_WINDOWFRAME );
++    }
++}
++
+ /* A Windows NT 3.51 scroll bar: buttons with black lines between them on
+  * COLOR_SCROLLBAR. A window's own bar has a line towards the client area;
+  * the window's frame is the line on the other sides. */
+@@ -197,9 +244,16 @@ static void draw_nt351_scroll_bar( HDC hdc, const RECT *rect, BOOL control, UINT
+         else if (!i) part.right = start - 1;
+         else part.left = end + 1;
+         nt351_face( hdc, &part, down );
++        if (win4wine_win2())
++        {
++            draw_win2_arrow( hdc, &part, vertical, i );
++            if (down) InvertRect( hdc, &part );
++            goto line;
++        }
+         if (down) kind |= DFCS_PUSHED;
+         if (flags & (i ? ESB_DISABLE_RTDN : ESB_DISABLE_LTUP)) kind |= DFCS_INACTIVE;
+         nt351_draw_arrow( hdc, &part, kind );
++    line:
+         if (vertical) nt351_fill( hdc, bar.left, i ? end : start - 1, bar.right, i ? end + 1 : start, COLOR_WINDOWFRAME );
+         else nt351_fill( hdc, i ? end : start - 1, bar.top, i ? end + 1 : start, bar.bottom, COLOR_WINDOWFRAME );
+     }
+@@ -213,10 +267,11 @@ static void draw_nt351_scroll_bar( HDC hdc, const RECT *rect, BOOL control, UINT
+         RECT thumb = part;
+ 
+         pos += vertical ? rect->top : rect->left;
++        if (win4wine_win2()) pos--, size += 2;
+         if (vertical)
+         {
+-            thumb.top = pos;
+-            thumb.bottom = pos + size;
++            thumb.top = max( pos, part.top );
++            thumb.bottom = min( pos + size, part.bottom );
+             nt351_fill( hdc, part.left, part.top, part.right, thumb.top, pressed == SCROLL_TOP_RECT ? COLOR_WINDOWFRAME : COLOR_SCROLLBAR );
+             nt351_fill( hdc, part.left, thumb.bottom, part.right, part.bottom, pressed == SCROLL_BOTTOM_RECT ? COLOR_WINDOWFRAME : COLOR_SCROLLBAR );
+             /* (its lines are the arrows' at the ends) */
+@@ -225,8 +280,8 @@ static void draw_nt351_scroll_bar( HDC hdc, const RECT *rect, BOOL control, UINT
+         }
+         else
+         {
+-            thumb.left = pos;
+-            thumb.right = pos + size;
++            thumb.left = max( pos, part.left );
++            thumb.right = min( pos + size, part.right );
+             nt351_fill( hdc, part.left, part.top, thumb.left, part.bottom, pressed == SCROLL_TOP_RECT ? COLOR_WINDOWFRAME : COLOR_SCROLLBAR );
+             nt351_fill( hdc, thumb.right, part.top, part.right, part.bottom, pressed == SCROLL_BOTTOM_RECT ? COLOR_WINDOWFRAME : COLOR_SCROLLBAR );
+             if (thumb.left > part.left) nt351_fill( hdc, thumb.left, thumb.top, thumb.left + 1, thumb.bottom, COLOR_WINDOWFRAME ), thumb.left++;
+@@ -255,6 +310,7 @@ void WINAPI USER_ScrollBarDraw( HWND hwnd, HDC hdc, INT nBar, enum SCROLL_HITTES
+         {
+             nt351_fill( hdc, rect->left, rect->top, rect->right, rect->top + 1, COLOR_WINDOWFRAME );
+             nt351_fill( hdc, rect->left, rect->top, rect->left + 1, rect->bottom, COLOR_WINDOWFRAME );
++            draw_win2_size_box( hdc, rect );
+             return;
+         }
+         if (!arrows) return;
+@@ -295,6 +351,11 @@ void WINAPI USER_ScrollBarDraw( HWND hwnd, HDC hdc, INT nBar, enum SCROLL_HITTES
+         if (style & SBS_SIZEBOX)
+         {
+             FillRect( hdc, rect, GetSysColorBrush( COLOR_BTNFACE ) );
++            if (win4wine_win2())
++            {
++                nt351_frame( hdc, rect, 1, COLOR_WINDOWFRAME );
++                draw_win2_size_box( hdc, rect );
++            }
+             return;
+         }
+     }
+diff --git a/dlls/user32/uitools.c b/dlls/user32/uitools.c
+index f75d6cd..fdaa669 100644
+--- a/dlls/user32/uitools.c
++++ b/dlls/user32/uitools.c
+@@ -842,6 +842,143 @@ static const char *const nt351_radio_button[4][14] =
+     },
+ };
+ 
++/* Windows 2.11's and 1.0's, from the bitmap of their display drivers */
++static const char *const win2_check_box[][15] =
++{
++    {
++        "#############", "#...........#", "#...........#", "#...........#", "#...........#",
++        "#...........#", "#...........#", "#...........#", "#...........#", "#...........#",
++        "#...........#", "#...........#", "#############",
++        NULL
++    },
++    {
++        "#############", "##.........##", "#.#.......#.#", "#..#.....#..#", "#...#...#...#",
++        "#....#.#....#", "#.....#.....#", "#....#.#....#", "#...#...#...#", "#..#.....#..#",
++        "#.#.......#.#", "##.........##", "#############",
++        NULL
++    },
++    {
++        "#############", "#############", "##.........##", "##.........##", "##.........##",
++        "##.........##", "##.........##", "##.........##", "##.........##", "##.........##",
++        "##.........##", "#############", "#############",
++        NULL
++    },
++    {
++        "#############", "#############", "###.......###", "##.#.....#.##", "##..#...#..##",
++        "##...#.#...##", "##....#....##", "##...#.#...##", "##..#...#..##", "##.#.....#.##",
++        "###.......###", "#############", "#############",
++        NULL
++    },
++    {
++        "#############", "#.#.#.#.#.#.#", "##.#.#.#.#.##", "#.#.#.#.#.#.#", "##.#.#.#.#.##",
++        "#.#.#.#.#.#.#", "##.#.#.#.#.##", "#.#.#.#.#.#.#", "##.#.#.#.#.##", "#.#.#.#.#.#.#",
++        "##.#.#.#.#.##", "#.#.#.#.#.#.#", "#############",
++        NULL
++    },
++    {
++        "#############", "#############", "##.#.#.#.#.##", "###.#.#.#.###", "##.#.#.#.#.##",
++        "###.#.#.#.###", "##.#.#.#.#.##", "###.#.#.#.###", "##.#.#.#.#.##", "###.#.#.#.###",
++        "##.#.#.#.#.##", "#############", "#############",
++        NULL
++    },
++};
++
++static const char *const win2_radio_button[][15] =
++{
++    {
++        "     ###     ", "   ##...##   ", "  #.......#  ", " #.........# ", " #.........# ",
++        "#...........#", "#...........#", "#...........#", " #.........# ", " #.........# ",
++        "  #.......#  ", "   ##...##   ", "     ###     ",
++        NULL
++    },
++    {
++        "     ###     ", "   ##...##   ", "  #.......#  ", " #...###...# ", " #..#####..# ",
++        "#..#######..#", "#..#######..#", "#..#######..#", " #..#####..# ", " #...###...# ",
++        "  #.......#  ", "   ##...##   ", "     ###     ",
++        NULL
++    },
++    {
++        "     ###     ", "   #######   ", "  ###...###  ", " ###.....### ", " ##.......## ",
++        "##.........##", "##.........##", "##.........##", " ##.......## ", " ###.....### ",
++        "  ###...###  ", "   #######   ", "     ###     ",
++        NULL
++    },
++    {
++        "     ###     ", "   #######   ", "  ###...###  ", " ###.###.### ", " ##.#####.## ",
++        "##.#######.##", "##.#######.##", "##.#######.##", " ##.#####.## ", " ###.###.### ",
++        "  ###...###  ", "   #######   ", "     ###     ",
++        NULL
++    },
++};
++
++static const char *const win1_check_box[][15] =
++{
++    {
++        "##############", "#............#", "#............#", "#............#", "#............#",
++        "#............#", "#............#", "#............#", "#............#", "#............#",
++        "#............#", "#............#", "#............#", "##############",
++        NULL
++    },
++    {
++        "##############", "##..........##", "#.#........#.#", "#..#......#..#", "#...#....#...#",
++        "#....#..#....#", "#.....##.....#", "#.....##.....#", "#....#..#....#", "#...#....#...#",
++        "#..#......#..#", "#.#........#.#", "##..........##", "##############",
++        NULL
++    },
++    {
++        "##############", "##############", "##..........##", "##..........##", "##..........##",
++        "##..........##", "##..........##", "##..........##", "##..........##", "##..........##",
++        "##..........##", "##..........##", "##############", "##############",
++        NULL
++    },
++    {
++        "##############", "##############", "###........###", "##.#......#.##", "##..#....#..##",
++        "##...#..#...##", "##....##....##", "##....##....##", "##...#..#...##", "##..#....#..##",
++        "##.#......#.##", "###........###", "##############", "##############",
++        NULL
++    },
++    {
++        "##############", "##.#.#.#.#.#.#", "#.#.#.#.#.#.##", "##.#.#.#.#.#.#", "#.#.#.#.#.#.##",
++        "##.#.#.#.#.#.#", "#.#.#.#.#.#.##", "##.#.#.#.#.#.#", "#.#.#.#.#.#.##", "##.#.#.#.#.#.#",
++        "#.#.#.#.#.#.##", "##.#.#.#.#.#.#", "#.#.#.#.#.#.##", "##############",
++        NULL
++    },
++    {
++        "##############", "##############", "###.#.#.#.#.##", "##.#.#.#.#.###", "###.#.#.#.#.##",
++        "##.#.#.#.#.###", "###.#.#.#.#.##", "##.#.#.#.#.###", "###.#.#.#.#.##", "##.#.#.#.#.###",
++        "###.#.#.#.#.##", "##.#.#.#.#.###", "##############", "##############",
++        NULL
++    },
++};
++
++static const char *const win1_radio_button[][15] =
++{
++    {
++        "     ####     ", "   ##....##   ", "  #........#  ", " #..........# ", " #..........# ",
++        "#............#", "#............#", "#............#", "#............#", " #..........# ",
++        " #..........# ", "  #........#  ", "   ##....##   ", "     ####     ",
++        NULL
++    },
++    {
++        "     ####     ", "   ##....##   ", "  #........#  ", " #...####...# ", " #..######..# ",
++        "#..########..#", "#..########..#", "#..########..#", "#..########..#", " #..######..# ",
++        " #...####...# ", "  #........#  ", "   ##....##   ", "     ####     ",
++        NULL
++    },
++    {
++        "     ####     ", "   ########   ", "  ###....###  ", " ##........## ", " ##........## ",
++        "##..........##", "##..........##", "##..........##", "##..........##", " ##........## ",
++        " ##........## ", "  ###....###  ", "   ########   ", "     ####     ",
++        NULL
++    },
++    {
++        "     ####     ", "   ########   ", "  ###....###  ", " ##..####..## ", " ##.######.## ",
++        "##.########.##", "##.########.##", "##.########.##", "##.########.##", " ##.######.## ",
++        " ##..####..## ", "  ###....###  ", "   ########   ", "     ####     ",
++        NULL
++    },
++};
++
+ static const char *const nt351_arrow_up[] = { "   #   ", "  ###  ", " ##### ", "#######", "  ###  ", "  ###  ", "  ###  ", NULL };
+ static const char *const nt351_arrow_down[] = { "  ###  ", "  ###  ", "  ###  ", "#######", " ##### ", "  ###  ", "   #   ", NULL };
+ static const char *const nt351_arrow_left[] = { "   #   ", "  ##   ", " ######", "#######", " ######", "  ##   ", "   #   ", NULL };
+@@ -853,12 +990,68 @@ static const char *const nt351_no_arrow_down[] = { "  ooo   ", "  ooo.  ", "  oo
+ static const char *const nt351_no_arrow_left[] = { "   o    ", "  oo.   ", " oooooo ", "ooooooo.", " oooooo.", "  oo....", "   o.   ", "    .   ", NULL };
+ static const char *const nt351_no_arrow_right[] = { "   o    ", "   oo   ", "oooooo  ", "ooooooo ", "oooooo..", " ..oo.. ", "   o..  ", "    .   ", NULL };
+ 
++/* How far inside a row at the top or bottom of a round button of Windows
++ * 2.11's and 1.0's begins, and how far the space within its outline does. The
++ * default button's outline is two pixels wide. */
++static const BYTE win2_button_rows[2][6][2] =
++{
++    { { 4, 0 }, { 2, 4 }, { 1, 2 }, { 1, 2 }, { 0, 1 } },
++    { { 5, 0 }, { 3, 0 }, { 2, 5 }, { 1, 3 }, { 1, 3 }, { 0, 2 } },
++};
++
++void win2_draw_button( HDC dc, const RECT *rect, BOOL def )
++{
++    int i, last = def ? 5 : 4;
++
++    for (i = 0; i <= last; i++)
++    {
++        const BYTE *row = win2_button_rows[def][i];
++        int top = rect->top + i, bottom = rect->bottom - i, end = i == last ? bottom : top + 1;
++        int left = rect->left + row[0], right = rect->right - row[0];
++        int inner_left = rect->left + row[1], inner_right = rect->right - row[1];
++
++        if (!row[1]) inner_left = inner_right = right;
++        nt351_fill( dc, left, top, inner_left, end, COLOR_WINDOWFRAME );
++        nt351_fill( dc, inner_left, top, inner_right, end, COLOR_BTNFACE );
++        nt351_fill( dc, inner_right, top, right, end, COLOR_WINDOWFRAME );
++        if (i == last) break;
++        nt351_fill( dc, left, bottom - 1, inner_left, bottom, COLOR_WINDOWFRAME );
++        nt351_fill( dc, inner_left, bottom - 1, inner_right, bottom, COLOR_BTNFACE );
++        nt351_fill( dc, inner_right, bottom - 1, right, bottom, COLOR_WINDOWFRAME );
++    }
++}
++
++/* A button of theirs is inverted while it is pressed. */
++void win2_invert_button( HDC dc, const RECT *rect, BOOL def )
++{
++    int i, last = def ? 5 : 4;
++
++    for (i = 0; i <= last; i++)
++    {
++        int inset = win2_button_rows[def][i][1];
++        RECT row = { rect->left + inset, rect->top + i, rect->right - inset, i == last ? rect->bottom - i : rect->top + i + 1 };
++
++        if (!inset) continue;
++        InvertRect( dc, &row );
++        if (i == last) break;
++        row.top = rect->bottom - i - 1;
++        row.bottom = row.top + 1;
++        InvertRect( dc, &row );
++    }
++}
++
+ /* A Windows NT 3.51 button: a black outline without its corners' pixels and
+  * the face. */
+ void nt351_draw_button( HDC dc, const RECT *rect, BOOL pressed, BOOL corners )
+ {
+     RECT face = *rect;
+ 
++    if (win4wine_win2() && !corners)
++    {
++        win2_draw_button( dc, rect, FALSE );
++        if (pressed) win2_invert_button( dc, rect, FALSE );
++        return;
++    }
+     if (corners) nt351_frame( dc, rect, 1, COLOR_WINDOWFRAME );
+     else
+     {
+@@ -958,6 +1151,8 @@ static BOOL UITOOLS95_DFC_ButtonCheck(HDC dc, LPRECT r, UINT uFlags)
+     {
+         int state = (uFlags & DFCS_CHECKED ? 1 : 0) | (uFlags & DFCS_PUSHED ? 2 : 0);
+         if ((uFlags & 0xff) == DFCS_BUTTON3STATE && (uFlags & DFCS_CHECKED)) state = uFlags & DFCS_PUSHED ? 5 : 4;
++        if (win4wine_win2()) nt351_shape( dc, r, (win4wine_win2() == 1 ? win1_check_box : win2_check_box)[state], 0, 0, 1 );
++        else
+         nt351_shape( dc, r, nt351_check_box[state], 0, 0, min( r->right - r->left, r->bottom - r->top ) / 13 );
+         return TRUE;
+     }
+@@ -1033,6 +1228,8 @@ static BOOL UITOOLS95_DFC_ButtonRadio(HDC dc, LPRECT r, UINT uFlags)
+     if (win4wine_nt351() && (uFlags & 0xff) == DFCS_BUTTONRADIO)
+     {
+         int state = (uFlags & DFCS_CHECKED ? 1 : 0) | (uFlags & DFCS_PUSHED ? 2 : 0);
++        if (win4wine_win2()) nt351_shape( dc, r, (win4wine_win2() == 1 ? win1_radio_button : win2_radio_button)[state], 0, 0, 1 );
++        else
+         nt351_shape( dc, r, nt351_radio_button[state], 0, 0, SmallDiam / 13 );
+         return TRUE;
+     }
+diff --git a/dlls/user32/user_main.c b/dlls/user32/user_main.c
+index 74930e2..9bcb08e 100644
+--- a/dlls/user32/user_main.c
++++ b/dlls/user32/user_main.c
+@@ -25,6 +25,7 @@
+ #include "imm.h"
+ #include "immdev.h"
+ #include "mmsystem.h"
++#include "wine/win4wine.h"
+ #include "wine/debug.h"
+ 
+ 
+@@ -99,10 +100,36 @@ static NTSTATUS WINAPI User32LoadImage( void *args, ULONG size )
+     return NtCallbackReturn( &ret, sizeof(ret), STATUS_SUCCESS );
+ }
+ 
++/* The window menus of Windows 2.11 and 1.0, which have other keys and names */
++static HMENU load_win2_sys_menu(void)
++{
++    static const struct { WORD id; const WCHAR *text; } items[][7] =
++    {
++        {
++            { SC_SIZE, L"&Size" }, { SC_MOVE, L"&Move" }, { SC_MINIMIZE, L"&Icon" }, { SC_MAXIMIZE, L"&Zoom" }, { SC_CLOSE, L"&Close" },
++        },
++        {
++            { SC_RESTORE, L"&Restore\tAlt+F5" }, { SC_MOVE, L"&Move\tAlt+F7" }, { SC_SIZE, L"&Size\tAlt+F8" },
++            { SC_MINIMIZE, L"Mi&nimize\tAlt+F9" }, { SC_MAXIMIZE, L"Ma&ximize\tAlt+F10" }, { 0 }, { SC_CLOSE, L"&Close\tAlt+F4" }
++        }
++    };
++    HMENU popup = NtUserCreatePopupMenu();
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(items[0]); i++)
++    {
++        const WCHAR *text = items[win4wine_win2() - 1][i].text;
++        if (text) AppendMenuW( popup, MF_STRING, items[win4wine_win2() - 1][i].id, text );
++        else if (win4wine_win2() == 2) AppendMenuW( popup, MF_SEPARATOR, 0, NULL );
++    }
++    return popup;
++}
++
+ static NTSTATUS WINAPI User32LoadSysMenu( void *args, ULONG size )
+ {
+     const struct load_sys_menu_params *params = args;
+-    HMENU ret = LoadMenuW( user32_module, params->mdi ? L"SYSMENUMDI" : L"SYSMENU" );
++    HMENU ret = win4wine_win2() && !params->mdi ? load_win2_sys_menu() :
++                LoadMenuW( user32_module, params->mdi ? L"SYSMENUMDI" : L"SYSMENU" );
+     if (!ret) return STATUS_NO_MEMORY;
+     return NtCallbackReturn( &ret, sizeof(ret), STATUS_SUCCESS );
+ }
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index 35e9b25..33c22a0 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -1738,6 +1738,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+         int hit;
+         if (!target) caption_region_update(hwnd, NULL, NULL, FALSE);
+         if (!paint || !GetPropW(hwnd, L"Win4WineMaximized") || !(style & WS_MAXIMIZEBOX)) return FALSE;
++        if (win4wine_shell_version_is("win211") || win4wine_shell_version_is("win101")) return FALSE; /* one box for both */
+         dc = target ? target : GetWindowDC(hwnd);
+         if (!dc) return FALSE;
+         saved = SaveDC(dc);
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+index 7e4adc4..9cca98a 100644
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -116,6 +116,15 @@ static BOOL has_static_outer_frame( UINT ex_style )
+  * other window with a caption has a line only. */
+ static int nt351_frame_width( DWORD style, DWORD ex_style )
+ {
++    if (win4wine_win2())
++    {
++        /* Windows 2.11's dialogs without a caption have a band in the caption's colour within
++         * white, 1.0's a thinner one; the size of 1.0's tiled windows changes at their size box */
++        if (style & WS_THICKFRAME) return get_system_metrics( SM_CXFRAME );
++        if ((style & WS_CAPTION) == WS_DLGFRAME || ((ex_style & WS_EX_DLGMODALFRAME) && (style & WS_CAPTION) != WS_CAPTION))
++            return win4wine_win2() == 1 ? 4 : 6;
++        ex_style &= ~WS_EX_DLGMODALFRAME;
++    }
+     if (style & WS_THICKFRAME) return get_system_metrics( SM_CXFRAME );
+     if ((ex_style & WS_EX_DLGMODALFRAME) || (style & WS_CAPTION) == WS_DLGFRAME) return 5;
+     if ((style & WS_BORDER) || (ex_style & WS_EX_STATICEDGE) || !(style & (WS_CHILD | WS_POPUP))) return 1;
+@@ -1434,6 +1443,14 @@ static BOOL nt351_caption_box( HWND hwnd, int hittest, RECT *rect )
+     if ((style & WS_CAPTION) != WS_CAPTION) return FALSE;
+     get_inside_rect( hwnd, COORDS_WINDOW, rect, style, ex_style );
+     rect->bottom = rect->top + size;
++    if (win4wine_win2() == 1)  /* Windows 1.0 has a size box only on the right */
++    {
++        if (hittest == HTSYSMENU) rect->right = rect->left + 13;
++        else rect->left = rect->right - 13;
++        return hittest == HTSYSMENU ? (style & WS_SYSMENU) != 0 : hittest == HTSIZE && (style & WS_THICKFRAME);
++    }
++    if (hittest == HTSIZE) return FALSE;
++    if (win4wine_win2()) size = 25;
+     if (hittest == HTSYSMENU)
+     {
+         rect->right = rect->left + size;
+@@ -1466,6 +1483,27 @@ static BOOL nt351_draw_box( HWND hwnd, HDC hdc, int hittest, BOOL down )
+     RECT rect;
+ 
+     if (!nt351_caption_box( hwnd, hittest, &rect )) return FALSE;
++    if (win4wine_win2())
++    {
++        BOOL left = hittest == HTSYSMENU;
++
++        nt351_fill( hdc, rect.left, rect.top, rect.right, rect.bottom, COLOR_BTNFACE );
++        nt351_fill( hdc, left ? rect.right : rect.left - 1, rect.top, left ? rect.right + 1 : rect.left, rect.bottom,
++                    COLOR_WINDOWFRAME );
++        if (win4wine_win2() == 1)
++        {
++            if (left) nt351_shape_at( hdc, rect.left + 2, rect.top + 2, win1_sysmenu );
++            else nt351_shape_at( hdc, rect.left, rect.top + 6, win1_size );
++        }
++        else if (left) nt351_shape_at( hdc, rect.left + 2, rect.top + 7, win2_sysmenu );
++        else if (hittest == HTMINBUTTON) nt351_shape_at( hdc, rect.left + 7, rect.top + 2, win2_minimize );
++        else if (style & WS_MAXIMIZE) nt351_shape_at( hdc, rect.left + 2, rect.top + 2, win2_restore );
++        else nt351_shape_at( hdc, rect.left + 7, rect.top + 2, win2_maximize );
++        /* (2.11's box for the window menu does not change) */
++        if (down && (!left || win4wine_win2() == 1))
++            NtGdiPatBlt( hdc, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, DSTINVERT );
++        return TRUE;
++    }
+     if (hittest == HTSYSMENU)
+     {
+         nt351_draw_sys_box( hdc, &rect, (style & WS_CHILD) != 0, down );
+@@ -1494,20 +1532,27 @@ static void nt351_draw_frame( HDC hdc, RECT *rect, BOOL active, DWORD style, DWO
+     nt351_frame( hdc, rect, 1, COLOR_WINDOWFRAME );
+     if (style & WS_THICKFRAME)
+     {
+-        int corner = width + get_system_metrics( SM_CYSIZE );
++        int corner = width + get_system_metrics( SM_CYSIZE ), corner_x = corner;
+         RECT inner = *rect;
+ 
++        if (width == 1) goto done;  /* Windows 1.0 */
++        if (win4wine_win2())
++        {
++            corner_x = width + 25;
++            corner = width + get_system_metrics( SM_CYCAPTION ) - 1;
++        }
++
+         InflateRect( &inner, -1, -1 );
+         nt351_frame( hdc, &inner, width - 2, active ? COLOR_ACTIVEBORDER : COLOR_INACTIVEBORDER );
+         InflateRect( &inner, 2 - width, 2 - width );
+         nt351_frame( hdc, &inner, 1, COLOR_WINDOWFRAME );
+         /* the corners' notches */
+-        if (rect->right - rect->left > 2 * corner)
++        if (rect->right - rect->left > 2 * corner_x)
+         {
+-            nt351_fill( hdc, rect->left + corner, rect->top, rect->left + corner + 1, inner.top, COLOR_WINDOWFRAME );
+-            nt351_fill( hdc, rect->right - corner - 1, rect->top, rect->right - corner, inner.top, COLOR_WINDOWFRAME );
+-            nt351_fill( hdc, rect->left + corner, inner.bottom, rect->left + corner + 1, rect->bottom, COLOR_WINDOWFRAME );
+-            nt351_fill( hdc, rect->right - corner - 1, inner.bottom, rect->right - corner, rect->bottom, COLOR_WINDOWFRAME );
++            nt351_fill( hdc, rect->left + corner_x, rect->top, rect->left + corner_x + 1, inner.top, COLOR_WINDOWFRAME );
++            nt351_fill( hdc, rect->right - corner_x - 1, rect->top, rect->right - corner_x, inner.top, COLOR_WINDOWFRAME );
++            nt351_fill( hdc, rect->left + corner_x, inner.bottom, rect->left + corner_x + 1, rect->bottom, COLOR_WINDOWFRAME );
++            nt351_fill( hdc, rect->right - corner_x - 1, inner.bottom, rect->right - corner_x, rect->bottom, COLOR_WINDOWFRAME );
+         }
+         if (rect->bottom - rect->top > 2 * corner)
+         {
+@@ -1521,8 +1566,15 @@ static void nt351_draw_frame( HDC hdc, RECT *rect, BOOL active, DWORD style, DWO
+     {
+         RECT band = *rect;
+         InflateRect( &band, -1, -1 );
+-        nt351_frame( hdc, &band, width - 1, active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION );
++        if (win4wine_win2())  /* (these are always in the active one's) */
++        {
++            nt351_frame( hdc, &band, 1, COLOR_WINDOW );
++            InflateRect( &band, -1, -1 );
++            nt351_frame( hdc, &band, width - 2, COLOR_ACTIVECAPTION );
++        }
++        else nt351_frame( hdc, &band, width - 1, active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION );
+     }
++done:
+     InflateRect( rect, -width, -width );
+ }
+ 
+@@ -1535,7 +1587,10 @@ static void nt351_draw_caption( HWND hwnd, HDC hdc, const RECT *rect, BOOL activ
+     text.bottom--;
+     nt351_fill( hdc, rect->left, text.bottom, rect->right, rect->bottom, COLOR_WINDOWFRAME );
+     fill_rect( hdc, &text, get_sys_color_brush( active ? COLOR_ACTIVECAPTION : COLOR_INACTIVECAPTION ));
+-    if (nt351_draw_box( hwnd, hdc, HTSYSMENU, FALSE )) text.left += text.bottom - text.top + 1;
++    if (nt351_draw_box( hwnd, hdc, HTSYSMENU, FALSE ) && nt351_caption_box( hwnd, HTSYSMENU, &box ))
++        text.left = box.right + 1;
++    if (nt351_draw_box( hwnd, hdc, HTSIZE, FALSE ) && nt351_caption_box( hwnd, HTSIZE, &box ))
++        text.right = box.left - 1;
+     if (nt351_draw_box( hwnd, hdc, HTMAXBUTTON, FALSE ) && nt351_caption_box( hwnd, HTMAXBUTTON, &box ))
+         text.right = box.left - 1;
+     if (nt351_draw_box( hwnd, hdc, HTMINBUTTON, FALSE ) && nt351_caption_box( hwnd, HTMINBUTTON, &box ))
+@@ -1555,6 +1610,21 @@ static void nt351_draw_caption( HWND hwnd, HDC hdc, const RECT *rect, BOOL activ
+         NtGdiGetAndSetDCDword( hdc, NtGdiSetBkMode, TRANSPARENT, NULL );
+         /* a title that does not fit begins at the left */
+         DrawTextW( hdc, buffer, -1, &extent, DT_SINGLELINE | DT_NOPREFIX | DT_CALCRECT );
++        if (win4wine_win2())  /* the title is on black, in the middle, a pixel more on each side */
++        {
++            int width = extent.right - extent.left, height = extent.bottom - extent.top;
++            int space = max( 0, (text.right - text.left - width) / 2 );
++            RECT back = text;
++
++            NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, get_sys_color( COLOR_CAPTIONTEXT ), NULL );
++            if (space) InflateRect( &back, 1 - space, 0 );
++            nt351_fill( hdc, back.left, back.top, back.right, back.bottom, COLOR_WINDOWFRAME );
++            text.left += space;
++            text.top += (text.bottom - text.top - height) / 2;
++            DrawTextW( hdc, buffer, -1, &text, DT_SINGLELINE | DT_NOPREFIX );
++            NtGdiDeleteObjectApp( NtGdiSelectFont( hdc, prev ));
++            return;
++        }
+         text.left += 2;
+         text.right -= 2;
+         DrawTextW( hdc, buffer, -1, &text, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX |
+@@ -2541,7 +2611,7 @@ LRESULT handle_nc_hit_test( HWND hwnd, POINT pt )
+             BOOL min_or_max_box = (style & WS_SYSMENU) && (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX));
+             if (win4wine_nt351())
+             {
+-                static const int boxes[] = { HTSYSMENU, HTMINBUTTON, HTMAXBUTTON };
++                static const int boxes[] = { HTSYSMENU, HTMINBUTTON, HTMAXBUTTON, HTSIZE };
+                 RECT window, box;
+                 int i;
+ 
+@@ -3476,6 +3546,12 @@ LRESULT default_window_proc( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam,
+ 
+             f10_key = 0;
+ 
++            /* Windows 2.11's keys for its window menu */
++            if (win4wine_win2() == 2 && wparam >= VK_F5 && wparam <= VK_F10 && wparam != VK_F6)
++            {
++                static const UINT commands[] = { SC_RESTORE, 0, SC_MOVE, SC_SIZE, SC_MINIMIZE, SC_MAXIMIZE };
++                NtUserPostMessage( NtUserGetAncestor( hwnd, GA_ROOT ), WM_SYSCOMMAND, commands[wparam - VK_F5], 0 );
++            }
+             if (wparam == VK_F4)  /* try to close the window */
+             {
+                 HWND top = NtUserGetAncestor( hwnd, GA_ROOT );
+diff --git a/dlls/win32u/dibdrv/objects.c b/dlls/win32u/dibdrv/objects.c
+index 9825d95..314ee62 100644
+--- a/dlls/win32u/dibdrv/objects.c
++++ b/dlls/win32u/dibdrv/objects.c
+@@ -28,6 +28,7 @@
+ #include "ntgdi_private.h"
+ #include "dibdrv.h"
+ 
++#include "wine/win4wine.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(dib);
+@@ -167,6 +168,24 @@ static COLORREF make_rgb_colorref( DC *dc, const dib_info *dib, COLORREF color,
+     return color & 0xffffff;
+ }
+ 
++/* win4wine: Windows 2.11's and 1.0's displays have eight colours, each of red,
++ * green and blue on or off. Lines and text have the nearest one; brushes mix
++ * them (create_old_dither_bits). winex11 shows them as those displays do. */
++static BOOL eight_colors( const dib_info *dib )
++{
++    return dib->bit_count == 32 && win4wine_win2();
++}
++
++static COLORREF nearest_of_eight( COLORREF color )
++{
++    BYTE comp[3] = { GetRValue(color), GetGValue(color), GetBValue(color) };
++    int i, low = min( comp[0], min( comp[1], comp[2] ));
++
++    /* (the dark colours are colours too, but the dark gray is black) */
++    for (i = 0; i < 3; i++) comp[i] = comp[i] > 0x80 || (comp[i] == 0x80 && low < 0x40) ? 0xff : 0;
++    return RGB( comp[0], comp[1], comp[2] );
++}
++
+ /******************************************************************
+  *                   get_pixel_color
+  *
+@@ -186,6 +205,7 @@ DWORD get_pixel_color( DC *dc, const dib_info *dib, COLORREF color, BOOL mono_fi
+ 
+     rgb_ref = make_rgb_colorref( dc, dib, color, &got_pixel, &pixel );
+     if (got_pixel) return pixel;
++    if (eight_colors( dib )) rgb_ref = nearest_of_eight( rgb_ref );
+ 
+     if (dib->bit_count != 1 || !mono_fixup)
+         return dib->funcs->colorref_to_pixel( dib, rgb_ref );
+@@ -1916,6 +1936,33 @@ static BOOL create_hatch_brush_bits(dibdrv_physdev *pdev, dib_brush *brush, BOOL
+     return TRUE;
+ }
+ 
++/* The mix of the eight colours for a brush: each of red, green and blue is on
++ * where it is above the place's number in the usual 8x8 order. Windows 2.11 has
++ * its own patterns for a quarter and three quarters of gray. */
++static void create_old_dither_bits( dib_brush *brush, COLORREF color )
++{
++    static const BYTE order[8][8] =
++    {
++        {  0, 32,  8, 40,  2, 34, 10, 42 }, { 48, 16, 56, 24, 50, 18, 58, 26 },
++        { 12, 44,  4, 36, 14, 46,  6, 38 }, { 60, 28, 52, 20, 62, 30, 54, 22 },
++        {  3, 35, 11, 43,  1, 33,  9, 41 }, { 51, 19, 59, 27, 49, 17, 57, 25 },
++        { 15, 47,  7, 39, 13, 45,  5, 37 }, { 63, 31, 55, 23, 61, 29, 53, 21 }
++    };
++    int x, y, red = GetRValue(color), green = GetGValue(color), blue = GetBValue(color);
++    BOOL quarter = win4wine_win2() == 2 && red == green && green == blue && (red / 4 == 15 || (red + 1) / 4 == 48);
++    DWORD *and = brush->masks.and, *xor = brush->masks.xor;
++
++    for (y = 0; y < 8; y++, and += brush->dib.stride / 4, xor += brush->dib.stride / 4)
++        for (x = 0; x < 8; x++)
++        {
++            int place = order[y][x] * 4;
++            COLORREF dot = RGB( red > place ? 0xff : 0, green > place ? 0xff : 0, blue > place ? 0xff : 0 );
++
++            if (quarter) dot = ((x + (y & 1) * 2) % 4 == 0) == (red < 0x80) ? RGB(255,255,255) : 0;
++            calc_and_xor_masks( brush->rop, brush->dib.funcs->colorref_to_pixel( &brush->dib, dot ), and + x, xor + x );
++        }
++}
++
+ static BOOL create_dither_brush_bits(dibdrv_physdev *pdev, dib_brush *brush, BOOL *needs_reselect)
+ {
+     DC *dc = get_physdev_dc( &pdev->dev );
+@@ -1930,7 +1977,8 @@ static BOOL create_dither_brush_bits(dibdrv_physdev *pdev, dib_brush *brush, BOO
+ 
+     rgb = make_rgb_colorref( dc, &pdev->dib, brush->colorref, &got_pixel, &pixel );
+ 
+-    brush->dib.funcs->create_dither_masks( &brush->dib, brush->rop, rgb, &brush->masks );
++    if (eight_colors( &pdev->dib )) create_old_dither_bits( brush, rgb );
++    else brush->dib.funcs->create_dither_masks( &brush->dib, brush->rop, rgb, &brush->masks );
+ 
+     if (!rop_needs_and_mask( brush->rop )) brush->masks.and = NULL;  /* ignore the and mask */
+ 
+@@ -2092,6 +2140,8 @@ static BOOL brush_needs_dithering( dibdrv_physdev *pdev, COLORREF color )
+     RGBQUAD rgb;
+     const RGBQUAD *color_table = get_default_color_table( pdev->dib.bit_count );
+ 
++    if (eight_colors( &pdev->dib ) && !(color & (1 << 24)) && color >> 16 != 0x10ff)
++        for (i = 0; i < 24; i += 8) if ((BYTE)(color >> i) && (BYTE)(color >> i) != 0xff) return TRUE;
+     if (!color_table) return FALSE;
+     if (pdev->dib.color_table) return FALSE;
+     if (color & (1 << 24)) return TRUE;  /* PALETTEINDEX */
+diff --git a/dlls/win32u/font.c b/dlls/win32u/font.c
+index 52b3cb0..ecea3ea 100644
+--- a/dlls/win32u/font.c
++++ b/dlls/win32u/font.c
+@@ -6745,6 +6745,7 @@ static void load_system_bitmap_fonts(void)
+     HKEY hkey;
+     DWORD i;
+ 
++    if (win4wine_win2()) return; /* they have a System and a Terminal of other sizes */
+     if (!(hkey = reg_open_key( NULL, fonts_config_keyW, sizeof(fonts_config_keyW) ))) return;
+     for (i = 0; i < ARRAY_SIZE(fonts); i++)
+     {
+@@ -6756,6 +6757,7 @@ static void load_system_bitmap_fonts(void)
+ 
+ static void load_directory_fonts( WCHAR *path, UINT flags )
+ {
++    static const WCHAR fonW[] = {'.','f','o','n',0};
+     IO_STATUS_BLOCK io = {{0}};
+     OBJECT_ATTRIBUTES attr;
+     UNICODE_STRING nt_name;
+@@ -6794,7 +6796,10 @@ static void load_directory_fonts( WCHAR *path, UINT flags )
+             {
+                 memcpy( path + len, info->FileName, info->FileNameLength );
+                 path[len + info->FileNameLength / sizeof(WCHAR)] = 0;
+-                font_funcs->add_font( path, flags );
++                /* Windows 2.11 and 1.0 have only their own bitmap fonts */
++                if (!(flags & ADDFONT_EXTERNAL_FONT) || !win4wine_win2() ||
++                    info->FileNameLength < 4 * sizeof(WCHAR) || wcsicmp( path + lstrlenW( path ) - 4, fonW ))
++                    font_funcs->add_font( path, flags );
+             }
+             if (!info->NextEntryOffset) break;
+             info = (FILE_BOTH_DIR_INFORMATION *)((char *)info + info->NextEntryOffset);
+diff --git a/dlls/win32u/gdiobj.c b/dlls/win32u/gdiobj.c
+index f5f4979..21b3445 100644
+--- a/dlls/win32u/gdiobj.c
++++ b/dlls/win32u/gdiobj.c
+@@ -690,7 +690,24 @@ static void init_stock_objects( unsigned int dpi )
+     device_default = &deffonts->DeviceDefaultFont;
+     system_fixed = &deffonts->SystemFixedFont;
+     default_gui = &deffonts->DefaultGuiFont;
+-    if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    if (win4wine_win2())
++    {
++        /* Windows 2.11's and 1.0's one font for everything, of fixed width and
++         * not bold; and the one with a DOS program's characters */
++        static LOGFONTW fixed_system, fixed_oem;
++
++        fixed_system = deffonts->SystemFont;
++        fixed_system.lfHeight = win4wine_win2() == 2 ? 15 : 12;
++        fixed_system.lfWidth = 8;
++        fixed_system.lfWeight = FW_NORMAL;
++        fixed_system.lfPitchAndFamily = FIXED_PITCH | FF_DONTCARE;
++        fixed_oem = OEMFixedFont;
++        fixed_oem.lfHeight = 12;
++        fixed_oem.lfWidth = 8;
++        system = device_default = system_fixed = default_gui = &fixed_system;
++        oem_fixed = &fixed_oem;
++    }
++    else if (win4wine_shell() == WIN4WINE_SHELL_XP || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
+     {
+         ansi_fixed = &XPAnsiFixedFont;
+         ansi_var = &XPAnsiVarFont;
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 4b024e4..6adc4a0 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -1495,6 +1495,7 @@ static HMENU copy_sys_popup( BOOL mdi )
+ 
+     menu->wFlags |= MF_SYSMENU | MF_POPUP;
+     release_menu_ptr( menu );
++    if (!mdi && win4wine_win2()) return handle; /* without pictures and without a bold item */
+ 
+     /* decorate the menu with bitmaps */
+     menu_info.cbSize = sizeof(MENUINFO);
+@@ -2301,6 +2302,148 @@ static void calc_themed_popup_item_size( HDC hdc, struct menu_item *item, int or
+     item->rect.bottom += item->rect.top;
+ }
+ 
++/* A popup item of Windows 2.11 or 1.0: the text is 15 or 16 pixels from the
++ * left with 14 or 16 behind it, and a shortcut follows 24 pixels after the
++ * longest text. */
++static BOOL calc_win2_popup_item_size( HDC hdc, struct menu_item *item, int org_x )
++{
++    BOOL old = win4wine_win2() == 1;
++    RECT rc = { 0 };
++    WCHAR *tab;
++    int height;
++
++    if (!win4wine_win2() || item->hbmpItem || (!item->text && !(item->fType & MF_SEPARATOR))) return FALSE;
++    item->xTab = 0;
++    if (item->fType & MF_SEPARATOR)
++    {
++        item->rect.bottom += old ? 16 : 17;
++        item->rect.right += 30;
++        return TRUE;
++    }
++    tab = wcschr( item->text, '\t' );
++    height = DrawTextW( hdc, item->text, tab ? tab - item->text : -1, &rc, DT_SINGLELINE | DT_CALCRECT );
++    item->xTab = org_x + (old ? 16 : 15) + rc.right;
++    item->rect.right = item->xTab + (old ? 16 : 14);
++    if (tab)
++    {
++        SetRect( &rc, 0, 0, 0, 0 );
++        DrawTextW( hdc, tab + 1, -1, &rc, DT_SINGLELINE | DT_CALCRECT );
++        item->xTab += 24;
++        item->rect.right += 24 + rc.right;
++    }
++    else if (item->fType & MF_POPUP) item->rect.right += 8;
++    item->rect.bottom += height + 2;
++    return TRUE;
++}
++
++/* The help item, at the right of their bar, is parted from the others by a line. */
++static BOOL calc_win2_bar_item_size( HDC hdc, struct menu_item *item )
++{
++    RECT rc = { 0 };
++
++    if (!win4wine_win2() || item->hbmpItem || !item->text || !(item->fType & MF_RIGHTJUSTIFY)) return FALSE;
++    DrawTextW( hdc, item->text, -1, &rc, DT_SINGLELINE | DT_CALCRECT );
++    item->rect.right += rc.right + 2 * menucharsize.cx + 1;
++    item->rect.bottom += get_system_metrics( SM_CYMENU ) - 1;
++    return TRUE;
++}
++
++/* Text of theirs that is disabled lacks every second pixel. */
++static void draw_win2_menu_text( HDC hdc, const WCHAR *text, int len, int x, int y, COLORREF back, BOOL disabled )
++{
++    UINT format = DT_SINGLELINE | (win4wine_win2() == 1 ? DT_HIDEPREFIX : 0);
++    RECT rect = { x, y, x, y };
++    int i;
++
++    if (disabled && win4wine_win2() == 1) x--, rect.left--;
++    DrawTextW( hdc, text, len, &rect, format | DT_CALCRECT );
++    DrawTextW( hdc, text, len, &rect, format | DT_NOCLIP );
++    if (!disabled) return;
++    for (; rect.top < rect.bottom; rect.top++)
++        for (i = rect.left + 1 - ((rect.top - y) & 1); i < rect.right; i += 2) NtGdiSetPixel( hdc, i, rect.top, back );
++}
++
++static BOOL draw_win2_menu_item( HDC hdc, const struct menu *menu, const struct menu_item *item, const RECT *rect, BOOL menu_bar )
++{
++    static const char *const check[] =
++    {
++        "           #", "           #", "          ##", "          # ", "         ## ", "    ##   #  ",
++        "     ## ##  ", "      # #   ", "      ###   ", "       #    ", NULL
++    };
++    static const char *const old_check[] =
++    {
++        "            #", "            #", "           ##", "           # ", "          ## ", "    #     #  ",
++        "    ##   ##  ", "     ##  #   ", "      ####   ", "       ##    ", NULL
++    };
++    BOOL old = win4wine_win2() == 1, disabled = (item->fState & MF_GRAYED) != 0;
++    COLORREF back = get_sys_color( COLOR_MENU ), text = get_sys_color( COLOR_MENUTEXT );
++    const WCHAR *tab;
++    HBRUSH brush;
++    int i, x, y;
++
++    if (!win4wine_win2() || item->hbmpItem || (!item->text && !(item->fType & MF_SEPARATOR))) return FALSE;
++    /* the selected item has the opposite colours, but one of 2.11's bar has a line on both sides */
++    if ((item->fState & MF_HILITE) && (old || !menu_bar))
++    {
++        back ^= 0xffffff;
++        text ^= 0xffffff;
++    }
++    brush = NtGdiCreateSolidBrush( back, 0 );
++    fill_rect( hdc, rect, brush );
++    NtGdiDeleteObjectApp( brush );
++    if ((item->fState & MF_HILITE) && menu_bar && !old)
++    {
++        nt351_fill( hdc, rect->left, rect->top, rect->left + 1, rect->bottom, COLOR_WINDOWFRAME );
++        nt351_fill( hdc, rect->right - 1, rect->top, rect->right, rect->bottom, COLOR_WINDOWFRAME );
++    }
++    if (item->fType & MF_SEPARATOR)
++    {
++        if (!menu_bar) nt351_fill( hdc, rect->left, rect->top + 8, rect->right, rect->top + 9, COLOR_WINDOWFRAME );
++        return TRUE;
++    }
++    NtGdiGetAndSetDCDword( hdc, NtGdiSetBkMode, TRANSPARENT, NULL );
++    NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, text, NULL );
++    if (menu_bar)
++    {
++        x = rect->left + menucharsize.cx;
++        y = rect->top + (old ? 2 : 1);
++    }
++    else
++    {
++        x = rect->left + (old ? 16 : 15);
++        y = rect->top + (old ? 2 : 0);
++        if (item->fState & MF_CHECKED)
++        {
++            const char *const *rows = old ? old_check : check;
++            int row, col;
++
++            for (row = 0; rows[row]; row++)
++                for (col = 0; rows[row][col]; col++)
++                    if (rows[row][col] == '#') NtGdiSetPixel( hdc, rect->left + col, rect->top + (old ? 0 : 2) + row, text );
++        }
++        if (item->fType & MF_POPUP)
++            for (i = 0; i < 4; i++)
++            {
++                int row = (rect->top + rect->bottom) / 2, col;
++                for (col = 0; col < 4 - i; col++)
++                {
++                    NtGdiSetPixel( hdc, rect->right - 9 + col, row - i, text );
++                    NtGdiSetPixel( hdc, rect->right - 9 + col, row + i, text );
++                }
++            }
++    }
++    if (menu_bar && (item->fType & MF_RIGHTJUSTIFY))
++    {
++        nt351_fill( hdc, rect->left, rect->top, rect->left + 1, rect->bottom, COLOR_WINDOWFRAME );
++        draw_win2_menu_text( hdc, item->text, -1, x + 1, y, back, disabled );
++        return TRUE;
++    }
++    tab = wcschr( item->text, '\t' );
++    draw_win2_menu_text( hdc, item->text, tab ? tab - item->text : -1, x, y, back, disabled );
++    if (tab && !menu_bar) draw_win2_menu_text( hdc, tab + 1, -1, item->xTab, y, back, disabled );
++    return TRUE;
++}
++
+ /* Calculate the size of the menu item and store it in item->rect */
+ static void calc_menu_item_size( HDC hdc, struct menu_item *item, HWND owner, INT org_x, INT org_y,
+                                  BOOL menu_bar, struct menu *menu )
+@@ -2359,6 +2502,8 @@ static void calc_menu_item_size( HDC hdc, struct menu_item *item, HWND owner, IN
+         return;
+     }
+ 
++    if (menu_bar ? calc_win2_bar_item_size( hdc, item ) : calc_win2_popup_item_size( hdc, item, org_x )) return;
++
+     if (item->fType & MF_SEPARATOR)
+     {
+         item->rect.bottom += get_system_metrics( SM_CYMENUSIZE ) / 2;
+@@ -3065,6 +3210,13 @@ static void draw_menu_item( HWND hwnd, struct menu *menu, HWND owner, HDC hdc,
+         goto done;
+     }
+ 
++    if (draw_win2_menu_item( hdc, menu, item, &rect, menu_bar ))
++    {
++        if (!menu_bar && (item->fType & MF_MENUBARBREAK))
++            nt351_fill( hdc, rect.left - MENU_COL_SPACE / 2, 0, rect.left - MENU_COL_SPACE / 2 + 1, menu->Height, COLOR_WINDOWFRAME );
++        goto done;
++    }
++
+     if (menu_bar && (item->fType & MF_SEPARATOR)) goto done;
+ 
+     if (item->fState & MF_HILITE)
+@@ -3397,9 +3549,14 @@ DWORD draw_menu_bar_temp( HWND hwnd, HDC hdc, RECT *rect, HMENU handle, HFONT fo
+         RECT line = { rect->left, rect->bottom - 1, rect->right, rect->bottom };
+         fill_rect( hdc, &line, get_sys_color_brush( COLOR_MENU ));
+     }
+-    NtGdiSelectPen( hdc, get_sys_color_pen( win4wine_nt351() ? COLOR_WINDOWFRAME : COLOR_3DFACE ));
+-    NtGdiMoveTo( hdc, rect->left, rect->bottom, NULL );
+-    NtGdiLineTo( hdc, rect->right, rect->bottom );
++    if (win4wine_nt351()) /* a black line, the bar's last one */
++        nt351_fill( hdc, rect->left, rect->bottom - 1, rect->right, rect->bottom, COLOR_WINDOWFRAME );
++    else
++    {
++        NtGdiSelectPen( hdc, get_sys_color_pen( COLOR_3DFACE ));
++        NtGdiMoveTo( hdc, rect->left, rect->bottom, NULL );
++        NtGdiLineTo( hdc, rect->right, rect->bottom );
++    }
+ 
+     if (menu->nItems)
+     {
+@@ -4826,6 +4983,14 @@ static UINT find_item_by_key( HWND owner, HMENU hmenu, WCHAR key, BOOL force_men
+                 }
+              }
+         }
++        /* win4wine: the first letter of an item without an underlined one is as good */
++        if (!force_menu_char && win4wine_win2())
++        {
++            UINT n;
++            for (n = 0; n < menu->nItems; n++)
++                if (menu->items[n].text && !wcschr( menu->items[n].text, '&' ) &&
++                    towupper( menu->items[n].text[0] ) == towupper( key )) return n;
++        }
+         menuchar = send_message( owner, WM_MENUCHAR,
+                                  MAKEWPARAM( key, menu->wFlags ), (LPARAM)hmenu );
+         if (HIWORD(menuchar) == MNC_EXECUTE) return LOWORD( menuchar );
+@@ -5065,6 +5230,9 @@ static BOOL track_menu( HMENU hmenu, UINT flags, int x, int y, HWND hwnd, const
+                     else
+                     {
+                         select_item( mt.hOwnerWnd, mt.hCurrentMenu, pos, TRUE, 0 );
++                        /* win4wine: Windows 1.0 only goes to the item; Enter executes it */
++                        if (win4wine_win2() == 1 && (menu = unsafe_menu_ptr( mt.hCurrentMenu )) &&
++                            (menu->wFlags & MF_POPUP)) break;
+                         executed_menu_id = exec_focused_item( &mt,mt.hCurrentMenu, flags );
+                         exit_menu = executed_menu_id != -2;
+                     }
+diff --git a/dlls/win32u/scroll.c b/dlls/win32u/scroll.c
+index 717e0de..16175dc 100644
+--- a/dlls/win32u/scroll.c
++++ b/dlls/win32u/scroll.c
+@@ -25,6 +25,7 @@
+ 
+ #include "ntgdi_private.h"
+ #include "ntuser_private.h"
++#include "wine/win4wine.h"
+ #include "wine/debug.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(scroll);
+@@ -173,6 +174,20 @@ static BOOL show_scroll_bar( HWND hwnd, int bar, BOOL show_horz, BOOL show_vert
+     return FALSE; /* no frame changes */
+ }
+ 
++/* win4wine: the length of an arrow, with the line after it (and a control's
++ * outline), and of the thumb between its lines, on Windows 2.11 and 1.0 */
++static int scroll_arrow_length( int bar, BOOL vertical )
++{
++    if (win4wine_win2()) return (win4wine_win2() == 2 ? 15 : vertical ? 16 : 20) + (bar == SB_CTL);
++    return get_system_metrics( SM_CXVSCROLL );
++}
++
++static int scroll_thumb_length( BOOL vertical )
++{
++    if (win4wine_win2()) return vertical ? 16 : 18;
++    return get_system_metrics( SM_CXVSCROLL );
++}
++
+ /***********************************************************************
+  *           get_scroll_bar_rect
+  *
+@@ -230,7 +245,7 @@ static BOOL get_scroll_bar_rect( HWND hwnd, int bar, RECT *rect, int *arrow_size
+     if (vertical) pixels = rect->bottom - rect->top;
+     else pixels = rect->right - rect->left;
+ 
+-    if (pixels <= 2 * get_system_metrics( SM_CXVSCROLL ) + SCROLL_MIN_RECT)
++    if (pixels <= 2 * scroll_arrow_length( bar, vertical ) + SCROLL_MIN_RECT)
+     {
+         if (pixels > SCROLL_MIN_RECT)
+             *arrow_size = (pixels - SCROLL_MIN_RECT) / 2;
+@@ -247,16 +262,16 @@ static BOOL get_scroll_bar_rect( HWND hwnd, int bar, RECT *rect, int *arrow_size
+             release_win_ptr( win );
+             return FALSE;
+         }
+-        *arrow_size = get_system_metrics( SM_CXVSCROLL );
+-        pixels -= 2 * (get_system_metrics( SM_CXVSCROLL ) - SCROLL_ARROW_THUMB_OVERLAP);
++        *arrow_size = scroll_arrow_length( bar, vertical );
++        pixels -= 2 * (*arrow_size - SCROLL_ARROW_THUMB_OVERLAP);
+ 
+-        if (info->page)
++        if (info->page && !win4wine_win2())
+         {
+             *thumb_size = muldiv( pixels,info->page, info->maxVal - info->minVal + 1 );
+             min_thumb_size = muldiv( SCROLL_MIN_THUMB, get_dpi_for_window( hwnd ), 96 );
+             if (*thumb_size < min_thumb_size) *thumb_size = min_thumb_size;
+         }
+-        else *thumb_size = get_system_metrics( SM_CXVSCROLL );
++        else *thumb_size = scroll_thumb_length( vertical );
+ 
+         if ((pixels -= *thumb_size ) < 0 || (info->flags & ESB_DISABLE_BOTH) == ESB_DISABLE_BOTH)
+         {
+@@ -487,22 +502,22 @@ static UINT get_thumb_val( HWND hwnd, int bar, RECT *rect, BOOL vertical, int po
+     UINT ret;
+ 
+     pixels = vertical ? rect->bottom-rect->top : rect->right-rect->left;
+-    pixels -= 2 * (get_system_metrics( SM_CXVSCROLL ) - SCROLL_ARROW_THUMB_OVERLAP);
++    pixels -= 2 * (scroll_arrow_length( bar, vertical ) - SCROLL_ARROW_THUMB_OVERLAP);
+     if (!(info = get_scroll_info_ptr( hwnd, bar, FALSE ))) return 0;
+     ret = info->minVal;
+     if (pixels > 0)
+     {
+-        if (info->page)
++        if (info->page && !win4wine_win2())
+         {
+             thumb_size = muldiv( pixels, info->page, info->maxVal - info->minVal + 1 );
+             min_thumb_size = muldiv( SCROLL_MIN_THUMB, get_dpi_for_window( hwnd ), 96 );
+             if (thumb_size < min_thumb_size) thumb_size = min_thumb_size;
+         }
+-        else thumb_size = get_system_metrics( SM_CXVSCROLL );
++        else thumb_size = scroll_thumb_length( vertical );
+ 
+         if ((pixels -= thumb_size) > 0)
+         {
+-            pos = max( 0, pos - (get_system_metrics( SM_CXVSCROLL ) - SCROLL_ARROW_THUMB_OVERLAP ));
++            pos = max( 0, pos - (scroll_arrow_length( bar, vertical ) - SCROLL_ARROW_THUMB_OVERLAP ));
+             if (pos > pixels) pos = pixels;
+ 
+             if (!info->page)
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index e327976..40a9781 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -5427,7 +5427,8 @@ static void normalize_nonclientmetrics( NONCLIENTMETRICSW *pncm)
+ 
+     /* adjust some heights to the corresponding font */
+     get_text_metr_size( hdc, &pncm->lfMenuFont, &tm, NULL);
+-    pncm->iMenuHeight = max( pncm->iMenuHeight, 2 + tm.tmHeight + tm.tmExternalLeading );
++    /* (Windows 1.0's menu bar is as high as its text) */
++    pncm->iMenuHeight = max( pncm->iMenuHeight, (win4wine_win2() == 1 ? 0 : 2) + tm.tmHeight + tm.tmExternalLeading );
+     get_text_metr_size( hdc, &pncm->lfCaptionFont, &tm, NULL);
+     pncm->iCaptionHeight = max( pncm->iCaptionHeight, 2 + tm.tmHeight);
+     get_text_metr_size( hdc, &pncm->lfSmCaptionFont, &tm, NULL);
+@@ -7165,6 +7166,40 @@ static BOOL get_shell_work_area( RECT *rect )
+            rect->right > rect->left && rect->bottom > rect->top;
+ }
+ 
++/* Windows 1.0's frame is a line only, its horizontal scroll bars are lower,
++ * and the scroll bars' arrows are longer than wide (scroll_arrow_length) */
++static BOOL win2_metric( int index, int *ret )
++{
++    int version = win4wine_win2();
++
++    if (!version) return FALSE;
++    switch (index)
++    {
++    case SM_CXFRAME:
++    case SM_CYFRAME:
++        if (version == 2) return FALSE;
++        *ret = 1;
++        return TRUE;
++    case SM_CYHSCROLL:
++        if (version == 2) return FALSE;
++        *ret = 12;
++        return TRUE;
++    case SM_CYVSCROLL:
++        *ret = version == 2 ? 15 : 16;
++        return TRUE;
++    case SM_CXHSCROLL:
++        *ret = version == 2 ? 15 : 20;
++        return TRUE;
++    case SM_CYVTHUMB:
++        *ret = 17;
++        return TRUE;
++    case SM_CXHTHUMB:
++        *ret = 19;
++        return TRUE;
++    }
++    return FALSE;
++}
++
+ int get_system_metrics( int index )
+ {
+     NONCLIENTMETRICSW ncm;
+@@ -7175,7 +7210,7 @@ int get_system_metrics( int index )
+     HDC hdc;
+     int xp;
+ 
+-    if (xp_dpi_metric( index, get_system_dpi(), &xp )) return xp;
++    if (xp_dpi_metric( index, get_system_dpi(), &xp ) || win2_metric( index, &xp )) return xp;
+ 
+     /* some metrics are dynamic */
+     switch (index)
+@@ -7439,7 +7474,7 @@ static int get_system_metrics_for_dpi( int index, unsigned int dpi )
+     HDC hdc;
+     int xp;
+ 
+-    if (xp_dpi_metric( index, dpi, &xp )) return xp;
++    if (xp_dpi_metric( index, dpi, &xp ) || win2_metric( index, &xp )) return xp;
+ 
+     /* some metrics are dynamic */
+     switch (index)
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index d9638f3..3806e49 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -6401,6 +6401,22 @@ static void external_cascade_position( const RECT *work, int *x, int *y )
+     int step_y = win7 ? muldiv( 25, get_system_dpi(), 96 ) : get_system_metrics( SM_CYSIZE ) + get_system_metrics( SM_CYFRAME );
+     int slot = HandleToUlong( NtUserGetProp( desktop, prop )) + 1;
+ 
++    if (win4wine_win2())
++    {
++        /* Windows 2.11: the first in the corner, the next ones right of and
++         * below the boxes of the one before, with the client area at a byte
++         * of the screen's; again from the corner past a third of the screen */
++        int slot = HandleToUlong( NtUserGetProp( desktop, prop )), frame = get_system_metrics( SM_CXFRAME );
++        int step_x = get_system_metrics( SM_CXSIZE ) + frame;
++        int step_y = get_system_metrics( SM_CYSIZE ) + get_system_metrics( SM_CYFRAME );
++
++        if (2 + slot * step_x > (work->right - work->left) / 3 || 2 + slot * step_y > (work->bottom - work->top) / 3)
++            slot = 0;
++        NtUserSetProp( desktop, prop, ULongToHandle( slot + 1 ));
++        *x = work->left + ((2 + slot * step_x + frame + 4) & ~7) - frame;
++        *y = work->top + 2 + slot * step_y;
++        return;
++    }
+     if (slot * step_x > (work->right - work->left) / 4 || slot * step_y > (work->bottom - work->top) / 4)
+         slot = win7 ? 0 : 1;
+     NtUserSetProp( desktop, prop, ULongToHandle( slot ));
+@@ -6450,6 +6466,12 @@ static void fix_cs_coordinates( CREATESTRUCTW *cs, INT *sw )
+                 cs->cx = params->dwXSize;
+                 cs->cy = params->dwYSize;
+             }
++            else if (win4wine_win2())
++            {
++                /* as far as the lower right corner, but above the icons */
++                cs->cx = mon_info.rcWork.right - 2 - cs->x;
++                cs->cy = mon_info.rcWork.bottom - 57 - cs->y;
++            }
+             else if (win4wine_external_shell())
+             {
+                 /* XP: three quarters of the work area, independent of the
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index 9578818..69727d0 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1837,6 +1837,30 @@ static void x11drv_surface_set_clip( struct window_surface *window_surface, cons
+     }
+ }
+ 
++/* win4wine: the colours of a display with eight of them, which Windows 2.11's
++ * and 1.0's desktops have: what is off in one shows a little */
++static BOOL has_old_display_colors(void)
++{
++    static int old = -1;
++    if (old < 0) old = win4wine_win2() != 0;
++    return old;
++}
++
++/* in one go, as the X server may still be reading the image from the last time */
++static void copy_old_display_colors( ULONG *dst, const ULONG *src, int count, ULONG alpha )
++{
++    for (; count > 0; count--, src++, dst++)
++        switch (*src & 0xffffff)
++        {
++        case 0x0000ff: case 0x00ff00: case 0x00ffff: case 0xff0000: case 0xff00ff: case 0xffff00:
++            *dst = *src | alpha | 0x555555;
++            break;
++        default:
++            *dst = *src | alpha;
++            break;
++        }
++}
++
+ /***********************************************************************
+  *           x11drv_surface_flush
+  */
+@@ -1886,8 +1910,11 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+ 
+         src += dirty->top * width_bytes;
+         dst += dirty->top * width_bytes;
+-        copy_image_byteswap( color_info, src, dst, width_bytes, width_bytes, dirty->bottom - dirty->top,
+-                             surface->byteswap, mapping, ~0u, alpha_bits );
++        if (has_old_display_colors() && ximage->bits_per_pixel == 32 && !surface->byteswap)
++            copy_old_display_colors( (ULONG *)dst, (const ULONG *)src, (dirty->bottom - dirty->top) * (width_bytes / 4), alpha_bits );
++        else
++            copy_image_byteswap( color_info, src, dst, width_bytes, width_bytes, dirty->bottom - dirty->top,
++                                 surface->byteswap, mapping, ~0u, alpha_bits );
+     }
+     else if (alpha_bits)
+     {
+@@ -2010,7 +2037,7 @@ static struct window_surface *create_surface( HWND hwnd, Window window, const XV
+ 
+     /* wrap the XImage data in a HBITMAP if we can write to the surface pixels directly */
+     if ((byteswap = image_needs_byteswap( image->ximage, is_r8g8b8( vis ), info->bmiHeader.biBitCount )) ||
+-        info->bmiHeader.biBitCount <= 8 || !(d3d_format = get_dib_d3dddifmt( info )))
++        info->bmiHeader.biBitCount <= 8 || !(d3d_format = get_dib_d3dddifmt( info )) || has_old_display_colors())
+         WARN( "Cannot use direct rendering, falling back to copies\n" );
+     else
+     {

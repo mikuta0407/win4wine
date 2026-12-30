@@ -1,0 +1,229 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user32: Windows 2000's menu effects
+
+Purpose: "Use transition effects for menus and tooltips" in Windows 2000's
+Display Properties.
+Windows behavior: menus slide open (the scroll effect) or fade in, by
+SPI_GETMENUANIMATION and SPI_GETMENUFADE; Explorer opens the Start menu and
+its submenus with AnimateWindow.
+Wine before: menus appeared at once, and AnimateWindow only showed or hid the
+window.
+Change: animate_show_window() slides or fades a window in over 200 ms.
+show_popup() uses it with the user's settings: down from the menu bar,
+sideways for a submenu, both ways for a context menu. AnimateWindow uses it
+through NtUserCallHwndParam_AnimateShow.
+Evidence: recorded at 50 frames/s, with both settings: the context menu, the
+Start menu, its submenu and Notepad's File menu.
+Scope: Windows 2000's shell (WIN4WINE_SHELL=win2k).
+---
+ dlls/user32/win.c            | 12 +++++-
+ dlls/win32u/menu.c           | 23 +++++++++++
+ dlls/win32u/win32u_private.h |  1 +
+ dlls/win32u/window.c         | 91 ++++++++++++++++++++++++++++++++++++++++++++
+ include/ntuser.h             |  1 +
+ 5 files changed, 127 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/user32/win.c b/dlls/user32/win.c
+index b0f4915..62aa094 100644
+--- a/dlls/user32/win.c
++++ b/dlls/user32/win.c
+@@ -896,7 +896,7 @@ BOOL WINAPI BringWindowToTop( HWND hwnd )
+  */
+ BOOL WINAPI AnimateWindow( HWND hwnd, DWORD time, DWORD flags )
+ {
+-    FIXME( "partial stub\n" );
++    TRACE( "%p %lu %#lx\n", hwnd, time, flags );
+ 
+     /* If trying to show/hide and it's already shown/hidden or invalid window,
+      * fail with invalid parameter. */
+@@ -906,6 +906,16 @@ BOOL WINAPI AnimateWindow( HWND hwnd, DWORD time, DWORD flags )
+         return FALSE;
+     }
+ 
++    /* win4wine: Windows 2000's shell shows its menus with it */
++    if (!(flags & (AW_HIDE | AW_CENTER)) &&
++        NtUserCallHwndParam( hwnd, MAKELONG( (flags & AW_BLEND) ? 0 : flags & 0xf, min( time, 0xffff )),
++                             NtUserCallHwndParam_AnimateShow ))
++    {
++        if (flags & AW_ACTIVATE) NtUserSetActiveWindow( hwnd );
++        return TRUE;
++    }
++    if (!(flags & AW_HIDE)) FIXME( "%#lx: shown without its effect\n", flags );
++
+     NtUserShowWindow( hwnd, (flags & AW_HIDE) ? SW_HIDE : ((flags & AW_ACTIVATE) ? SW_SHOW : SW_SHOWNA) );
+     return TRUE;
+ }
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index b2f5f1a..42e78c6 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -3611,6 +3611,7 @@ static BOOL show_popup( HWND owner, HMENU hmenu, UINT id, UINT flags,
+ {
+     struct menu *menu;
+     MONITORINFO info;
++    int xstart = x, ystart = y;
+     UINT max_height;
+     RECT rect;
+ 
+@@ -3663,6 +3664,28 @@ static BOOL show_popup( HWND owner, HMENU hmenu, UINT id, UINT flags,
+         top_popup_hmenu = hmenu;
+     }
+ 
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K && !(flags & TPM_NOANIMATION))
++    {
++        /* Windows 2000's menu effects: a menu bar's menu scrolls down, a submenu
++         * sideways and a shortcut menu both ways, away from where they open. */
++        BOOL animate = FALSE, fade = FALSE;
++        UINT direction = 0;
++
++        NtUserSystemParametersInfo( SPI_GETMENUANIMATION, 0, &animate, 0 );
++        NtUserSystemParametersInfo( SPI_GETMENUFADE, 0, &fade, 0 );
++        if (animate && !fade)
++        {
++            if (xanchor <= 0) direction |= x < xstart ? AW_HOR_NEGATIVE : AW_HOR_POSITIVE;
++            if (yanchor >= 0) direction |= y < ystart ? AW_VER_NEGATIVE : AW_VER_POSITIVE;
++        }
++        if (animate)
++        {
++            NtUserSetWindowPos( menu->hWnd, HWND_TOPMOST, x, y, menu->Width, menu->Height,
++                                SWP_NOACTIVATE | SWP_NOREDRAW );
++            animate_show_window( menu->hWnd, 200, direction );
++        }
++    }
++
+     /* Display the window */
+     NtUserSetWindowPos( menu->hWnd, HWND_TOPMOST, x, y, menu->Width, menu->Height,
+                         SWP_SHOWWINDOW | SWP_NOACTIVATE );
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+index 3919a50..49d6507 100644
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -51,6 +51,7 @@ extern void erase_now( HWND hwnd, UINT rdw_flags );
+ extern void flush_window_surfaces( BOOL idle );
+ extern void hold_window_surface( struct window_surface *surface, HWND hwnd );
+ extern void hold_window_frame( HWND hwnd, BOOL hold );
++extern BOOL animate_show_window( HWND hwnd, UINT time, UINT flags );
+ extern void move_window_bits( HWND hwnd, const struct window_rects *rects, const RECT *valid_rects );
+ extern void move_window_bits_surface( HWND hwnd, const RECT *window_rect, struct window_surface *old_surface,
+                                       const RECT *old_visible_rect, const RECT *valid_rects );
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index d1e3249..9df4433 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -6799,6 +6799,94 @@ ULONG_PTR WINAPI NtUserCallHwnd( HWND hwnd, DWORD code )
+     }
+ }
+ 
++/***********************************************************************
++ *           animate_show_window
++ *
++ * win4wine: show a hidden window over TIME milliseconds, as Windows 2000's
++ * menu effects do: slid in with the AW_HOR_* and AW_VER_* directions of FLAGS,
++ * or faded in without one. The window paints itself into a bitmap (WM_PRINT),
++ * which goes over a picture of the screen below it; until the last step nothing
++ * else draws in it. FALSE, with nothing done, when it is to be shown at once.
++ */
++BOOL animate_show_window( HWND hwnd, UINT time, UINT flags )
++{
++    static const BLENDFUNCTION opaque = { AC_SRC_OVER, 0, 255, 0 };
++    BLENDFUNCTION blend = opaque;
++    HDC screen, below, image, frame, hdc;
++    HBITMAP bitmaps[3];
++    LARGE_INTEGER delay;
++    ULONG start, elapsed;
++    int width, height;
++    BOOL ret = FALSE;
++    RECT rect;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN2K || !time) return FALSE;
++    if (!get_window_rect( hwnd, &rect, get_thread_dpi() ) || is_window_visible( hwnd )) return FALSE;
++    if ((get_window_long( hwnd, GWL_EXSTYLE ) & WS_EX_LAYERED) ||
++        (get_window_long( hwnd, GWL_STYLE ) & WS_CHILD)) return FALSE;
++    width = rect.right - rect.left;
++    height = rect.bottom - rect.top;
++    if (width <= 0 || height <= 0) return FALSE;
++
++    if (!(screen = NtUserGetDCEx( 0, 0, DCX_CACHE | DCX_WINDOW ))) return FALSE;
++    below = NtGdiCreateCompatibleDC( screen );
++    image = NtGdiCreateCompatibleDC( screen );
++    frame = NtGdiCreateCompatibleDC( screen );
++    bitmaps[0] = NtGdiCreateCompatibleBitmap( screen, width, height );
++    bitmaps[1] = NtGdiCreateCompatibleBitmap( screen, width, height );
++    bitmaps[2] = NtGdiCreateCompatibleBitmap( screen, width, height );
++    if (NtGdiSelectBitmap( below, bitmaps[0] ) && NtGdiSelectBitmap( image, bitmaps[1] ) &&
++        NtGdiSelectBitmap( frame, bitmaps[2] ) &&
++        NtGdiBitBlt( below, 0, 0, width, height, screen, rect.left, rect.top, SRCCOPY, 0, 0 ))
++    {
++        send_message( hwnd, WM_PRINT, (WPARAM)image, PRF_NONCLIENT | PRF_CLIENT | PRF_ERASEBKGND | PRF_CHILDREN );
++        send_message( hwnd, WM_SHOWWINDOW, TRUE, 0 );
++        NtUserSetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_SHOWWINDOW | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE |
++                                                 SWP_NOSIZE | SWP_NOREDRAW );
++        hdc = NtUserGetDCEx( hwnd, 0, DCX_CACHE | DCX_WINDOW );
++        start = NtGetTickCount();
++        for (elapsed = 0; hdc && elapsed < time; elapsed = NtGetTickCount() - start)
++        {
++            NtGdiBitBlt( frame, 0, 0, width, height, below, 0, 0, SRCCOPY, 0, 0 );
++            if (flags)
++            {
++                int x = 0, y = 0;
++
++                if (flags & AW_HOR_POSITIVE) x = width * (int)elapsed / (int)time - width;
++                else if (flags & AW_HOR_NEGATIVE) x = width - width * (int)elapsed / (int)time;
++                if (flags & AW_VER_POSITIVE) y = height * (int)elapsed / (int)time - height;
++                else if (flags & AW_VER_NEGATIVE) y = height - height * (int)elapsed / (int)time;
++                NtGdiBitBlt( frame, x, y, width, height, image, 0, 0, SRCCOPY, 0, 0 );
++            }
++            else
++            {
++                blend.SourceConstantAlpha = 255 * elapsed / time;
++                NtGdiAlphaBlend( frame, 0, 0, width, height, image, 0, 0, width, height,
++                                 *(DWORD *)&blend, 0 );
++            }
++            NtGdiBitBlt( hdc, 0, 0, width, height, frame, 0, 0, SRCCOPY, 0, 0 );
++            flush_window_surfaces( FALSE );
++            delay.QuadPart = -10 * 10000;
++            NtDelayExecution( FALSE, &delay );
++        }
++        if (hdc)
++        {
++            NtGdiBitBlt( hdc, 0, 0, width, height, image, 0, 0, SRCCOPY, 0, 0 );
++            NtUserReleaseDC( hwnd, hdc );
++        }
++        NtUserRedrawWindow( hwnd, NULL, 0, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN );
++        ret = TRUE;
++    }
++    NtGdiDeleteObjectApp( below );
++    NtGdiDeleteObjectApp( image );
++    NtGdiDeleteObjectApp( frame );
++    NtGdiDeleteObjectApp( bitmaps[0] );
++    NtGdiDeleteObjectApp( bitmaps[1] );
++    NtGdiDeleteObjectApp( bitmaps[2] );
++    NtUserReleaseDC( 0, screen );
++    return ret;
++}
++
+ /*****************************************************************************
+  *           NtUserCallHwndParam (win32u.@)
+  */
+@@ -6810,6 +6898,9 @@ ULONG_PTR WINAPI NtUserCallHwndParam( HWND hwnd, DWORD_PTR param, DWORD code )
+         hold_window_frame( hwnd, param );
+         return 0;
+ 
++    case NtUserCallHwndParam_AnimateShow:
++        return animate_show_window( hwnd, HIWORD(param), LOWORD(param) );
++
+     case NtUserCallHwndParam_ClientToScreen:
+         return client_to_screen( hwnd, (POINT *)param );
+ 
+diff --git a/include/ntuser.h b/include/ntuser.h
+index c4d0c36..4de679f 100644
+--- a/include/ntuser.h
++++ b/include/ntuser.h
+@@ -1474,6 +1474,7 @@ enum
+     NtUserCallHwndParam_GetWinMonitorDpi,
+     NtUserCallHwndParam_SetRawWindowPos,
+     NtUserCallHwndParam_HoldFrame,
++    NtUserCallHwndParam_AnimateShow,
+ };
+ 
+ struct get_window_rects_params

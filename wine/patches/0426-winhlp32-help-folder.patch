@@ -1,0 +1,38 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winhlp32: help files in the Windows help folder
+
+Purpose: Help in Windows NT 4.0's programs.
+Windows behavior: a help file named without a path is also looked for in the
+folder help of the Windows folder, where setup puts them.
+Wine before: only the usual search path and the folder of the open help file;
+WinHelp asked for the file's place.
+Change: that folder is searched last.
+Evidence: the topics of Notepad and the Start menu's Help open.
+Scope: always.
+---
+ programs/winhlp32/winhelp.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/programs/winhlp32/winhelp.c b/programs/winhlp32/winhelp.c
+index 1c112f0..6f151c9 100644
+--- a/programs/winhlp32/winhelp.c
++++ b/programs/winhlp32/winhelp.c
+@@ -211,6 +211,7 @@ HLPFILE* WINHELP_LookupHelpFile(LPCSTR lpszFile)
+     HLPFILE*        hlpfile;
+     char szFullName[MAX_PATH];
+     char szAddPath[MAX_PATH];
++    char szHelpDir[MAX_PATH];
+     char *p;
+ 
+     /*
+@@ -228,7 +229,9 @@ HLPFILE* WINHELP_LookupHelpFile(LPCSTR lpszFile)
+      * FIXME: Should we swap conditions?
+      */
+     if (!SearchPathA(NULL, lpszFile, ".hlp", MAX_PATH, szFullName, NULL) &&
+-        !SearchPathA(szAddPath, lpszFile, ".hlp", MAX_PATH, szFullName, NULL))
++        !SearchPathA(szAddPath, lpszFile, ".hlp", MAX_PATH, szFullName, NULL) &&
++        !(GetWindowsDirectoryA(szHelpDir, MAX_PATH - 6) && strcat(szHelpDir, "\\help") &&
++          SearchPathA(szHelpDir, lpszFile, ".hlp", MAX_PATH, szFullName, NULL)))
+     {
+         if (WINHELP_MessageBoxIDS_s(STID_FILE_NOT_FOUND_s, lpszFile, STID_WHERROR,
+                                     MB_YESNO|MB_ICONQUESTION) != IDYES)

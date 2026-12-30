@@ -1,0 +1,138 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] krnl386.exe16: thunks and selectors as Windows 9x's DLLs use them
+
+Purpose: the 32-bit DLLs of Windows 95 to Me that call their own 16-bit halves.
+Windows behavior: a freed selector that the caller still has in a segment register
+becomes null there. FT_Thunk's bits count 16-bit words of the arguments. What the 16-bit
+function writes over its arguments is copied back. A 32-bit process goes on when the
+last 16-bit task that it started has ended.
+Wine before: loading the freed selector again faulted on the return; the bits were taken
+for 32-bit words, so that wrong arguments were converted; the copy came from the wrong
+place; the process ended.
+Change: as Windows does. GetProcessDword gives a value above 32 for a process without a
+16-bit task: 9x's shell32 returns it as ShellExecute's result.
+Evidence: Display Properties, System, Add/Remove Programs and folder windows of Windows
+95, 98 and Me; documents and folders opened from Run.
+Scope: all processes that use krnl386.exe16.
+---
+ dlls/krnl386.exe16/kernel.c   |  6 +++++-
+ dlls/krnl386.exe16/selector.c | 20 ++++++++++++++++++++
+ dlls/krnl386.exe16/task.c     |  4 +++-
+ dlls/krnl386.exe16/thunk.c    | 11 +++++++----
+ 4 files changed, 35 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/krnl386.exe16/kernel.c b/dlls/krnl386.exe16/kernel.c
+index 58a0d79..72a9cab 100644
+--- a/dlls/krnl386.exe16/kernel.c
++++ b/dlls/krnl386.exe16/kernel.c
+@@ -700,6 +700,7 @@ DWORD WINAPI GetProcessDword( DWORD dwProcessID, INT offset )
+ 
+     if (dwProcessID && dwProcessID != GetCurrentProcessId())
+     {
++        if (offset == GPD_HINSTANCE16) return 0x1000;  /* see below */
+         ERR("%d: process %lx not accessible\n", offset, dwProcessID);
+         return 0;
+     }
+@@ -711,7 +712,10 @@ DWORD WINAPI GetProcessDword( DWORD dwProcessID, INT offset )
+     case GPD_LOAD_DONE_EVENT:
+         return 0;
+     case GPD_HINSTANCE16:
+-        return GetTaskDS16();
++        /* win4wine: a Windows 9x shell32.dll gives this as ShellExecute's result once the process has
++         * opened something through DDE. Anything up to 32 is an error, and every process has a value
++         * there, not just those with a 16-bit task. */
++        return GetTaskDS16() ? GetTaskDS16() : 0x1000;
+     case GPD_WINDOWS_VERSION:
+         return GetExeVersion16();
+     case GPD_THDB:
+diff --git a/dlls/krnl386.exe16/selector.c b/dlls/krnl386.exe16/selector.c
+index 65eacee..6a2f79b 100644
+--- a/dlls/krnl386.exe16/selector.c
++++ b/dlls/krnl386.exe16/selector.c
+@@ -170,6 +170,24 @@ unsigned int ldt_get_limit( WORD sel )
+     return bits.granularity ? bits.limit << 12 | 0xfff : bits.limit;
+ }
+ 
++/* The 16-bit code that called may still have the selector in a segment
++ * register: loading it again on the return would fault. Windows makes the
++ * register null. */
++static void clear_caller_selectors( WORD index, WORD count )
++{
++    STACK16FRAME *frame;
++    WORD *regs[4];
++
++    if (!NtCurrentTeb()->SystemReserved1[0]) return;
++    frame = CURRENT_STACK16;
++    regs[0] = &frame->ds;
++    regs[1] = &frame->es;
++    regs[2] = &frame->fs;
++    regs[3] = &frame->gs;
++    for (unsigned int i = 0; i < ARRAY_SIZE(regs); i++)
++        if ((*regs[i] & 4) && *regs[i] >> 3 >= index && *regs[i] >> 3 < index + count) *regs[i] = 0;
++}
++
+ static ULONG alloc_entries( ULONG count )
+ {
+     ULONG idx = RtlFindClearBitsAndSet( &ldt_bitmap, count, first_ldt_entry );
+@@ -236,6 +254,7 @@ WORD WINAPI FreeSelector16( WORD sel )
+ 
+     if (idx < first_ldt_entry) return sel;  /* error */
+     if (!RtlAreBitsSet( &ldt_bitmap, idx, 1 )) return sel;  /* error */
++    clear_caller_selectors( idx, 1 );
+     free_entries( sel, 1 );
+     return 0;
+ }
+@@ -288,6 +307,7 @@ void SELECTOR_FreeBlock( WORD sel )
+ 
+     if (idx < first_ldt_entry) return;  /* error */
+     if (!RtlAreBitsSet( &ldt_bitmap, idx, count )) return;  /* error */
++    clear_caller_selectors( idx, count );
+     free_entries( sel, count );
+ }
+ 
+diff --git a/dlls/krnl386.exe16/task.c b/dlls/krnl386.exe16/task.c
+index be836d4..e54da50 100644
+--- a/dlls/krnl386.exe16/task.c
++++ b/dlls/krnl386.exe16/task.c
+@@ -559,7 +559,9 @@ void TASK_ExitTask(void)
+     /* Remove the task from the list to be sure we never switch back to it */
+     TASK_UnlinkTask( pTask->hSelf );
+ 
+-    if (!nTaskCount || (nTaskCount == 1 && hFirstTask == initial_task))
++    /* A 32-bit program that calls 16-bit code through thunks goes on when a
++     * 16-bit program that code started has ended. */
++    if ((!nTaskCount || (nTaskCount == 1 && hFirstTask == initial_task)) && GetModuleHandleW( L"winevdm.exe" ))
+     {
+         TRACE("this is the last task, exiting\n" );
+         ExitKernel16();
+diff --git a/dlls/krnl386.exe16/thunk.c b/dlls/krnl386.exe16/thunk.c
+index 3e48d65..06deba5 100644
+--- a/dlls/krnl386.exe16/thunk.c
++++ b/dlls/krnl386.exe16/thunk.c
+@@ -562,10 +562,12 @@ void WINAPI __regs_FT_Thunk( CONTEXT *context )
+ 
+     memcpy( newstack, oldstack, argsize );
+ 
+-    for (i = 0; i < 32; i++)	/* NOTE: What about > 32 arguments? */
++    /* Each bit stands for a 16-bit word of the arguments, where a 32-bit
++     * pointer into the thunk's own stack frame starts. */
++    for (i = 0; i < 32 && i * sizeof(WORD) + sizeof(SEGPTR) <= argsize; i++)
+ 	if (mapESPrelative & (1 << i))
+ 	{
+-	    SEGPTR *arg = (SEGPTR *)newstack[i];
++	    SEGPTR *arg = (SEGPTR *)((WORD *)newstack + i);
+ 	    *arg = MAKESEGPTR( CURRENT_SS, CURRENT_SP - argsize + (*(LPBYTE *)arg - oldstack));
+ 	}
+ 
+@@ -576,8 +578,9 @@ void WINAPI __regs_FT_Thunk( CONTEXT *context )
+ 
+     context->Esp +=   LOWORD(context16.Esp) - (CURRENT_SP - argsize);
+ 
+-    /* Copy modified buffers back to 32-bit stack */
+-    memcpy( oldstack, newstack, argsize );
++    /* Copy modified buffers back to 32-bit stack: the function wrote to the
++     * 16-bit stack. */
++    memcpy( oldstack, (char *)CURRENT_STACK16 - argsize, argsize );
+ }
+ DEFINE_REGS_ENTRYPOINT( FT_Thunk )
+ 

@@ -1,0 +1,243 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32, shell32: folders opened in Windows 95's and 98's Explorer
+
+Purpose: folders and drives opened by other programs than Explorer.
+Windows behavior: the shell sends its DDE commands, or a private message to Program
+Manager's window, with the address of an item list in shared memory, which has the same
+address in every process of Windows 9x. The command ends with the way to show the
+window.
+Wine before: addresses of another process: Explorer opened nothing or crashed.
+Change: user32 puts a copy of the item list where Windows 95's Explorer reads it, and
+shell32 writes the commands of that Windows, with the item list of a path and the show
+command.
+Evidence: folders and drives opened in 95, 98 and Me.
+Scope: WIN4WINE_SHELL_VERSION is 95, 98 or me.
+---
+ dlls/shell32/shlexec.c |  17 +++++++
+ dlls/user32/message.c  | 128 +++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 145 insertions(+)
+
+diff --git a/dlls/shell32/shlexec.c b/dlls/shell32/shlexec.c
+index e484be8..94920f5 100644
+--- a/dlls/shell32/shlexec.c
++++ b/dlls/shell32/shlexec.c
+@@ -192,6 +192,9 @@ static BOOL SHELL_ArgifyW(WCHAR* out, int len, const WCHAR* fmt, const WCHAR* lp
+ 		    HGLOBAL hmem = SHAllocShared(pidl, ILGetSize(pidl), 0);
+ 		    pv = SHLockShared(hmem, 0);
+ 		    chars = swprintf(buf, ARRAY_SIZE(buf), L":%p", pv);
++		    /* win4wine: Windows 95's Explorer takes the address itself; user32 gives it a copy */
++		    if (win4wine_shell_version_is( "95" ))
++			chars = swprintf(buf, ARRAY_SIZE(buf), L":%I64u", (ULONG64)(ULONG_PTR)pidl);
+ 		    if (chars >= ARRAY_SIZE(buf))
+ 			ERR("pidl format buffer too small!\n");
+ 		    used += chars;
+@@ -205,7 +208,16 @@ static BOOL SHELL_ArgifyW(WCHAR* out, int len, const WCHAR* fmt, const WCHAR* lp
+                 found_p1 = TRUE;
+                 break;
+ 
++	    case 'S':
++                /* win4wine: how to show the window. Windows 9x's Explorer doesn't take a command
++                 * without it */
++                if (!win4wine_shell_is_9x()) goto variable;
++                used++;
++                if (used < len) *res++ = '0' + SW_SHOWNORMAL;
++                break;
++
+ 	    default:
++	    variable:
+                 /*
+                  * Check if this is an env-variable here...
+                  */
+@@ -865,6 +877,7 @@ static unsigned dde_connect(const WCHAR* key, const WCHAR* start, WCHAR* ddeexec
+     WCHAR       app[256], topic[256], ifexec[256], static_res[256];
+     WCHAR *     dynamic_res=NULL;
+     WCHAR *     res;
++    LPITEMIDLIST path_pidl = NULL;
+     LONG        applen, topiclen, ifexeclen;
+     WCHAR *     exec;
+     DWORD       ddeInst = 0;
+@@ -1004,6 +1017,9 @@ static unsigned dde_connect(const WCHAR* key, const WCHAR* start, WCHAR* ddeexec
+         }
+     }
+ 
++    /* win4wine: nor one without the folder's item list */
++    if (!pidl && lpFile && win4wine_shell_is_9x() && wcsstr( exec, L"%I" ))
++        pidl = path_pidl = ILCreateFromPathW( lpFile );
+     SHELL_ArgifyW(static_res, ARRAY_SIZE(static_res), exec, lpFile, pidl, szCommandline, &resultLen);
+     if (resultLen > ARRAY_SIZE(static_res))
+     {
+@@ -1036,6 +1052,7 @@ static unsigned dde_connect(const WCHAR* key, const WCHAR* start, WCHAR* ddeexec
+     ret = 33;
+ 
+     free(dynamic_res);
++    ILFree(path_pidl);
+ 
+     DdeDisconnect(hConv);
+ 
+diff --git a/dlls/user32/message.c b/dlls/user32/message.c
+index 285d98c..60f7f6b 100644
+--- a/dlls/user32/message.c
++++ b/dlls/user32/message.c
+@@ -329,6 +329,122 @@ static HGLOBAL dde_get_pair(HGLOBAL shm)
+     return ret;
+ }
+ 
++/* win4wine: Windows 95's shell hands the address of what it is to open to Explorer in another process,
++ * from a heap that all processes share on Windows 9x. Here a copy goes to a small ring of blocks in
++ * Explorer's process; its window has the address of the ring and the number of the next block. */
++#define PROGMAN_OPEN_FOLDER (WM_USER + 11)
++#define SHELL_BLOCK_SIZE    0x1000
++#define SHELL_BLOCK_COUNT   16
++
++static HANDLE open_shell_block( HWND hwnd, BYTE **block )
++{
++    static const char ring_prop[] = "win4wine shell blocks", next_prop[] = "win4wine next shell block";
++    HWND shell;
++    HANDLE process;
++    unsigned int next;
++    DWORD pid, shell_pid;
++    BYTE *ring;
++
++    if (!win4wine_shell_version_is( "95" ) || !(shell = GetShellWindow())) return 0;
++    if (!GetWindowThreadProcessId( shell, &shell_pid ) || shell_pid == GetCurrentProcessId()) return 0;
++    if (!GetWindowThreadProcessId( hwnd, &pid ) || pid != shell_pid) return 0;
++    if (!(process = OpenProcess( PROCESS_VM_OPERATION | PROCESS_VM_WRITE, FALSE, pid ))) return 0;
++    if (!(ring = GetPropA( shell, ring_prop )))
++    {
++        SIZE_T size = SHELL_BLOCK_SIZE * SHELL_BLOCK_COUNT;
++        void *addr = NULL;
++
++        /* (Explorer is a 32-bit program) */
++        if (!NtAllocateVirtualMemory( process, &addr, 0x7fffffff, &size, MEM_COMMIT, PAGE_READWRITE ))
++            SetPropA( shell, ring_prop, (ring = addr) );
++    }
++    if (!ring)
++    {
++        CloseHandle( process );
++        return 0;
++    }
++    next = HandleToULong( GetPropA( shell, next_prop )) % SHELL_BLOCK_COUNT;
++    SetPropA( shell, next_prop, ULongToHandle( next + 1 ));
++    *block = ring + next * SHELL_BLOCK_SIZE;
++    return process;
++}
++
++static unsigned int item_list_size( const BYTE *list )
++{
++    unsigned int size = 0, len;
++
++    while (size < SHELL_BLOCK_SIZE && (len = *(const WORD *)(list + size))) size += len;
++    return size + sizeof(WORD);
++}
++
++/* what the command line of a second explorer.exe asks for */
++static BOOL send_open_folder( HWND hwnd, LPARAM lparam, LRESULT *result )
++{
++    struct open_folder
++    {
++        BYTE *path, *item;       /* what to open: a string or an item list */
++        DWORD flags, show, unknown[3];
++        BYTE *root_path, *root;  /* the same for "/root" */
++        DWORD rest[8];
++    } *open;
++    /* (zeros before the parts: the receiver tries to free them) */
++    BYTE buffer[SHELL_BLOCK_SIZE] = {0}, *block, **parts[4];
++    unsigned int i, size, used = 64 + sizeof(*open);
++    HANDLE process;
++
++    if (sizeof(void *) != 4) return FALSE;  /* only shell32.dll sends this */
++    if (hwnd != GetShellWindow() || !(process = open_shell_block( hwnd, &block ))) return FALSE;
++    open = (struct open_folder *)(buffer + 64);
++    *open = *(const struct open_folder *)lparam;
++    parts[0] = &open->path;
++    parts[1] = &open->root_path;
++    parts[2] = &open->item;
++    parts[3] = &open->root;
++    for (i = 0; i < ARRAY_SIZE(parts); i++)
++    {
++        const BYTE *part = *parts[i];
++
++        if (!part) continue;
++        size = i < 2 ? strlen( (const char *)part ) + 1 : item_list_size( part );
++        *parts[i] = NULL;
++        used += 64;
++        if (used + size > sizeof(buffer)) continue;
++        memcpy( buffer + used, part, size );
++        *parts[i] = block + used;
++        used = (used + size + 15) & ~15;
++    }
++    WriteProcessMemory( process, block, buffer, sizeof(buffer), NULL );
++    CloseHandle( process );
++    *result = SendMessageW( hwnd, PROGMAN_OPEN_FOLDER, 0, (LPARAM)(block + 64) );
++    return TRUE;
++}
++
++/* [ViewFolder("path", :address, show)] and the like in a DDE command, where COMMAND is a copy of it */
++static BOOL copy_folder_command( HWND hwnd, char *command, unsigned int size, const char *orig )
++{
++    static const char start[] = "[ViewFolder(\"", start2[] = "[ExploreFolder(\"";
++    BYTE buffer[SHELL_BLOCK_SIZE] = {0}, *block;
++    const char *pos, *rest;
++    const BYTE *list;
++    unsigned int len;
++    HANDLE process;
++
++    if (!memchr( orig, 0, size )) return FALSE;
++    if (strncmp( orig, start, strlen( start )) && strncmp( orig, start2, strlen( start2 ))) return FALSE;
++    if (!(pos = strstr( orig, "\", :" ))) return FALSE;
++    pos += 4;
++    if (!(list = (BYTE *)(ULONG_PTR)_strtoui64( pos, (char **)&rest, 10 )) || *rest != ',') return FALSE;
++    if (IsBadReadPtr( list, sizeof(WORD) ) || (len = item_list_size( list )) > sizeof(buffer) - 64) return FALSE;
++    if (!(process = open_shell_block( hwnd, &block ))) return FALSE;
++    memcpy( buffer + 64, list, len );
++    WriteProcessMemory( process, block, buffer, sizeof(buffer), NULL );
++    CloseHandle( process );
++    len = pos - orig;
++    memcpy( command, orig, len );
++    snprintf( command + len, size + 16 - len, "%lu%s", (unsigned long)(ULONG_PTR)(block + 64), rest );
++    return TRUE;
++}
++
+ /***********************************************************************
+  *		post_dde_message
+  *
+@@ -342,6 +458,7 @@ NTSTATUS post_dde_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, DW
+     HGLOBAL     hunlock = 0;
+     DWORD       res;
+     ULONGLONG   hpack;
++    char       *command = NULL;
+ 
+     if (!UnpackDDElParam( msg, lparam, &uiLo, &uiHi ))
+         return STATUS_INVALID_PARAMETER;
+@@ -413,6 +530,13 @@ NTSTATUS post_dde_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, DW
+                 /* so that the other side can send it back on ACK */
+                 lp = lparam;
+                 hunlock = (HGLOBAL)lparam;
++                if (win4wine_shell_version_is( "95" ) &&
++                    (command = HeapAlloc( GetProcessHeap(), HEAP_ZERO_MEMORY, params.size + 16 )) &&
++                    copy_folder_command( hwnd, command, params.size, params.ptr ))
++                {
++                    params.ptr = command;
++                    params.size += 16;
++                }
+             }
+         }
+         break;
+@@ -421,6 +545,7 @@ NTSTATUS post_dde_message( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam, DW
+     res = NtUserMessageCall( hwnd, msg, wparam, lp, &params, NtUserPostDdeCall, FALSE );
+     if (!res) FreeDDElParam( msg, lparam );
+     if (hunlock) GlobalUnlock(hunlock);
++    HeapFree( GetProcessHeap(), 0, command );
+ 
+     return res;
+ }
+@@ -605,6 +730,9 @@ LRESULT WINAPI SendMessageA( HWND hwnd, UINT msg, WPARAM wparam, LPARAM lparam )
+         return NtUserMessageCall( hwnd, msg, wparam, lparam, NULL, NtUserSendMessage, FALSE );
+     }
+ 
++    if (msg == PROGMAN_OPEN_FOLDER && !wparam && lparam > 0xffff && send_open_folder( hwnd, lparam, &retval ))
++        return retval;
++
+     params.hwnd = 0;
+     retval = NtUserMessageCall( hwnd, msg, wparam, lparam, &params, NtUserSendMessage, TRUE );
+     if (params.hwnd) retval = dispatch_send_message( &params, wparam, lparam );

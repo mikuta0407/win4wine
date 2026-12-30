@@ -1,0 +1,60 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] include: Windows Me and the versions before it as shells
+
+Purpose: one place that tells which of the older desktops a session has: Windows Me, 98
+and 95, for Workgroups 3.11, 2.11 and 1.01.
+Change: win4wine_shell_is_9x() and win4wine_win2() (2 for Windows 2.11, 1 for 1.01),
+from WIN4WINE_SHELL_VERSION, for the PE modules and for win32u and the drivers.
+Scope: sessions with WIN4WINE_SHELL=win2k; nothing calls them yet.
+---
+ include/wine/win4wine.h | 30 ++++++++++++++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/include/wine/win4wine.h b/include/wine/win4wine.h
+index 2ce80bf..a874196 100644
+--- a/include/wine/win4wine.h
++++ b/include/wine/win4wine.h
+@@ -59,6 +59,19 @@ static inline enum win4wine_shell win4wine_shell(void)
+     return kind;
+ }
+ 
++/* 2 in a session with Windows 2.11's desktop, 1 with Windows 1.0's, else 0 */
++static inline int win4wine_win2(void)
++{
++    static int version = -1;
++
++    if (version < 0)
++    {
++        const char *name = win4wine_shell() == WIN4WINE_SHELL_WIN2K ? getenv( "WIN4WINE_SHELL_VERSION" ) : NULL;
++        version = !name ? 0 : !strcmp( name, "win211" ) ? 2 : !strcmp( name, "win101" ) ? 1 : 0;
++    }
++    return version;
++}
++
+ #else
+ 
+ static inline BOOL win4wine_shell_name_is( const WCHAR *name, unsigned int len, const char *expected )
+@@ -141,6 +154,23 @@ static inline BOOL win4wine_shell_version_is( const char *expected )
+     return len < ARRAY_SIZE(buffer) && win4wine_shell_name_is( buffer, len, expected );
+ }
+ 
++/* Whether the shell is Windows 95's, 98's or Me's, which runs as a Windows 2000 one */
++static inline BOOL win4wine_shell_is_9x(void)
++{
++    return win4wine_shell_version_is( "me" ) || win4wine_shell_version_is( "98" ) || win4wine_shell_version_is( "95" );
++}
++
++/* 2 in a session with Windows 2.11's desktop, 1 with Windows 1.0's, else 0 */
++static inline int win4wine_win2(void)
++{
++    static int version = -1;
++
++    if (version < 0)
++        version = win4wine_shell() != WIN4WINE_SHELL_WIN2K ? 0 : win4wine_shell_version_is( "win211" ) ? 2 :
++                  win4wine_shell_version_is( "win101" ) ? 1 : 0;
++    return version;
++}
++
+ #endif
+ 
+ #endif

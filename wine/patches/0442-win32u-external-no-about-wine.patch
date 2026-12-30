@@ -1,0 +1,28 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: no "About Wine" in the window menu under an external shell
+
+Purpose: the menu of a title bar and of a taskbar button.
+Windows behavior: it ends with Close.
+Wine before: a separator and "About Wine" follow.
+Change: copy_sys_popup() deletes the two.
+Evidence: the menu of Notepad's button on Windows 2000's taskbar.
+Scope: external shells (win4wine).
+---
+ dlls/win32u/menu.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 42e78c6..5fb998c 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -1512,6 +1512,10 @@ static HMENU copy_sys_popup( BOOL mdi )
+     NtUserThunkedMenuItemInfo( handle, SC_MINIMIZE, 0, NtUserSetMenuItemInfo, &item_info, NULL );
+     NtUserSetMenuDefaultItem( handle, SC_CLOSE, FALSE );
+ 
++    /* win4wine: Windows' own menu ends with Close, without "About Wine" and its separator */
++    if (!mdi && win4wine_external_shell() && NtUserDeleteMenu( handle, SC_SCREENSAVE + 1, MF_BYCOMMAND ))
++        NtUserDeleteMenu( handle, get_menu_item_count( handle ) - 1, MF_BYPOSITION );
++
+     TRACE( "returning %p (mdi=%d).\n", handle, mdi );
+     return handle;
+ }

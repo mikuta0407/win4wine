@@ -1,0 +1,83 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: EnumDisplayDevices as Windows NT 3.51 had it
+
+Purpose: OK in Windows NT 3.51's Display applet.
+Windows behavior: EnumDisplayDevices of Windows NT 3.51 has two parameters, a
+function and a value for it, and calls the function with each screen's name.
+Wine before: the function was never called and the stack of the caller was left
+wrong. The applet had no name of a screen, and OK read address 0.
+Change: a caller whose module has the image version 3.51 and the system version
+3, in a Windows NT 3.51 process, gets the old function (0424 has the one of
+Windows NT 4.0). Every other caller goes to the function as before.
+Evidence: display.cpl of Windows NT 3.51 lists the modes, and OK stores the
+chosen one.
+Scope: 32-bit modules of version 3.51 in Windows NT 3.51 processes.
+---
+ dlls/user32/sysparams.c | 28 ++++++++++++++++++++++++----
+ 1 file changed, 24 insertions(+), 4 deletions(-)
+
+diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
+index 0773e4a..c943a6a 100644
+--- a/dlls/user32/sysparams.c
++++ b/dlls/user32/sysparams.c
+@@ -25,6 +25,7 @@
+ #include "wine/asm.h"
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
++#include "wine/nt351.h"
+ /* the header is for the modules above user32 */
+ #define GetWindowDC NtUserGetWindowDC
+ #define ReleaseDC NtUserReleaseDC
+@@ -1173,15 +1174,19 @@
+ /* Windows NT 4.0's function had three parameters, without the flags, and
+  * counted from 1. Its own modules (image and system version 4.0), such as the
+  * Display applet, call it so in a process with that Windows version. */
+-BOOL WINAPI enum_display_devices_abi( const void *caller )
++int WINAPI enum_display_devices_abi( const void *caller )
+ {
+     const TEB *teb = NtCurrentTeb();
+     const IMAGE_NT_HEADERS *nt;
+     HMODULE module;
+ 
+-    if (teb->Peb->OSMajorVersion != 4 || teb->Peb->OSPlatformId != VER_PLATFORM_WIN32_NT) return FALSE;
++    if (!win4wine_nt351() &&
++        (teb->Peb->OSMajorVersion != 4 || teb->Peb->OSPlatformId != VER_PLATFORM_WIN32_NT)) return 0;
+     if (!GetModuleHandleExW( GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+-                             caller, &module ) || !(nt = RtlImageNtHeader( module ))) return FALSE;
++                             caller, &module ) || !(nt = RtlImageNtHeader( module ))) return 0;
++    if (win4wine_nt351())
++        return nt->OptionalHeader.MajorImageVersion == 3 && nt->OptionalHeader.MinorImageVersion == 51 &&
++               nt->OptionalHeader.MajorOperatingSystemVersion == 3 ? 2 : 0;
+     return nt->OptionalHeader.MajorImageVersion == 4 && !nt->OptionalHeader.MinorImageVersion &&
+            nt->OptionalHeader.MajorOperatingSystemVersion == 4;
+ }
+@@ -1191,13 +1196,28 @@
+     return index && enum_display_devices( device, index - 1, info, 0 );
+ }
+ 
++/* Windows NT 3.51's took a function, called with each screen's name and PARAM
++ * until it returns FALSE. */
++BOOL WINAPI enum_display_devices_nt351( BOOL (CALLBACK *proc)(LPCWSTR,LPARAM), LPARAM param )
++{
++    DISPLAY_DEVICEW info = { .cb = sizeof(info) };
++    DWORD i;
++
++    for (i = 0; enum_display_devices( NULL, i, &info, 0 ); i++)
++        if ((info.StateFlags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) && !proc( info.DeviceName, param )) break;
++    return TRUE;
++}
++
+ __ASM_STDCALL_FUNC( EnumDisplayDevicesW, 16,
+                     "pushl (%esp)\n\t"
+                     "call " __ASM_STDCALL("enum_display_devices_abi",4) "\n\t"
+                     "testl %eax,%eax\n\t"
+                     "jnz 1f\n\t"
+                     "jmp " __ASM_STDCALL("enum_display_devices",16) "\n"
+-                    "1:\tjmp " __ASM_STDCALL("enum_display_devices_nt4",12) )
++                    "1:\tcmpl $2,%eax\n\t"
++                    "je 2f\n\t"
++                    "jmp " __ASM_STDCALL("enum_display_devices_nt4",12) "\n"
++                    "2:\tjmp " __ASM_STDCALL("enum_display_devices_nt351",8) )
+ 
+ #else
+ 

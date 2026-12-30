@@ -1,0 +1,76 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] conhost: Windows 2000's bitmap fonts
+
+Purpose: the Command Prompt.
+Windows behavior: a console starts with "Raster Fonts" at 8x12, the bitmap
+Terminal font in the OEM character set.
+Wine before: only TrueType fonts in the ANSI character set were taken: Courier
+New at 16.
+Change: the console starts with Terminal 8x12 where that is installed, and
+lists Terminal in its properties.
+Evidence: cmd.exe in a fresh Windows 2000 prefix.
+Scope: Windows 2000's shell, code pages of single-byte characters.
+---
+ programs/conhost/window.c | 28 ++++++++++++++++++++++++++++
+ 1 file changed, 28 insertions(+)
+
+diff --git a/programs/conhost/window.c b/programs/conhost/window.c
+index c52b706..704f0f8 100644
+--- a/programs/conhost/window.c
++++ b/programs/conhost/window.c
+@@ -889,6 +889,18 @@ struct font_chooser
+     LOGFONTW        lf;
+ };
+ 
++/* win4wine: the console of Windows 2000 offers its bitmap fonts ("Raster Fonts",
++ * the Terminal font in the OEM character set) and starts with their 8x12 size. */
++static const WCHAR raster_face[] = L"Terminal";
++
++static BOOL has_raster_fonts( struct console *console )
++{
++    CPINFO cpinfo;
++
++    return win4wine_shell() == WIN4WINE_SHELL_WIN2K &&
++           GetCPInfo( console->output_cp, &cpinfo ) && cpinfo.MaxCharSize == 1;
++}
++
+ /* check if the font family described in lf and tm is usable as a font for the renderer */
+ static BOOL validate_font( struct console *console, const LOGFONTW *lf,
+                            const TEXTMETRICW *tm, DWORD type, int *weight )
+@@ -911,6 +923,9 @@ static BOOL validate_font( struct console *console, const LOGFONTW *lf,
+     if (lf->lfCharSet == console->window->ui_charset
+             && (!tm || tm->tmCharSet == console->window->ui_charset))
+         w |= 0x10;
++    /* only for the list of the properties, which has no TM */
++    if (!tm && lf->lfCharSet == OEM_CHARSET && !wcscmp( lf->lfFaceName, raster_face ) && has_raster_fonts( console ))
++        w |= 0x10;
+     if (lf->lfFaceName[0] != '@')
+         w |= 0x20;
+ 
+@@ -944,6 +959,18 @@ static void set_first_font( struct console *console, struct console_config *conf
+ 
+     TRACE("Looking for a suitable console font\n");
+ 
++    if (has_raster_fonts( console ))
++    {
++        fill_logfont( &lf, raster_face, sizeof(raster_face) - sizeof(WCHAR), 12, FW_NORMAL );
++        lf.lfWidth   = 8;
++        lf.lfCharSet = OEM_CHARSET;
++        if (set_console_font( console, &lf ) && console->active->font.width == 8 &&
++            console->active->font.height == 12 &&
++            console->active->font.face_len == ARRAY_SIZE(raster_face) - 1 &&
++            !memcmp( console->active->font.face_name, raster_face, sizeof(raster_face) - sizeof(WCHAR) ))
++            goto done;
++    }
++
+     memset( &lf, 0, sizeof(lf) );
+     lf.lfCharSet = DEFAULT_CHARSET;
+     lf.lfPitchAndFamily = FIXED_PITCH | FF_MODERN;
+@@ -958,6 +985,7 @@ static void set_first_font( struct console *console, struct console_config *conf
+     if (!fc.weight || !set_console_font( console, &fc.lf ))
+         ERR("Unable to find a valid console font\n");
+ 
++done:
+     /* Update active configuration */
+     config->cell_width  = console->active->font.width;
+     config->cell_height = console->active->font.height;
