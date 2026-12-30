@@ -112,6 +112,11 @@ It replaces the Plymouth theme and rebuilds the initramfs. It does not edit the 
 kernel command line needs `splash` (Fedora: `rhgb`). Keep a way to boot an older kernel or a live USB,
 as for any initramfs change.
 
+If rebuilding the initramfs fails, the theme from before is put back and the initramfs is made again with it.
+If that fails too, or `--no-boot-screen` does, solve what the messages say and run `--no-boot-screen` again.
+
+On Arch with both mkinitcpio and dracut, mkinitcpio is used if it has presets (`/etc/mkinitcpio.d`), else dracut.
+
 The shutdown picture is drawn when you install, so use `--boot-screen` again after changing the
 classic logon setting or the screen resolution.
 
@@ -120,6 +125,11 @@ To look at the bitmaps in your kernel:
 ```sh
 .local/bridge/boot-art --dump .local/assets/boot/ntoskrnl.exe /tmp/boot-bitmaps
 ```
+
+## Encrypted disks
+
+The theme shows the question for the disk's password below the picture. Used on Debian 13 with an encrypted
+disk; not tested on other distributions.
 
 ## Not yet checked against real XP
 
@@ -130,4 +140,5 @@ To look at the bitmaps in your kernel:
 
 ## Tests
 
-`tests/xp_classic.py` (after `bridge-wm/build.sh`) uses made-up resource files.
+`tests/xp_classic.py` (after `bridge-wm/build.sh`) uses made-up resource files. `tests/boot_install.py` runs
+`boot/install.sh` in a temporary folder, with rebuilds that fail.

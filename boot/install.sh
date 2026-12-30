@@ -9,23 +9,40 @@
 #                     --palette takes the number in the right picture's name.
 #                     That number is remembered for later runs with the same kernel
 #   boot/install.sh --remove   go back to the theme used before
-# Both rebuild the initramfs. The boot loader is not touched: Plymouth shows
-# only when the kernel's command line has "splash" (Fedora: "rhgb").
+# Both rebuild the initramfs. If installing fails, the theme and the initramfs
+# from before are put back; if that or --remove fails, --remove can be run again.
+# The boot loader is not touched: Plymouth shows only when the kernel's command
+# line has "splash" (Fedora: "rhgb").
 # Run it as yourself after bridge-wm/build.sh; it asks for sudo.
+#
+# For tests (tests/boot_install.py): WIN4WINE_BOOT_ROOT is put before the
+# system's paths, and only PATH is searched for the system's programs.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-PATH=$PATH:/usr/sbin:/sbin
+system=${WIN4WINE_BOOT_ROOT:-}
+[[ -n $system ]] || PATH=$PATH:/usr/sbin:/sbin
 name=win4wine-xp
-theme=/usr/share/plymouth/themes/$name
-state=/etc/win4wine/plymouth-previous
-remembered=/etc/win4wine/plymouth-palette   # "NUMBER SHA256-of-ntoskrnl.exe"
+theme=$system/usr/share/plymouth/themes/$name
+state=$system/etc/win4wine/plymouth-previous
+remembered=$system/etc/win4wine/plymouth-palette   # "NUMBER SHA256-of-ntoskrnl.exe"
 sudo() { if [[ $EUID -eq 0 ]]; then "$@"; else command sudo "$@"; fi; }
 die() { printf '%s\n' "$*" >&2; exit 1; }
+# The program that makes the initramfs. Arch may have both dracut and
+# mkinitcpio: mkinitcpio's presets say that the kernels' images are its own.
+initramfs_tool() {
+    if command -v update-initramfs >/dev/null; then echo update-initramfs
+    elif command -v mkinitcpio >/dev/null && compgen -G "$system/etc/mkinitcpio.d/*.preset" >/dev/null; then echo mkinitcpio
+    elif command -v dracut >/dev/null; then echo dracut
+    elif command -v mkinitcpio >/dev/null; then echo mkinitcpio
+    fi
+}
+tool=$(initramfs_tool)
 rebuild() {
-    if command -v update-initramfs >/dev/null; then sudo update-initramfs -u
-    elif command -v dracut >/dev/null; then sudo dracut --force
-    elif command -v mkinitcpio >/dev/null; then sudo mkinitcpio -P
-    else die 'Cannot rebuild the initramfs: rebuild it yourself'; fi
+    case $tool in
+        update-initramfs) sudo update-initramfs -u ;;
+        dracut) sudo dracut --force ;;
+        mkinitcpio) sudo mkinitcpio -P ;;
+    esac
 }
 # The theme in use, as plymouth-set-default-theme names it, or (Ubuntu, without
 # that program) as update-alternatives' file.
@@ -44,18 +61,25 @@ use() {
     fi
 }
 
+# Back to the theme PREVIOUS. The XP theme's files and the note of PREVIOUS go
+# last, when the initramfs is done: until then this can be done again.
+remove() {
+    local previous=$1
+    if command -v plymouth-set-default-theme >/dev/null; then
+        use "${previous:---reset}" || return
+    else
+        sudo update-alternatives --remove default.plymouth "$theme/$name.plymouth" || return
+        [[ -z $previous || ! -f $previous ]] || use "$previous" || return
+    fi
+    rebuild || return
+    sudo rm -rf "$theme" && sudo rm -f "$state"
+}
+
 if [[ ${1:-} == --remove ]]; then
     [[ -d $theme ]] || die 'The XP boot screen is not installed'
-    previous=$(cat "$state" 2>/dev/null || true)
-    if command -v plymouth-set-default-theme >/dev/null; then
-        [[ -z $previous ]] || use "$previous"
-    else
-        sudo update-alternatives --remove default.plymouth "$theme/$name.plymouth"
-        [[ -z $previous || ! -f $previous ]] || use "$previous"
-    fi
-    sudo rm -rf "$theme"
-    sudo rm -f "$state"
-    rebuild
+    [[ -n $tool ]] || die 'Found no program that rebuilds the initramfs; nothing was changed'
+    remove "$(cat "$state" 2>/dev/null || true)" ||
+        die 'Going back failed (see above). When that is solved, run boot/install.sh --remove again'
     printf 'Removed the XP boot screen\n'
     exit 0
 fi
@@ -98,31 +122,64 @@ if [[ ${#palette[@]} -eq 0 && -f $remembered ]]; then
     read -r number made_for <"$remembered" || true
     [[ ${made_for:-} != "$kernel" ]] || palette=(--palette "$number")
 fi
+[[ -n $tool ]] || die 'Found no program that rebuilds the initramfs; nothing was changed'
 work=$(mktemp -d)
-trap 'rm -rf -- "$work"' EXIT
+changing=no
+# At the end, however it comes: a change that was not finished is taken back.
+finish() {
+    local status=$?
+    trap - EXIT
+    set +e
+    [[ $changing == no ]] || go_back
+    rm -rf -- "$work"
+    exit "$status"
+}
+go_back() {
+    printf 'Installing the XP boot screen failed: going back to what was there\n' >&2
+    if [[ ! -d $work/before ]]; then
+        remove "$previous"
+    else
+        # It was installed already: its files as they were, and the theme in use.
+        sudo rm -rf "$theme" && sudo cp -r "$work/before" "$theme" &&
+            if [[ -f $work/state ]]; then sudo install -m644 "$work/state" "$state"; else sudo rm -f "$state"; fi &&
+            { [[ -z $previous ]] || use "$previous"; } && rebuild
+    fi
+    if (($? == 0)); then
+        printf 'The boot screen is the one from before\n' >&2
+    else
+        printf 'Going back failed too (see above). When that is solved, run boot/install.sh --remove, or install again\n' >&2
+    fi
+}
+trap finish EXIT
 "$root/.local/bridge/boot-art" "${edition[@]}" "${palette[@]}" "$assets/boot/ntoskrnl.exe" "$work"
 # The Welcome screen's, or with the classic logon on, msgina's status dialog.
 "$root/.local/bridge/xp-splash" logoff --assets "$assets" --render "$work/shutdown.png" --size "$size" --word shutdown
 
 previous=$(current || true)
-sudo install -d -m755 "$theme" /etc/win4wine
-sudo install -m644 "$work"/*.png "$root/boot/$name".{plymouth,script} "$theme/"
-if [[ ${#palette[@]} -gt 0 ]]; then
-    printf '%s %s\n' "${palette[1]}" "$kernel" | sudo install -m644 /dev/stdin "$remembered"
+if [[ -d $theme ]]; then
+    cp -r "$theme" "$work/before"
+    [[ ! -f $state ]] || cp "$state" "$work/state"
 fi
+changing=yes
+sudo install -d -m755 "$theme" "$(dirname "$state")"
+sudo install -m644 "$work"/*.png "$root/boot/$name".{plymouth,script} "$theme/"
 # Keep the first theme that was not this one, for --remove.
 if [[ -n $previous && $previous != "$name" && $previous != "$theme/$name.plymouth" ]]; then
     printf '%s\n' "$previous" | sudo install -m644 /dev/stdin "$state"
 fi
 if ! command -v plymouth-set-default-theme >/dev/null; then
-    sudo update-alternatives --install /usr/share/plymouth/themes/default.plymouth default.plymouth \
+    sudo update-alternatives --install "$system/usr/share/plymouth/themes/default.plymouth" default.plymouth \
         "$theme/$name.plymouth" 100
 fi
 if command -v plymouth-set-default-theme >/dev/null; then use "$name"; else use "$theme/$name.plymouth"; fi
 rebuild
+changing=no
+if [[ ${#palette[@]} -gt 0 ]]; then
+    printf '%s %s\n' "${palette[1]}" "$kernel" | sudo install -m644 /dev/stdin "$remembered"
+fi
 printf 'Installed the XP boot screen; boot/install.sh --remove goes back\n'
 grep -qwE 'splash|rhgb' /proc/cmdline ||
     printf 'The kernel command line has no "splash": add it in your boot loader to see the screen\n'
-if command -v mkinitcpio >/dev/null && ! grep -qE '^HOOKS=.*plymouth' /etc/mkinitcpio.conf 2>/dev/null; then
+if [[ $tool == mkinitcpio ]] && ! grep -qE '^HOOKS=.*plymouth' "$system/etc/mkinitcpio.conf" 2>/dev/null; then
     printf 'Add the "plymouth" hook to HOOKS in /etc/mkinitcpio.conf, then run mkinitcpio -P\n'
 fi
