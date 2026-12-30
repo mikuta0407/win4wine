@@ -11,6 +11,7 @@
 - [ファイルのアクセス権（XP）](#ファイルのアクセス権xp)
 - [XP の日本語版と英語版](#xp-の日本語版と英語版)
 - [ntsync](#ntsync)
+- [Docker](#docker)
 - [ARM64 のマシン](#arm64-のマシン)
 
 ## マシンに加える変更
@@ -253,6 +254,51 @@ echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf    # 次回起動時か�
 ```
 
 実行後、ログインし直すと有効になります。やめる場合は `/etc/modules-load.d/ntsync.conf` を削除して再起動します。
+
+## Docker
+
+> [!NOTE]
+> 実験的な機能です。コンテナで動作を確認したのは ReactOS のシェルだけです。
+
+[Dockerfile](../Dockerfile) を使うと、Docker（23 以降）だけで win4wine をビルドできます。Wine の最初のビルドには時間がかかります（4 コアで 30 分）。2 回目からは、変わった部分だけをコンパイルします。
+
+### ブラウザーで試す
+
+```sh
+docker build --platform linux/amd64 -t win4wine .
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user -e SHELL_LANG=ja win4wine
+```
+
+`Ready` と表示されたら <http://localhost:6080/vnc.html?autoconnect=1&resize=scale> を開きます。ReactOS のシェルが使えます。ほかのシェルは、ISO をマウントしてシェルの名前（`xp`、`win2k`、`win7`）を指定します。ISO はイメージに入りません。
+
+```sh
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
+    -v /path/to/xp.iso:/media.iso:ro win4wine xp
+```
+
+| `docker run` のオプション | 説明 |
+|---|---|
+| `-v win4wine:/home/user` | アプリとファイルを保存するボリューム。すべてのシェルで共通です。同時に使えるコンテナは 1 つです |
+| `-e GEOMETRY=1600x900` | 画面の大きさ（既定は 1280x800） |
+| `-e SHELL_LANG=ja` | ReactOS の言語。最初のセットアップ時だけ有効で、2 回目からは同じ言語で起動します（既定は `en`） |
+| `-e TZ=Asia/Tokyo` | 時計のタイムゾーン（既定は UTC） |
+| `-e VNC_PASSWORD=...` | パスワード。ポートに接続できる人は誰でも操作できるため、`127.0.0.1` の外に公開する前に設定してください |
+| `-p 127.0.0.1:5900:5900` | VNC ビューアーを使う場合 |
+
+- ログオフするとコンテナが終了します。
+- アップデートするときは、イメージをビルドし直します。コンテナの中では、「win4wine の設定」によるアップデートやシェルの追加はできません。新しいバージョンが ISO のファイルをさらに必要とするときは、メッセージが出るので、もう一度 ISO をマウントして起動します。
+- 音、印刷、ファイル共有、画面のロック、Wayland セッションは使えません。
+
+### 別のマシン用にビルドする
+
+`out` に、`.local/` と同じ構成で `wine-install`、`bridge`、`bin/w4w` ができます。
+
+```sh
+docker build --target dist --output out .                          # このマシンの CPU 用
+docker build --target dist --output out --platform linux/arm64 .   # ARM64 用
+```
+
+ARM64 用でも、Wine は Box64 で動かす x86-64 用のものです（次の節）。このマシンと違う CPU 用にビルドするには、Docker に QEMU が必要です。Docker Desktop には入っています。Linux では `docker run --privileged --rm tonistiigi/binfmt --install all` を実行してください。
 
 ## ARM64 のマシン
 
