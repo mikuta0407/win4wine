@@ -49,11 +49,14 @@ publish() {
     chmod 755 "$work/$1" && mv -f -- "$work/$1" "$root/.local/bridge/$1"
 }
 # A Win32 program or DLL: compile NAME ARGUMENTS...
+# Solus's mingw-w64 13.0.0 has a snprintf that writes a NUL after %x: msvcrt's there.
+printf_option=()
+[[ $(. /etc/os-release 2>/dev/null; echo "${ID:-}") != solus ]] || printf_option=(-D__USE_MINGW_ANSI_STDIO=0)
 compile() {
     local name=$1
     shift
     "${MINGW_CC:-i686-w64-mingw32-gcc}" -std=c11 -Wall -Wextra -Werror -O2 -municode \
-        "$@" -o "$work/$name" && publish "$name"
+        "${printf_option[@]}" "$@" -o "$work/$name" && publish "$name"
 }
 # A native program: native NAME SOURCE ARGUMENTS... (SOURCE is for the message)
 native() {
