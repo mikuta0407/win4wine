@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows Vista Shell (Wine, X11)
+Comment=Windows Vista's shell on Wine with native X11 applications (experimental)
+Exec=/usr/local/bin/windowsvista-shell-session
+TryExec=/usr/local/bin/windowsvista-shell-session
+Type=Application
+DesktopNames=WindowsVista-Shell;

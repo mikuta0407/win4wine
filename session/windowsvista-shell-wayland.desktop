@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows Vista Shell (Wine, Wayland)
+Comment=Windows Vista's shell on Wine with native Wayland and X11 applications, per-monitor scaling (experimental)
+Exec=/usr/local/bin/windowsvista-shell-wayland-session
+TryExec=/usr/local/bin/windowsvista-shell-wayland-session
+Type=Application
+DesktopNames=WindowsVista-Shell;
