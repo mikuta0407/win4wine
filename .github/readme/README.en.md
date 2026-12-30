@@ -121,9 +121,12 @@ Every shell works with Japanese and English media.
 
 **Windows applications**
 - Wine 11.0 (WoW64) runs 32-bit and 64-bit applications; their shortcuts go into the Start menu
+- Windows Media Player in XP and Windows 2000 plays music and video (MP3, WMV, AVI, MPEG)
+- Windows 7's own programs work, such as Sticky Notes, the Snipping Tool and Paint
 
 **Also**
 - A Wayland session (a patched labwc) with per-monitor scaling ([docs/wayland.md](../../docs/wayland.md), Japanese)
+- It also runs on ARM64 (experimental; needs Box64)
 
 The details are in [docs/](../../docs/README.md) (Japanese).
 
@@ -138,10 +141,10 @@ The details are in [docs/](../../docs/README.md) (Japanese).
 
 As the user who will log in:
 
-**1. Get it** (`v0.21.0` is the latest release)
+**1. Get it** (`v0.22.0` is the latest release)
 
 ```sh
-git clone --branch v0.21.0 https://github.com/win4wine/win4wine.git ~/win4wine
+git clone --branch v0.22.0 https://github.com/win4wine/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 
