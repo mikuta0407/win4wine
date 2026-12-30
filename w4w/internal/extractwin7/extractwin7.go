@@ -46,7 +46,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 38
+const ExtractVersion = 47
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -57,6 +57,8 @@ var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
 var system32 = []string{"explorerframe.dll", "shell32.dll", "shlwapi.dll", "propsys.dll", "shdocvw.dll",
 	"dui70.dll", "duser.dll", "profapi.dll", "sndvolsso.dll", "winbrand.dll", "shacct.dll",
 	"thumbcache.dll", "authui.dll", "linkinfo.dll", "actxprxy.dll",
+	// The Open, Save, Color, Font and Print dialogs
+	"comdlg32.dll",
 	"imageres.dll", "sud.dll", "DeviceCenter.dll", "printui.dll", "compstui.dll",
 	// The shell's views in Windows Classic (Aero's shellstyle.dll is in its theme)
 	"shellstyle.dll"}
@@ -65,7 +67,7 @@ var system32 = []string{"explorerframe.dll", "shell32.dll", "shlwapi.dll", "prop
 // uses Windows 7's shell DLLs for its file dialogs (`w4w win7`).
 var syswow64 = []string{"explorerframe.dll", "shell32.dll", "shlwapi.dll", "propsys.dll", "shdocvw.dll", "dui70.dll",
 	"duser.dll", "profapi.dll", "sndvolsso.dll", "winbrand.dll", "shacct.dll", "thumbcache.dll",
-	"authui.dll", "linkinfo.dll", "actxprxy.dll", "imageres.dll", "shellstyle.dll"}
+	"authui.dll", "linkinfo.dll", "actxprxy.dll", "comdlg32.dll", "imageres.dll", "shellstyle.dll"}
 
 // devices: Devices and Printers (DeviceCenter.dll): Function Discovery and
 // its providers of devices (PnP) and printers, the provider process of the
@@ -100,32 +102,32 @@ var trayComponents = []string{"microsoft-windows-stobject", "microsoft-windows-p
 
 // settings: Windows 7's own settings dialogs that work in the session:
 // Date and Time (its changes reach the Linux system through Wine patches
-// 0284 and 0293; its classes give the clock's calendar flyout) and Sound
-// (the volume icon's Playback and Recording devices; Wine patches 0299 and
+// 0292 and 0301; its classes give the clock's calendar flyout) and Sound
+// (the volume icon's Playback and Recording devices; Wine patches 0307 and
 // 0176 give its device list and its tiles) and Power Options (its page in
 // the Control Panel window, powercpl.dll, and its advanced settings,
-// powercfg.cpl; Wine patches 0344 and 0178 give the plans and the saving,
+// powercfg.cpl; Wine patches 0352 and 0178 give the plans and the saving,
 // 0179 the advanced settings from the page) and System Properties'
 // Computer Name (SystemPropertiesComputerName.exe with sysdm.cpl and
-// netid.dll: the new name goes to the Linux host name, Wine patch 0290;
-// 0346 to 0348 give what netid.dll needs) and Display's pages in the
+// netid.dll: the new name goes to the Linux host name, Wine patch 0298;
+// 0354 to 0356 give what netid.dll needs) and Display's pages in the
 // Control Panel window (Display.dll: text size, screen resolution;
 // shgina.dll's local machine object {60664caf-...}, without which
-// Display.dll opens no window; Wine patches 0168, 0181 to 0183 and 0350
+// Display.dll opens no window; Wine patches 0168, 0181 to 0183 and 0358
 // give the Control Panel's pictures, its page navigation, the resolution
 // change and the text size) and System (systemcpl.dll, the Computer's
 // Properties; its edition and logo from the branding DLLs below, its links
 // to System Properties' tabs) and Display's ClearType Text Tuner
 // (cttune.exe; it sets the smoothing for the user, its elevated server for
 // all users is left out) and Mouse and Keyboard (main.cpl: their changes
-// reach the Linux input through Wine patch 0286; devmgr.dll for their
-// Hardware tabs, Wine patches 0355 and 0349, whose devices Wine patch 0358
+// reach the Linux input through Wine patch 0294; devmgr.dll for their
+// Hardware tabs, Wine patches 0363 and 0357, whose devices Wine patch 0366
 // makes of the Linux mice and keyboards) and Personalization
 // (themecpl.dll, Display's "Change color scheme") with its Window Color and
 // Appearance (desk.cpl over Wine's own, themeui.dll; Wine patches 0187 to
-// 0189 and 0360 to 0362 give what they need; its changes are not applied
+// 0189 and 0368 to 0370 give what they need; its changes are not applied
 // yet) and User Accounts (usercpl.dll, over the Linux users through the
-// account provider, `w4w win7`, and Wine patches 0190 and 0378 to 0384;
+// account provider, `w4w win7`, and Wine patches 0190 and 0386 to 0392;
 // shpafact.dll, the elevation factory its administrator pages ask for) with
 // User Account Control Settings (UserAccountControlSettings.exe and .dll;
 // nothing in the session asks for them). The rest of the User Accounts and
@@ -133,8 +135,8 @@ var trayComponents = []string{"microsoft-windows-stobject", "microsoft-windows-p
 // wpc.dll prefers the native one), Windows CardSpace (infocardcpl.cpl with
 // infocardapi.dll, icardres.dll for its name and icon; its service is not
 // there, and it says so as Windows 7 does) and Credential Manager
-// (Vault.dll; Wine patch 0385's vaultcli.dll has no vaults, as without the
-// vault service). Region and Language (intl.cpl; Wine patch 0364 gives what
+// (Vault.dll; Wine patch 0393's vaultcli.dll has no vaults, as without the
+// vault service). Region and Language (intl.cpl; Wine patch 0372 gives what
 // it asks of kernel32) with its Text Services and Input Languages
 // (input.dll; the session's keyboard layout follows its input languages,
 // session/keyboard.c), and the Fonts folder (fontext.dll, with fms.dll that
@@ -145,7 +147,10 @@ var trayComponents = []string{"microsoft-windows-stobject", "microsoft-windows-p
 // (mctres.dll) and the search folder that the Desktop Background page lists
 // a location's pictures with (SearchFolder.dll; without it the page stayed
 // at the solid colors), and the screen savers that its Screen Saver
-// Settings list and the session runs (session/screen.c). Placed in
+// Settings list and the session runs (session/screen.c), and Programs and
+// Features (appwiz.cpl, with osbaseln.dll that it asks for the components of
+// Windows that programs share), and the console windows' Properties and
+// Defaults (console.dll, which Wine's conhost opens: patch 0478). Placed in
 // system32 as devices.
 var settings = []string{"timedate.cpl", "mmsys.cpl", "powercfg.cpl", "powercpl.dll", "sysdm.cpl", "netid.dll",
 	"SystemPropertiesComputerName.exe", "SystemPropertiesAdvanced.exe", "SystemPropertiesRemote.exe",
@@ -155,7 +160,7 @@ var settings = []string{"timedate.cpl", "mmsys.cpl", "powercfg.cpl", "powercpl.d
 	"wpccpl.dll", "Wpc.dll", "infocardcpl.cpl", "infocardapi.dll", "icardres.dll", "Vault.dll",
 	"intl.cpl", "fontext.dll", "fms.dll", "input.dll", "PhotoMetadataHandler.dll", "mctres.dll",
 	"SearchFolder.dll", "Bubbles.scr", "Mystify.scr", "PhotoScreensaver.scr", "Ribbons.scr",
-	"scrnsave.scr", "ssText3d.scr"}
+	"scrnsave.scr", "ssText3d.scr", "appwiz.cpl", "osbaseln.dll", "console.dll"}
 
 // settingsComponents: their registrations (registry-settings.reg).
 var settingsComponents = []string{"microsoft-windows-timedate", "microsoft-windows-mmsys", "microsoft-windows-display",
@@ -177,17 +182,30 @@ var settingsComponents = []string{"microsoft-windows-timedate", "microsoft-windo
 	"microsoft-windows-intl", "microsoft-windows-fontext", "microsoft-windows-main",
 	// The pictures' thumbnails (Personalization's themes, Explorer's views)
 	// and the search folder (the Desktop Background page's pictures)
-	"microsoft-windows-photometadatahandler", "microsoft-windows-searchfolder"}
+	"microsoft-windows-photometadatahandler", "microsoft-windows-searchfolder",
+	// The search: and search-ms: protocols and the object that runs them
+	// (explorerframe.dll), which the Start menu's "See more results" and
+	// search-ms: links run
+	"microsoft-windows-search-explorer",
+	// Programs and Features and the Create Shortcut wizard
+	"microsoft-windows-appwiz"}
+
+// settingsWow64: the 32-bit ones of settings, with their registrations
+// (registry-settings-wow64.reg): Programs and Features uninstalls 32-bit
+// programs in a 32-bit dllhost.exe. And runonce.exe, with which explorer.exe
+// starts the 32-bit programs of the Run key. Placed in syswow64.
+var settingsWow64 = []string{"appwiz.cpl", "osbaseln.dll", "runonce.exe"}
+var settingsWow64Components = []string{"microsoft-windows-appwiz"}
 
 // network: Windows 7's Network Connections (ncpa.cpl opens the folder,
 // netshell.dll, which loads nlaapi.dll and wlanutil.dll), a connection's
 // properties (netcfgx.dll: the network components and their bindings) and
-// the TCP/IP properties (tcpipcfg.dll): Wine patches 0305 and 0307 to 0313
+// the TCP/IP properties (tcpipcfg.dll): Wine patches 0313 and 0315 to 0321
 // give the connections (the Linux interfaces, setupapi and netman), the
 // components' strings and icons and the settings, which go to
 // NetworkManager. The Network and Sharing Center (netcenter.dll, with
 // qutil.dll), the Control Panel's way to the connections ("Change adapter
-// settings"), with its network map and its networks from Wine patch 0325's
+// settings"), with its network map and its networks from Wine patch 0333's
 // Network List Manager; the notification area's network icon (pnidui.dll,
 // netshell's component registers it) with its flyout (VAN.dll, View
 // Available Networks; it closes unless a media manager such as RASMM.dll is
@@ -209,10 +227,27 @@ var networkClasses = []string{"{4D36E973-E325-11CE-BFC1-08002BE10318}", "{4D36E9
 const netClass = "{4D36E972-E325-11CE-BFC1-08002BE10318}"
 
 // deviceClasses: the mouse and keyboard classes, whose devices Wine patch
-// 0358 makes of the Linux ones with these INFs (in the prefix's
+// 0366 makes of the Linux ones with these INFs (in the prefix's
 // inf\win4wine) and their strings' translations.
 var deviceClasses = []string{"{4D36E96F-E325-11CE-BFC1-08002BE10318}", "{4D36E96B-E325-11CE-BFC1-08002BE10318}"}
 var deviceINFs = []string{"msmouse", "keyboard", "input"}
+
+// namedClasses: the other classes that Wine has devices of, with the DLL and
+// the number of their names. Only the name and the icon are taken, for Device
+// Manager: their keys also name class installers and filter drivers, which the
+// prefix does not have.
+var namedClasses = []struct {
+	guid, dll string
+	id        int
+}{
+	{"{4D36E967-E325-11CE-BFC1-08002BE10318}", "storprop.dll", 17000}, // disk drives
+	{"{4D36E968-E325-11CE-BFC1-08002BE10318}", "dispci.dll", 3100},    // display adapters
+	{"{4D36E96E-E325-11CE-BFC1-08002BE10318}", "montr_ci.dll", 3100},  // monitors
+	{"{4D36E978-E325-11CE-BFC1-08002BE10318}", "msports.dll", 10000},  // ports
+	{"{4D36E97D-E325-11CE-BFC1-08002BE10318}", "", 0},                 // system devices (SysClass.dll, in the prefix)
+	{"{6BDD1FC6-810F-11D0-BEC7-08002BE2092F}", "sti_ci.dll", 52},      // imaging devices
+	{"{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}", "hid.dll", 101},        // human interface devices
+}
 
 // classIcons: where the prefix keeps Windows 7's setupapi.dll, read for the
 // device classes' icons (the class keys' IconPath) only.
@@ -226,10 +261,10 @@ var components = []string{"microsoft-windows-explorer", "microsoft-windows-explo
 	"microsoft-windows-shacct", "microsoft-windows-thumbnailcache",
 	"microsoft-windows-authentication-authui", "microsoft-windows-linkinfo",
 	"microsoft-windows-activexproxy", "microsoft-windows-imageres", "microsoft-windows-sud",
-	"microsoft-windows-devicecenter",
+	"microsoft-windows-devicecenter", "microsoft-windows-comdlg32",
 	// The shell's settings (Explorer\Advanced) and the Network folder's registration.
 	"microsoft-windows-shell-client", "microsoft-windows-networkexplorer",
-	// Text files' type, icon and verbs (Wine's Notepad opens them).
+	// Text files' type, icon and verbs.
 	"microsoft-windows-notepad"}
 
 // Python's \d and \w (Unicode) in Go's syntax.
@@ -238,14 +273,33 @@ const (
 	word  = `[\p{L}\p{N}_]`
 )
 
+// programFonts: Arial (and Black), Calibri, Cambria, Candara, Comic Sans MS,
+// Consolas, Constantia, Corbel, Courier New, Franklin Gothic, Gabriola,
+// Georgia, Impact, Lucida Console and Sans Unicode, MV Boli, Palatino
+// Linotype, Segoe Print, Script, UI Semibold and Black, Sylfaen, Symbol, Times New
+// Roman, Trebuchet MS, Verdana, Webdings and Wingdings.
+const programFonts = `arial(bd|bi|i)?\.ttf|ariblk\.ttf|(calibri|candara|constan|corbel|consola|georgia|verdana)(b|i|z|l|li)?\.ttf|` +
+	`cambria\.ttc|cambria[biz]\.ttf|comic(bd|i|z)?\.ttf|cour(bd|bi|i)?\.ttf|framd(it)?\.ttf|gabriola\.ttf|impact\.ttf|` +
+	`lucon\.ttf|l_10646\.ttf|mvboli\.ttf|pala(b|bi|i)?\.ttf|segoe(pr|sc)b?\.ttf|segui(sb|sbi|sli|bl|bli|li)\.ttf|sylfaen\.ttf|` +
+	`symbol\.ttf|times(bd|bi|i)?\.ttf|trebuc(bd|bi|it)?\.ttf|webdings\.ttf|wingding\.ttf`
+
 // fonts: Segoe UI, Tahoma and Microsoft Sans Serif (MS Shell Dlg 2, MS
 // Shell Dlg), and Meiryo and MS UI Gothic (msgothic.ttc) for Japanese.
+// Segoe UI Symbol (Calculator's Backspace and 1/x keys) and Consolas
+// (Calculator's display and worksheets).
 // Marlett: its hinted glyphs are the Windows Classic caption buttons' and
 // the Start menu's arrows (Wine's own Marlett has no hinting, and crosses
-// for those arrows).
+// for those arrows). And for English media the console's Raster Fonts: the
+// Terminal font of the code pages 437 and 850, and the old programs' MS Sans
+// Serif, MS Serif, Courier, Small Fonts, System and Fixedsys (Wine's have
+// fewer sizes). Segoe UI Symbol and Segoe MDL2
+// Assets hold the pictures of Windows 8's and 10's Start and taskbar. The
+// programs' own (programFonts): their widths and shapes differ between
+// Windows versions, and from those of a host that has some of them.
 var fonts = map[string]*regexp.Regexp{
-	"ja": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|meiryo` + word + `*\.ttc|msgothic\.ttc|marlett\.ttf)$`),
-	"en": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|marlett\.ttf)$`),
+	"ja": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|meiryo` + word + `*\.ttc|msgothic\.ttc|marlett\.ttf|seguisym\.ttf|segmdl2\.ttf|` + programFonts + `|vga932\.fon|app932\.fon)$`),
+	"en": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|marlett\.ttf|seguisym\.ttf|segmdl2\.ttf|` + programFonts + `|` +
+		`(dosapp|app850|vgaoem|vga850|8514oem|(cga|ega)(40|80)(woa|850)|coure|serife|sserife|smalle|vgasys|vgafix)\.fon)$`),
 }
 
 // fontComponents: the components of those fonts: only their names in the
@@ -253,6 +307,7 @@ var fonts = map[string]*regexp.Regexp{
 // (`w4w win7`). Their other values (font substitutes, the console's
 // font) are left out.
 var fontComponents = []string{"microsoft-windows-font-truetype-segoeui", "microsoft-windows-font-truetype-tahoma",
+	"microsoft-windows-font-truetype-consolas",
 	"microsoft-windows-f..-microsoftsansserif", "microsoft-windows-font-truetype-meiryo",
 	"microsoft-windows-f..truetype-meiryobold", "microsoft-windows-font-truetype-msgothic"}
 
@@ -263,6 +318,18 @@ var startMenu = []string{"Start Menu", "Start Menu/Programs", "Start Menu/Progra
 // quickLaunch: the default user's Quick Launch folder: Show Desktop, Window
 // Switcher and their localized names.
 var quickLaunch = []string{"Shows Desktop.lnk", "Window Switcher.lnk", "desktop.ini"}
+
+// userShortcuts: Explorer's own items of a new user's Start menu, as files:
+// Explorer pins its item to the taskbar at the first logon and takes the
+// taskbar button's icon and name from it (its AppUserModelID). The Win+X
+// menu's (winX) carry a hash without which Explorer leaves an item out.
+var userShortcuts = []string{"desktop.ini", "Documents.lnk", "Pictures.lnk",
+	"Accessories/desktop.ini", "Accessories/Windows Explorer.lnk", "Accessories/Run.lnk",
+	"Accessories/System Tools/desktop.ini", "Accessories/System Tools/computer.lnk", "Accessories/System Tools/Control Panel.lnk",
+	"System Tools/desktop.ini", "System Tools/File Explorer.lnk", "System Tools/Run.lnk", "System Tools/computer.lnk",
+	"System Tools/Control Panel.lnk"}
+
+const winX = "Users/Default/AppData/Local/Microsoft/Windows/WinX/"
 
 type app struct{ arch, name string }
 
@@ -284,26 +351,39 @@ type appGroup struct {
 // each with the component of its strings in the language (FILE.mui). A
 // component's manifest says where its files go, its Start menu shortcuts
 // and its registry entries.
-// accessories: Calculator, Character Map, Paint, WordPad, Sound Recorder,
+// accessories: Calculator, Character Map (with the names of the characters, a
+// DLL without which it does not start), Paint, WordPad, Sound Recorder,
 // Snipping Tool, Sticky Notes, Private Character Editor (and the help
 // pane's proxy, which it creates at startup and stops without), the ribbon
 // of Paint and WordPad, the Briefcase, MFC (WordPad), Command Prompt (64-bit
-// and 32-bit: a 32-bit program's batch files run in syswow64's), Magnifier
+// and 32-bit: a 32-bit program's batch files run in syswow64's), Task Manager
+// (which lists the Linux programs too), Notepad, Alt+Tab's box, Magnifier
 // (with Wine's magnification.dll: Windows 7's draws through win32k calls
 // that Wine's user32 does not have).
 // games: those that need no network. data: Jet 4.0, DAO and the 32-bit
 // data access components (ADO, OLE DB), for programs with a database
 // (Windows 7 has no 64-bit Jet). "wow64" is the 32-bit component (wow64_
 // or x86_).
-// shortcuts: only the Start menu items of these components (Notepad in
-// Accessories), which open Wine's own program of the same name:
-// none of their files or registry entries (shortcutsGroup).
+// console: the management console with Services and Device Manager.
+// shortcuts: only the Start menu items of these components that open
+// these programs (Windows Explorer in Accessories), which are the
+// session's shell: none of their files or registry entries (shortcutsGroup). The shell's component
+// has other items too (Run, Help, Control Panel), which open shell
+// objects; they are left out.
 var apps = []appGroup{
 	{"accessories", append(archApps("amd64",
 		"calc.exe", "charmap.exe", "mspaint.exe", "wordpad.exe", "SoundRecorder.exe", "SnippingTool.exe",
 		"StikyNot.exe", "eudcedit.exe", "helppaneproxy.dll", "UIRibbon.dll", "syncui.dll", "mfc42u.dll", "cmd.exe",
-		"Magnify.exe"),
-		app{"wow64", "UIRibbon.dll"}, app{"wow64", "syncui.dll"}, app{"wow64", "cmd.exe"})},
+		"Magnify.exe", "getuname.dll", "taskmgr.exe", "notepad.exe",
+		// Win+P, and the link of the displays' page
+		"DisplaySwitch.exe",
+		// Alt+Tab's box with the windows' pictures; Windows 8's is with its shell (immersiveFiles)
+		"AltTab.dll",
+		// The ink objects: Snipping Tool's pen and Sticky Notes' text
+		// (InkObj.dll starts wisptis.exe)
+		"InkObj.dll", "rtscom.dll", "InkDiv.dll", "tpcps.dll", "InkEd.dll", "wisptis.exe"),
+		app{"wow64", "UIRibbon.dll"}, app{"wow64", "syncui.dll"}, app{"wow64", "cmd.exe"}, app{"wow64", "taskmgr.exe"},
+		app{"wow64", "notepad.exe"})},
 	{"games", archApps("amd64",
 		"Solitaire.exe", "SpiderSolitaire.exe", "FreeCell.exe", "Hearts.exe", "MineSweeper.exe", "PurblePlace.exe",
 		"Mahjong.exe", "Chess.exe", "CardGames.dll")},
@@ -314,12 +394,35 @@ var apps = []appGroup{
 		"msjetoledb40.dll", "msjint40.dll", "msjter40.dll", "msjtes40.dll", "mswstr10.dll", "mswdat10.dll",
 		"msrd2x40.dll", "msrd3x40.dll", "msrepl40.dll", "msexch40.dll", "msexcl40.dll", "msltus40.dll",
 		"mspbde40.dll", "mstext40.dll", "msxbde40.dll", "expsrv.dll", "vbajet32.dll")},
-	{shortcutsGroup, archApps("amd64", "notepad.exe")},
+	{"console", archApps("amd64", "mmc.exe", "mmcndmgr.dll", "filemgmt.dll", "services.msc", "devmgr.dll")},
+	{shortcutsGroup, archApps("amd64", "explorer.exe")},
 }
 
 // shortcutsGroup is the group of apps whose components give their Start menu
 // items only.
 const shortcutsGroup = "shortcuts"
+
+// shortcutProgram: TARGET is one of shortcutsGroup's programs.
+func shortcutProgram(target string) bool {
+	name := pystr.Lower(target[strings.LastIndex(target, `\`)+1:])
+	for _, g := range apps {
+		if g.group != shortcutsGroup {
+			continue
+		}
+		for _, f := range g.files {
+			if pystr.Lower(f.name) == name {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// extendedViewRe: the management console's "Extended" tab of a list, which is
+// left out. It is a page for Internet Explorer's own features (behaviors,
+// CSS expressions), blank with Wine's HTML engine, and the first one shown.
+// Consoles open with the list alone, as their "Standard" tab.
+var extendedViewRe = regexp.MustCompile(`(?mi)^"\{B708457E-DB61-4C55-A92F-0D4B5E9B1224\}"=.*\r?\n`)
 
 // appSkip: files of these components that are not installed: their licenses.
 const appSkip = ".xrm-ms"
@@ -415,6 +518,10 @@ func images(wimPath, temp string) []image {
 			index = "None"
 		}
 		edition, _ := findText(img, "WINDOWS/EDITIONID")
+		if edition == "" {
+			flags, _ := findText(img, "FLAGS")
+			edition = vistaEditions[strings.ToUpper(flags)]
+		}
 		lang, _ := findText(img, "WINDOWS/LANGUAGES/DEFAULT")
 		found = append(found, image{index, edition, lang})
 	}
@@ -445,6 +552,15 @@ var (
 
 type folderEntry struct{ prefix, stem string }
 
+// stringsFile is the file with NAME's strings in a language: a console
+// (.msc) has a whole file of the same name for each.
+func stringsFile(name string) string {
+	if strings.HasSuffix(name, ".msc") {
+		return name
+	}
+	return name + ".mui"
+}
+
 // appComponents are {(group, arch, component): its manifest's image path}
 // of apps: for each file, the newest component that holds it and the
 // newest of its strings.
@@ -463,6 +579,9 @@ func appComponents(paths *omap.Map[string, string], langDir string) *omap.Map[ap
 	found := omap.New[appKey, string]()
 	for _, g := range apps {
 		for _, f := range g.files {
+			if f.name == "AltTab.dll" && win8 {
+				continue
+			}
 			prefixes := map[string]bool{"amd64": true}
 			if f.arch != "amd64" {
 				prefixes = map[string]bool{"wow64": true, "x86": true}
@@ -470,7 +589,7 @@ func appComponents(paths *omap.Map[string, string], langDir string) *omap.Map[ap
 			for _, item := range []struct {
 				file    string
 				strings bool
-			}{{pystr.Lower(f.name), false}, {pystr.Lower(f.name) + ".mui", true}} {
+			}{{pystr.Lower(f.name), false}, {stringsFile(pystr.Lower(f.name)), true}} {
 				var stems []string
 				for _, e := range folders[item.file] {
 					if _, ok := manifestDir[e.stem]; prefixes[e.prefix] && strings.Contains(e.stem, marker) == item.strings && ok {
@@ -478,11 +597,11 @@ func appComponents(paths *omap.Map[string, string], langDir string) *omap.Map[ap
 					}
 				}
 				stems = sortByVersion(stems)
-				if g.group == shortcutsGroup && !item.strings && len(stems) > 0 {
+				if (g.group == shortcutsGroup && !item.strings || f.name == "notepad.exe") && len(stems) > 0 {
 					// Every component with the file, the newest of each: the
-					// item can be in another than the program's own
-					// (Notepad's is in microsoft-windows-notepad, whose
-					// notepad.exe is C:\windows's, not notepadwin's).
+					// item can be in another than the program's own, and
+					// Notepad has two (C:\windows's in microsoft-windows-notepad,
+					// system32's in notepadwin).
 					newest := map[string]string{}
 					var names []string
 					for _, stem := range stems {
@@ -506,7 +625,7 @@ func appComponents(paths *omap.Map[string, string], langDir string) *omap.Map[ap
 					real, _ := paths.Get(manifestDir[stem])
 					found.Set(appKey{g.group, f.arch, stem}, real)
 				} else if !item.strings {
-					panic(exit.Fail("Not in this Windows 7 image: the component of %s (%s)", f.name, f.arch))
+					lacking("the component of %s (%s)", f.name, f.arch)
 				}
 			}
 		}
@@ -540,7 +659,7 @@ func (s *selection) want(path, target string, required bool) {
 	if real, ok := s.paths.Get(pystr.Lower(path)); ok && real != "" {
 		s.wanted.Set(real, target)
 	} else if required {
-		panic(exit.Fail("Not in this Windows 7 image: %s", path))
+		lacking("%s", path)
 	}
 }
 
@@ -606,29 +725,35 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 		return system
 	}
 	s.want("Windows/explorer.exe", "shell/explorer.exe", true)
+	// The manifest that Common Controls 6 draws its property sheets with in a program without one
+	s.want("Windows/WindowsShell.Manifest", "shell/WindowsShell.Manifest", false)
 	// Only their strings: the Welcome, log-off and shut-down lines (greeter/w7-splash.c)
 	for _, name := range []string{"winlogon.exe", "wininit.exe"} {
 		s.want("Windows/System32/"+langDir+"/"+name+".mui", "system32/"+langDir+"/"+name+".mui", false)
 	}
 	s.want("Windows/"+langDir+"/explorer.exe.mui", "shell/"+langDir+"/explorer.exe.mui", true)
-	for _, name := range system32 {
+	for _, name := range append(append([]string{}, system32...), vistaFiles()...) {
 		s.want("Windows/System32/"+name, "system32/"+name, true)
 		s.want("Windows/System32/"+langDir+"/"+name+".mui", "system32/"+langDir+"/"+name+".mui", false)
 	}
 	// Common Controls 6: the newest amd64 assembly.
 	sxs := sortByVersion(matching(keys, controls6("amd64")))
 	if len(sxs) == 0 {
-		panic(exit.Fail("Not in this Windows 7 image: Common Controls 6 (amd64)"))
+		panic(exit.Fail("Not in this %s image: Common Controls 6 (amd64)", product()))
 	}
 	s.want(sxs[len(sxs)-1], "sxs/comctl32.dll", true)
 	s.want(controlsMUI("amd64", "Windows/System32/"+langDir+"/comctl32.dll.mui"), "sxs/"+langDir+"/comctl32.dll.mui", true)
 	// The 32-bit Common Controls 6, for the 32-bit copies of the shell DLLs
 	sxs = sortByVersion(matching(keys, controls6("x86")))
 	if len(sxs) == 0 {
-		panic(exit.Fail("Not in this Windows 7 image: Common Controls 6 (x86)"))
+		panic(exit.Fail("Not in this %s image: Common Controls 6 (x86)", product()))
 	}
 	s.want(sxs[len(sxs)-1], "sxs/wow64/comctl32.dll", true)
 	s.want(controlsMUI("x86", "Windows/SysWOW64/"+langDir+"/comctl32.dll.mui"), "sxs/wow64/"+langDir+"/comctl32.dll.mui", true)
+	// Common Controls' own activation context (Windows\WindowsShell.Manifest):
+	// without it the tabs and buttons of property sheets are version 5's in
+	// programs whose manifest does not ask for version 6 (the management console)
+	s.want("Windows/WindowsShell.Manifest", "sxs/WindowsShell.Manifest", true)
 	fontRe := fonts[lang]
 	for path, real := range paths.All() {
 		name := pypath.Name(path)
@@ -636,7 +761,8 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 		case strings.HasPrefix(path, "windows/fonts/") && fontRe.MatchString(name):
 			s.wanted.Set(real, "fonts/"+pypath.Name(real))
 		case strings.HasPrefix(path, "windows/resources/themes/aero/") && !strings.HasSuffix(path, "/"):
-			s.wanted.Set(real, "themes/"+dropRunes(real, len("Windows/Resources/Themes/")))
+			// Windows 8 writes the folder small
+			s.wanted.Set(real, "themes/Aero/"+dropRunes(real, len("Windows/Resources/Themes/Aero/")))
 		case fontsRe.MatchString(path):
 			// Personalization's themes (Aero's, with their wallpapers below)
 			s.wanted.Set(real, "themes/"+pypath.Name(real))
@@ -646,6 +772,12 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 		case strings.HasPrefix(path, "windows/web/wallpaper/") && !strings.HasSuffix(path, "/"):
 			// The desktop backgrounds, by theme
 			s.wanted.Set(real, "web/wallpaper/"+dropRunes(real, len("Windows/Web/Wallpaper/")))
+		case strings.HasPrefix(path, "windows/web/screen/") && !strings.HasSuffix(path, "/"):
+			// Windows 8's lock screen pictures
+			s.wanted.Set(real, "web/screen/"+pypath.Name(real))
+		case path == "windows/systemresources/windows.ui.logon/windows.ui.logon.pri":
+			// Windows 10's sign-in screen's picture is in it
+			s.wanted.Set(real, "web/logon.pri")
 		case mctRe.MatchString(path) && !strings.HasSuffix(path, "/"):
 			// The country's theme of the edition's language (the Japanese
 			// media's "Japan"), which Windows 7 installs at the first logon
@@ -685,13 +817,20 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 			s.wanted.Set(real, "network/DriverStore/"+langDir+"/"+pypath.Name(real))
 		}
 	}
+	// Only read: the names of the device classes
+	for _, class := range namedClasses {
+		if class.dll == "" {
+			continue
+		}
+		s.want("Windows/System32/"+langDir+"/"+class.dll+".mui", "strings/"+class.dll+".mui", false)
+	}
 	for _, name := range deviceINFs {
 		s.want("Windows/inf/"+name+".inf", "network/inf/"+name+".inf", true)
 	}
 	for _, item := range []struct {
 		names  []string
 		folder string
-	}{{devices, "devices"}, {tray, "tray"}, {settings, "settings"}, {network, "network"}} {
+	}{{append(append([]string{}, devices...), vistaSystem()...), "devices"}, {tray, "tray"}, {settingsFiles(), "settings"}, {networkFiles(), "network"}} {
 		for _, name := range item.names {
 			s.want("Windows/System32/"+name, item.folder+"/"+name, true)
 			s.want("Windows/System32/"+langDir+"/"+name+".mui", item.folder+"/"+langDir+"/"+name+".mui", false)
@@ -700,15 +839,35 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 	// Only the strings of powrprof.dll, which Wine's powrprof.dll loads (the
 	// power settings' units: "10 分", not "600 秒")
 	s.want("Windows/System32/"+langDir+"/powrprof.dll.mui", "settings/"+langDir+"/powrprof.dll.mui", false)
-	for _, name := range syswow64 {
+	for _, name := range settingsWow64 {
+		s.want("Windows/SysWOW64/"+name, "settings/wow64/"+name, true)
+		s.want("Windows/SysWOW64/"+langDir+"/"+name+".mui", "settings/wow64/"+langDir+"/"+name+".mui", false)
+	}
+	for _, name := range append(append([]string{}, syswow64...), vistaFiles()...) {
 		s.want("Windows/SysWOW64/"+name, "syswow64/"+name, true)
 		s.want("Windows/SysWOW64/"+langDir+"/"+name+".mui", "syswow64/"+langDir+"/"+name+".mui", false)
+	}
+	for _, name := range extensions {
+		for _, side := range [][2]string{{"Windows/System32/", ""}, {"Windows/SysWOW64/", "wow64/"}} {
+			s.want(side[0]+name, "extensions/"+side[1]+name, side[1] == "")
+			s.want(side[0]+langDir+"/"+name+".mui", "extensions/"+side[1]+langDir+"/"+name+".mui", false)
+		}
+	}
+	if vista {
+		// The network list's schema: without it VAN.dll asks no provider
+		s.want("Windows/schemas/AvailableNetwork/AvailableNetworkInfo.xsd", "network/schemas/AvailableNetworkInfo.xsd", true)
 	}
 	// The edition's name on the logon screen (greeter/w7logon.c), and with its
 	// strings and the logo (shellbrd.dll) on the System page (`w4w win7`)
 	s.want("Windows/Branding/Basebrd/basebrd.dll", "branding/basebrd.dll", true)
 	s.want("Windows/Branding/Basebrd/"+langDir+"/basebrd.dll.mui", "branding/"+langDir+"/basebrd.dll.mui", false)
 	s.want("Windows/Branding/ShellBrd/shellbrd.dll", "branding/shellbrd.dll", false)
+	s.wantExpander(paths)
+	if win8 {
+		// Read for the colours of immersive windows only (Wine's uxtheme.dll)
+		s.want("Windows/System32/uxtheme.dll", "colors/uxtheme.dll", true)
+		s.want("Windows/SysWOW64/uxtheme.dll", "colors/wow64/uxtheme.dll", true)
+	}
 	// Read for its I-beam and crosshair cursors only (greeter/cursors.c --win7)
 	s.want("Windows/System32/user32.dll", "cursors/user32.dll", true)
 	// Read for the text file's type names only ("Text Document", `w4w win7`)
@@ -718,12 +877,47 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 	s.want("Windows/System32/drivers/gm.dls", "midi/gm.dls", true)
 	// Only read: the names of the games' Start menu items (apps)
 	s.want("Windows/System32/"+langDir+"/gameux.dll.mui", "strings/"+langDir+"/gameux.dll.mui", false)
-	s.want("Windows/Web/Wallpaper/Windows/img0.jpg", "web/img0.jpg", true)
+	s.want(wallpaper(), "web/img0.jpg", true)
 	for _, folder := range startMenu {
 		s.want("ProgramData/Microsoft/Windows/"+folder+"/desktop.ini", "startmenu/"+folder+"/desktop.ini", false)
 	}
+	if hasImmersive() {
+		for _, name := range append(append(append([]string{}, immersiveFiles...), appFiles...), mediaFiles...) {
+			s.want("Windows/System32/"+name, "system32/"+name, true)
+			s.want("Windows/System32/"+langDir+"/"+name+".mui", "system32/"+langDir+"/"+name+".mui", false)
+		}
+		// The desktop's tile
+		s.want("ProgramData/Microsoft/Windows/Start Menu/Programs/Desktop.lnk", "startmenu/Desktop.lnk", true)
+		s.want("ProgramData/Microsoft/Windows/Start Menu/Programs/"+settingsLink, "startmenu/"+settingsLink, true)
+		for path, real := range paths.All() {
+			if strings.HasPrefix(path, settingsFolder) && !strings.HasSuffix(path, "/") {
+				s.wanted.Set(real, "apps8/ImmersiveControlPanel/"+dropRunes(real, len(settingsFolder)))
+			}
+			if win81 && appResources.MatchString(path) && !strings.HasSuffix(path, "/") {
+				s.wanted.Set(real, "apps8/SystemResources/"+dropRunes(real, len("windows/systemresources/")))
+			}
+			if storeApps.MatchString(path) && !strings.HasSuffix(path, "/") {
+				s.wanted.Set(real, "apps8/WindowsApps/"+dropRunes(real, len("program files/windowsapps/")))
+			}
+		}
+		for _, name := range append(append([]string{picker}, immersiveOther...), searchFiles...) {
+			s.want("Windows/System32/"+name, "system32/"+name, true)
+		}
+		s.want("Windows/System32/wintypes.dll", "system32/"+typeProxyFile, true)
+	}
+	if win10 {
+		immersive10(s, paths, langDir)
+	}
 	for _, name := range quickLaunch {
 		s.want("Users/Default/AppData/Roaming/Microsoft/Internet Explorer/Quick Launch/"+name, "quicklaunch/"+name, false)
+	}
+	for _, name := range userShortcuts {
+		s.want("Users/Default/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/"+name, "userprograms/"+name, false)
+	}
+	for path, real := range paths.All() {
+		if strings.HasPrefix(path, pystr.Lower(winX)) && (strings.HasSuffix(path, ".lnk") || strings.HasSuffix(path, "/desktop.ini")) {
+			s.wanted.Set(real, "winx/"+real[strings.Index(pystr.Lower(real), "/winx/")+len("/winx/"):])
+		}
 	}
 	// Component manifests, for the registry (not kept).
 	// The 32-bit view of a component is in a manifest of its own: wow64_ for
@@ -744,11 +938,12 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 	for _, item := range []struct {
 		components []string
 		folder     string
-	}{{deviceComponents, "devices"}, {trayComponents, "tray"}, {settingsComponents, "settings"}, {networkComponents, "network"}} {
+	}{{deviceComponents, "devices"}, {trayComponents, "tray"}, {settingsParts(), "settings"}, {networkParts(), "network"}} {
 		for _, component := range item.components {
 			found := sortByVersion(matching(manifestKeys, componentRe("amd64", component)))
 			if len(found) == 0 {
-				panic(exit.Fail("Not in this Windows 7 image: the manifest of %s", component))
+				lacking("the manifest of %s", component)
+				continue
 			}
 			real, _ := paths.Get(found[len(found)-1])
 			s.wanted.Set(real, "manifests/"+item.folder+"/"+component+".manifest")
@@ -778,11 +973,16 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 			s.wanted.Set(real, "manifests/fonts/"+component+".manifest")
 		}
 	}
+	shellParts := append(append([]string{}, components...), vistaComponents()...)
 	for _, item := range []struct {
 		arch     string
 		prefixes []string
-	}{{"amd64", []string{"amd64"}}, {"wow64", []string{"wow64", "x86"}}} {
-		for _, component := range components {
+		parts    []string
+	}{{"amd64", []string{"amd64"}, shellParts}, {"wow64", []string{"wow64", "x86"}, shellParts},
+		{"extensions", []string{"amd64"}, extensionComponents},
+		{"extensions-wow64", []string{"wow64", "x86"}, extensionComponents},
+		{"settings-wow64", []string{"wow64", "x86"}, settingsWow64Components}} {
+		for _, component := range item.parts {
 			done := false
 			for _, prefix := range item.prefixes {
 				found := sortByVersion(matching(manifestKeys, componentRe(prefix, component)))
@@ -793,8 +993,8 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 					break
 				}
 			}
-			if !done && item.arch == "amd64" {
-				panic(exit.Fail("Not in this Windows 7 image: the manifest of %s", component))
+			if !done && !strings.HasSuffix(item.arch, "wow64") {
+				lacking("the manifest of %s", component)
 			}
 		}
 	}
@@ -981,6 +1181,9 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 				if values["destinationPath"] == "" || values["destinationName"] == "" || values["targetPath"] == "" {
 					continue
 				}
+				if group == shortcutsGroup && !shortcutProgram(values["targetPath"]) {
+					continue
+				}
 				if !known["displayResource"] {
 					panic("AttributeError: 'NoneType' object has no attribute 'lstrip'")
 				}
@@ -1007,6 +1210,7 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 			}
 			text, missing, err := manifests.Convert(views[view.arch], icons, runtime)
 			extract.Must(err)
+			text = extendedViewRe.ReplaceAllString(text, "")
 			writeUTF16(filepath.Join(output, "registry-apps-"+group+view.suffix+".reg"), text)
 			for _, item := range missing {
 				fmt.Fprintf(os.Stderr, "Registry entry left out (%s, %s): %s\n", group, view.arch, item)
@@ -1057,7 +1261,7 @@ var iconPathRe = regexp.MustCompile(`(?i)^%systemroot%\\system32\\setupapi\.dll,
 // netcfgx.dll builds it for the components and the session's adapters. The
 // classes' icons are those of Windows 7's setupapi.dll, which the prefix
 // keeps as classIcons.
-func networkRegistry(path string) string {
+func networkRegistry(path string, muis *omap.Map[string, string]) string {
 	system := openHive(path)
 	current := int64(1)
 	if sel := system.Open("Select"); sel != nil {
@@ -1095,6 +1299,28 @@ func networkRegistry(path string) string {
 	hive.Export(system, source+`\Control\Class\`+netClass, target+`\Control\Class\`+netClass, &lines, nil, nil, false, icons)
 	for _, name := range deviceClasses {
 		hive.Export(system, source+`\Control\Class\`+name, target+`\Control\Class\`+name, &lines, nil, nil, false, icons)
+	}
+	for _, class := range namedClasses {
+		target := target + `\Control\Class\` + class.guid
+		key := system.Open(source + `\Control\Class\` + class.guid)
+		if key == nil {
+			continue
+		}
+		lines = append(lines, "["+target+"]")
+		if mui, ok := muis.Get(class.dll + ".mui"); ok && extract.IsFile(mui) {
+			table, err := media.StringTable(mui)
+			extract.Must(err)
+			if name := table[class.id]; name != "" {
+				lines = append(lines, hive.ValueLine("ClassDesc", 1, textenc.UTF16LEBytes(name+"\x00")))
+			}
+		}
+		for _, v := range system.Values(key) {
+			if name := pystr.Lower(v.Name); name == "iconpath" || name == "classdesc" && class.dll == "" {
+				kind, data := icons(target, v.Name, v.Kind, v.Data)
+				lines = append(lines, hive.ValueLine(v.Name, kind, data))
+			}
+		}
+		lines = append(lines, "")
 	}
 	return strings.Join(lines, "\n") + "\n"
 }
@@ -1143,6 +1369,12 @@ func fontNames(paths []string, fontsDir string) *pyjson.Object {
 		}
 	}
 	names := map[string]string{}
+	// in components of their own
+	for file, name := range map[string]string{"seguisym.ttf": "Segoe UI Symbol (TrueType)", "segmdl2.ttf": "Segoe MDL2 Assets (TrueType)"} {
+		if files[file] {
+			names[file] = name
+		}
+	}
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		extract.Must(err)
@@ -1202,15 +1434,15 @@ func run(iso, output string) {
 	extract.ExtractISO(temp, iso, "sources/install.wim", "sources/install.wim")
 	wimPath := extract.FindPath(temp, "sources/install.wim")
 	if !extract.IsFile(wimPath) {
-		panic(exit.Fail("%s: no sources/install.wim (not Windows 7 installation media)", iso))
+		panic(exit.Fail("%s: no sources/install.wim (not %s installation media)", iso, product()))
 	}
 	found := images(wimPath, temp)
 	if len(found) == 0 {
-		panic(exit.Fail("%s: no x64 image (only Windows 7 x64 is supported)", iso))
+		panic(exit.Fail("%s: no x64 image (only %s x64 is supported)", iso, product()))
 	}
 	chosen := found[len(found)-1]
 	for _, i := range found {
-		if i.edition == "Professional" {
+		if i.edition == preferredEdition() {
 			chosen = i
 			break
 		}
@@ -1218,8 +1450,8 @@ func run(iso, output string) {
 	index, edition, langDir := chosen.index, chosen.edition, chosen.language
 	lang, ok := languages[langDir]
 	if !ok {
-		fmt.Fprintf(os.Stderr, "Warning: this Windows 7 is neither Japanese nor English (%s). It is set up as "+
-			"English Windows 7 with its own MUI files; it has not been tested at all.\n", langDir)
+		fmt.Fprintf(os.Stderr, "Warning: this %s is neither Japanese nor English (%s). It is set up as "+
+			"English with its own MUI files; it has not been tested at all.\n", product(), langDir)
 		lang = "en"
 	}
 	paths := listing(wimPath, index)
@@ -1232,6 +1464,17 @@ func run(iso, output string) {
 	}
 	extract.WriteText(listfile, list.String())
 	runQuiet("7z", "x", "-y", wim, "-o"+files, wimPath, "@"+listfile)
+	if win81 {
+		expander := func(target string) string {
+			for source, t := range wanted.All() {
+				if t == target {
+					return pypath.Join(files, index, source)
+				}
+			}
+			panic("StopIteration")
+		}
+		expandManifests(pypath.Join(files, index, "Windows/WinSxS/Manifests"), expander("hive/msdelta.dll"), expander("hive/wcp.dll"), temp)
+	}
 	extract.Must(os.MkdirAll(filepath.Dir(output), 0o777))
 	extract.Must(os.Mkdir(output, 0o777))
 	var manifest []*pyjson.Object
@@ -1300,15 +1543,30 @@ func run(iso, output string) {
 	if ids == nil {
 		ids = []int{}
 	}
+	muis := omap.New[string, string]()
+	for source, target := range wanted.All() {
+		if strings.HasPrefix(target, "strings/") {
+			muis.Set(pystr.Lower(pypath.Name(target)), imagePath(source))
+		}
+	}
 	icons := map[string][]int{"shell32.dll": ids}
 	// registry.reg: the 64-bit view; registry-wow64.reg: the 32-bit view
 	for _, reg := range []struct{ arch, name string }{{"amd64", "registry.reg"}, {"wow64", "registry-wow64.reg"},
 		{"devices", "registry-devices.reg"}, {"tray", "registry-tray.reg"},
-		{"settings", "registry-settings.reg"}, {"network", "registry-network.reg"}} {
+		{"settings", "registry-settings.reg"}, {"settings-wow64", "registry-settings-wow64.reg"}, {"network", "registry-network.reg"},
+		{"extensions", "registry-extensions.reg"}, {"extensions-wow64", "registry-extensions-wow64.reg"}} {
 		text, missing, err := manifests.Convert(manifestPaths[reg.arch], icons, nil)
 		extract.Must(err)
 		if reg.arch == "network" {
-			text += networkRegistry(systemHive)
+			text += networkRegistry(systemHive, muis)
+		}
+		if vista || win8 {
+			switch reg.arch {
+			case "amd64":
+				text += proxyInterfaces(softwareHive, `Classes\Interface`)
+			case "wow64":
+				text += proxyInterfaces(softwareHive, `Classes\Wow6432Node\Interface`)
+			}
 		}
 		writeUTF16(filepath.Join(output, reg.name), text)
 		for _, m := range missing {
@@ -1317,11 +1575,12 @@ func run(iso, output string) {
 	}
 	writeUTF16(filepath.Join(output, "registry-sounds.reg"), soundsRegistry(userHive))
 	writeUTF16(filepath.Join(output, "registry-cursors.reg"), cursorsRegistry(softwareHive))
-	muis := omap.New[string, string]()
-	for source, target := range wanted.All() {
-		if strings.HasPrefix(target, "strings/") {
-			muis.Set(pystr.Lower(pypath.Name(target)), imagePath(source))
-		}
+	if hasImmersive() {
+		writeUTF16(filepath.Join(output, "registry-immersive.reg"), immersiveRegistry(softwareHive))
+		writeUTF16(filepath.Join(output, "registry-apps8.reg"), appRegistry(softwareHive))
+	}
+	if win10 {
+		writeUTF16(filepath.Join(output, immersive10Registry), registry10(softwareHive))
 	}
 	writeApps(output, appManifests, icons, muis)
 	extract.WriteText(filepath.Join(output, "fonts.json"),
@@ -1331,19 +1590,21 @@ func run(iso, output string) {
 	extract.Must(err)
 	urlmon, haveUrlmon := muis.Get("urlmon.dll.mui")
 	info := pyjson.NewObject("lang", lang, "ui_language", langDir, "image", imageNumber, "edition", edition,
-		"zones", zoneNames(urlmon, haveUrlmon), "extract_version", ExtractVersion)
+		"zones", zoneNames(urlmon, haveUrlmon), "extract_version", extractVersion())
 	extract.WriteText(filepath.Join(output, "media.json"), pyjson.DumpsOpts(info, pyjson.Options{Indent: 2, Unicode: true})+"\n")
-	fmt.Printf("Extracted %d files of Windows 7 %s (%s) to %s\n", len(manifest), edition, langDir, output)
+	fmt.Printf("Extracted %d files of %s %s (%s) to %s\n", len(manifest), product(), edition, langDir, output)
 }
 
 // Main runs `w4w extract-win7 ISO OUTPUT`.
-func Main(args []string) int {
-	p := argparse.New("w4w extract-win7", description)
+func Main(args []string) int { return command("w4w extract-win7", description, args) }
+
+func command(name, about string, args []string) int {
+	p := argparse.New(name, about)
 	p.Positional("iso", argparse.Arg{})
 	p.Positional("output", argparse.Arg{})
 	ns, failure := p.Parse(args)
 	if failure != nil {
-		return exit.Report("w4w extract-win7", failure)
+		return exit.Report(name, failure)
 	}
 	run(ns.String("iso"), ns.String("output"))
 	return 0

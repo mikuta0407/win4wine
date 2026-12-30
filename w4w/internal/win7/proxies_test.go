@@ -164,3 +164,30 @@ func TestRegStringShell32(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// What Wine's shell32 and wine.inf write over comes back, but not the class servers.
+func TestRestoreClasses(t *testing.T) {
+	p, wine, assets := recorder(t)
+	const bin = `[HKEY_CLASSES_ROOT\CLSID\{645FF040-5081-101B-9F08-00AA002F954E}`
+	writeFile(t, filepath.Join(assets, "registry.reg"), textenc.UTF16Bytes(strings.Join([]string{
+		"Windows Registry Editor Version 5.00", "", bin + "]", `@="Recycle Bin"`, "", bin + `\InProcServer32]`, `@="shell32.dll"`, "",
+		bin + `\ShellFolder]`, `"Attributes"=hex:40,01,00,20`, "", `[HKEY_CLASSES_ROOT\Folder\ShellNew\Config]`, `"IsFolder"=""`, "",
+		`[HKEY_LOCAL_MACHINE\Software\Microsoft\Windows\CurrentVersion\Explorer\FolderDescriptions\{82A74AEB-AEB4-465C-A014-D097EE346D63}]`,
+		`"ParsingName"="::{21EC2020-3AEA-1069-A2DD-08002B30309D}"`, "",
+		`[HKEY_CLASSES_ROOT\Folder\shell]`, `@="open"`, ""}, "\r\n")))
+	p.restoreClasses(assets)
+	_, texts := registered(t, wine)
+	if len(texts) != 1 {
+		t.Fatalf("%q", texts)
+	}
+	for _, want := range []string{`@="Recycle Bin"`, "hex:40,01,00,20", `"IsFolder"`, `"ParsingName"="::{21EC2020`} {
+		if !strings.Contains(texts[0], want) {
+			t.Errorf("no %s in %q", want, texts[0])
+		}
+	}
+	for _, other := range []string{"InProcServer32", `"open"`} {
+		if strings.Contains(texts[0], other) {
+			t.Errorf("%s in %q", other, texts[0])
+		}
+	}
+}

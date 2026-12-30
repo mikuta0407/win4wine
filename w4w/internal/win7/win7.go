@@ -18,6 +18,7 @@ import (
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
 	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/winerun"
 )
@@ -72,10 +73,12 @@ func create(assets, dest, home, wine, theme string) {
 	}
 	media := loadObject(filepath.Join(assets, "media.json"))
 	lang, ui := str(media, "lang"), str(media, "ui_language")
+	useImmersive(assets)
 	p := newPrefix(dest, wine, lang)
 	shellprefix.Must(os.MkdirAll(filepath.Dir(dest), 0o777))
-	p.Call(shellprefix.Call{Timeout: 900 * time.Second, Env: winerun.Env(p.Env, "WINEARCH=win64")}, "wineboot", "-u")
-	p.wait()
+	p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second, Env: winerun.Env(p.Env, "WINEARCH=win64")})
+	// The update is Wine's own first one, which may go on after wineboot.
+	p.ServerRun("-w", 900*time.Second)
 	if !shellprefix.IsDir(filepath.Join(dest, "drive_c/windows/syswow64")) {
 		panic(exit.Fail("Expected a 64-bit prefix: use the WoW64 build of the patched Wine"))
 	}
@@ -109,7 +112,7 @@ func create(assets, dest, home, wine, theme string) {
 		}
 		themeFiles(p.Path, assets)
 		shellprefix.CopyTree(filepath.Join(assets, "pictures"), filepath.Join(c, "ProgramData/Microsoft/User Account Pictures"))
-		wallpaper := filepath.Join(c, "windows/Web/Wallpaper/Windows/img0.jpg")
+		wallpaper := filepath.Join(c, "windows/Web/Wallpaper", wallpaperFile)
 		shellprefix.Must(os.MkdirAll(filepath.Dir(wallpaper), 0o777))
 		shellprefix.CopyFile(filepath.Join(assets, "web/img0.jpg"), wallpaper)
 		themes := filepath.Join(c, "users", user, "AppData/Roaming/Microsoft/Windows/Themes")
@@ -118,6 +121,7 @@ func create(assets, dest, home, wine, theme string) {
 			windowsPath(filepath.Join(themes, "TranscodedWallpaper.bmp")))
 		startMenu(p, assets, user)
 		quickLaunch(p, assets, user)
+		userShortcuts(p, assets, user)
 		shellprefix.Must(os.Symlink(home, filepath.Join(dest, "dosdevices/h:")))
 		p.timed(600, "regedit", "/s", windowsPath(filepath.Join(assets, "registry.reg")))
 		p.wow64Registry(assets)
@@ -133,9 +137,11 @@ func create(assets, dest, home, wine, theme string) {
 		userProfile(p, user)
 		profileFoldersINI(p, user)
 	}()
+	shellprefix.MarkFolders(dest)
 	update := pystr.Strip(shellprefix.ReadText(filepath.Join(dest, ".update-timestamp")))
 	shellprefix.WriteText(filepath.Join(dest, ".w7-registry-version"), fmt.Sprintf("%d %s\n", VERSION, update))
 	stageRegistrations(p)
+	editionID(p, assets)
 	config := pyjson.NewObject("assets", assets, "home", home, "wine", p.Wine, "lang", lang,
 		"edition", item(media, "edition"), "theme", theme)
 	shellprefix.WriteText(filepath.Join(dest, marker), pyjson.DumpsIndent(config, 2)+"\n")
@@ -147,7 +153,8 @@ func stageRegistrations(p *prefix) {
 	p.registrations()
 }
 
-// setTheme switches an existing prefix to Windows 7 Basic or Windows Classic.
+// setTheme switches an existing prefix to Windows 7 (Aero), Windows 7 Basic or
+// Windows Classic, as Personalization does.
 func setTheme(path, theme, wine string) {
 	config := loadObject(filepath.Join(path, marker))
 	if wine == "" {
@@ -164,6 +171,11 @@ func setTheme(path, theme, wine string) {
 	}
 	func() {
 		defer p.stop()
+		// The first Wine program in a prefix of another Wine build has Wine
+		// update it (setup.sh sets the theme before the stage): once.
+		if !p.live && shellprefix.WineOutdated(p.Path, p.Wine) {
+			p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second})
+		}
 		p.wallpaper()
 		appearance(p)
 	}()
@@ -295,6 +307,13 @@ func fontsCurrent(dest, lang string) bool {
 	return true
 }
 
+// fontsSettled tells whether the fonts need no update before this login. In a
+// session of another locale than the prefix's Wine clears the font links at
+// each start, and an update here would only be undone, at every login.
+func fontsSettled(dest, lang string) bool {
+	return shellprefix.OtherLocale(locales[lang]) || fontsCurrent(dest, lang)
+}
+
 // mtime is str(int(path.stat().st_mtime)).
 func mtime(info os.FileInfo) string {
 	t := info.ModTime()
@@ -306,6 +325,8 @@ func mtime(info os.FileInfo) string {
 }
 
 func stage(dest, wine string) {
+	samefile.Use(dest)
+	defer samefile.Save()
 	config := loadObject(filepath.Join(dest, marker))
 	if wine == "" {
 		wine = str(config, "wine")
@@ -322,6 +343,14 @@ func stage(dest, wine string) {
 	if info, err := os.Stat(inf); err == nil && info.Mode().IsRegular() {
 		wineCurrent = current == mtime(info)
 	}
+	if !wineCurrent {
+		// Before any other Wine program, which would start an update by itself.
+		fmt.Println("Updating the Windows 7 shell prefix to this Wine")
+		func() {
+			defer p.stop()
+			p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second})
+		}()
+	}
 	var applied []string
 	if shellprefix.IsFile(version) {
 		applied = pystr.Fields(shellprefix.ReadText(version))
@@ -332,28 +361,44 @@ func stage(dest, wine string) {
 	englishFolders(p)
 	if haveAssets {
 		assets = pypath.Clean(asString(assetsValue))
+		useImmersive(assets)
 		systemIcons(dest, assets)
 		notepadStrings(dest, assets)
 		copyFonts(dest, assets)
 		controlsStrings(p, assets)
 		startPanelDefaults(p, assets)
+		folderPictures(p)
 		devices(p, assets)
 		tray(p, assets)
 		sounds(p, assets)
 		pointerSchemes(p, assets)
 		apps(p, assets)
 		settingsDialogs(p, assets)
+		p.extensions(assets)
+		servicesConsole(p, winerun.LoginName())
+		vistaLicences(p)
+		vistaPowerPlans(p)
+		vistaClients(p)
+		licenses(p, assets)
 		registerFonts(p, assets)
 		inputLanguages(p, assets)
+		shellManifest(p, assets)
 		network(p, assets)
 		branding(p, assets)
 		classicStyle(p, assets)
 		themeFiles(dest, assets)
+		taskbarPins(p)
 		countryTheme(p, assets)
 		if !shellprefix.Exists(filepath.Join(dest, ".w7-quick-launch")) && shellprefix.IsDir(pypath.Join(assets, "quicklaunch")) {
 			func() {
 				defer p.stop()
 				quickLaunch(p, assets, winerun.LoginName())
+			}()
+		}
+		if !shellprefix.Exists(filepath.Join(dest, ".w7-user-programs")) && shellprefix.IsDir(pypath.Join(assets, "userprograms")) {
+			func() {
+				defer p.stop()
+				userShortcuts(p, assets, winerun.LoginName())
 			}()
 		}
 		if shellOnlyFiles(p, assets) {
@@ -365,36 +410,59 @@ func stage(dest, wine string) {
 		}
 	}
 	accounts(p)
+	shellprefix.MarkFolders(dest)
 	versionString := strconv.Itoa(VERSION)
-	if wineCurrent && len(applied) == 2 && applied[0] == versionString && applied[1] == current && fontsCurrent(dest, p.Lang) {
+	// A shell DLL that the media's files have since the prefix was made is placed as with a new VERSION.
+	complete := !haveAssets || !nativeMissing(p, assets)
+	if complete && wineCurrent && len(applied) == 2 && applied[0] == versionString && applied[1] == current && fontsSettled(dest, p.Lang) {
 		p.placeFiles()
+		immersive(p, assets)
 		return
 	}
-	fmt.Println("Updating the Windows 7 shell prefix")
-	firstIsVersion := len(applied) > 0 && applied[0] == versionString
+	fmt.Printf("Updating the %s shell prefix\n", product)
+	firstIsVersion := complete && len(applied) > 0 && applied[0] == versionString
 	number, numbered := appliedNumber(applied)
 	func() {
 		defer p.stop()
-		if !wineCurrent {
-			p.timed(900, "wineboot", "-u")
-		}
 		if !firstIsVersion && haveAssets {
 			if !(numbered && number >= 7) {
 				p.wow64Registry(assets)
 			}
+			nativeFiles(p, assets)
 			wow64Files(p, assets, uiLanguage(assets))
 			p.overrides()
 			zoneNames(p, assets)
 		}
+		if haveAssets && (!wineCurrent || !firstIsVersion) {
+			p.restoreClasses(assets)
+		}
 		p.registrations()
 		if haveAssets && (!wineCurrent || !firstIsVersion) {
 			p.proxies(assets)
+			p.startButton()
 		}
 		if numbered && number < 9 {
 			appearance(p)
 		}
+		if numbered && number < 29 && classicColors(p) {
+			visualStyle(p)
+		}
+		if numbered && number < 29 && haveAssets {
+			p.restoreTheme(assets)
+			p.windowColor()
+		}
 		if numbered && number < 10 {
 			effects(p)
+		}
+		if numbered && number < 35 {
+			// Magnifier no longer needs another version
+			p.Try("reg", "delete", `HKCU\Software\Wine\AppDefaults\magnify.exe`, "/f")
+		}
+		if numbered && number < 34 {
+			p.trayIcons()
+		}
+		if numbered && number < 30 && ownDocuments() {
+			documents(p, winerun.LoginName())
 		}
 	}()
 	p.placeFiles()
@@ -411,6 +479,14 @@ func stage(dest, wine string) {
 			markFolders(p, winerun.LoginName())
 		}()
 	}
+	if numbered && number < 28 && len(themes) > 1 {
+		// Once: until then the session's settings said whether there was glass,
+		// and this value nothing. Personalization changes it from now on.
+		func() {
+			defer p.stop()
+			p.regDword(`HKCU\Software\Microsoft\Windows\DWM`, "Composition", 1)
+		}()
+	}
 	if numbered && number < 27 {
 		// Once: Windows 7 seeds the list of frequently used programs at
 		// the next logon, now that it finds them (englishFolders) and
@@ -420,6 +496,10 @@ func stage(dest, wine string) {
 			p.Try("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, "/v", "StartMenuInit", "/f")
 		}()
 	}
+	if haveAssets {
+		editionID(p, assets)
+	}
+	immersive(p, assets)
 	current = ""
 	if shellprefix.IsFile(timestamp) {
 		current = pystr.Strip(shellprefix.ReadText(timestamp))
@@ -479,8 +559,13 @@ func utf8Text(data []byte) (text string, ok bool) {
 }
 
 // Main runs `w4w win7 create|theme|stage|builtin ...` and returns the exit status.
-func Main(args []string) int {
-	parser := argparse.New("w4w win7", description)
+func Main(args []string) int { return run("w4w win7", description, args) }
+
+// themes: Windows 8 has no Windows Classic.
+var themes = []string{"aero", "basic", "classic"}
+
+func run(name, about string, args []string) int {
+	parser := argparse.New(name, about)
 	commands := parser.Subparsers("command", true)
 	p := commands.AddParser("create", "")
 	p.Positional("assets", argparse.Arg{})
@@ -491,10 +576,10 @@ func Main(args []string) int {
 		wine = "wine"
 	}
 	p.Option(argparse.Arg{Default: wine}, "--wine")
-	p.Option(argparse.Arg{Choices: []string{"basic", "classic"}, Default: "basic"}, "--theme")
+	p.Option(argparse.Arg{Choices: themes, Default: themes[0]}, "--theme")
 	p = commands.AddParser("theme", "switch to Windows 7 Basic or Windows Classic")
 	p.Positional("prefix", argparse.Arg{})
-	p.Positional("theme", argparse.Arg{Choices: []string{"basic", "classic"}})
+	p.Positional("theme", argparse.Arg{Choices: themes})
 	p.Option(argparse.Arg{}, "--wine")
 	p = commands.AddParser("stage", "")
 	p.Positional("prefix", argparse.Arg{})
@@ -515,7 +600,7 @@ func Main(args []string) int {
 	path, err := pypath.ResolveStrict(ns.String("prefix"))
 	shellprefix.Must(err)
 	if !shellprefix.IsFile(filepath.Join(path, marker)) {
-		return exit.Report("", exit.Fail("Not a Windows 7 shell prefix"))
+		return exit.Report("", exit.Fail("Not a %s shell prefix", product))
 	}
 	switch ns.String("command") {
 	case "theme":

@@ -1,6 +1,8 @@
 package win7
 
 import (
+	"bytes"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,15 +21,19 @@ import (
 )
 
 const (
-	marker = "win7-shell.json"
+	// shellPath: the session's shell, Windows 7's explorer.exe.
+	shellPath = `C:\w7\w7-explorer.exe`
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 27
+	VERSION = 36
 	// Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 	sxs        = "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
 	tempPrefix = ".w7-stage-"
 )
 
 var locales = map[string]string{"ja": "ja_JP.UTF-8", "en": "en_US.UTF-8"}
+
+// marker is the file that tells the kind of a prefix.
+var marker = "win7-shell.json"
 
 // Windows 7's names of shell items whose registration wine.inf writes with Wine's own string.
 var names = [][2]string{
@@ -39,13 +45,16 @@ var names = [][2]string{
 
 // Windows 7's shell DLLs native in every program but Wine's own.
 var native = []string{"explorerframe", "shell32", "shlwapi", "propsys", "shdocvw", "dui70", "duser", "profapi",
-	"thumbcache", "linkinfo"}
+	"thumbcache", "linkinfo", "comdlg32", "winbrand"}
 
 // Those of native that Wine has no DLL of.
 var noBuiltin = []string{"dui70", "duser", "thumbcache", "linkinfo"}
 
 // Native in the shell only.
-var shellOnly = []string{"sndvolsso", "winbrand", "shacct", "authui", "printui", "compstui"}
+var shellOnly = []string{"sndvolsso", "shacct", "authui", "printui", "compstui"}
+
+// Left out of the shell, whatever Wine or the media have.
+var shellDisabled []string
 
 // Wine's programs that keep Wine's shell DLLs.
 var winePrograms = []string{"explorer.exe", "winemenubuilder.exe", "winebrowser.exe", "wineboot.exe", "services.exe",
@@ -97,11 +106,13 @@ type prefix struct {
 	theme string
 	// The session runs in the prefix (set_theme): its server must stay.
 	live bool
+	// Lines of a .reg file to write (regbatch.go)
+	registry []string
 }
 
 func newPrefix(path, wine, lang string) *prefix {
 	resolved := shellprefix.ResolveWine(wine)
-	theme := "basic"
+	theme := themes[0]
 	if data, err := os.ReadFile(filepath.Join(path, marker)); err == nil && utf8.Valid(data) {
 		if v, err := pyjson.Loads([]byte(textenc.Universal(string(data)))); err == nil {
 			o, ok := v.(*pyjson.Object)
@@ -142,6 +153,7 @@ func (p *prefix) timed(seconds int, args ...string) {
 }
 
 func (p *prefix) wait() {
+	p.flush()
 	if p.live {
 		return
 	}
@@ -149,13 +161,47 @@ func (p *prefix) wait() {
 }
 
 func (p *prefix) stop() {
+	p.flush()
 	if p.live {
 		return
 	}
 	p.Kill()
 }
 
-func (p *prefix) place(source, target string) { shellprefix.Place(source, target, tempPrefix) }
+// It takes the place of a file of the same name for Windows: Wine's names are in small letters.
+func (p *prefix) place(source, target string) {
+	target = p.existing(target)
+	shellprefix.Place(source, target, tempPrefix)
+	names, err := os.ReadDir(filepath.Dir(target))
+	shellprefix.Must(err)
+	for _, entry := range names {
+		if name := entry.Name(); name != filepath.Base(target) && strings.EqualFold(name, filepath.Base(target)) && !entry.IsDir() {
+			shellprefix.Must(os.Remove(filepath.Join(filepath.Dir(target), name)))
+		}
+	}
+}
+
+// existing is PATH in the prefix, spelled as what is there already.
+func (p *prefix) existing(path string) string {
+	rest, err := filepath.Rel(p.Path, path)
+	if err != nil || strings.HasPrefix(rest, "..") {
+		return path
+	}
+	result := p.Path
+	for _, part := range strings.Split(rest, string(filepath.Separator)) {
+		if _, err := os.Lstat(filepath.Join(result, part)); err != nil {
+			entries, _ := os.ReadDir(result)
+			for _, entry := range entries {
+				if strings.EqualFold(entry.Name(), part) {
+					part = entry.Name()
+					break
+				}
+			}
+		}
+		result = filepath.Join(result, part)
+	}
+	return result
+}
 
 // copy copies DLL to TARGET, and its MUI file (MUI, if any) to the language's folder beside it.
 func (p *prefix) copy(dll, mui, target string) {
@@ -195,9 +241,21 @@ func (p *prefix) placeFiles() {
 			p.place(mui, filepath.Join(alias, filepath.Base(filepath.Dir(mui)), "explorer.exe.mui"))
 		}
 	}
-	rundll32 := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows/rundll32.exe")
-	if shellprefix.IsFile(rundll32) {
-		p.place(rundll32, filepath.Join(p.Path, "drive_c/w7/w7-rundll32.exe"))
+	// Copies of Wine's rundll32 and control that get Windows 7's DLLs (Wine
+	// patches 0361 and 0375): its rundll32 entry points, and its Control
+	// Panel pages that Wine's shell32 cannot open (a .theme file's).
+	for _, program := range []string{"rundll32", "control"} {
+		source := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows", program+".exe")
+		if shellprefix.IsFile(source) {
+			p.place(source, filepath.Join(p.Path, "drive_c/w7/w7-"+program+".exe"))
+		}
+	}
+	// Windows 7's Task Manager and later ones load it; a prefix made before Wine had it has none.
+	for arch, folder := range map[string]string{"x86_64": "system32", "i386": "syswow64"} {
+		counters := filepath.Join(p.WineRoot(), "lib/wine", arch+"-windows", "pcwum.dll")
+		if shellprefix.IsFile(counters) {
+			p.place(counters, filepath.Join(p.Path, "drive_c/windows", folder, "pcwum.dll"))
+		}
 	}
 	wineControls := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows/comctl32_v6.dll")
 	assembly := filepath.Join(p.Path, "drive_c/windows/winsxs", sxs, "comctl32.dll")
@@ -223,11 +281,21 @@ func (p *prefix) overrides() {
 		p.Try("reg", "delete", `HKCU\Software\Wine\DllOverrides`, "/v", name, "/f")
 		p.reg(`HKCU\Software\Wine\AppDefaults\w7-explorer.exe\DllOverrides`, name, "native")
 	}
-	p.reg(`HKCU\Software\Wine\AppDefaults\dllhost.exe\DllOverrides`, "comctl32", "builtin")
+	for _, name := range shellDisabled {
+		p.reg(`HKCU\Software\Wine\AppDefaults\w7-explorer.exe\DllOverrides`, name, "")
+	}
+	p.surrogateControls()
 	for _, vs := range [][2]string{{"/reg:64", "system32"}, {"/reg:32", "syswow64"}} {
 		p.Run("reg", "add", `HKCR\CLSID\`+proxyClsid+`\InProcServer32`, "/ve", "/t", "REG_EXPAND_SZ",
 			"/d", `%SystemRoot%\`+vs[1]+`\`+proxyName+".dll", "/f", vs[0])
 	}
+}
+
+// surrogateControls lets dllhost.exe have Common Controls 6 as any other program: Windows' DLLs in it
+// use Windows' own. Older prefixes gave them Wine's, and Windows 10's Properties windows, which run in
+// it, crashed without the shell's image lists.
+func (p *prefix) surrogateControls() {
+	p.Try("reg", "delete", `HKCU\Software\Wine\AppDefaults\dllhost.exe\DllOverrides`, "/v", "comctl32", "/f")
 }
 
 // builtin gives PROGRAM Wine's shell DLLs instead of Windows 7's, or (UNDO) Windows 7's again.
@@ -293,25 +361,97 @@ func (p *prefix) proxies(assets string) {
 		if len(lines) == 2 {
 			continue
 		}
-		file, err := os.CreateTemp("", "tmp*.reg")
+		p.importLines(set.regedit, lines)
+	}
+}
+
+// shellClassHead: the registrations that Wine's own shell32 and wine.inf
+// write over: the folder shortcut, Network, Computer, Control Panel, Printers,
+// Documents, Recycle Bin and Internet folders' names, icons and attributes, the
+// New menu's Folder, and what the known folders are. (Vista's Start menu searches
+// "ControlPanelFolder", and ends with Windows 7's name for it.)
+var shellClassHead = regexp.MustCompile(`(?i)^\[(HKEY_LOCAL_MACHINE\\Software\\(Wow6432Node\\)?Microsoft\\Windows\\CurrentVersion\\Explorer\\FolderDescriptions\\\{[^\\\]]*\}|HKEY_CLASSES_ROOT\\(CLSID\\\{(` + strings.Join([]string{
+	"0AFACED1-E828-11D1-9187-B532F1E9575D", "208D2C60-3AEA-1069-A2D7-08002B30309D",
+	"20D04FE0-3AEA-1069-A2D8-08002B30309D", "21EC2020-3AEA-1069-A2DD-08002B30309D",
+	"2227A280-3AEA-1069-A2DE-08002B30309D", "450D8FBA-AD25-11D0-98A8-0800361B1103",
+	"645FF040-5081-101B-9F08-00AA002F954E", "871C5380-42A0-1069-A2EA-08002B30309D"}, "|") +
+	`)\}|Folder\\ShellNew))(\\[^\]]*)?\]`)
+
+// shellClasses is those registrations in TEXT (a .reg file), without the class servers.
+func shellClasses(text string) []string {
+	var lines []string
+	for _, section := range splitSections(text, true) {
+		head, _, _ := strings.Cut(section, "\n")
+		if shellClassHead.MatchString(head) && serverHead.FindString(head) == "" {
+			lines = append(lines, strings.TrimRight(section, "\r\n"), "")
+		}
+	}
+	return lines
+}
+
+// restoreClasses registers Windows' shell folders again after a Wine update.
+func (p *prefix) restoreClasses(assets string) {
+	for _, set := range [][2]string{{"registry.reg", "regedit"}, {"registry-wow64.reg", `C:\windows\syswow64\regedit.exe`}} {
+		source := pypath.Join(assets, set[0])
+		if !shellprefix.IsFile(source) {
+			continue
+		}
+		data, err := os.ReadFile(source)
 		shellprefix.Must(err)
-		_, err = file.Write(textenc.UTF16Bytes(strings.Join(lines, "\r\n") + "\r\n"))
-		shellprefix.Must(err)
-		shellprefix.Must(file.Close())
-		func() {
-			defer os.Remove(file.Name())
-			p.timed(600, set.regedit, "/s", windowsPath(file.Name()))
-			p.wait()
-		}()
+		if lines := shellClasses(decodeReg(data)); len(lines) > 0 {
+			p.importLines(set[1], append([]string{"Windows Registry Editor Version 5.00", ""}, lines...))
+		}
+	}
+}
+
+// importLines gives REGEDIT a .reg file of LINES.
+func (p *prefix) importLines(regedit string, lines []string) {
+	file, err := os.CreateTemp("", "tmp*.reg")
+	shellprefix.Must(err)
+	defer os.Remove(file.Name())
+	_, err = file.Write(textenc.UTF16Bytes(strings.Join(lines, "\r\n") + "\r\n"))
+	shellprefix.Must(err)
+	shellprefix.Must(file.Close())
+	p.timed(600, regedit, "/s", windowsPath(file.Name()))
+	p.wait()
+}
+
+// internetFolder registers Wine's ieframe.dll for the shell's Internet folder as Internet Explorer
+// does: the shell gives it the web addresses typed in a folder window. Windows 10's has its own.
+func (p *prefix) internetFolder() {
+	if shellVersion == "10" {
+		return
+	}
+	names := []string{"HideAsDeletePerUser"}
+	if shellVersion == "" || shellVersion == "vista" {
+		names = append(names, "WantsParseDisplayName", "HideFolderVerbs", "HideOnDesktopPerUser")
+	}
+	key := `HKCR\CLSID\{871C5380-42A0-1069-A2EA-08002B30309D}\ShellFolder`
+	for _, view := range []string{"/reg:64", "/reg:32"} {
+		p.Run("reg", "add", key, "/v", "Attributes", "/t", "REG_DWORD", "/d", "0x24", "/f", view)
+		if len(names) == 1 {
+			p.Run("reg", "add", key, "/v", "FolderValueFlags", "/t", "REG_DWORD", "/d", "0x20212", "/f", view)
+		}
+		for _, name := range names {
+			p.Run("reg", "add", key, "/v", name, "/t", "REG_SZ", "/d", "", "/f", view)
+		}
 	}
 }
 
 // registrations writes what a Wine update of the prefix, or Wine's font setup, rewrites.
 func (p *prefix) registrations() {
+	p.internetFolder()
 	for _, kv := range x11Driver {
 		p.reg(`HKCU\Software\Wine\X11 Driver`, kv[0], kv[1])
 	}
 	nt := `HKLM\Software\Microsoft\Windows NT\CurrentVersion`
+	// Whom the About dialogs name.
+	if owner := shellprefix.RegistryValues(filepath.Join(p.Path, "system.reg"),
+		`Software\\Microsoft\\Windows NT\\CurrentVersion`)["RegisteredOwner"]; owner == "" || owner == `""` {
+		for _, view := range []string{"/reg:64", "/reg:32"} {
+			p.Run("reg", "add", nt, "/v", "RegisteredOwner", "/d", winerun.LoginName(), "/f", view)
+		}
+	}
 	if p.Lang == "ja" && windowsFonts(p.Path) {
 		for _, name := range []string{"MS Shell Dlg", "MS Shell Dlg 2"} {
 			p.Try("reg", "delete", nt+`\FontLink\SystemLink`, "/v", name, "/f")
@@ -340,6 +480,19 @@ func (p *prefix) registrations() {
 		p.reg(nt+`\FontSubstitutes`, "MS Shell Dlg", "Microsoft Sans Serif")
 		p.reg(nt+`\FontSubstitutes`, "MS Shell Dlg 2", "Tahoma")
 	}
+	if shellVersion == "vista" {
+		// Network's picture is in NetworkExplorer.dll, which is not there: imageres.dll has it too
+		for _, view := range []string{"/reg:64", "/reg:32"} {
+			p.Run("reg", "add", `HKCR\CLSID\{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}\DefaultIcon`, "/ve", "/t", "REG_EXPAND_SZ",
+				"/d", `%SystemRoot%\system32\imageres.dll,-25`, "/f", view)
+		}
+	}
+	// Wine's Unix root folder ("/") is no item of Windows' desktop, which the folder tree lists
+	for _, view := range []string{"/reg:64", "/reg:32"} {
+		unixRoot := `HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\Namespace\{9D20AAE8-0625-44B0-9CA7-71889C2254D9}`
+		p.Run("reg", "add", unixRoot, "/f", view) // deleting a missing key fails
+		p.Run("reg", "delete", unixRoot, "/f", view)
+	}
 	for _, kv := range names {
 		for _, view := range []string{"/reg:64", "/reg:32"} {
 			p.Run("reg", "add", `HKCR\CLSID\`+kv[0], "/v", "LocalizedString", "/t", "REG_EXPAND_SZ",
@@ -359,15 +512,183 @@ func (p *prefix) registrations() {
 		}
 	}
 	p.Try("reg", "delete", `HKCR\CLSID\{9BA05972-F6A8-11CF-A442-00A0C90A8F39}\InprocServer32`, "/f", "/reg:64")
-	p.reg(nt, "CSDVersion", "Service Pack 1")
-	p.regDword(`HKLM\System\CurrentControlSet\Control\Windows`, "CSDVersion", 0x100)
+	// Explorer has its search boxes (the Start menu's, a folder window's) only
+	// where Windows Search is installed: explorerframe.dll reads its version.
+	p.reg(`HKLM\Software\Microsoft\Windows Search`, "CurrentVersion", searchVersion)
+	// What the boxes open their results with
+	for _, class := range []string{"search", "search-ms"} {
+		p.Run("reg", "add", `HKCR\`+class, "/ve", "/d", "Windows Search Protocol", "/f")
+		p.regKind(`HKCR\`+class, "FriendlyTypeName", `@%SystemRoot%\explorer.exe,-6010`, "REG_EXPAND_SZ")
+		p.reg(`HKCR\`+class, "URL Protocol", "")
+		p.regDword(`HKCR\`+class+`\shell\open`, "ExplorerFlags", 0x12)
+		command := `HKCR\` + class + `\shell\open\command`
+		p.Run("reg", "add", command, "/ve", "/t", "REG_EXPAND_SZ", "/d", `%SystemRoot%\Explorer.exe /separate,/idlist,%I,%L`, "/f")
+		p.reg(command, "DelegateExecute", "{90b9bce2-b6db-4fd3-8451-35917ea1081b}")
+	}
+	p.consoleFont()
+	// The Windows drive's own icon, which shell32.dll shows where Windows started from
+	p.Run("reg", "add", `HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\DriveIcons\C\DefaultIcon`, "/ve", "/t", "REG_EXPAND_SZ",
+		"/d", `%SystemRoot%\system32\imageres.dll,-36`, "/f")
+	// Wine shows the Control Panel in Computer, as Windows did up to XP
+	for _, view := range []string{"/reg:64", "/reg:32"} {
+		p.Try("reg", "delete", `HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\MyComputer\Namespace\{21EC2020-3AEA-1069-A2DD-08002B30309D}`,
+			"/f", view)
+	}
+	if shellVersion == "8" {
+		// Its shell takes another way on 6.1; composition, for one, is only always on from 6.2
+		p.Run("winecfg", "-v", windowsVersion)
+	}
+	p.startButton()
+	if windowsVersion == "win10" {
+		// Explorer's pause at the first logon, a minute, for the animation of Windows' setup
+		p.regDword(`HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer`, "FSIASleepTimeInMs", 0)
+	}
+	if windowsVersion == "win10" && !immersive10 {
+		// The buttons of the immersive shell's task view and notifications
+		p.regDword(`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, "ShowTaskViewButton", 0)
+		p.regDword(`HKCU\Software\Policies\Microsoft\Windows\Explorer`, "DisableNotificationCenter", 1)
+		// The volume icon's and the network icon's panels: Explorer asks the immersive
+		// shell for them, a class that Wine's dcomp.dll has. The clock's would wait
+		// for that shell's start; the class it uses otherwise, timedate.cpl's, is
+		// dcomp.dll's here too.
+		p.regDword(`HKLM\Software\Microsoft\Windows\CurrentVersion\ImmersiveShell`, "UseWin32TrayClockExperience", 1)
+		p.regDword(`HKLM\Software\Microsoft\Windows NT\CurrentVersion\MTCUVC`, "EnableMTCUVC", 1)
+		p.regDword(`HKLM\Software\Microsoft\Windows\CurrentVersion\Control Panel\Settings\Network`, "ReplaceVan", 0)
+		for _, class := range []string{"{C2F03A33-21F5-47FA-B4BB-156362A2F239}", "{A323554A-0FE1-4E49-AEE1-6722465D799F}"} {
+			server := `HKLM\Software\Classes\CLSID\` + class + `\InprocServer32`
+			p.Run("reg", "add", server, "/ve", "/d", `C:\windows\system32\dcomp.dll`, "/f", "/reg:64")
+			p.Run("reg", "add", server, "/v", "ThreadingModel", "/d", "Both", "/f", "/reg:64")
+			p.Run("reg", "add", server, "/v", "LocalServerInProcess", "/d", "", "/f", "/reg:64")
+		}
+	}
+	if servicePack > 0 {
+		p.reg(nt, "CSDVersion", fmt.Sprintf("Service Pack %d", servicePack))
+	} else {
+		p.Try("reg", "delete", nt, "/v", "CSDVersion", "/f")
+	}
+	p.regDword(`HKLM\System\CurrentControlSet\Control\Windows`, "CSDVersion", int64(servicePack)<<8)
 	p.regDword(`HKLM\Software\Wine\LicenseInformation`, "TerminalServices-RemoteConnectionManager-AllowMultipleSessions", 1)
-	p.regDword(`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer`, "EnableAutoTray", 0)
 	icons := `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\HideDesktopIcons\NewStartPanel`
 	for _, clsid := range hiddenDesktopItems {
 		p.regDword(icons, clsid, 1)
 	}
+	// The desktop's Internet item, which parses URLs for Windows 7's shell32
+	// (Wine patch 0097): Windows 7's registration in both views. Wine's
+	// (iexplore.inf) has the attributes as the key's default value and no
+	// WantsParseDisplayName, so ShellExecute found no URL.
+	internet := `HKCR\CLSID\{871C5380-42A0-1069-A2EA-08002B30309D}\ShellFolder`
+	for _, view := range []string{"/reg:64", "/reg:32"} {
+		p.Try("reg", "delete", internet, "/ve", "/f", view)
+		p.Run("reg", "add", internet, "/v", "Attributes", "/t", "REG_DWORD", "/d", "36", "/f", view)
+		for _, name := range []string{"HideAsDeletePerUser", "HideFolderVerbs", "WantsParseDisplayName", "HideOnDesktopPerUser"} {
+			p.Run("reg", "add", internet, "/v", name, "/t", "REG_SZ", "/d", "", "/f", view)
+		}
+	}
+	// Windows Search's version, which the Start menu reads before it shows
+	// its search box (Windows 7 SP1's; its indexer is not part of the prefix,
+	// Explorer searches the folders themselves).
+	p.reg(`HKLM\Software\Microsoft\Windows Search`, "CurrentVersion", "6.1.7601.17514")
 	p.wallpaper()
+}
+
+// consoleFont drops, once, the font that Wine's console chose and saved by
+// itself while the prefix had no Raster Fonts (Wine 0441): without a font it
+// starts with those. Another font is the user's.
+func (p *prefix) consoleFont() {
+	const console, marker = `HKCU\Console`, "Win4WineRasterFonts"
+	if !shellprefix.IsFile(filepath.Join(p.Path, "drive_c/windows/Fonts/dosapp.fon")) || p.Try("reg", "query", console, "/v", marker) == 0 {
+		return
+	}
+	values := shellprefix.RegistryValues(filepath.Join(p.Path, "user.reg"), "Console")
+	if values["FontSize"] == "dword:00100008" {
+		for _, name := range []string{"FaceName", "FontSize", "FontFamily", "FontWeight"} {
+			p.Try("reg", "delete", console, "/v", name, "/f")
+		}
+	}
+	p.reg(console, marker, "1")
+}
+
+// trayNotify is where the taskbar keeps the notification area's icons.
+const trayNotify = `Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\TrayNotify`
+
+var (
+	iconStreams = regexp.MustCompile(`"IconStreams"=hex:([0-9a-f,\\\s]+)`)
+	notHex      = regexp.MustCompile(`[^0-9a-f]`)
+)
+
+// rot13Path is PATH as IconStreams has it: letters by ROT13, then UTF-16.
+func rot13Path(path string) []byte {
+	return textenc.UTF16LEBytes(strings.Map(func(r rune) rune {
+		switch {
+		case r >= 'a' && r <= 'z':
+			return 'a' + (r-'a'+13)%26
+		case r >= 'A' && r <= 'Z':
+			return 'A' + (r-'A'+13)%26
+		}
+		return r
+	}, path))
+}
+
+// renameTrayIcons is Windows 7's and later IconStreams with the shell's icons
+// under Windows' path. Each icon is 1640 bytes from byte 20 on and starts with
+// its program's path in 528 bytes. Nil where nothing changes.
+func renameTrayIcons(streams []byte) []byte {
+	const header, icon, field = 20, 1640, 528
+	old := append(rot13Path(`C:\w7\w7-explorer.exe`), 0, 0)
+	name := make([]byte, field)
+	copy(name, rot13Path(`{F38BF404-1D43-42F2-9305-67DE0B28FC23}\explorer.exe`))
+	out, changed := bytes.Clone(streams), false
+	for at := header; at+icon <= len(out); at += icon {
+		if bytes.HasPrefix(out[at:], old) {
+			copy(out[at:], name)
+			changed = true
+		}
+	}
+	if !changed {
+		return nil
+	}
+	return out
+}
+
+// trayIcons keeps the shell's own icons (network, volume) in the notification
+// area of a prefix that had them under the renamed shell's path: Wine names
+// the shell C:\windows\explorer.exe since, and the taskbar refuses an icon that
+// another program had. The icons no longer all stay beside the clock, as on
+// Windows; the taskbar's own page has that choice.
+func (p *prefix) trayIcons() {
+	p.Try("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer`, "/v", "EnableAutoTray", "/f")
+	_, section, _ := strings.Cut(string(readFile(filepath.Join(p.Path, "user.reg"))), "\n["+strings.ReplaceAll(trayNotify, `\`, `\\`)+"]")
+	section, _, _ = strings.Cut(section, "\n[")
+	value := iconStreams.FindStringSubmatch(section)
+	if value == nil {
+		return
+	}
+	streams, err := hex.DecodeString(notHex.ReplaceAllString(value[1], ""))
+	if err != nil {
+		return
+	}
+	if streams = renameTrayIcons(streams); streams == nil {
+		return
+	}
+	digits := make([]string, len(streams))
+	for i, b := range streams {
+		digits[i] = fmt.Sprintf("%02x", b)
+	}
+	p.importLines("regedit", []string{"Windows Registry Editor Version 5.00", "", `[HKEY_CURRENT_USER\` + trayNotify + "]",
+		`"IconStreams"=hex:` + strings.Join(digits, ","), ""})
+}
+
+// searchVersion is Windows 7 SP1's version of Windows Search.
+const searchVersion = "7.00.7601.17514"
+
+// startButton registers Windows 8.1's Start button picture: twinui.dll's, which
+// proxies registers, is made of DirectComposition visuals, and Explorer ends
+// without them; Wine's dcomp.dll has one that paints on the button.
+func (p *prefix) startButton() {
+	if windowsVersion == "win81" {
+		p.Run("reg", "add", `HKLM\Software\Classes\CLSID\{61625667-893E-4707-B925-A82B528C00B8}\InprocServer32`, "/ve",
+			"/d", `C:\windows\system32\dcomp.dll`, "/f", "/reg:64")
+	}
 }
 
 // wallpaper sets Windows 7's wallpaper; none in Windows Classic.

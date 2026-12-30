@@ -257,7 +257,7 @@ func userProfile(p *prefix, user string) {
 	}
 	homeINI := filepath.Join(p.Path, "dosdevices/h:/desktop.ini")
 	hadINI := shellprefix.Exists(homeINI)
-	p.Try(tool)
+	p.Try(append([]string{tool}, profileArguments()...)...)
 	if !hadINI && shellprefix.IsFile(homeINI) {
 		shellprefix.Must(os.Remove(homeINI))
 	}
@@ -271,7 +271,7 @@ func userProfile(p *prefix, user string) {
 	if shellprefix.Exists(ini) {
 		shellprefix.Must(os.Remove(ini))
 	}
-	writeINI(ini, linksINI)
+	writeINI(ini, linksNames())
 	path := shellprefix.WindowsC(ini, p.driveC())
 	p.attrib("+h", path)
 	p.attrib("+s", path)
@@ -315,6 +315,32 @@ func startMenu(p *prefix, assets, user string) {
 	}
 }
 
+// explorerLink is Windows Explorer's Start menu item (apps/shortcuts.json).
+const explorerLink = `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories\Windows Explorer.lnk`
+
+// taskbarPins pins Windows Explorer to the taskbar at the next logon, once.
+// Windows 7 pins it at a user's first logon (with Internet Explorer and
+// Windows Media Player, which the prefix does not have); w4w's helper runs
+// the item's "Pin to Taskbar" verb from RunOnce, once the shell is up.
+func taskbarPins(p *prefix) {
+	markerPath := filepath.Join(p.Path, ".w7-taskbar-pins")
+	helper := pypath.Join(winerun.Root(), ".local/bridge/taskbar-pin.exe")
+	if shellprefix.Exists(markerPath) || !shellprefix.IsFile(cPath(p, explorerLink)) {
+		return
+	}
+	if !shellprefix.IsFile(helper) {
+		fmt.Printf("Skipping the taskbar's Windows Explorer pin: missing %s (run bridge-wm/build.sh)\n", helper)
+		return
+	}
+	p.place(helper, filepath.Join(p.Path, "drive_c/w7/taskbar-pin.exe"))
+	func() {
+		defer p.stop()
+		p.reg(`HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce`, "win4wine taskbar pins",
+			`C:\w7\taskbar-pin.exe "`+explorerLink+`"`)
+	}()
+	shellprefix.WriteText(markerPath, "1\n")
+}
+
 // quickLaunch copies the default user's Quick Launch items, once.
 func quickLaunch(p *prefix, assets, user string) {
 	source := pypath.Join(assets, "quicklaunch")
@@ -333,6 +359,37 @@ func quickLaunch(p *prefix, assets, user string) {
 	}
 	if shellprefix.IsFile(filepath.Join(folder, "desktop.ini")) {
 		p.markSystem(shellprefix.WindowsC(folder, p.driveC()))
+	}
+	shellprefix.WriteText(markerPath, "1\n")
+}
+
+// userShortcuts copies Explorer's own items of a new user's Start menu and of
+// the Win+X menu, once. Explorer pins its item to the taskbar at the first
+// logon only: one that had none of them then has that step once more
+// (StartMenuInit), unless something is pinned already.
+func userShortcuts(p *prefix, assets, user string) {
+	markerPath := filepath.Join(p.Path, ".w7-user-programs")
+	if shellprefix.Exists(markerPath) || !shellprefix.IsDir(pypath.Join(assets, "userprograms")) {
+		return
+	}
+	for _, f := range [][2]string{{"userprograms", "Roaming/Microsoft/Windows/Start Menu/Programs"}, {"winx", "Local/Microsoft/Windows/WinX"}} {
+		source := pypath.Join(assets, f[0])
+		folder := filepath.Join(p.Path, "drive_c/users", user, "AppData", f[1])
+		for _, item := range shellprefix.RGlob(source, "*") {
+			target := filepath.Join(folder, shellprefix.Relative(item, source))
+			if !shellprefix.IsFile(item) || shellprefix.Exists(target) {
+				continue
+			}
+			shellprefix.Must(os.MkdirAll(filepath.Dir(target), 0o777))
+			shellprefix.CopyFile(item, target)
+			if filepath.Base(target) == "desktop.ini" {
+				p.markSystem(shellprefix.WindowsC(filepath.Dir(target), p.driveC()))
+			}
+		}
+	}
+	if _, pinned := shellprefix.RegistryValues(filepath.Join(p.Path, "user.reg"),
+		`Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband`)["Favorites"]; !pinned {
+		p.Try("reg", "delete", `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced`, "/v", "StartMenuInit", "/f")
 	}
 	shellprefix.WriteText(markerPath, "1\n")
 }
@@ -380,6 +437,39 @@ func systemFiles(p *prefix, assets, folder, title string) {
 	func() {
 		defer p.stop()
 		p.timed(600, "regedit", "/s", windowsPath(registry))
+		p.wait()
+	}()
+	shellprefix.WriteText(markerPath, digest+"\n")
+}
+
+// systemFilesWow64 places FOLDER's 32-bit files (FOLDER/wow64) in syswow64 and
+// registers them in the registry's 32-bit view.
+func systemFilesWow64(p *prefix, assets, folder, title string) {
+	source := pypath.Join(assets, folder, "wow64")
+	registry := pypath.Join(assets, "registry-"+folder+"-wow64.reg")
+	if !shellprefix.IsDir(source) || !shellprefix.IsFile(registry) {
+		return
+	}
+	ui, target := uiLanguage(assets), filepath.Join(p.Path, "drive_c/windows/syswow64")
+	paths := shellprefix.IterDir(source)
+	shellprefix.SortPaths(paths)
+	for _, path := range paths {
+		if shellprefix.IsFile(path) {
+			p.place(path, filepath.Join(target, filepath.Base(path)))
+		}
+	}
+	for _, path := range shellprefix.Glob(source, ui+"/*.mui") {
+		p.place(path, filepath.Join(target, ui, filepath.Base(path)))
+	}
+	markerPath := filepath.Join(p.Path, ".w7-"+folder+"-wow64")
+	digest := sha256Hex(readFile(registry))
+	if shellprefix.IsFile(markerPath) && pystr.Strip(shellprefix.ReadText(markerPath)) == digest {
+		return
+	}
+	fmt.Printf("Registering %s\n", title)
+	func() {
+		defer p.stop()
+		p.timed(600, `C:\windows\syswow64\regedit.exe`, "/s", windowsPath(registry))
 		p.wait()
 	}()
 	shellprefix.WriteText(markerPath, digest+"\n")
@@ -559,8 +649,64 @@ func edition(assets string) any {
 	return v
 }
 
+// editionID gives the registry the edition of the user's media, which Wine's
+// GetProductInfo reports: Explorer takes the taskbar's first pins and the text
+// of Windows 10's search box from it. Wine's own is always "Professional".
+func editionID(p *prefix, assets string) {
+	name, ok := edition(assets).(string)
+	if !ok || name == "" {
+		return
+	}
+	const key = `Software\Microsoft\Windows NT\CurrentVersion`
+	section := strings.ReplaceAll(key, `\`, `\\`)
+	for value, have := range shellprefix.RegistryValues(filepath.Join(p.Path, "system.reg"), section) {
+		if strings.EqualFold(value, "EditionID") && have == `"`+name+`"` {
+			return
+		}
+	}
+	defer p.stop()
+	p.reg(`HKLM\`+key, "EditionID", name)
+	p.reg(`HKLM\Software\Wow6432Node\Microsoft\Windows NT\CurrentVersion`, "EditionID", name)
+}
+
+// aeroPolicies: what the edition's product policy says of Aero (1 on Windows 7
+// Ultimate, measured there). Without CompositionAllowed, themeui.dll takes the
+// edition for one without glass and does not write a theme's Composition, so
+// Windows 7 Basic stayed glass; without ThumbnailsAllowed the taskbar has no
+// previews. Flip 3D's and the transitions' are left out: Wine has neither.
+var aeroPolicies = []string{"Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed",
+	"Microsoft-Windows-DesktopWindowManager-Core-ThumbnailsAllowed",
+	"Microsoft-Windows-DesktopWindowManager-Core-LivePreviewAllowed", "explorer-AeroAnimationAllowed",
+	"Microsoft-Windows-DesktopWindowManager-Core-CompositionAllowed"}
+
+// accessoryLicenses: what the product policy of the editions with Sticky Notes
+// and Snipping Tool says of them (Home Premium and higher); they end at once
+// without. The lower editions do not have them.
+var accessoryLicenses = []string{"StickyNotesLicensing-Enabled", "SnippingToolLicensing-Enabled"}
+
+func licenses(p *prefix, assets string) {
+	if !shellprefix.IsFile(pypath.Join(assets, "apps/accessories.json")) {
+		return
+	}
+	switch name, _ := edition(assets).(string); strings.ToLower(name) {
+	case "homepremium", "professional", "enterprise", "ultimate":
+	default:
+		return
+	}
+	values := shellprefix.RegistryValues(filepath.Join(p.Path, "system.reg"), `Software\\Wine\\LicenseInformation`)
+	for _, name := range accessoryLicenses {
+		if _, ok := values[name]; !ok {
+			func() {
+				defer p.stop()
+				p.regDword(`HKLM\Software\Wine\LicenseInformation`, name, 1)
+			}()
+		}
+	}
+}
+
 func settingsDialogs(p *prefix, assets string) {
 	systemFiles(p, assets, "settings", "the settings dialogs")
+	systemFilesWow64(p, assets, "settings", "the settings dialogs' 32-bit parts")
 	userReg, systemReg := filepath.Join(p.Path, "user.reg"), filepath.Join(p.Path, "system.reg")
 	if shellprefix.IsFile(pypath.Join(assets, "settings/desk.cpl")) {
 		if v, ok := shellprefix.RegistryValues(userReg, `Software\\Wine\\DllOverrides`)["desk.cpl"]; !ok || v != `"native"` {
@@ -573,8 +719,20 @@ func settingsDialogs(p *prefix, assets string) {
 			}()
 		}
 	}
+	// Programs and Features. control.exe keeps Wine's own appwiz.cpl: Wine's
+	// mshtml and mscoree install Gecko and Mono with "control.exe appwiz.cpl
+	// install_gecko". (The shell's control.exe opens the page: Wine patch 0482.)
+	if shellprefix.IsFile(pypath.Join(assets, "settings/appwiz.cpl")) {
+		if v, ok := shellprefix.RegistryValues(userReg, `Software\\Wine\\DllOverrides`)["appwiz.cpl"]; !ok || v != `"native"` {
+			func() {
+				defer p.stop()
+				p.reg(`HKCU\Software\Wine\AppDefaults\control.exe\DllOverrides`, "appwiz.cpl", "builtin")
+				p.reg(`HKCU\Software\Wine\DllOverrides`, "appwiz.cpl", "native")
+			}()
+		}
+	}
 	if shellprefix.IsFile(pypath.Join(assets, "settings/desk.cpl")) {
-		if _, ok := shellprefix.RegistryValues(systemReg, `Software\\Wine\\LicenseInformation`)["Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed"]; !ok {
+		if _, ok := shellprefix.RegistryValues(systemReg, `Software\\Wine\\LicenseInformation`)[aeroPolicies[len(aeroPolicies)-1]]; !ok {
 			e := edition(assets)
 			func() {
 				defer p.stop()
@@ -582,8 +740,9 @@ func settingsDialogs(p *prefix, assets string) {
 				if e == "Starter" || e == "Home Basic" {
 					value = 0
 				}
-				p.regDword(`HKLM\Software\Wine\LicenseInformation`,
-					"Microsoft-Windows-DesktopWindowManager-Core-TransparencyAllowed", value)
+				for _, name := range aeroPolicies {
+					p.regDword(`HKLM\Software\Wine\LicenseInformation`, name, value)
+				}
 			}()
 		}
 	}
@@ -717,6 +876,14 @@ const netbtKey = `HKEY_LOCAL_MACHINE\System\CurrentControlSet\Services\NetBT`
 // networkVersion: bump when network()'s own registrations change.
 const networkVersion = 3
 
+// shellManifest puts Windows' WindowsShell.Manifest where Windows' Common Controls 6 reads it: with it
+// the frame of a property sheet is themed in a program without a manifest, such as dllhost.exe.
+func shellManifest(p *prefix, assets string) {
+	if manifest := pypath.Join(assets, "shell/WindowsShell.Manifest"); shellprefix.IsFile(manifest) {
+		p.place(manifest, filepath.Join(p.Path, "drive_c/windows/WindowsShell.Manifest"))
+	}
+}
+
 func network(p *prefix, assets string) {
 	if !shellprefix.IsDir(pypath.Join(assets, "network")) {
 		return
@@ -724,6 +891,9 @@ func network(p *prefix, assets string) {
 	systemFiles(p, assets, "network", "Network Connections")
 	for _, path := range shellprefix.Glob(pypath.Join(assets, "network/DriverStore"), "*/*.inf_loc") {
 		p.place(path, filepath.Join(p.system(), "DriverStore", filepath.Base(filepath.Dir(path)), filepath.Base(path)))
+	}
+	if schema := pypath.Join(assets, "network/schemas/AvailableNetworkInfo.xsd"); shellprefix.IsFile(schema) {
+		p.place(schema, filepath.Join(p.Path, "drive_c/windows/schemas/AvailableNetwork/AvailableNetworkInfo.xsd"))
 	}
 	for _, path := range shellprefix.Glob(pypath.Join(assets, "network/inf"), "*.inf") {
 		p.place(path, filepath.Join(p.Path, "drive_c/windows/inf/win4wine", filepath.Base(path)))
@@ -837,6 +1007,29 @@ func pyStr(v any) string {
 	return pyjson.Dumps(v)
 }
 
+// nativeMissing tells whether the media's files have one of the shell DLLs that the prefix was made without.
+func nativeMissing(p *prefix, assets string) bool {
+	for _, name := range native {
+		if shellprefix.IsFile(pypath.Join(assets, "system32", name+".dll")) &&
+			!shellprefix.IsFile(filepath.Join(p.Path, "drive_c/w7/native", name+".dll")) {
+			return true
+		}
+	}
+	return false
+}
+
+// nativeFiles places those of the shell DLLs in C:\w7\native that the prefix was made without.
+func nativeFiles(p *prefix, assets string) {
+	ui := uiLanguage(assets)
+	for _, name := range native {
+		source := pypath.Join(assets, "system32", name+".dll")
+		target := filepath.Join(p.Path, "drive_c/w7/native", name+".dll")
+		if shellprefix.IsFile(source) && !shellprefix.IsFile(target) {
+			p.copy(source, pypath.Join(assets, "system32", ui, name+".dll.mui"), target)
+		}
+	}
+}
+
 // wow64Files places the 32-bit shell DLLs (and Common Controls 6) in C:\w7\wow64.
 func wow64Files(p *prefix, assets, ui string) {
 	wow64 := filepath.Join(p.Path, "drive_c/w7/wow64")
@@ -850,6 +1043,13 @@ func wow64Files(p *prefix, assets, ui string) {
 				filepath.Join(wow64, renamed+".dll"))
 		}
 	}
+	// Windows 8's uxtheme.dll under a name that no program asks for: Wine's own
+	// reads the colours of immersive windows from it.
+	for _, item := range [][2]string{{"colors/uxtheme.dll", "drive_c/w7/native"}, {"colors/wow64/uxtheme.dll", "drive_c/w7/wow64"}} {
+		if source := pypath.Join(assets, item[0]); shellprefix.IsFile(source) {
+			p.copy(source, "", filepath.Join(p.Path, item[1], "uxcolors.dll"))
+		}
+	}
 	if shellprefix.IsFile(pypath.Join(assets, "sxs/wow64/comctl32.dll")) {
 		p.copy(pypath.Join(assets, "sxs/wow64/comctl32.dll"), pypath.Join(assets, "sxs/wow64", ui, "comctl32.dll.mui"),
 			filepath.Join(wow64, "comctl32.dll"))
@@ -858,6 +1058,9 @@ func wow64Files(p *prefix, assets, ui string) {
 
 func controlsStrings(p *prefix, assets string) {
 	ui := uiLanguage(assets)
+	if manifest := pypath.Join(assets, "sxs/WindowsShell.Manifest"); shellprefix.IsFile(manifest) {
+		p.place(manifest, filepath.Join(p.Path, "drive_c/windows/WindowsShell.Manifest"))
+	}
 	for _, sf := range [][2]string{{pypath.Join(assets, "sxs", ui, "comctl32.dll.mui"), "drive_c/w7"},
 		{pypath.Join(assets, "sxs/wow64", ui, "comctl32.dll.mui"), "drive_c/w7/wow64"}} {
 		if shellprefix.IsFile(sf[0]) && shellprefix.IsFile(filepath.Join(p.Path, sf[1], "comctl32.dll")) {
@@ -881,6 +1084,30 @@ func tryUTF16(path string) (text string, ok bool) {
 		}
 	}()
 	return textenc.Universal(textenc.UTF16(data)), true
+}
+
+// folderPictures lets the shell make its pictures of folders again: those from before Wine's PlgBlt
+// had their pages upright. The files of no known type had an icon by its number, where the shell
+// only knows its own plain page by the position 0.
+func folderPictures(p *prefix) {
+	markerPath := filepath.Join(p.Path, ".w7-folder-pictures")
+	if shellprefix.Exists(markerPath) {
+		return
+	}
+	registry := shellprefix.ReadText(filepath.Join(p.Path, "system.reg"))
+	if _, section, ok := strings.Cut(registry, `[Software\\Classes\\Unknown\\DefaultIcon]`); ok {
+		section, _, _ = strings.Cut(section, "\n[")
+		if strings.Contains(section, `shell32.dll,-1"`) {
+			p.regDefault(`HKCR\Unknown\DefaultIcon`, `%SystemRoot%\System32\shell32.dll,0`, "REG_EXPAND_SZ")
+		}
+	}
+	p.stop()
+	for _, cache := range []string{"IconCache.db", "Microsoft/Windows/Explorer/thumbcache_*.db"} {
+		for _, file := range shellprefix.Glob(p.driveC(), "users/*/AppData/Local/"+cache) {
+			shellprefix.Must(os.Remove(file))
+		}
+	}
+	shellprefix.WriteText(markerPath, "1\n")
 }
 
 func startPanelDefaults(p *prefix, assets string) {
@@ -1049,7 +1276,8 @@ func shellOnlyFiles(p *prefix, assets string) bool {
 	ui := uiLanguage(assets)
 	missing := false
 	for _, fs := range [][2]string{{"native", "system32"}, {"wow64", "syswow64"}} {
-		for _, name := range shellOnly {
+		// winbrand: earlier versions had it for the shell only.
+		for _, name := range append(append([]string{}, shellOnly...), "winbrand") {
 			target := filepath.Join(p.Path, "drive_c/w7", fs[0], name+".dll")
 			if !shellprefix.Exists(target) && shellprefix.IsFile(pypath.Join(assets, fs[1], name+".dll")) {
 				p.copy(pypath.Join(assets, fs[1], name+".dll"), pypath.Join(assets, fs[1], ui, name+".dll.mui"), target)
@@ -1072,7 +1300,12 @@ var programFolders = [][3]string{
 	{`Accessories\System Tools`, "システム ツール", `@%SystemRoot%\system32\shell32.dll,-21788`},
 	{`Accessories\Accessibility`, "", `@%SystemRoot%\system32\shell32.dll,-21760`},
 	{"Games", "ゲーム", `@%SystemRoot%\system32\shell32.dll,-21773`},
+	{systemFolder, "", `@%SystemRoot%\system32\shell32.dll,-21788`},
 }
+
+// systemFolder: Windows 8 and later have it, "Windows System" in the list of
+// all apps, where it is one with the user's own.
+const systemFolder = "System Tools"
 
 // englishFolders moves the Start menu items of the Japanese folders that
 // earlier versions made into programFolders and gives those their
@@ -1085,6 +1318,9 @@ func englishFolders(p *prefix) {
 	var marks []string
 	for _, f := range programFolders {
 		folder := filepath.Join(programs, filepath.FromSlash(strings.ReplaceAll(f[0], `\`, "/")))
+		if f[0] == systemFolder && !shellprefix.IsDir(folder) {
+			continue
+		}
 		if f[1] != "" {
 			mergeFolder(filepath.Join(filepath.Dir(folder), f[1]), folder)
 		}
@@ -1179,20 +1415,14 @@ func mergeNames(old, new string) {
 }
 
 // Those that Wine has too: Windows 7's, where they are.
-var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}}
+var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}, "console": {"mmcndmgr"}}
 
 // appDefaults: settings of Windows 7's programs (AppDefaults\PROGRAM,
 // subkey, name, value). Command Prompt's banner and ver show the Windows
 // version, Windows 7's rather than the prefix's (Windows 10), and its
 // copyright line comes from Windows 7's winbrand.dll (Wine's leaves
-// %WINDOWS_COPYRIGHT%). Magnifier: with Windows 10's version Wine's dwmapi
-// reports desktop composition, and Magnifier opens in full screen, which
-// needs the desktop's own magnification (user32's
-// SetMagnificationDesktopMagnification, which Wine does not have); with
-// Windows 7's, it has no composition and docks at the top of the screen,
-// as on Windows 7 with the Basic or Classic theme.
-var appDefaults = map[string][][3]string{"cmd.exe": {{"", "Version", "win7"}, {`\DllOverrides`, "winbrand", "native"}},
-	"magnify.exe": {{"", "Version", "win7"}}}
+// %WINDOWS_COPYRIGHT%).
+var appDefaults = map[string][][3]string{"cmd.exe": {{"", "Version", "win7"}, {`\DllOverrides`, "winbrand", "native"}}}
 
 // Windows 7's GM collection and the synth driver.
 var midiDrivers = [][3]string{{"swsynth64.dll", `C:\w7\bin\swsynth.dll`, "/reg:64"},
@@ -1230,6 +1460,16 @@ func appInfos(assets string) []string {
 	return shellprefix.Glob(pypath.Join(assets, "apps"), "*.json")
 }
 
+var notepadFont = regexp.MustCompile(`(?m)^\[Software\\\\Microsoft\\\\Notepad\][^\[]*?^"lfFaceName"="System"`)
+
+// notepadDefaults forgets the settings that Wine's Notepad left, whose font
+// is System, for Windows' own Notepad. A font the user chose stays.
+func notepadDefaults(p *prefix) {
+	if user := filepath.Join(p.Path, "user.reg"); shellprefix.IsFile(user) && notepadFont.Match(readFile(user)) {
+		p.Try("reg", "delete", `HKCU\Software\Microsoft\Notepad`, "/f")
+	}
+}
+
 func apps(p *prefix, assets string) {
 	if shellprefix.IsDir(pypath.Join(assets, "apps")) {
 		for _, info := range appInfos(assets) {
@@ -1242,7 +1482,11 @@ func apps(p *prefix, assets string) {
 			}
 			for _, f := range files {
 				it := asObject(f)
-				target := cPath(p, str(it, "target"))
+				file := str(it, "target")
+				if own := userPrograms[1]; strings.HasPrefix(file, own+`\`) {
+					file = commonPrograms + file[len(own):]
+				}
+				target := cPath(p, file)
 				name := pystr.Lower(pypath.Name(target))
 				if strings.HasSuffix(name, ".exe") {
 					programs = append(programs, name)
@@ -1298,7 +1542,11 @@ func apps(p *prefix, assets string) {
 					continue
 				}
 			}
-			fmt.Printf("Installing Windows 7's %s\n", group)
+			fmt.Printf("Installing %s's %s\n", product, group)
+			// Explorer keeps the icons of programs that have changed since
+			for _, cache := range shellprefix.Glob(p.driveC(), "users/*/AppData/Local/IconCache.db") {
+				shellprefix.Must(os.Remove(cache))
+			}
 			func() {
 				defer p.stop()
 				for i, regedit := range []string{"regedit", `C:\windows\syswow64\regedit.exe`} {
@@ -1310,7 +1558,14 @@ func apps(p *prefix, assets string) {
 					p.reg(`HKCU\Software\Wine\DllOverrides`, name, "native,builtin")
 				}
 				for _, name := range sorted {
-					p.reg(`HKCU\Software\Wine\DllOverrides`, name, "native")
+					if name == "notepad.exe" {
+						notepadDefaults(p)
+					}
+					value := "native"
+					if name == "taskmgr.exe" {
+						value = "native,builtin" // syswow64 keeps Wine's: only the 64-bit one lists every program
+					}
+					p.reg(`HKCU\Software\Wine\DllOverrides`, name, value)
 				}
 				for _, name := range defaulted {
 					for _, d := range appDefaults[name] {
@@ -1421,15 +1676,21 @@ func eudc(p *prefix) {
 	}
 }
 
+// commonPrograms is the Start menu that gets every item, also those that Windows
+// puts into a new user's own (userPrograms; the second is Windows 10's).
+const commonPrograms = `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`
+
+var userPrograms = []string{`C:\users\Default\AppData\Roaming\Microsoft\Windows\Start Menu\Programs`,
+	`%USERPROFILE%\AppData\Roaming\Microsoft\Windows\Start Menu\Programs`}
+
 // linkPath is the Windows path of the Start menu item IT, in Windows 7's folders (programFolders); false for none.
 func linkPath(p *prefix, it *pyjson.Object) (string, bool) {
-	programs := `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`
 	folder := strings.TrimRight(str(it, "destinationPath"), `\`)
-	for _, root := range []string{programs, `C:\users\Default\AppData\Roaming\Microsoft\Windows\Start Menu\Programs`} {
+	for _, root := range append([]string{commonPrograms}, userPrograms...) {
 		if strings.HasPrefix(pystr.Lower(folder), pystr.Lower(root)+`\`) {
 			runes := []rune(folder)
 			sub := string(runes[min(len([]rune(root))+1, len(runes)):])
-			return programs + `\` + sub + `\` + str(it, "destinationName"), true
+			return commonPrograms + `\` + sub + `\` + str(it, "destinationName"), true
 		}
 	}
 	return "", false
@@ -1449,6 +1710,15 @@ func links(p *prefix, shortcuts []any) {
 		folder := link[:strings.LastIndex(link, `\`)]
 		target, arguments := str(it, "targetPath"), str(it, "arguments")
 		icon := str(it, "iconPath")
+		// Windows Explorer's item opens the shell itself, so that its
+		// windows group under the item's taskbar pin as on Windows 7
+		// (C:\windows\explorer.exe is Wine's).
+		if pystr.Lower(target) == `c:\windows\explorer.exe` {
+			target = shellPath
+			if strings.HasPrefix(pystr.Lower(icon), `c:\windows\explorer.exe`) {
+				icon = shellPath + icon[len(`c:\windows\explorer.exe`):]
+			}
+		}
 		if strings.HasPrefix(pystr.Lower(target), "shell:") {
 			target = icon
 			if i := strings.LastIndex(icon, ","); i >= 0 {
@@ -1584,17 +1854,43 @@ func effects(p *prefix) {
 // settings sets the DLL overrides, the shell, fonts and Wine settings of a new prefix.
 func settings(p *prefix) {
 	p.overrides()
+	// Windows 8's Explorer is the shell only if this names its own module,
+	// which Wine's module alias calls explorer.exe.
+	shell := "w7-explorer.exe"
+	if shellVersion == "8" {
+		shell = "explorer.exe"
+	}
 	for _, view := range []string{"/reg:32", "/reg:64"} {
 		p.Run("reg", "add", `HKLM\Software\Microsoft\Windows NT\CurrentVersion\Winlogon`, "/v", "Shell",
-			"/d", "w7-explorer.exe", "/f", view)
+			"/d", shell, "/f", view)
 	}
 	p.reg(`HKCU\Control Panel\Desktop`, "FontSmoothing", "2")
 	p.regDword(`HKCU\Control Panel\Desktop`, "FontSmoothingType", 2)
 	p.regDword(`HKCU\Control Panel\Desktop`, "LogPixels", 96)
 	effects(p)
-	for _, suffix := range []string{"Shell Folders", "User Shell Folders"} {
-		p.reg(`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\`+suffix, "Personal", `H:\`)
+	// Windows 7's Start menu shows the Documents library. Vista's, and This PC
+	// of Windows 8.1 and 10, show the folder itself, and would call a drive's
+	// root by the drive's name: there Documents stays the user's own folder.
+	if !ownDocuments() {
+		for _, suffix := range []string{"Shell Folders", "User Shell Folders"} {
+			p.reg(`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\`+suffix, "Personal", `H:\`)
+		}
 	}
+}
+
+func ownDocuments() bool {
+	return shellVersion == "vista" || windowsVersion == "win81" || windowsVersion == "win10"
+}
+
+// documents makes Documents the user's own folder again (ownDocuments), once.
+func documents(p *prefix, user string) {
+	const key = `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\`
+	if shellprefix.RegistryValues(filepath.Join(p.Path, "user.reg"),
+		`Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\User Shell Folders`)["Personal"] != `"H:\\"` {
+		return
+	}
+	p.reg(key+"Shell Folders", "Personal", `C:\users\`+user+`\Documents`)
+	p.Run("reg", "add", key+"User Shell Folders", "/v", "Personal", "/t", "REG_EXPAND_SZ", "/d", `%USERPROFILE%\Documents`, "/f")
 }
 
 // Windows Classic's font (classic.theme's Metrics).
@@ -1603,25 +1899,56 @@ var classicFonts = map[string]struct {
 	height int
 }{"ja": {"MS UI Gothic", -12}, "en": {"Tahoma", -11}}
 
-// appearance applies Windows 7 Basic (Aero's visual style) or Windows Classic.
-func appearance(p *prefix) {
-	env := winerun.Env(p.Env, "WIN4WINE_EXTERNAL_SHELL=1", "WIN4WINE_SHELL=win7")
+func themeEnvironment(p *prefix) []string {
+	return winerun.Env(p.Env, "WIN4WINE_EXTERNAL_SHELL=1", "WIN4WINE_SHELL=win7", "WIN4WINE_SHELL_VERSION="+shellVersion)
+}
+
+// visualStyle applies aero.msstyles with its colors, sizes and fonts.
+func visualStyle(p *prefix) {
+	env := themeEnvironment(p)
 	bridge := pypath.Join(winerun.Root(), ".local/bridge")
 	p.Call(shellprefix.Call{Env: env}, filepath.Join(bridge, "theme-settings.exe"), "msstyles",
 		`C:\windows\Resources\Themes\Aero\aero.msstyles`, "NormalColor", "NormalSize")
 	p.wait()
 	p.Call(shellprefix.Call{Env: env}, filepath.Join(bridge, "theme-fonts.exe"))
+}
+
+// appearance applies Windows 7's theme (aero; its visual style with glass), Windows
+// 7 Basic (the same without) or Windows Classic. Personalization changes it later.
+func appearance(p *prefix) {
+	env := themeEnvironment(p)
+	visualStyle(p)
 	// The theme file the user has: without CurrentTheme, Windows 7's first logon
 	// applies InstallTheme, which the default hive gives as classic.theme (Windows
 	// setup sets aero.theme): a new Windows 7 Basic prefix came up as Windows
 	// Classic after its first logon.
 	themeFile := `%SystemRoot%\resources\themes\aero.theme`
-	if p.theme == "classic" {
-		themeFile = `%SystemRoot%\resources\Ease of Access Themes\classic.theme`
+	switch {
+	case p.theme == "classic":
+		themeFile = classicTheme
+	case p.theme == "basic" && shellVersion != "vista":
+		themeFile = basicTheme
+	}
+	// Whether the session starts with glass, as themeui.dll keeps it
+	if len(themes) > 1 {
+		composition := int64(0)
+		if p.theme == "aero" {
+			composition = 1
+		}
+		p.regDword(`HKCU\Software\Microsoft\Windows\DWM`, "Composition", composition)
 	}
 	themes := `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes`
 	p.regKind(themes, "InstallTheme", themeFile, "REG_EXPAND_SZ")
 	p.reg(themes, "CurrentTheme", strings.Replace(themeFile, `%SystemRoot%`, `C:\windows`, 1))
+	p.userTheme()
+	p.windowColor()
+	if shellVersion == "vista" {
+		// Vista's first logon runs this component's setup, which finds no
+		// theme service in Wine and applies Windows Classic: done already.
+		done := `HKCU\Software\Microsoft\Active Setup\Installed Components\{2C7339CF-2B09-4501-B3F3-F3508C9228ED}`
+		p.reg(done, "Version", "1,1,1,9")
+		p.reg(done, "Locale", strings.ToUpper(p.Lang))
+	}
 	fonts := `HKCU\Software\Wine\Fonts`
 	if p.theme == "classic" {
 		p.wait()
@@ -1629,7 +1956,7 @@ func appearance(p *prefix) {
 		if !ok {
 			panic(fmt.Errorf("KeyError: %s", pystr.Repr(p.Lang)))
 		}
-		p.Call(shellprefix.Call{Env: env}, filepath.Join(bridge, "theme-settings.exe"), "win7-classic", f.face, strconv.Itoa(f.height))
+		p.Call(shellprefix.Call{Env: env}, pypath.Join(winerun.Root(), ".local/bridge/theme-settings.exe"), "win7-classic", f.face, strconv.Itoa(f.height))
 		p.reg(fonts, "AntialiasFakeBoldOrItalic", "N")
 	} else {
 		p.Try("reg", "delete", fonts, "/v", "AntialiasFakeBoldOrItalic", "/f")
