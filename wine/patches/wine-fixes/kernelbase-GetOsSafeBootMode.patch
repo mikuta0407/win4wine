@@ -1,0 +1,62 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase: Add GetOsSafeBootMode
+
+Purpose: Windows 8.1's explorer.exe calls GetOsSafeBootMode once at start-up
+(through api-ms-win-core-sysinfo-l1-2-1); Wine had no such export, so
+explorer stopped there.
+Windows behavior: on Windows 8.1 (build 9600, 64-bit, normal boot), only
+kernelbase exports it, not kernel32. Called with a variable holding 12345
+it writes 0, returns TRUE and leaves the last error as it was.
+Signature: BOOL GetOsSafeBootMode(DWORD *flags), from the MinGW-w64 header
+sysinfoapi.h.
+Wine before: commented out in kernelbase.spec.
+Change: GetOsSafeBootMode writes 0 (normal boot) and returns TRUE. Wine
+never runs in Safe Mode.
+Evidence: tests/safe-boot-mode.c prints the same lines on Windows 8.1 and
+on Wine with this.
+Not verified against Windows: the value written in Safe Mode; a NULL
+pointer ends the probe process on Windows 8.1 (exit code 5, cause not
+proven).
+Scope: all programs.
+---
+ dlls/kernelbase/kernelbase.spec |  2 +-
+ dlls/kernelbase/version.c       | 13 +++++++++++++
+ 2 files changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/kernelbase/kernelbase.spec b/dlls/kernelbase/kernelbase.spec
+index 28c5376..3695279 100644
+--- a/dlls/kernelbase/kernelbase.spec
++++ b/dlls/kernelbase/kernelbase.spec
+@@ -619,7 +619,7 @@
+ @ stdcall GetNumberOfConsoleMouseButtons(ptr)
+ @ stdcall GetOEMCP()
+ # @ stub GetOsManufacturingMode
+-# @ stub GetOsSafeBootMode
++@ stdcall GetOsSafeBootMode(ptr)
+ @ stdcall GetOverlappedResult(long ptr ptr long)
+ @ stdcall GetOverlappedResultEx(long ptr ptr long long)
+ # @ stub GetPackageApplicationContext
+diff --git a/dlls/kernelbase/version.c b/dlls/kernelbase/version.c
+index d3399bc..57b1b3d 100644
+--- a/dlls/kernelbase/version.c
++++ b/dlls/kernelbase/version.c
+@@ -1447,6 +1447,19 @@ DWORD WINAPI VerFindFileW( DWORD flags, LPCWSTR filename, LPCWSTR win_dir, LPCWS
+ }
+ 
+ 
++/***********************************************************************
++ *         GetOsSafeBootMode   (kernelbase.@)
++ *
++ * Wine never runs in Safe Mode, so this always reports a normal boot.
++ */
++BOOL WINAPI GetOsSafeBootMode( DWORD *flags )
++{
++    TRACE( "%p\n", flags );
++    *flags = 0;
++    return TRUE;
++}
++
++
+ /***********************************************************************
+  *         GetProductInfo   (kernelbase.@)
+  */
