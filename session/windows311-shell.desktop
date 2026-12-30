@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows for Workgroups 3.11 Shell (Wine, X11)
+Comment=Windows 3.11's Program Manager on Wine with native X11 applications (experimental)
+Exec=/usr/local/bin/windows311-shell-session
+TryExec=/usr/local/bin/windows311-shell-session
+Type=Application
+DesktopNames=Windows311-Shell;

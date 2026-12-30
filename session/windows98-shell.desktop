@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows 98 Shell (Wine, X11)
+Comment=Windows 98's Explorer on Wine with native X11 applications (experimental)
+Exec=/usr/local/bin/windows98-shell-session
+TryExec=/usr/local/bin/windows98-shell-session
+Type=Application
+DesktopNames=Windows98-Shell;

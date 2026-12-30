@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows NT 3.51 Shell (Wine, X11)
+Comment=Windows NT 3.51's Program Manager on Wine with native X11 applications (experimental)
+Exec=/usr/local/bin/windowsnt351-shell-session
+TryExec=/usr/local/bin/windowsnt351-shell-session
+Type=Application
+DesktopNames=WindowsNT351-Shell;

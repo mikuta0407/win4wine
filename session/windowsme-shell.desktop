@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows Me Shell (Wine, X11)
+Comment=Windows Me's Explorer on Wine with native X11 applications (experimental)
+Exec=/usr/local/bin/windowsme-shell-session
+TryExec=/usr/local/bin/windowsme-shell-session
+Type=Application
+DesktopNames=WindowsMe-Shell;

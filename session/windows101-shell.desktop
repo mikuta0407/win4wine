@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows 1.01 Shell (Wine, X11)
+Comment=Windows 1.01's MS-DOS Executive and tiled windows on Wine with native X11 applications (experimental)
+Exec=/usr/local/bin/windows101-shell-session
+TryExec=/usr/local/bin/windows101-shell-session
+Type=Application
+DesktopNames=Windows101-Shell;

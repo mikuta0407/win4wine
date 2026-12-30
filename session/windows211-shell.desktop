@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=Windows 2.11 Shell (Wine, X11)
+Comment=Windows 2.11's MS-DOS Executive on Wine with native X11 applications (experimental)
+Exec=/usr/local/bin/windows211-shell-session
+TryExec=/usr/local/bin/windows211-shell-session
+Type=Application
+DesktopNames=Windows211-Shell;
