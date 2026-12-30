@@ -78,6 +78,23 @@ func Env(base []string, set ...string) []string {
 	return out
 }
 
+// LeaveSession removes the variables of a win4wine session from this
+// process's environment. w4w may be started from a terminal in one: its Wine
+// would then take the other prefix for that session's shell (from the Windows
+// 2000 desktop, XP's prefix got Windows 2000's All Users folders, and XP's
+// Start menu no programs).
+func LeaveSession() {
+	if _, inside := os.LookupEnv("WIN4WINE_EXTERNAL_SHELL"); !inside {
+		return
+	}
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "WIN4WINE_") && name != "WIN4WINE_PROGRESS" || name == "WINEDLLOVERRIDES" {
+			os.Unsetenv(name)
+		}
+	}
+}
+
 // Unset is env.pop(NAME) for each NAME.
 func Unset(env []string, names ...string) []string {
 	out := make([]string, 0, len(env))
@@ -153,10 +170,30 @@ type Opts struct {
 // Discard is a writer for stdout=DEVNULL alone (Quiet covers both).
 var Discard = io.Discard
 
+// wineTries is how often Run starts a Wine program that a signal ends.
+const wineTries = 3
+
 // Run is subprocess.run(CMD, ...): the exit status (negative for a signal),
 // and an error when the program could not run, timed out, or (Check)
 // failed.
+//
+// A Wine program that SIGKILL or SIGSEGV ends is started again. wineserver
+// kills a program that is not gone half a second after its last thread, which
+// a slow disk or Box64 (ARM64) can take: its work was done, but not its exit
+// status. Programs whose input or output is kept here are not run again.
 func Run(o Opts, cmd ...string) (int, error) {
+	kept := o.Stdin != nil || o.Stdout != nil && o.Stdout != io.Discard || o.Stderr != nil && o.Stderr != io.Discard
+	for try := 1; ; try++ {
+		status, err := runOnce(o, cmd...)
+		killed := status == -int(syscall.SIGKILL) || status == -int(syscall.SIGSEGV)
+		if !killed || kept || filepath.Base(cmd[0]) != "wine" || try == wineTries {
+			return status, err
+		}
+		fmt.Fprintf(os.Stderr, "Signal %d ended %s; running it again\n", -status, cmdRepr(cmd))
+	}
+}
+
+func runOnce(o Opts, cmd ...string) (int, error) {
 	ctx := context.Background()
 	if o.Timeout > 0 {
 		var cancel context.CancelFunc

@@ -1,6 +1,6 @@
 /* Make what Windows 7 gives a new user: the default libraries and the
  * Favorites links (Windows 7's shell prefix).
- * Usage: user-profile
+ * Usage: user-profile [vista]
  *
  * The libraries (Documents, Pictures, Videos, Music) are made by Windows 7's
  * shell32 from its own templates when their known folders are asked for with
@@ -12,7 +12,10 @@
  * Places. This makes them through IShellLink, pointing at the user's own
  * known folders, as Windows 7's links do (w4w win7 writes the
  * folder's desktop.ini with their Japanese names). An existing link is
- * left alone. */
+ * left alone.
+ *
+ * Windows Vista has no libraries, and its links (Favorite Links) are
+ * Documents, Pictures, Music, Searches and Public. */
 #define COBJMACROS
 #include <windows.h>
 #include <shlobj.h>
@@ -39,7 +42,32 @@ static int make_link(const WCHAR *folder, const WCHAR *name, PIDLIST_ABSOLUTE ta
     return FAILED(hr);
 }
 
-int wmain(void)
+/* Windows Vista's Favorite Links */
+static int vista_links(void)
+{
+    static const struct { const KNOWNFOLDERID *id; const WCHAR *name; } items[] =
+    {
+        { &FOLDERID_Documents, L"Documents.lnk" }, { &FOLDERID_Pictures, L"Pictures.lnk" },
+        { &FOLDERID_Music, L"Music.lnk" }, { &FOLDERID_SavedSearches, L"Searches.lnk" },
+        { &FOLDERID_Public, L"Public.lnk" },
+    };
+    WCHAR *links = NULL;
+    unsigned int i;
+    int failed = 0;
+
+    if (FAILED(SHGetKnownFolderPath(&FOLDERID_Links, KF_FLAG_CREATE, NULL, &links))) return 1;
+    for (i = 0; i < ARRAYSIZE(items); i++)
+    {
+        PIDLIST_ABSOLUTE target = NULL;
+        SHGetKnownFolderIDList(items[i].id, KF_FLAG_CREATE, NULL, &target);
+        failed |= make_link(links, items[i].name, target);
+        CoTaskMemFree(target);
+    }
+    CoTaskMemFree(links);
+    return failed;
+}
+
+int wmain(int argc, WCHAR **argv)
 {
     PIDLIST_ABSOLUTE desktop = NULL, downloads = NULL, recent = NULL;
     WCHAR *links = NULL;
@@ -50,6 +78,12 @@ int wmain(void)
     unsigned int i;
 
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+    if (argc > 1 && !wcscmp(argv[1], L"vista"))
+    {
+        failed = vista_links();
+        CoUninitialize();
+        return failed;
+    }
     for (i = 0; i < ARRAYSIZE(libraries); i++)
     {
         WCHAR *path = NULL;

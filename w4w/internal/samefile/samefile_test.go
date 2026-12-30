@@ -100,3 +100,35 @@ func TestSame(t *testing.T) {
 	var stored map[string]any
 	check("the store is valid JSON again", json.Unmarshal(data, &stored) == nil)
 }
+
+// A digest is remembered while the file is untouched.
+func TestMD5(t *testing.T) {
+	prefix := t.TempDir()
+	store, changed = "", false
+	t.Cleanup(func() { store, changed = "", false })
+	path := filepath.Join(prefix, "font.ttf")
+	want := func(what, text, sum string) {
+		t.Helper()
+		if text != "" {
+			if err := os.WriteFile(path, []byte(text), 0o666); err != nil {
+				t.Fatal(err)
+			}
+		}
+		Save()
+		Use(prefix)
+		if got, err := MD5(path); err != nil || got != sum {
+			t.Fatalf("FAIL %s: %s, %v", what, got, err)
+		}
+	}
+	const one, two = "f97c5d29941bfb1b2fdab0874906ab82", "b8a9f715dbb64fd5c56e7783c6820a61"
+	want("first time", "one", one)
+	want("next login", "", one)
+	if changed {
+		t.Fatal("FAIL the next login read it again")
+	}
+	time.Sleep(20 * time.Millisecond)
+	want("another file", "two", two)
+	if _, err := MD5(path + ".gone"); err == nil {
+		t.Fatal("FAIL a missing file has no error")
+	}
+}

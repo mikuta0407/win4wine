@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -29,6 +30,7 @@ import (
 	"win4wine/w4w/internal/pyshutil"
 	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/samefile"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xpcomponents"
@@ -76,7 +78,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "56"
+const Version = "65"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -84,7 +86,7 @@ const Marker = ".xp-extras"
 var (
 	// What goes from .local/bridge to C:\xp\bin.
 	helpers = []string{"xptray.exe", "autoplay.exe", "startmenu.exe", "iexplore.exe", "linux-links.exe", "linux-launch.exe",
-		"linuxcols.dll", "iso-mount", "iso-disc.ico", "linuxnp.dll", "smb-connect", "linuxshare.dll",
+		"linuxcols.dll", "linuxrun.dll", "iso-mount", "iso-disc.ico", "linuxnp.dll", "smb-connect", "linuxshare.dll",
 		"smb-share", "linuxaccounts.dll", "account", "swsynth.dll"}
 	// The Python helpers that C programs took over, taken out of C:\xp\bin.
 	oldHelpers = []string{"iso_mount.py", "smb_connect.py", "smb_share.py", "posix_acl.py", "wine_dacl.py",
@@ -99,8 +101,10 @@ var (
 	// "Not implemented yet". They go into the system directory only where no other
 	// file of the name is, and are updated while the file there is still ours (it
 	// holds NOT_IMPLEMENTED). Set up a home or small office network (hnetwiz.dll)
-	// and Set up a wireless network (wzcdlg.dll).
-	standIns = []string{"hnetwiz.dll", "wzcdlg.dll"}
+	// and Set up a wireless network (wzcdlg.dll). devmgr.dll, which XP x64's
+	// medium does not have in 32 bits (xp-explorer/helpers/devmgr.c): without it
+	// main.cpl, Mouse and Keyboard, does not load.
+	standIns = []string{"hnetwiz.dll", "wzcdlg.dll", "devmgr.dll"}
 )
 
 const (
@@ -118,10 +122,14 @@ const (
 	// Its context menu handler, "Open in Linux Terminal", and the classes that ask
 	// it: folders, drives and the background of a folder window or the desktop.
 	linuxTerminal = "{8524E83F-A4B4-4B25-8120-520029CC6172}"
-	comProxy      = "{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
+	// linuxrun.dll's hook (xp-explorer/helpers/linuxrun.c): Linux commands in Run.
+	linuxRun = "{3BD1F6A4-52C7-4E0B-8D5E-961A7C40E2B8}"
+	comProxy = "{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
 	// The class of .iso files, whose "Mount" starts linux-launch.exe --mount-iso.
-	isoClass   = "win4wine.isoimage"
-	layoutsKey = `System\CurrentControlSet\Control\Keyboard Layouts`
+	isoClass = "win4wine.isoimage"
+	// The class of .desktop files, which linux-launch.exe --desktop starts.
+	desktopClass = "win4wine.desktopentry"
+	layoutsKey   = `System\CurrentControlSet\Control\Keyboard Layouts`
 	// XP's Sharing tab, "Sharing and Security..." and the hand on a shared folder's
 	// icon (assets/network): ntshrui.dll, native in XP Explorer only, and its
 	// classes for sharing and for a shared folder that is moved or deleted.
@@ -172,8 +180,8 @@ var (
 	intlNative = []string{"intl.cpl", "input", "syssetup", "sfcfiles"}
 	// XP's own settings dialogs (assets/settings), in the 32-bit system directory.
 	settings = []string{"timedate.cpl", "main.cpl", "devmgr.dll", "powercfg.cpl", "batmeter.dll", "mmsys.cpl", "mmdriver.inf",
-		"sndvol32.exe", "sysdm.cpl", "netid.dll"}
-	// The INFs of the mouse and keyboard devices that Wine patch 0358 makes of the
+		"sndvol32.exe", "sysdm.cpl", "netid.dll", "ncpa.cpl", "console.dll"}
+	// The INFs of the mouse and keyboard devices that Wine patch 0366 makes of the
 	// Linux ones, out of Wine's own driver search (input.inf is Wine's name too).
 	deviceInfs = []string{"msmouse.inf", "keyboard.inf", "input.inf"}
 	// XP's actxprxy.dll (assets/com): the proxies with which a COM call crosses
@@ -271,7 +279,7 @@ func xpExplorer() {
 // language (xp-shell.json), English when it has none of these.
 var words = map[string]map[string]string{
 	"ja": {"Open in Linux Terminal": "Linux の端末で開く", "Disc Image File": "ディスク イメージ ファイル",
-		"&Mount": "マウント(&M)"},
+		"&Mount": "マウント(&M)", "Linux Application": "Linux アプリケーション"},
 }
 
 const def = xpprefix.Default
@@ -313,7 +321,7 @@ func registry(language string) *xpprefix.Reg {
 	// extraction without it leaves XP Explorer with Wine's too.
 	r.Add(`HKCU\Software\Wine\DllOverrides`, "actxprxy", "builtin")
 	// The device classes' icons (their Icon, -id) are XP's setupapi.dll's (Wine
-	// patch 0358; extras() places it).
+	// patch 0366; extras() places it).
 	r.Add(`HKLM\Software\Wine\Setupapi`, "ClassIcons", `C:\xp\res\setupapi.dll`)
 	r.Add(`HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides`, "actxprxy", "native,builtin")
 	for _, t := range trayInterfaces {
@@ -345,10 +353,7 @@ func registry(language string) *xpprefix.Reg {
 	// XP's shell32 adds a document to My Recent Documents (SHAddToRecentDocs) only
 	// when this is 1; XP's setup writes it and this prefix did not.
 	r.Add(advanced, "Start_TrackDocs", "1", "REG_DWORD")
-	// XP's own list of most used programs stays empty under Wine; the pins of
-	// startmenu.exe recent stand in for it, without empty rows. StartMenuInit:
-	// XP's first logon would clear the usage data and the pins.
-	r.Add(advanced, "Start_MinMFU", "0", "REG_DWORD")
+	// StartMenuInit: XP's first logon would clear the usage data and the pins.
 	r.Add(advanced, "StartMenuInit", "2", "REG_DWORD")
 	// The notification area's icons start with the shell, as XP's systray.exe did.
 	r.Add(cu+"Run", "XPTray", `C:\xp\bin\xptray.exe`)
@@ -389,6 +394,12 @@ func registry(language string) *xpprefix.Reg {
 	r.Add(columns+`\InprocServer32`, def, `C:\xp\bin\linuxcols.dll`)
 	r.Add(columns+`\InprocServer32`, "ThreadingModel", "Apartment")
 	r.Add(`HKCR\Folder\shellex\ColumnHandlers\`+linuxColumns, def, "Linux columns")
+	// Folder's open verb as XP has it. Wine's lacks the topic and the quotes: a
+	// folder without a path (Control Panel, Network Connections) that another
+	// program opened came up as My Computer, with an error.
+	open := `HKCR\Folder\shell\open\ddeexec`
+	r.Add(open, def, `[ViewFolder("%l", %I, %S)]`)
+	r.Add(open+`\topic`, def, "AppProperties")
 	// Where XP lists its own extensions (checked with EnforceShellExtensionSecurity).
 	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved`, linuxColumns, "Linux columns")
 	// XP's setup gives these keys no Details list in this prefix, and a file
@@ -407,12 +418,23 @@ func registry(language string) *xpprefix.Reg {
 	}
 	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved`, linuxTerminal,
 		word("Open in Linux Terminal"))
+	// Linux commands in the Run dialog, which ShellExecute asks the hook for.
+	run := `HKCR\CLSID\` + linuxRun
+	r.Add(run, def, "Linux commands")
+	r.Add(run+`\InprocServer32`, def, `C:\xp\bin\linuxrun.dll`)
+	r.Add(run+`\InprocServer32`, "ThreadingModel", "Apartment")
+	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\ShellExecuteHooks`, linuxRun, "Linux commands")
 	iso := `HKCR\` + isoClass
 	r.Add(iso, def, word("Disc Image File"))
 	r.Add(iso+`\DefaultIcon`, def, `C:\xp\bin\iso-disc.ico`)
 	r.Add(iso+`\shell`, def, "mount")
 	r.Add(iso+`\shell\mount`, def, word("&Mount"))
 	r.Add(iso+`\shell\mount\command`, def, `"C:\xp\bin\linux-launch.exe" --mount-iso "%1"`)
+	// linux-apps puts this launcher there, with desktop-entry beside it.
+	desktop := `HKCR\` + desktopClass
+	r.Add(desktop, def, word("Linux Application"))
+	r.Add(desktop+`\DefaultIcon`, def, "shell32.dll,2")
+	r.Add(desktop+`\shell\open\command`, def, `"C:\xp\linux-apps\linux-launch.exe" --desktop "%1"`)
 	// Network drives: Wine's mpr.dll loads the providers of this list.
 	service := `HKLM\System\CurrentControlSet\Services\` + networkProvider
 	r.Add(service+`\NetworkProvider`, "Name", "Microsoft Windows Network")
@@ -472,6 +494,9 @@ func connectionsRegistry() *xpprefix.Reg {
 		r.Add(key, "ThreadingModel", "Both")
 		r.Add(key, "LocalServerInProcess", "")
 	}
+	// ncpa.cpl opens the folder by its name; Control Panel, which has the folder
+	// itself, does not list the applet, as in XP.
+	r.Add(`HKCU\Control Panel\don't load`, "ncpa.cpl", "No")
 	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\ShellServiceObjectDelayLoad`, "Network.ConnectionTray",
 		connectionTray)
 	// The New Connection Wizard makes Remote Access (dial-up, VPN, PPPoE)
@@ -486,8 +511,12 @@ func connectionsRegistry() *xpprefix.Reg {
 
 // env is dict(os.environ, WINEPREFIX=prefix, WINEDEBUG='-all', MORE...)
 // without WINEARCH.
+// env disables mscoree, unless MORE has overrides of its own: the first
+// program after a Wine update updates the prefix, and would ask on a hidden
+// display whether to install Mono.
 func env(prefix string, more ...string) []string {
-	return winerun.Unset(winerun.Env(nil, append([]string{"WINEPREFIX=" + prefix, "WINEDEBUG=-all"}, more...)...), "WINEARCH")
+	base := []string{"WINEPREFIX=" + prefix, "WINEDEBUG=-all", "WINEDLLOVERRIDES=mscoree="}
+	return winerun.Unset(winerun.Env(nil, append(base, more...)...), "WINEARCH")
 }
 
 // connections is XP's Network Connections folder: netshell.dll's and
@@ -608,13 +637,13 @@ func sharingRegistry() *xpprefix.Reg {
 	r.Add(`HKLM\System\CurrentControlSet\Control\Lsa`, "ForceGuest", "1", "REG_DWORD")
 	r.Add(`HKLM\System\CurrentControlSet\Services\LanmanServer\DefaultSecurity`, "SrvsvcDefaultShareInfo",
 		hex.EncodeToString(readOnlyShare), "REG_BINARY")
-	// Wine's netapi32 passes the shares to ours (patch 0261).
+	// Wine's netapi32 passes the shares to ours (patch 0269).
 	r.Add(`HKLM\Software\win4wine`, "ShareProvider", `C:\xp\bin\linuxshare.dll`)
 	return r
 }
 
 // accountsRegistry: Wine's netapi32 passes XP's User Accounts over the Linux
-// users to ours (patch 0264): linuxaccounts.dll, which the account helper
+// users to ours (patch 0272): linuxaccounts.dll, which the account helper
 // of session/account.c serves.
 func accountsRegistry() *xpprefix.Reg {
 	r := xpprefix.NewReg()
@@ -719,76 +748,119 @@ func installData(prefix, wine string) {
 	}
 }
 
+// searchNative are XP's own in XP Explorer only: the parser of the Search
+// Companion's pages, written for IE5's XSL, which Wine's msxml3 does not have,
+// and the text filter of the search for a word in the files, a stub in Wine.
+var searchNative = []string{"msxml3.dll", "msxml3r.dll", "query.dll"}
+
+// searchFilters are the filters of HTML, Office and mail files, which Wine
+// does not have.
+var searchFilters = []string{"nlhtml.dll", "offfilt.dll", "mimefilt.dll"}
+
+var searchSystem = concat(searchNative, searchFilters)
+
+func hasSearch(assets string) bool {
+	for _, name := range append([]string{"srchasst.inf", "srchui.dll", "agentsvr.exe"}, searchSystem...) {
+		if !pyshutil.IsFile(filepath.Join(assets, "search", name)) {
+			return false
+		}
+	}
+	return true
+}
+
+// searchTarget is the folder below %SystemRoot% that XP's setup puts NAME of
+// the search group in, LCID being the Companion's language ("" none).
+func searchTarget(name, lcid string) string {
+	switch ext := filepath.Ext(name); {
+	case name == "merlin.acs":
+		return "msagent/chars"
+	case ext == ".acs":
+		return "srchasst/chars"
+	case ext == ".xml" || ext == ".xsl":
+		return "srchasst/mui/" + lcid
+	case agentLanguage.MatchString(name):
+		return "msagent/intl"
+	case strings.HasPrefix(name, "ag") || name == "mslwvtts.dll":
+		return "msagent"
+	case ext == ".inf" || slices.Contains(searchSystem, name):
+		return ""
+	}
+	return "srchasst"
+}
+
+var (
+	agentLanguage = regexp.MustCompile(`^agt[0-9a-f]{4}\.dll$`)
+	searchLCID    = regexp.MustCompile(`(?m)^LCID\s*=\s*"([0-9A-Fa-f]{4})"`)
+)
+
+// searchRegistry has XP's search pane show the Companion (srchui.dll), as
+// XP's setup does for a new user.
+func searchRegistry() *xpprefix.Reg {
+	r := xpprefix.NewReg()
+	for _, name := range searchNative {
+		dll := strings.TrimSuffix(name, ".dll")
+		r.Add(`HKCU\Software\Wine\DllOverrides`, dll, "builtin")
+		r.Add(`HKCU\Software\Wine\AppDefaults\xp-explorer.exe\DllOverrides`, dll, "native")
+	}
+	explorer := `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer`
+	r.Add(explorer, "FileFindBandHook", "{FFAC7A18-EDF9-40de-BA3F-49FC2269855E}")
+	r.Add(explorer, "WebFindBandHook", "{68F2D3FC-8366-4a46-8224-58EFA2749425}")
+	return r
+}
+
+// installSearch puts the Search Companion and Microsoft Agent in place and
+// registers them.
+func installSearch(assets, prefix, wine string) {
+	inf, err := xpreg.ReadINF(filepath.Join(assets, "search/srchasst.inf"))
+	must(err)
+	lcid := "0409"
+	if m := searchLCID.FindStringSubmatch(inf); m != nil {
+		lcid = m[1]
+	}
+	windows := filepath.Join(prefix, "drive_c/windows")
+	for _, source := range pyshutil.Glob(filepath.Join(assets, "search"), "*") {
+		if folder := searchTarget(filepath.Base(source), lcid); folder != "" {
+			must(os.MkdirAll(filepath.Join(windows, folder), 0o777))
+			must(pyshutil.CopyFile(source, filepath.Join(windows, folder, filepath.Base(source))))
+		}
+	}
+	regedit(wine, prefix, searchRegistry().Text())
+	e := env(prefix, "WINEDLLOVERRIDES=mscoree,mshtml=;query=n")
+	for _, dll := range []string{`system32\query.dll`, `system32\nlhtml.dll`, `system32\offfilt.dll`,
+		`system32\mimefilt.dll`, `srchasst\srchui.dll`, `msagent\agentdp2.dll`, `msagent\agentdpv.dll`,
+		`msagent\agentmpx.dll`, `msagent\agentpsh.dll`, `msagent\agentsr.dll`, `msagent\mslwvtts.dll`} {
+		if code := xputil.Run(e, false, 0, wine, `C:\windows\syswow64\regsvr32.exe`, "/s", `C:\windows\`+dll); code != 0 {
+			fmt.Printf("* %s did not register (regsvr32 returned %d)\n", dll, code)
+		}
+	}
+	xputil.Run(e, false, 0, wine, `C:\windows\msagent\agentsvr.exe`, "/regserver")
+}
+
 var regSZ = regexp.MustCompile(`REG_(?:EXPAND_)?SZ[ \t]+(.*)`)
 
-// isoClass makes .iso files ISO_CLASS's, unless a program has given them a
-// class of its own.
-func setISOClass(wine, prefix string) {
+// unset says whether reg.exe's text for a default value is "(value not set)": a
+// key without one. The text is in the user's language, in parentheses in all.
+func unset(value string) bool {
+	return strings.HasPrefix(value, "(") && strings.HasSuffix(value, ")")
+}
+
+// setClass makes files with EXTENSION those of CLASS, unless a program has
+// given them a class of its own.
+func setClass(wine, prefix, extension, class string) {
 	e := env(prefix, "WINEDLLOVERRIDES=mscoree,mshtml=")
-	out, _, status := xputil.Capture(e, 0, nil, true, wine, "reg", "query", `HKCR\.iso`, "/ve")
+	out, _, status := xputil.Capture(e, 0, nil, true, wine, "reg", "query", `HKCR\`+extension, "/ve")
 	var value []string
 	if status == 0 {
 		value = regSZ.FindStringSubmatch(out)
 	}
-	// "(value not set)": a key without a default value.
-	if value == nil || contains([]string{"", "(value not set)", isoClass}, pystr.Strip(value[1])) {
+	if value == nil || contains([]string{"", class}, pystr.Strip(value[1])) || unset(pystr.Strip(value[1])) {
 		regedit(wine, prefix, "Windows Registry Editor Version 5.00\r\n\r\n"+
-			"[HKEY_CLASSES_ROOT\\.iso]\r\n@=\""+isoClass+"\"\r\n")
+			"[HKEY_CLASSES_ROOT\\"+extension+"]\r\n@=\""+class+"\"\r\n")
 	}
-}
-
-// regKeys are reg_values' result: {key in lower case: (key, {value name in
-// lower case, noneName the default: its line})}, in order.
-type regKey struct {
-	key    string
-	values map[string]string
-}
-
-const noneName = "\x00none"
-
-var valueName = regexp.MustCompile(`^(@|"(?:[^"\\\n]|\\[^\n])*")=`)
-
-// regValues is reg_values(text): continuation lines are left out.
-func regValues(text string) *omap.Map[string, *regKey] {
-	keys := omap.New[string, *regKey]()
-	var values map[string]string
-	for _, line := range pystr.SplitLines(text) {
-		if strings.HasPrefix(line, "[") && !strings.HasPrefix(line, "[-") {
-			end := strings.LastIndex(line, "]")
-			if end < 0 {
-				panic(fmt.Errorf("ValueError: substring not found"))
-			}
-			key := line[1:end]
-			k, ok := keys.Get(pystr.Lower(key))
-			if !ok {
-				k = &regKey{key, map[string]string{}}
-				keys.Set(pystr.Lower(key), k)
-			}
-			values = k.values
-		} else if values != nil {
-			if m := valueName.FindStringSubmatch(line); m != nil {
-				name := noneName
-				if m[1] != "@" {
-					name = pystr.Lower(m[1][1 : len(m[1])-1])
-				}
-				values[name] = line
-			}
-		}
-	}
-	return keys
-}
-
-func lookup(keys *omap.Map[string, *regKey], key, name string) (string, bool) {
-	k, ok := keys.Get(pystr.Lower(key))
-	if !ok {
-		return "", false
-	}
-	line, ok := k.values[name]
-	return line, ok
 }
 
 func lowerName(name string) string {
-	if name == noneName || name == "" {
+	if name == xpreg.NoneName || name == "" {
 		return name
 	}
 	return pystr.Lower(name)
@@ -797,15 +869,15 @@ func lowerName(name string) string {
 // fileTypesText is file_types(hivecls, shell32, present): the .reg text
 // that gives FILE_TYPES what XP's setup registers for them (HIVECLS, its
 // INF's text): the extension's class, the class's name, AlwaysShowExt and
-// icon; and the extensions of PERCEIVED_TYPES their kind (SHELL32, its
+// icon, and what runs a batch file; and the extensions of PERCEIVED_TYPES their kind (SHELL32, its
 // REGINST's text). Only values missing from PRESENT (an export of HKCR)
 // are added, and an extension that has another class keeps it.
 func fileTypesText(hivecls, shell32, presentText string) string {
-	present := regValues(presentText)
+	present := xpreg.RegValues(presentText)
 	const root = `HKEY_CLASSES_ROOT\`
 	added := omap.New[string, *omap.Map[string, string]]()
-	defaultOf := func(keys *omap.Map[string, *regKey], key string) string {
-		line, _ := lookup(keys, root+key, noneName)
+	defaultOf := func(keys *omap.Map[string, *xpreg.RegKey], key string) string {
+		line, _ := xpreg.Lookup(keys, root+key, xpreg.NoneName)
 		if strings.HasPrefix(line, `@="`) && len(line) >= 4 {
 			_, size := utf8.DecodeLastRuneInString(line)
 			return line[3 : len(line)-size]
@@ -813,7 +885,7 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 		return ""
 	}
 	add := func(key, name, line string) {
-		old, ok := lookup(present, root+key, lowerName(name))
+		old, ok := xpreg.Lookup(present, root+key, lowerName(name))
 		if !ok || old == `@=""` {
 			values, ok := added.Get(root + key)
 			if !ok {
@@ -823,7 +895,7 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 			values.Set(name, line)
 		}
 	}
-	extensions := regValues(xpreg.HiveEntries(hivecls, "HKCR", fileTypes, xpreg.Options{}))
+	extensions := xpreg.RegValues(xpreg.HiveEntries(hivecls, "HKCR", fileTypes, xpreg.Options{}))
 	classes := omap.New[string, string]()
 	set := map[string]bool{}
 	for _, extension := range fileTypes {
@@ -838,7 +910,7 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 		names = append(names, name)
 	}
 	sort.Strings(names)
-	xp := regValues(xpreg.HiveEntries(hivecls, "HKCR", names, xpreg.Options{}))
+	xp := xpreg.RegValues(xpreg.HiveEntries(hivecls, "HKCR", names, xpreg.Options{}))
 	for extension, name := range classes.All() {
 		if name == "" {
 			continue
@@ -846,22 +918,31 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 		if d := defaultOf(present, extension); d != "" && d != name {
 			continue
 		}
-		add(extension, noneName, `@="`+name+`"`)
-		for _, kv := range [][2]string{{name, noneName}, {name, "AlwaysShowExt"}, {name + `\DefaultIcon`, noneName}} {
-			if line, _ := lookup(xp, root+kv[0], lowerName(kv[1])); line != "" {
+		add(extension, xpreg.NoneName, `@="`+name+`"`)
+		for _, kv := range [][2]string{{name, xpreg.NoneName}, {name, "AlwaysShowExt"}, {name + `\DefaultIcon`, xpreg.NoneName}} {
+			if line, _ := xpreg.Lookup(xp, root+kv[0], lowerName(kv[1])); line != "" {
 				add(kv[0], kv[1], line)
 			}
 		}
+		// What runs or edits a batch file; Wine has no commands for its class.
+		if name == "batfile" || name == "cmdfile" {
+			for _, verb := range []string{"open", "edit"} {
+				key := name + `\shell\` + verb + `\command`
+				if line, _ := xpreg.Lookup(xp, root+key, xpreg.NoneName); line != "" {
+					add(key, xpreg.NoneName, line)
+				}
+			}
+		}
 		if icon, ok := fileTypeIcons[name]; ok {
-			add(name+`\DefaultIcon`, noneName, "@=hex(2):"+winerun.HexBytes(textenc.UTF16LEBytes(icon+"\x00")))
+			add(name+`\DefaultIcon`, xpreg.NoneName, "@=hex(2):"+winerun.HexBytes(textenc.UTF16LEBytes(icon+"\x00")))
 		}
 	}
-	for _, k := range regValues(xpreg.HiveEntries(shell32, "HKCR", []string{""}, xpreg.Options{})).All() {
+	for _, k := range xpreg.RegValues(xpreg.HiveEntries(shell32, "HKCR", []string{""}, xpreg.Options{})).All() {
 		extension := ""
-		if len(k.key) >= len(root) {
-			extension = k.key[len(root):]
+		if len(k.Key) >= len(root) {
+			extension = k.Key[len(root):]
 		}
-		line := k.values["perceivedtype"]
+		line := k.Values["perceivedtype"]
 		_, after, _ := strings.Cut(line, "=")
 		if strings.HasPrefix(extension, ".") && !strings.Contains(extension, `\`) &&
 			contains(perceivedTypes, strings.Trim(after, `"`)) {
@@ -870,8 +951,8 @@ func fileTypesText(hivecls, shell32, presentText string) string {
 	}
 	// XP's setup gives text files' icon; wmp.inf has given audio's and video's.
 	text := `SystemFileAssociations\text\DefaultIcon`
-	if line, ok := lookup(regValues(xpreg.HiveEntries(hivecls, "HKCR", []string{text}, xpreg.Options{})), root+text, noneName); ok && line != "" {
-		add(text, noneName, line)
+	if line, ok := xpreg.Lookup(xpreg.RegValues(xpreg.HiveEntries(hivecls, "HKCR", []string{text}, xpreg.Options{})), root+text, xpreg.NoneName); ok && line != "" {
+		add(text, xpreg.NoneName, line)
 	}
 	lines := []string{"Windows Registry Editor Version 5.00", ""}
 	for key, values := range added.All() {
@@ -1001,9 +1082,16 @@ func installComponents(assets, prefix, wine string) {
 	for _, vo := range [][2]string{{"open", "/Open"}, {"play", "/Play"}} {
 		verbs.Add(`HKCR\SoundRec\shell\`+vo[0]+`\command`, def, player+" "+vo[1]+` "%1"`, "REG_EXPAND_SZ")
 	}
-	// The same for MIDI Sequence (MIDFile, .mid and .rmi), but with Media Player
-	// 5.1's command (HIVECLS.INF's for MPlayer): Windows Media Player 9 does
-	// not start here (BUGS.md), and Media Player 5.1 plays MIDI through the
+	// The same for Video Clip (AVIFile, .avi), with the icon that .avi files have
+	// from their kind (video).
+	verbs.Add(`HKCR\AVIFile\DefaultIcon`, def, `%ProgramFiles%\Windows Media Player\wmplayer.exe,-120`, "REG_EXPAND_SZ")
+	verbs.Add(`HKCR\AVIFile\shell`, def, "play")
+	for _, vo := range [][2]string{{"open", "/Open"}, {"play", "/Play"}} {
+		verbs.Add(`HKCR\AVIFile\shell\`+vo[0]+`\command`, def, player+" "+vo[1]+` "%1"`, "REG_EXPAND_SZ")
+	}
+	// MIDI Sequence (MIDFile, .mid and .rmi) with Media Player 5.1's command
+	// (HIVECLS.INF's for MPlayer): Windows Media Player 9 cannot play MIDI here
+	// (quartz has no parser for it); Media Player 5.1 plays it through the
 	// synth (swsynth.dll) and closes at the end.
 	verbs.Add(`HKCR\MIDFile\shell`, def, "play")
 	verbs.Add(`HKCR\MIDFile\shell\play`, def, "&Play")
@@ -1296,6 +1384,11 @@ func copyFiles(assets, prefix string) {
 			copyIf(filepath.Join(assets, "print", name), filepath.Join(native, name))
 		}
 	}
+	if hasSearch(assets) {
+		for _, name := range searchSystem {
+			copyIf(filepath.Join(assets, "search", name), filepath.Join(native, name))
+		}
+	}
 	if pyshutil.IsFile(filepath.Join(assets, "tray", sp2Strings)) {
 		copyIf(filepath.Join(assets, "tray", sp2Strings), filepath.Join(native, sp2Strings))
 	}
@@ -1452,7 +1545,7 @@ func Stage(prefix string) {
 			must(os.Rename(temporary, target))
 		}
 	}
-	for _, name := range concat(intl, com, network, printDLLs, settings, connectionsDLLs, []string{sharing, sp2Strings, photoWizard}) {
+	for _, name := range concat(intl, com, network, printDLLs, settings, connectionsDLLs, searchSystem, []string{sharing, sp2Strings, photoWizard}) {
 		source, target := filepath.Join(prefix, "drive_c/xp/native", name), filepath.Join(system, name)
 		if pyshutil.IsFile(source) && !samefile.Same(source, target) {
 			temporary := filepath.Join(system, "."+name+".xp")
@@ -1520,6 +1613,11 @@ func apply(prefix, wine string) error {
 	xpExplorer()
 	e := env(prefix, "WINEDLLOVERRIDES=mscoree,mshtml=")
 	language := configLanguage(config)
+	// A prefix of another Wine build: the first regedit below would have Wine
+	// start the update by itself, and InstallIE's update, which has to come
+	// after XP's registrations, would do all of it again. That one is the
+	// only one: until then Wine leaves the prefix as it is.
+	must(shellprefix.HoldWineUpdate(prefix, wine))
 	fmt.Println("* XP Explorer additions: files")
 	stop(wine, prefix)
 	copyFiles(assets, prefix)
@@ -1544,7 +1642,15 @@ func apply(prefix, wine string) error {
 	} else {
 		fmt.Println("* Left out: XP's database components (Jet, ADO), which were not extracted")
 	}
-	setISOClass(wine, prefix)
+	setClass(wine, prefix, ".iso", isoClass)
+	setClass(wine, prefix, ".desktop", desktopClass)
+	// HIVECLS.INF's classes. Without one, the kind (audio) sends MIDI files to
+	// Windows Media Player, which cannot play them here. Media Player 5.1 asks
+	// to repair its settings at each start while .avi is not AVIFile.
+	for _, extension := range []string{".mid", ".midi", ".rmi"} {
+		setClass(wine, prefix, extension, "MIDFile")
+	}
+	setClass(wine, prefix, ".avi", "AVIFile")
 	screenSaverMapping(wine, prefix)
 	timeZones(assets, prefix, wine, language)
 	powerSchemes(assets, prefix, wine)
@@ -1570,7 +1676,7 @@ func apply(prefix, wine string) error {
 	stop(wine, prefix)
 	fmt.Println("* Internet Explorer 6 and Windows Media Player 9")
 	xpprefix.InstallIE(assets, prefix, wine)
-	// Its wineboot registers XP's shell32 again, whose My Computer icon is
+	// A Wine update registers XP's shell32 again, whose My Computer icon is
 	// %SystemRoot%\Explorer.exe,0: Wine's explorer.exe, a blank page. Ours is
 	// XP's explorer under its own name (`w4w/internal/registry`).
 	regedit(wine, prefix, "Windows Registry Editor Version 5.00\r\n\r\n"+
@@ -1588,6 +1694,13 @@ func apply(prefix, wine string) error {
 		stop(wine, prefix)
 	} else {
 		fmt.Println("* Left out: XP's accessories and games, which were not extracted")
+	}
+	if hasSearch(assets) {
+		fmt.Println("* XP's Search Companion")
+		installSearch(assets, prefix, wine)
+		stop(wine, prefix)
+	} else {
+		fmt.Println("* Left out: XP's Search Companion, which was not extracted; Search has its classic pane")
 	}
 	// After everything that registers file types of its own.
 	fmt.Println("* XP's file types and their icons")

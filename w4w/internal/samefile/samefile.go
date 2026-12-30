@@ -2,7 +2,8 @@
 // source, without reading both.
 //
 // `w4w stage` checks some 80 files before each session. Reading them all
-// was 134 MB at every login: 6 s on the EeePC's hard disk. A pair found equal
+// was 134 MB at every login: 6 s on the EeePC's hard disk. `w4w win7 stage`
+// read 569 MB, `w4w win2k stage` 176 MB. A pair found equal
 // is remembered in PREFIX/.staged.json with both files' size, times and
 // inode; while those stay the same, the pair is equal. Anything that writes
 // or replaces a file (Wine's prefix update, bridge-wm/build.sh) changes its
@@ -15,6 +16,8 @@ package samefile
 
 import (
 	"bytes"
+	"crypto/md5"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"math/big"
@@ -115,6 +118,36 @@ func Save() {
 	changed = false
 }
 
+// MD5 is the MD5 of a file's contents in hexadecimal, remembered like the
+// pairs.
+func MD5(path string) (string, error) {
+	now, err := stamp(path)
+	if err != nil {
+		return "", err
+	}
+	key := "md5\n" + path
+	if store != "" {
+		if old, ok := pairs.Get(key); ok {
+			if list, ok := old.([]any); ok && len(list) == 2 {
+				if sum, ok := list[1].(string); ok && sameStamp(list[0], now) {
+					return sum, nil
+				}
+			}
+		}
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", err
+	}
+	digest := md5.Sum(data)
+	sum := hex.EncodeToString(digest[:])
+	if store != "" {
+		pairs.Set(key, []any{numbers(now), sum})
+		changed = true
+	}
+	return sum, nil
+}
+
 // sameStamps is whether a remembered value equals the stamps: two lists of
 // four integers, compared as Python compares them (1.0 == 1).
 func sameStamps(value any, stamps [2][]any) bool {
@@ -123,17 +156,33 @@ func sameStamps(value any, stamps [2][]any) bool {
 		return false
 	}
 	for k, item := range outer {
-		list, ok := item.([]any)
-		if !ok || len(list) != len(stamps[k]) {
+		if !sameStamp(item, stamps[k]) {
 			return false
-		}
-		for i, v := range list {
-			if !pyEqualInt(v, stamps[k][i].(int64)) {
-				return false
-			}
 		}
 	}
 	return true
+}
+
+func sameStamp(value any, stamp []any) bool {
+	list, ok := value.([]any)
+	if !ok || len(list) != len(stamp) {
+		return false
+	}
+	for i, v := range list {
+		if !pyEqualInt(v, stamp[i].(int64)) {
+			return false
+		}
+	}
+	return true
+}
+
+// numbers is a stamp as the store has it.
+func numbers(stamp []any) []any {
+	list := make([]any, len(stamp))
+	for i, n := range stamp {
+		list[i] = json.Number(itoa(n.(int64)))
+	}
+	return list
 }
 
 // pyEqualInt is Python's v == want for a value json.loads gave: exact for
@@ -162,21 +211,31 @@ func isFile(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
-// Same is whether both are files with the same contents.
+// Same is whether both are files with the same contents. It panics when they
+// cannot be read.
 func Same(source, target string) bool {
+	same, err := Check(source, target)
+	if err != nil {
+		panic(err)
+	}
+	return same
+}
+
+// Check is Same with the error of a file that cannot be read.
+func Check(source, target string) (bool, error) {
 	one, err := stamp(source)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	other, err := stamp(target)
 	if err != nil {
-		return false
+		return false, nil
 	}
 	stamps := [2][]any{one, other}
 	key := source + "\n" + target
 	if store != "" {
 		if old, ok := pairs.Get(key); ok && sameStamps(old, stamps) {
-			return true
+			return true, nil
 		}
 	}
 	equal := false
@@ -184,7 +243,7 @@ func Same(source, target string) bool {
 		var err error
 		equal, err = compare(source, target)
 		if err != nil {
-			panic(err)
+			return false, err
 		}
 	}
 	if !equal {
@@ -194,21 +253,17 @@ func Same(source, target string) bool {
 				changed = true
 			}
 		}
-		return false
+		return false, nil
 	}
 	if store != "" {
 		var list []any
 		for _, st := range stamps {
-			numbers := make([]any, len(st))
-			for i, n := range st {
-				numbers[i] = json.Number(itoa(n.(int64)))
-			}
-			list = append(list, numbers)
+			list = append(list, numbers(st))
 		}
 		pairs.Set(key, list)
 		changed = true
 	}
-	return true
+	return true, nil
 }
 
 func itoa(n int64) string {

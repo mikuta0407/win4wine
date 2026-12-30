@@ -50,3 +50,17 @@ func TestQuickLaunchKept(t *testing.T) {
 		t.Errorf("added to the user's folder: %q", again)
 	}
 }
+
+// Only our own disabled mscoree goes; what the user set stays.
+func TestDisablesMscoree(t *testing.T) {
+	for value, want := range map[string]bool{`"mscoree"=""`: true, `"mscoree"="native"`: false, `"mshtml"=""`: false} {
+		prefix := t.TempDir()
+		text := "WINE REGISTRY Version 2\n\n[Software\\\\Wine\\\\DllOverrides] 1700000000\n#time=1da\n" + value + "\n"
+		if err := os.WriteFile(filepath.Join(prefix, "user.reg"), []byte(text), 0o666); err != nil {
+			t.Fatal(err)
+		}
+		if got := disablesMscoree(prefix); got != want {
+			t.Errorf("%s: %v, want %v", value, got, want)
+		}
+	}
+}

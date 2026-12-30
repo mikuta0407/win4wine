@@ -7,11 +7,15 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"strings"
 
 	"win4wine/w4w/internal/argparse"
 	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/pyint"
+	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
+	"win4wine/w4w/internal/shellprefix"
+	"win4wine/w4w/internal/stage"
 	"win4wine/w4w/internal/winerun"
 )
 
@@ -22,6 +26,40 @@ Restart the session afterwards.`
 func isFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()
+}
+
+// blissPath is the bitmap of Bliss that luna.theme names, in the XP's language
+// (`w4w stage` makes it). Not the user's Wallpaper1.bmp unless there is no
+// other: XP writes there what it makes of any JPEG chosen as wallpaper.
+func blissPath(prefix string) string {
+	names := []string{"Bliss.bmp"}
+	if o, err := pyjson.LoadObject(pypath.Join(prefix, "xp-shell.json")); err == nil {
+		if v, ok := o.Get("assets"); ok {
+			if assets, ok := v.(string); ok {
+				names = []string{stage.ThemeWallpaper(assets), "Bliss.bmp"}
+			}
+		}
+	}
+	for _, name := range names {
+		if isFile(pypath.Join(prefix, "drive_c/windows/Web/Wallpaper", name)) && (ascii(name) || utf8Locale()) {
+			return `C:\windows\Web\Wallpaper\` + name
+		}
+	}
+	return `C:\users\` + winerun.LoginName() + `\AppData\Local\Microsoft\Wallpaper1.bmp`
+}
+
+func ascii(text string) bool {
+	return !strings.ContainsFunc(text, func(r rune) bool { return r > 0x7e })
+}
+
+// utf8Locale is whether Wine takes a program's arguments as UTF-8.
+func utf8Locale() bool {
+	for _, name := range []string{"LC_ALL", "LC_CTYPE", "LANG"} {
+		if value := strings.ToLower(os.Getenv(name)); value != "" {
+			return strings.Contains(value, "utf-8") || strings.Contains(value, "utf8")
+		}
+	}
+	return false
 }
 
 // Main runs `w4w display [--theme ...] [--menu ...] [--dpi N] [--font-rendering ...] [--font-smoothing ...]`.
@@ -63,8 +101,18 @@ func Main(args []string) int {
 		panic(err)
 	}
 	reactos := isFile(pypath.Join(prefix, "reactos-shell.json"))
-	win7 := isFile(pypath.Join(prefix, "win7-shell.json"))
-	win2k := isFile(pypath.Join(prefix, "win2k-shell.json"))
+	win7 := isFile(pypath.Join(prefix, "win7-shell.json")) || isFile(pypath.Join(prefix, "vista-shell.json")) ||
+		isFile(pypath.Join(prefix, "win8-shell.json")) || isFile(pypath.Join(prefix, "win81-shell.json")) ||
+		isFile(pypath.Join(prefix, "win10-shell.json")) || isFile(pypath.Join(prefix, "win1507-shell.json"))
+	// Those that run as Windows 2000's, with their WIN4WINE_SHELL_VERSION (session/shells.c)
+	version := ""
+	for _, older := range [][2]string{{"nt4", "nt4"}, {"winme", "me"}, {"win98", "98"}, {"win95", "95"}, {"nt351", "nt351"},
+		{"wfw311", "wfw311"}, {"win211", "win211"}, {"win101", "win101"}} {
+		if isFile(pypath.Join(prefix, older[0]+"-shell.json")) {
+			version = older[1]
+		}
+	}
+	win2k := version != "" || isFile(pypath.Join(prefix, "win2k-shell.json"))
 	if !reactos && !win7 && !win2k && !isFile(pypath.Join(prefix, "xp-shell.json")) {
 		return exit.Report("", exit.Fail("Not a dedicated XP prefix"))
 	}
@@ -72,10 +120,10 @@ func Main(args []string) int {
 		return exit.Report("", exit.Fail("The ReactOS shell has the classic look and Start menu only; give --dpi alone"))
 	}
 	if win7 && (theme != "" || menu != "" || smoothing != "") {
-		return exit.Report("", exit.Fail("The Windows 7 shell has its own look, Start menu and ClearType; give --dpi alone"))
+		return exit.Report("", exit.Fail("The Windows 7, Vista and 8 shells have their own look, Start menu and ClearType; give --dpi alone"))
 	}
 	if win2k && (theme != "" || menu != "" || smoothing != "" || rendering != "") {
-		return exit.Report("", exit.Fail("For a Windows 2000 prefix, give --dpi alone"))
+		return exit.Report("", exit.Fail("For a prefix of Windows 2000 or an older one, give --dpi alone"))
 	}
 	if theme == "luna" && !isFile(pypath.Join(prefix, "drive_c/windows/Resources/Themes/Luna/luna.msstyles")) {
 		return exit.Report("", exit.Fail("Luna must be extracted from your local XP media first"))
@@ -93,6 +141,9 @@ func Main(args []string) int {
 	if win2k {
 		env = winerun.Env(env, "WIN4WINE_EXTERNAL_SHELL=1", "WIN4WINE_SHELL=win2k")
 	}
+	if version != "" {
+		env = winerun.Env(env, "WIN4WINE_SHELL_VERSION="+version)
+	}
 	run := func(e []string, cmd ...string) {
 		if _, err := winerun.Run(winerun.Opts{Env: e, Check: true}, cmd...); err != nil {
 			panic(err)
@@ -100,6 +151,16 @@ func Main(args []string) int {
 	}
 	reg := func(key, name, value, kind string) {
 		run(env, wine, "reg", "add", key, "/v", name, "/t", kind, "/d", value, "/f")
+	}
+	// The first Wine program in a prefix of another Wine build has Wine
+	// update it (setup.sh changes the settings before the stage): once.
+	if shellprefix.WineOutdated(prefix, wine) {
+		if err := shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+			run(env, append([]string{wine}, args...)...)
+			return nil
+		}); err != nil {
+			panic(err)
+		}
 	}
 	if rendering != "" {
 		value := "Y"
@@ -145,11 +206,10 @@ func Main(args []string) int {
 	if theme != "" {
 		run(winerun.Env(env, "WIN4WINE_EXTERNAL_SHELL=1"), wine, themeHelper, theme)
 		// The wallpaper of XP's themes: none over the classic theme's blue-grey
-		// (Windows Classic.theme), Bliss with Windows XP's (luna.theme), here the
-		// bitmap `w4w stage` makes of it as XP does for the default user.
+		// (Windows Classic.theme), Bliss with Windows XP's (luna.theme).
 		wallpaper := ""
 		if theme != "classic" {
-			wallpaper = `C:\users\` + winerun.LoginName() + `\AppData\Local\Microsoft\Wallpaper1.bmp`
+			wallpaper = blissPath(prefix)
 		}
 		reg(`HKCU\Control Panel\Desktop`, "Wallpaper", wallpaper, "REG_SZ")
 		reg(`HKCU\Control Panel\Desktop`, "WallpaperStyle", "2", "REG_SZ")

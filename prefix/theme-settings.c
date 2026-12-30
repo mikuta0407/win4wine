@@ -106,7 +106,11 @@ int wmain(int argc, WCHAR **argv)
     const WCHAR *path = L"C:\\windows\\Resources\\Themes\\Luna\\luna.msstyles";
     const WCHAR *color = L"NormalColor", *size = L"NormalSize";
     /* "wallpaper PATH": the wallpaper set as Windows sets it (SPI_SETDESKWALLPAPER),
-     * for the running shell's desktop */
+     * for the running shell's desktop; "wallpaper": the present one again */
+    WCHAR present[MAX_PATH] = L"";
+    if (argc == 2 && !wcscmp(argv[1], L"wallpaper"))
+        return SystemParametersInfoW(SPI_GETDESKWALLPAPER, MAX_PATH, present, 0) && *present &&
+               SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, present, SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) ? 0 : 1;
     if (argc == 3 && !wcscmp(argv[1], L"wallpaper"))
         return SystemParametersInfoW(SPI_SETDESKWALLPAPER, 0, argv[2], SPIF_UPDATEINIFILE | SPIF_SENDCHANGE) ? 0 : 1;
     /* "win7-classic FACE HEIGHT": Windows 7's Windows Classic with its font */

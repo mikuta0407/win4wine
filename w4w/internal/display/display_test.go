@@ -81,7 +81,8 @@ func TestFontSmoothing(t *testing.T) {
 
 // Only XP's shell takes --font-smoothing.
 func TestFontSmoothingXPOnly(t *testing.T) {
-	for _, marker := range []string{"reactos-shell.json", "win7-shell.json", "win2k-shell.json"} {
+	for _, marker := range []string{"reactos-shell.json", "win7-shell.json", "vista-shell.json", "win8-shell.json", "win81-shell.json", "win10-shell.json", "win1507-shell.json", "win2k-shell.json", "nt4-shell.json", "nt351-shell.json",
+		"winme-shell.json", "win98-shell.json", "win95-shell.json", "wfw311-shell.json", "win211-shell.json", "win101-shell.json"} {
 		status, values, _ := run(t, marker, "--font-smoothing", "cleartype")
 		if status == 0 || len(values) != 0 {
 			t.Errorf("%s: status %d, %v", marker, status, values)

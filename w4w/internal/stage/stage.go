@@ -15,6 +15,7 @@ import (
 	"win4wine/w4w/internal/argparse"
 	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/extras"
+	"win4wine/w4w/internal/fontreg"
 	"win4wine/w4w/internal/pyint"
 	"win4wine/w4w/internal/pyjson"
 	"win4wine/w4w/internal/pypath"
@@ -22,6 +23,7 @@ import (
 	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/registry"
 	"win4wine/w4w/internal/samefile"
+	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xattr"
 	"win4wine/w4w/internal/xpschemes"
@@ -136,8 +138,14 @@ func Prepare(prefix, wine string) {
 	}()
 	if !wineCurrent {
 		// After a Wine install changes, the update installs every DLL
-		// again; on a slow or busy machine it takes minutes.
-		must(runT(600*time.Second, "wineboot", "-u"))
+		// again; on a slow or busy machine it takes minutes. Once, and
+		// again at the next stage when it does not get to its end.
+		must(shellprefix.UpdateWine(prefix, wine, func(args ...string) error {
+			return runT(600*time.Second, args...)
+		}))
+	}
+	if disablesMscoree(prefix) {
+		must(run("reg", "delete", `HKCU\Software\Wine\DllOverrides`, "/v", "mscoree", "/f"))
 	}
 	must(registry.Install(run, exists, Language(prefix)))
 	current = ""
@@ -147,6 +155,14 @@ func Prepare(prefix, wine string) {
 	temp := version + ".tmp"
 	must(xputil.WriteText(temp, fmt.Sprintf("%d %s\n", registry.Version, current)))
 	must(os.Rename(temp, version))
+}
+
+// disablesMscoree tells whether the prefix still disables mscoree for every
+// program, as registry profiles before 30 did: .NET 5 and later need Wine's.
+// Another value ("native") is the user's own.
+func disablesMscoree(prefix string) bool {
+	overrides := shellprefix.RegistryValues(filepath.Join(prefix, "user.reg"), `Software\\Wine\\DllOverrides`)
+	return overrides["mscoree"] == `""`
 }
 
 func getenv(name, def string) string {
@@ -239,6 +255,26 @@ func ThemeWallpaper(assets string) string {
 		return name
 	}
 	return "Bliss.bmp"
+}
+
+// StageFonts lists XP's fonts in the registry (package fontreg).
+func StageFonts(prefix, wine string) {
+	missing := fontreg.Missing(prefix)
+	if len(missing) == 0 {
+		return
+	}
+	env := winerun.Unset(winerun.Env(nil, "WINEPREFIX="+prefix, "WINEDLLOVERRIDES=mscoree,mshtml=",
+		"WINEDEBUG="+getenv("WINEDEBUG", "-all")), "WINEARCH")
+	server := filepath.Join(filepath.Dir(wine), "wineserver")
+	defer func() {
+		xputil.Run(env, true, 15*time.Second, server, "-k")
+		xputil.Run(env, true, 15*time.Second, server, "-w")
+	}()
+	for _, font := range missing {
+		_, err := winerun.Run(winerun.Opts{Env: env, Check: true, Timeout: 120 * time.Second, Stdout: winerun.Discard},
+			wine, "reg", "add", fontreg.Key, "/v", font.Name, "/t", "REG_SZ", "/d", font.File, "/f")
+		must(err)
+	}
 }
 
 // StageMedia copies XP's default wallpaper and user picture from the local
@@ -347,6 +383,17 @@ var specialFolders = func() []specialFolder {
 		{"users/{user}/Favorites",
 			[]section{{".ShellClassInfo", []entry{e("IconFile", `%SystemRoot%\system32\SHELL32.dll`), e("IconIndex", "-173"),
 				e("LocalizedResourceName", "@shell32.dll,-12693")}}}},
+		// Shared Documents, and the folders that are inside it on XP
+		{"users/Public/Documents", []section{{".ShellClassInfo", []entry{e("LocalizedResourceName", "@shell32.dll,-21785")}}}},
+		{"users/Public/Pictures", []section{{".ShellClassInfo", []entry{e("InfoTip", "@Shell32.dll,-12688"),
+			e("IconFile", `%SystemRoot%\system32\mydocs.dll`), e("IconIndex", "-101"),
+			e("LocalizedResourceName", "@shell32.dll,-28997")}}}},
+		{"users/Public/Music", []section{{".ShellClassInfo", []entry{e("InfoTip", "@Shell32.dll,-12689"),
+			e("IconFile", `%SystemRoot%\system32\SHELL32.dll`), e("IconIndex", "-237"),
+			e("LocalizedResourceName", "@shell32.dll,-28995")}}}},
+		{"users/Public/Videos", []section{{".ShellClassInfo", []entry{e("InfoTip", "@Shell32.dll,-12690"),
+			e("IconFile", `%SystemRoot%\system32\SHELL32.dll`), e("IconIndex", "-238"),
+			e("LocalizedResourceName", "@shell32.dll,-28996")}}}},
 	}
 	for _, root := range []string{"users/{user}/AppData/Roaming/", "ProgramData/"} {
 		for _, m := range [][2]string{{"Microsoft/Windows/Start Menu", "@shell32.dll,-21786"},
@@ -532,6 +579,9 @@ func Main(args []string) int {
 		extras.Stage(prefix)
 	}
 	StageMedia(prefix, wine)
+	if wine != "" {
+		StageFonts(prefix, wine)
+	}
 	StageQuickLaunch(prefix)
 	if wine != "" {
 		StageFolders(prefix, wine)

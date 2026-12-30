@@ -12,6 +12,10 @@ import (
 	"strings"
 
 	"win4wine/w4w/internal/exit"
+	"win4wine/w4w/internal/extract9x"
+	"win4wine/w4w/internal/extractnt4"
+	"win4wine/w4w/internal/extractwfw"
+	"win4wine/w4w/internal/extractwin2"
 	"win4wine/w4w/internal/extractwin2k"
 	"win4wine/w4w/internal/extractwin7"
 	"win4wine/w4w/internal/pyjson"
@@ -58,14 +62,16 @@ func writeConfig(path string, settings *pyjson.Object) {
 	}
 }
 
-// SessionConfig is `w4w session-config FILE WINE PREFIX SHELL LOCALE`, what
+// SessionConfig is `w4w session-config FILE WINE PREFIX SHELL LOCALE [AERO]`, what
 // scripts/setup.sh writes for the session: a new FILE with these settings,
 // or an existing one with its Wine and locale brought up to date (a new
-// prefix may be made with another Wine, or in another language).
+// prefix may be made with another Wine, or in another language). AERO, true
+// or false, turns desktop composition (glass) on or off; without it, it stays.
 func SessionConfig(args []string) int {
-	if len(args) != 5 {
-		panic(usage("w4w session-config FILE WINE PREFIX SHELL LOCALE"))
+	if len(args) != 5 && (len(args) != 6 || args[5] != "true" && args[5] != "false") {
+		panic(usage("w4w session-config FILE WINE PREFIX SHELL LOCALE [true|false]"))
 	}
+	aero := len(args) == 6 && args[5] == "true"
 	path, wine, prefix, shell, locale := args[0], args[1], args[2], args[3], args[4]
 	if _, err := os.Stat(path); err != nil {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -76,9 +82,12 @@ func SessionConfig(args []string) int {
 			settings.Set("input_method", "fcitx5")
 		}
 		switch shell {
-		case "reactos", "win7", "win2k":
+		case "reactos", "win7", "vista", "win8", "win81", "win10", "win1507", "win2k", "nt4", "winme", "win98", "win95", "nt351", "wfw311", "win211", "win101":
 			settings.Set("shell", shell)
 			settings.Set("cursor_theme", "win4wine-"+shell)
+		}
+		if aero {
+			settings.Set("aero", true)
 		}
 		writeConfig(path, settings)
 		fmt.Printf("Wrote %s\n", path)
@@ -106,6 +115,10 @@ func SessionConfig(args []string) int {
 		// Made before the Windows 7 shell had its cursors
 		settings.Set("cursor_theme", "win4wine-win7")
 		changes = append(changes, "Windows 7 cursors")
+	}
+	if value, ok := settings.Get("aero"); len(args) == 6 && (ok && value == true) != aero {
+		settings.Set("aero", aero)
+		changes = append(changes, fmt.Sprintf("aero %v", aero))
 	}
 	if len(changes) > 0 {
 		writeConfig(path, settings)
@@ -177,19 +190,37 @@ func XattrProbe(args []string) int {
 	return 0
 }
 
-// ExtractVersion is `w4w extract-version win7|win2k`: the EXTRACT_VERSION
+// ExtractVersion is `w4w extract-version win7|...|win101`: the EXTRACT_VERSION
 // of that extractor, which media.json records.
 func ExtractVersion(args []string) int {
 	if len(args) != 1 {
-		panic(usage("w4w extract-version win7|win2k"))
+		panic(usage("w4w extract-version win7|vista|win8|win81|win10|win1507|win2k|nt4|winme|win98|win95|nt351|wfw311|win211|win101"))
 	}
 	switch args[0] {
 	case "win7":
 		fmt.Println(extractwin7.ExtractVersion)
+	case "vista":
+		fmt.Println(extractwin7.VistaExtractVersion)
+	case "win8":
+		fmt.Println(extractwin7.Win8ExtractVersion)
+	case "win10", "win1507":
+		fmt.Println(extractwin7.Win10ExtractVersion)
+	case "win81":
+		fmt.Println(extractwin7.Win81ExtractVersion)
 	case "win2k":
 		fmt.Println(extractwin2k.ExtractVersion)
+	case "nt4":
+		fmt.Println(extractnt4.ExtractVersion)
+	case "nt351":
+		fmt.Println(extractnt4.ExtractVersion351)
+	case "winme", "win98", "win95":
+		fmt.Println(extract9x.ExtractVersion)
+	case "wfw311":
+		fmt.Println(extractwfw.ExtractVersion)
+	case "win211", "win101":
+		fmt.Println(extractwin2.ExtractVersion)
 	default:
-		panic(usage("w4w extract-version win7|win2k"))
+		panic(usage("w4w extract-version win7|vista|win8|win81|win10|win1507|win2k|nt4|winme|win98|win95|nt351|wfw311|win211|win101"))
 	}
 	return 0
 }

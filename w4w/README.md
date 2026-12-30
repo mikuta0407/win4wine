@@ -164,13 +164,44 @@ and Python 3.13's matching rules work as in Python.
 
 ### The extractors
 
-The extract package has what the four extractors share: `Files(top)`
+The extract package has what the extractors share: `Files(top)`
 (sorted() of rglob's files: pathlib orders paths by their parts, not as
 strings), `IterDir` (iterdir's unsorted order), `Run` (check=True,
 stdout to /dev/null), `CopyFile`, `Entry` and `Manifest` (manifest.json),
 `SetupSources` (TXTSETUP.SIF), `Compressed` (NAME.EX_) and `IsX86`.
 They take TMPDIR for their temporary folders, as Python's tempfile does
 (Windows 7's install.wim is over 2 GB: keep TMPDIR off a small tmpfs).
+
+`w4w extract-vista` is extract-win7 with Windows Vista's names for what
+differs (extractwin7/vista.go), and `w4w vista` is `w4w win7` with Vista's
+marker, vista-shell.json, and settings (win7/vista.go). `w4w extract-win8`
+and `w4w win8` are the same for Windows 8 (extractwin7/win8.go, win7/win8.go),
+and `w4w extract-win81` and `w4w win81` for Windows 8.1 (extractwin7/win81.go,
+win7/win8.go). Its media has the component manifests compressed: extract-win81
+runs prefix/expand-manifests.c under Wine (`--wine`) to expand them.
+`w4w extract-win10` and `w4w win10` are 8.1's for Windows 10 Enterprise 2015
+LTSB (extractwin7/win10.go, win7/win8.go); its marker is
+win10-shell.json. `w4w extract-win1507` and `w4w win1507` are the same for the
+usual editions of version 1507, whose Store apps (Calculator, Alarms, Voice
+Recorder) come along; the marker is win1507-shell.json.
+
+`w4w extract-nt4` (extractnt4) takes Windows NT 4.0's shell from a Windows NT
+Workstation 4.0 CD by its layout.inf and txtsetup.sif, and turns the hives'
+and INFs' settings into .reg files. `w4w nt4` (win2k/nt4.go) makes a prefix
+whose shell has Windows 2000's places (C:\win2k), so that the session treats
+it as Windows 2000's with WIN4WINE_SHELL_VERSION=nt4; its marker is
+nt4-shell.json. `w4w extract-nt351` and `w4w nt351` do the same for Windows NT
+3.51 (WIN4WINE_SHELL_VERSION=nt351, nt351-shell.json), whose shell is Program
+Manager on the desktop of xp-explorer/helpers/nt351shell.c.
+
+`w4w extract-winme`, `extract-win98` and `extract-win95` (extract9x) read the
+CD's Setup INFs and take what they install; `w4w winme`, `win98` and `win95`
+(win2k/win9x.go) are `w4w nt4` for them (WIN4WINE_SHELL_VERSION=me, 98, 95).
+`w4w extract-wfw311` (extractwfw) with `w4w wfw311` (win2k/wfw311.go) and
+`w4w extract-win211` and `extract-win101` (extractwin2) with `w4w win211` and
+`win101` (win2k/win2.go) are `w4w nt351` for the 16-bit Windows. internal/media
+reads their containers: ne.go (16-bit executables), kwaj.go (KWAJ and SZDD),
+oldwin.go (Windows 1's and 2's fonts, icons, pointers and packed system).
 
 ### The shell prefixes (win7, reactos)
 

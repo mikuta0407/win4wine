@@ -181,9 +181,10 @@ var iconRef = regexp.MustCompile(`(?i)^(.*?)([^\\]+\.dll),(\d+)\n?$`)
 //
 // ICONS maps a DLL's name to its icon groups' IDs in order (media.Named
 // for a named group). Windows and Wine read an index as the position among
-// the DLL's icon groups; Wine's own shell32, which 32-bit programs load, has
-// named icon groups before its numbered ones, so Windows 7's indexes would
-// pick other icons there. The IDs are the same in both.
+// the DLL's icon groups; Wine's own shell32, which 32-bit programs load, lacks
+// some of them, so Windows 7's later indexes would pick other icons there. The
+// IDs are the same in both. The first ones stay indexes: Windows' shell knows
+// these by their index and shows imageres.dll's newer icons for them.
 func IconReference(raw string, icons map[string][]int) string {
 	m := iconRef.FindStringSubmatch(raw)
 	if m == nil {
@@ -191,7 +192,7 @@ func IconReference(raw string, icons map[string][]int) string {
 	}
 	ids := icons[pystr.Lower(m[2])]
 	index, err := pyint.Parse(m[3], 10)
-	if len(ids) == 0 || err != nil || index >= int64(len(ids)) || ids[index] == media.Named {
+	if len(ids) == 0 || err != nil || index >= int64(len(ids)) || ids[index] == media.Named || int64(ids[index]) == index+1 {
 		return raw
 	}
 	return fmt.Sprintf("%s%s,-%d", m[1], m[2], ids[index])
@@ -333,7 +334,8 @@ func Convert(paths []string, icons map[string][]int, runtime map[string]string) 
 					missing["variable "+pystr.Repr(miss.name)] = true
 					continue
 				}
-				if icons != nil && len(icons) > 0 && (v.Kind == "REG_SZ" || v.Kind == "REG_EXPAND_SZ") {
+				// "Schema" names a resource, not an icon: Windows 8.1's readers of property files
+				if !strings.EqualFold(v.Name, "Schema") && len(icons) > 0 && (v.Kind == "REG_SZ" || v.Kind == "REG_EXPAND_SZ") {
 					value = IconReference(value, icons)
 				}
 				line, err := ValueLine(v.Name, v.Kind, value)

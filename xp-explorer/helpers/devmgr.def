@@ -1,0 +1,4 @@
+EXPORTS
+    DeviceCreateHardwarePage@8 @19
+    DeviceCreateHardwarePageEx@16 @20
+    win4wine_stand_in DATA

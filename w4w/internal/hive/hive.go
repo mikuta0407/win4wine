@@ -25,6 +25,8 @@ const BigData = 16344
 type Hive struct {
 	Data []byte
 	Root uint32
+	// children are the subkeys by name of the long lists that Open searched
+	children map[uint32]map[string]*Key
 }
 
 // Key is a key cell's fields.
@@ -180,6 +182,26 @@ func (h *Hive) Values(key *Key) []Value {
 	return out
 }
 
+// byName are KEY's subkeys by their lower case names, read once: an Interface
+// key has tens of thousands, and its callers open them one by one.
+func (h *Hive) byName(key *Key) map[string]*Key {
+	if names, ok := h.children[key.Sublist]; ok {
+		return names
+	}
+	names := map[string]*Key{}
+	for _, s := range h.Subkeys(key) {
+		lower := pystr.Lower(s.Name)
+		if _, ok := names[lower]; !ok {
+			names[lower] = s.Key
+		}
+	}
+	if h.children == nil {
+		h.children = map[uint32]map[string]*Key{}
+	}
+	h.children[key.Sublist] = names
+	return names
+}
+
 // Open is the key at PATH (backslashes, case ignored), or nil.
 func (h *Hive) Open(path string) *Key {
 	key := h.Key(h.Root)
@@ -189,10 +211,14 @@ func (h *Hive) Open(path string) *Key {
 		}
 		var found *Key
 		lower := pystr.Lower(part)
-		for _, s := range h.Subkeys(key) {
-			if pystr.Lower(s.Name) == lower {
-				found = s.Key
-				break
+		if key.Subkeys > 64 {
+			found = h.byName(key)[lower]
+		} else {
+			for _, s := range h.Subkeys(key) {
+				if pystr.Lower(s.Name) == lower {
+					found = s.Key
+					break
+				}
 			}
 		}
 		if found == nil {
