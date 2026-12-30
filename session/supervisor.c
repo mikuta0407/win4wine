@@ -2433,6 +2433,14 @@ static void setup(const char *config_path)
         fatal("Unsupported input_method");
     S.input_method = im && im->type == J_STRING ? im->string : NULL;
     if (S.input_method) {
+        char *program = g_find_program_in_path(S.input_method);
+        if (!program) {
+            say("%s is not installed: no input method", S.input_method);
+            S.input_method = NULL;
+        }
+        g_free(program);
+    }
+    if (S.input_method) {
         /* An input method framework already chosen for this login (for
          * example by im-config from Xsession) keeps its variables. */
         const char *names[] = { "XMODIFIERS", "GTK_IM_MODULE", "QT_IM_MODULE", "SDL_IM_MODULE", "CLUTTER_IM_MODULE" };
