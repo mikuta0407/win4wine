@@ -172,6 +172,20 @@ static void apply(HWND page)
     SetWindowLongPtrW(page, DWLP_USER, checked);
 }
 
+/* The template is as narrow as the narrowest shell's pages (ReactOS's); the sheet
+ * makes the page as wide as its others, and each control keeps its distance on
+ * the right too. */
+static BOOL CALLBACK stretch(HWND control, LPARAM width)
+{
+    RECT rect;
+
+    GetWindowRect(control, &rect);
+    MapWindowPoints(NULL, GetParent(control), (POINT *)&rect, 2);
+    SetWindowPos(control, NULL, 0, 0, width - 2 * rect.left, rect.bottom - rect.top,
+                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    return TRUE;
+}
+
 static INT_PTR CALLBACK page_proc(HWND page, UINT message, WPARAM wparam, LPARAM lparam)
 {
     switch (message)
@@ -179,6 +193,9 @@ static INT_PTR CALLBACK page_proc(HWND page, UINT message, WPARAM wparam, LPARAM
     case WM_INITDIALOG:
         fill(page);
         return TRUE;
+    case WM_SIZE:
+        EnumChildWindows(page, stretch, LOWORD(lparam));
+        break;
     case WM_COMMAND:
         if (HIWORD(wparam) == BN_CLICKED && (LOWORD(wparam) == IDC_TOUCHPAD || LOWORD(wparam) == IDC_MOUSE))
             SendMessageW(GetParent(page), PSM_CHANGED, (WPARAM)page, 0);
