@@ -95,6 +95,7 @@ WORKDIR /opt/win4wine
 COPY prefix prefix
 COPY resources resources
 COPY scripts scripts
+COPY session/app-defaults session/app-defaults
 COPY wine/patches wine/patches
 COPY xp-explorer xp-explorer
 COPY --from=dist / .local/
