@@ -408,7 +408,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   利用者の HIVEDEF.INF と HIVESFT.INF から入れます）、選んだ電源設定の「モニタの電源を切る」と「システム スタンバイ」を
   セッション（`session/screen.c`）が idle-watch に渡します。モニタは X の DPMS が消し、スタンバイは `systemctl suspend`
   （休止状態は `hibernate`）で、logind がその前に画面をロックさせます。電池で動いているときは「バッテリ使用」の値を使います
-  （電源設定を変えたときに判断します）。電源設定が無ければ、`session.json` の `dpms` のままでスタンバイにしません。
+  （電源設定を変えたときと、充電器を抜き差ししたとき〔カーネルの uevent〕に判断します）。電源設定が無ければ、`session.json` の `dpms` のままでスタンバイにしません。
   スタンバイと休止状態は、Linux ができるとき（`/sys/power/state`、休止状態はスワップも）だけ画面に出ます。
   XP の「コンピュータの電源を切る」のスタンバイも logind に頼みます。
 - サウンドとオーディオ デバイス（XP の mmsys.cpl と mmdriver.inf）とボリューム コントロール（XP の sndvol32.exe）:

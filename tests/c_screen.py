@@ -30,7 +30,8 @@ class _Config(ctypes.Structure):
     _fields_ = [('prefix', ctypes.c_char_p), ('ipc', ctypes.c_char_p), ('logs', ctypes.c_char_p),
                 ('env', Strv), ('saver_command', Strv), ('idle_command', Strv), ('lock_command', Strv),
                 ('logind_command', Strv), ('agent_command', Strv), ('dpms', ctypes.c_int),
-                ('standby', ctypes.c_bool), ('win7', ctypes.c_bool), ('batteries', ctypes.c_int)]
+                ('standby', ctypes.c_bool), ('win7', ctypes.c_bool), ('batteries', ctypes.c_int),
+                ('power_supply', ctypes.c_char_p)]
 
 
 lib.screen_settings.restype = _Settings
@@ -41,7 +42,7 @@ lib.screen_program.restype = ctypes.c_void_p
 lib.screen_program.argtypes = [ctypes.c_char_p, ctypes.c_char_p]
 lib.screen_new.restype = ctypes.c_void_p
 lib.screen_new.argtypes = [ctypes.POINTER(_Config)]
-for name in ('screen_start', 'screen_handle', 'screen_test_close', 'screen_free'):
+for name in ('screen_start', 'screen_handle', 'screen_test_close', 'screen_free', 'screen_test_power_changed'):
     getattr(lib, name).argtypes = [ctypes.c_void_p]
 lib.screen_test_fds.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_int), ctypes.c_int]
 lib.screen_test_pid.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
@@ -145,12 +146,13 @@ class Helper:
 
 class Screen:
     def __init__(self, prefix, ipc, logs, env, saver_command, idle_command, lock_command, logind_command, dpms,
-                 standby, agent_command, win7=False):
+                 standby, agent_command, win7=False, power_supply=None):
         # A test that replaces on_batteries decides the power source.
         batteries = -1 if on_batteries is _ORIGINAL else _batteries(on_batteries())
         self._keep = [_strv(c) for c in (env, saver_command, idle_command, lock_command, logind_command,
                                          agent_command)]
-        config = _Config(_bytes(prefix), _bytes(ipc), _bytes(logs), *self._keep, dpms, standby, win7, batteries)
+        config = _Config(_bytes(prefix), _bytes(ipc), _bytes(logs), *self._keep, dpms, standby, win7, batteries,
+                         _bytes(power_supply))
         self._s = lib.screen_new(ctypes.byref(config))
 
     def start(self):
@@ -158,6 +160,10 @@ class Screen:
 
     def handle(self):
         lib.screen_handle(self._s)
+
+    def power_changed(self):
+        """What a uevent of a power supply does."""
+        lib.screen_test_power_changed(self._s)
 
     def fds(self):
         fds = (ctypes.c_int * 16)()
