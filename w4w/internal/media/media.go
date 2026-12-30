@@ -13,12 +13,15 @@ import (
 	"strings"
 	"win4wine/w4w/internal/pypath"
 
+	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/pe"
 	"win4wine/w4w/internal/textenc"
 )
 
 const usage = `w4w media [--warn] ASSETS    prints the language of w4w extract's output;
-                            --warn also warns on stderr about an untested language`
+                            --warn also warns on stderr about an untested language
+w4w media --check DIR       fails, and says why, unless w4w extract's output or the XP prefix DIR
+                            is from Windows XP with Service Pack 3`
 
 // RTVersion is RT_VERSION.
 const RTVersion = 16
@@ -232,8 +235,11 @@ func Warning(assets string) (string, error) {
 		"It is set up as English XP.", shell32, text), nil
 }
 
-// Main runs `w4w media [--warn] ASSETS`.
+// Main runs `w4w media [--warn] ASSETS` and `w4w media --check DIR`.
 func Main(args []string) int {
+	if len(args) == 2 && args[0] == "--check" {
+		return exit.Report("w4w media", Check(args[1]))
+	}
 	warn := len(args) > 0 && args[0] == "--warn"
 	want := 1
 	if warn {
