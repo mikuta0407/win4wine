@@ -152,8 +152,17 @@ go_back() {
 }
 trap finish EXIT
 "$root/.local/bridge/boot-art" "${edition[@]}" "${palette[@]}" "$assets/boot/ntoskrnl.exe" "$work"
-# The Welcome screen's, or with the classic logon on, msgina's status dialog.
-"$root/.local/bridge/xp-splash" logoff --assets "$assets" --render "$work/shutdown.png" --size "$size" --word shutdown
+# The Welcome screen's, and msgina's status dialog for the classic logon: the theme takes the one in use.
+WIN4WINE_NO_CLASSIC=1 "$root/.local/bridge/xp-splash" logoff --assets "$assets" --render "$work/shutdown.png" --size "$size" --word shutdown
+"$root/.local/bridge/w2k-splash" logoff --xp --assets "$assets" --render "$work/shutdown-classic.png" --size "$size" \
+    --word shutdown --render-moving "$work/strip" >"$work/place" || : >"$work/place"
+cp "$root/boot/$name.script" "$work/$name.script"
+# The dialog's moving strip.
+if read -r strip_x strip_y <"$work/place"; then
+    sed -e "s/^strip_frames = 0;/strip_frames = 60;/" -e "s/^strip_x = 0;/strip_x = $strip_x;/" -e "s/^strip_y = 0;/strip_y = $strip_y;/" \
+        -e "s/^screen_width = 1;/screen_width = ${size%%x*};/" -e "s/^screen_height = 1;/screen_height = ${size#*x};/" \
+        "$root/boot/$name.script" >"$work/$name.script"
+fi
 
 previous=$(current || true)
 if [[ -d $theme ]]; then
@@ -162,7 +171,8 @@ if [[ -d $theme ]]; then
 fi
 changing=yes
 sudo install -d -m755 "$theme" "$(dirname "$state")"
-sudo install -m644 "$work"/*.png "$root/boot/$name".{plymouth,script} "$theme/"
+sudo rm -f "$theme"/strip-*.png
+sudo install -m644 "$work"/*.png "$root/boot/$name.plymouth" "$work/$name.script" "$theme/"
 # Keep the first theme that was not this one, for --remove.
 if [[ -n $previous && $previous != "$name" && $previous != "$theme/$name.plymouth" ]]; then
     printf '%s\n' "$previous" | sudo install -m644 /dev/stdin "$state"

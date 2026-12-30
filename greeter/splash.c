@@ -12,11 +12,12 @@
 #include <X11/Xatom.h>
 #include <X11/Xlib.h>
 
+#include "starting-up.h"
 #include "xwin.h"
 
 static const char *const WORDS[] = {"logon", "logoff", "saving", "shutdown", "updating", NULL};
 
-enum { STAY_SECONDS = 30 };
+enum { MOVING_FRAMES = 60, STAY_SECONDS = 30 };
 
 static const Splash *splash;
 static Display *d;
@@ -209,15 +210,59 @@ static void go_on_alone(void)
         dup2(null, i);
 }
 
+static gboolean write_part(FILE *out, cairo_surface_t *from, int x, int y, int w, int h)
+{
+    cairo_surface_flush(from);
+    int stride = cairo_image_surface_get_stride(from);
+    const guchar *data = cairo_image_surface_get_data(from) + (size_t)y * stride + x * 4;
+    for (int i = 0; i < h; i++, data += stride)
+        for (int j = 0; j < w; j++) {
+            guint32 pixel = ((const guint32 *)(const void *)data)[j] & 0xffffff;
+            if (fwrite(&pixel, sizeof pixel, 1, out) != 1)
+                return FALSE;
+        }
+    return TRUE;
+}
+
+int splash_write_starting_up(const char *file, cairo_surface_t *from, int x, int y, int w, int h,
+                             cairo_surface_t *(*moving)(gint64 phase, int *x, int *y), int strip_w, int step)
+{
+    cairo_surface_flush(from);
+    struct starting_up head = {
+        .magic = STARTING_UP_MAGIC, .w = w, .h = h,
+        .background = *(const guint32 *)(const void *)cairo_image_surface_get_data(from) & 0xffffff,
+    };
+    if (moving) {
+        int strip_x, strip_y;
+        cairo_surface_t *part = moving(0, &strip_x, &strip_y);
+        head.strip_x = strip_x - x, head.strip_y = strip_y - y;
+        head.strip_w = cairo_image_surface_get_width(part), head.strip_h = cairo_image_surface_get_height(part);
+        head.frames = MAX(1, strip_w / step);
+        cairo_surface_destroy(part);
+    }
+    FILE *out = fopen(file, "wb");
+    gboolean ok = out && fwrite(&head, sizeof head, 1, out) == 1 && write_part(out, from, x, y, w, h);
+    for (guint32 i = 0; ok && i < head.frames; i++) {
+        int strip_x, strip_y;
+        cairo_surface_t *part = moving((gint64)strip_w * i / head.frames, &strip_x, &strip_y);
+        ok = write_part(out, part, 0, 0, head.strip_w, head.strip_h);
+        cairo_surface_destroy(part);
+    }
+    if (out && fclose(out))
+        ok = FALSE;
+    return ok ? 0 : 1;
+}
+
 int splash_run(const Splash *given, int argc, char **argv)
 {
     int dpi = 96;
-    char *render_file = NULL, *render_size = NULL, *render_word = NULL;
+    char *render_file = NULL, *render_size = NULL, *render_word = NULL, *render_moving = NULL;
     GOptionEntry entries[] = {
         {"dpi", 0, 0, G_OPTION_ARG_INT, &dpi, "the shell's LogPixels", "N"},
         {"render", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &render_file, NULL, NULL},
         {"size", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_size, NULL, NULL},
         {"word", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_word, NULL, NULL},
+        {"render-moving", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &render_moving, NULL, NULL},
         {"phase", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_INT64, &phase, NULL, NULL},
         {NULL, 0, 0, 0, NULL, NULL, NULL},
     };
@@ -241,6 +286,23 @@ int splash_run(const Splash *given, int argc, char **argv)
             return 2;
         if (!render_word || !set_word(render_word))
             set_word(argv[1]);
+        /* For the boot screen's theme (boot/install.sh): the moving part all the way round, in
+         * RENDER_MOVING-00.png to -59.png. Prints its place, or nothing when nothing moves. */
+        for (int i = 0; render_moving && splash->frame_ms && i < MOVING_FRAMES; i++) {
+            int x, y;
+            cairo_surface_t *part = splash->moving(0, &x, &y);
+            int w = cairo_image_surface_get_width(part);
+            cairo_surface_destroy(part);
+            part = splash->moving((gint64)w * i / MOVING_FRAMES, &x, &y);
+            char *file = g_strdup_printf("%s-%02d.png", render_moving, i);
+            gboolean written = cairo_surface_write_to_png(part, file) == CAIRO_STATUS_SUCCESS;
+            cairo_surface_destroy(part);
+            g_free(file);
+            if (!written)
+                return 1;
+            if (!i)
+                printf("%d %d\n", x, y);
+        }
         add_moving();
         return cairo_surface_write_to_png(base, render_file) == CAIRO_STATUS_SUCCESS ? 0 : 1;
     }

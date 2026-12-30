@@ -57,6 +57,19 @@ class Splash(screens.Display):
                         *(['--word', word] if word else [])], env=self.env, check=True)
         return path
 
+    def test_starting_up(self):
+        """The files that greeter/last-picture.c shows between the boot screen and the logon screen."""
+        classic = os.path.join(os.path.dirname(os.path.realpath(SPLASH)), 'w2k-splash')
+        for program, size, moves in ((SPLASH, ['1280x800'], False), (classic, [], True)):
+            file = self.dir / 'starting-up'
+            subprocess.run([program, 'starting-up', str(ASSETS), *size, str(file)], check=True)
+            data = file.read_bytes()
+            magic, _, w, h, x, y, strip_w, strip_h, frames = struct.unpack_from('=9I', data)
+            self.assertEqual(magic.to_bytes(4, 'little'), b'WSU1')
+            self.assertEqual(len(data), 36 + 4 * (w * h + strip_w * strip_h * frames))
+            self.assertEqual(frames > 1, moves)
+            self.assertTrue(x + strip_w <= w and y + strip_h <= h)
+
     def test_logon(self):
         splash = self.start('logon')
         self.wait_for(self.window, 'the window')

@@ -36,6 +36,8 @@ set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 share=/usr/local/share/win4wine/greeter
 seat=/etc/lightdm/lightdm.conf.d/95-xp-greeter.conf
+last_picture=/usr/local/libexec/win4wine-last-picture
+stopping=/etc/systemd/system/lightdm.service.d/win4wine.conf
 kept=
 sudo() { if [[ $EUID -eq 0 ]]; then "$@"; else command sudo "$@"; fi; }
 # The lock screens' PAM service: Debian's common-auth, or the system-auth of
@@ -89,6 +91,35 @@ use_greeter() {
     done
     printf '%s\n' "$2" | sudo install -Dm644 /dev/stdin /etc/win4wine/login-session
     printf '[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=%s\n' "$2" | sudo install -Dm644 /dev/stdin "$seat"
+    install_last_picture
+}
+# The session's last picture stays until the next screen draws, in place of the text
+# console (greeter/last-picture.c): LightDM's settings for it, and at shutdown systemd's.
+install_last_picture() {
+    [[ -x $root/.local/bridge/last-picture ]] || return 0   # built by an earlier version
+    sudo install -Dm755 "$root/.local/bridge/last-picture" "$last_picture"
+    # The X server starts with what is on the screen, unless the user has a command of their own.
+    grep -qsE '^[[:space:]]*xserver-command=' /etc/lightdm/lightdm.conf $(find /etc/lightdm/lightdm.conf.d /usr/share/lightdm/lightdm.conf.d -name '*.conf' ! -path "$seat" 2>/dev/null) ||
+        printf 'xserver-command=%s --x-server -background none\n' "$last_picture" | sudo tee -a "$seat" >/dev/null
+    printf '%s\n' "display-setup-script=$last_picture --display" "session-setup-script=$last_picture --session" \
+        "session-cleanup-script=$last_picture" "display-stopped-script=$last_picture --stopped" |
+        sudo tee -a "$seat" >/dev/null
+    [[ -d /run/systemd/system ]] || return 0
+    printf '[Service]\nExecStartPre=-%s --starting\nExecStop=-%s\n' "$last_picture" "$last_picture" | sudo install -Dm644 /dev/stdin "$stopping"
+    sudo systemctl daemon-reload || true
+}
+# XP's "Windows is starting up..." between the boot screen and the logon screen (greeter/starting-up.h).
+install_starting_up() {
+    local bin=$root/.local/bridge size work
+    size=$(tr , x </sys/class/graphics/fb0/virtual_size 2>/dev/null) || size=
+    work=$(mktemp -d)
+    if [[ -x $bin/w2k-splash ]] && "$bin/w2k-splash" starting-up "$assets" "$work/classic"; then
+        sudo install -Dm644 "$work/classic" "$share/starting-up-classic"
+    fi
+    if [[ -n $size ]] && "$bin/xp-splash" starting-up "$assets" "$size" "$work/welcome"; then
+        sudo install -Dm644 "$work/welcome" "$share/starting-up-welcome"
+    fi
+    rm -rf "$work"
 }
 # installed WHAT SETTINGS: the last line.
 installed() {
@@ -168,6 +199,16 @@ if [[ ${1:-} == --ctrl-alt-del ]]; then
 fi
 if [[ ${1:-} == --remove ]]; then
     sudo rm -f "$seat" /etc/pam.d/win4wine-lock /etc/win4wine/login-session /usr/share/xgreeters/win4wine-greeter.desktop
+    sudo rm -f "$stopping" "$share"/starting-up-{classic,welcome}
+    if [[ -x $last_picture ]] && pgrep -x lightdm >/dev/null; then
+        # The running LightDM has read its settings: its next X server starts with this command still.
+        printf '#!/bin/sh\n# Left by greeter/install.sh --remove for the LightDM that ran then; not needed after a restart.\n[ "$1" = --x-server ] || exit 0\nshift\nexec X "$@"\n' |
+            sudo install -Dm755 /dev/stdin "$last_picture"
+    else
+        sudo rm -f "$last_picture"
+    fi
+    sudo rmdir "${stopping%/*}" 2>/dev/null || true
+    [[ ! -d /run/systemd/system ]] || sudo systemctl daemon-reload || true
     printf 'Removed %s; LightDM uses its previous greeter after a restart.\n' "$seat"
     exit 0
 fi
@@ -327,4 +368,5 @@ fi
 sudo install -Dm644 "$root/greeter/xp-greeter.desktop" /usr/share/xgreeters/xp-greeter.desktop
 # The Welcome screen has no session menu: users without a last session get the XP shell.
 use_greeter xp "${2:-xp-shell}"
+install_starting_up
 installed 'the XP Welcome screen' /etc/win4wine/greeter.json

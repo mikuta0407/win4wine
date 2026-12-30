@@ -30,6 +30,9 @@
  * FILE.png --size WxH [--word WORD] [--phase N] draws the screen into a PNG file
  * and ends, without a display.
  *
+ * For greeter/install.sh: "starting-up ASSETS FILE" writes the dialog that greeter/last-picture.c shows
+ * while the computer starts.
+ *
  * bridge-wm/build.sh builds it into .local/bridge/w2k-splash. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -174,8 +177,38 @@ static gboolean open_files(gboolean logoff, int dpi)
     return TRUE;
 }
 
+/* "starting-up ASSETS FILE": the dialog while the computer starts (starting-up.h). */
+static int write_starting_up(const char *assets, const char *file)
+{
+    enum { W = 1280, H = 1024 };
+    char *problem = NULL, *cache = g_build_filename(g_get_user_cache_dir(), "win4wine", "w2k-splash", NULL);
+    W2kAssets *a = w2k_assets_open_xp(assets, cache, &problem);
+    if (!a || !a->winlogon) {
+        fprintf(stderr, "w2k-splash: %s\n", problem ? problem : "missing system32/winlogon.exe");
+        return 1;
+    }
+    screen = w2k_screen_new(a, "", NULL);
+    char *text = w2k_winlogon_string(a, W2K_IDS_STATUS_STARTING);
+    if (!text || !*text)
+        return 1;
+    status = w2k_status_new(screen, text, W, H);
+    /* The dialog is what is not the background. */
+    const guint32 *pixels = (const void *)cairo_image_surface_get_data(status->base);
+    int line = cairo_image_surface_get_stride(status->base) / 4, x0 = W, y0 = H, x1 = 0, y1 = 0;
+    for (int y = 0; y < H; y++)
+        for (int x = 0; x < W; x++)
+            if ((pixels[y * line + x] ^ pixels[0]) & 0xffffff) {
+                x0 = MIN(x0, x), x1 = MAX(x1, x + 1);
+                y0 = MIN(y0, y), y1 = MAX(y1, y + 1);
+            }
+    return splash_write_starting_up(file, status->base, x0, y0, x1 - x0, y1 - y0, moving, status->place.w,
+                                    W2K_STATUS_STEP);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 4 && !strcmp(argv[1], "starting-up"))
+        return write_starting_up(argv[2], argv[3]);
     static const GOptionEntry options[] = {
         {"assets", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &assets_option, NULL, NULL},
         {"xp", 0, 0, G_OPTION_ARG_NONE, &xp, "XP's, with the Welcome screen turned off", NULL},

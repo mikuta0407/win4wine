@@ -22,6 +22,9 @@
  * 'logoff' with WORD's line) into a PNG file and ends, without a display;
  * --print-string N prints winlogon's string N.
  *
+ * For greeter/install.sh: "starting-up ASSETS WxH FILE" writes the screen that greeter/last-picture.c shows
+ * while the computer starts.
+ *
  * bridge-wm/build.sh builds it into .local/bridge/xp-splash. */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -110,8 +113,27 @@ static gboolean open_files(gboolean logoff, int dpi)
     return TRUE;
 }
 
+/* "starting-up ASSETS WxH FILE": the screen while the computer starts (starting-up.h). */
+static int write_starting_up(const char *root, const char *size, const char *file)
+{
+    int width, height;
+    char *problem = NULL;
+    Assets *assets = assets_open(root, NULL, &problem);
+    if (!assets || sscanf(size, "%dx%d", &width, &height) != 2 || width <= 0 || height <= 0) {
+        fprintf(stderr, "xp-splash: %s\n", problem ? problem : "no such size");
+        return 1;
+    }
+    screen = welcome_screen_new(assets, 96);
+    screen->mode = MODE_STATUS;
+    screen->selected = -1;
+    cairo_surface_t *base = render(width, height, assets_string(assets, MODULE_WINLOGON, 1690));
+    return splash_write_starting_up(file, base, 0, 0, width, height, NULL, 0, 1);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 5 && !strcmp(argv[1], "starting-up"))
+        return write_starting_up(argv[2], argv[3], argv[4]);
     static const GOptionEntry options[] = {
         {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets_option,
          "w4w extract's output, without the greeter's configuration", "DIR"},

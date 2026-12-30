@@ -3,6 +3,13 @@
 mode = Plymouth.GetMode();
 ending = mode == "shutdown" || mode == "reboot";
 
+// The moving strip of shutdown-classic.png; the installer fills these in.
+strip_frames = 0;
+strip_x = 0;
+strip_y = 0;
+screen_width = 1;
+screen_height = 1;
+
 Window.SetBackgroundTopColor(0, 0, 0);
 Window.SetBackgroundBottomColor(0, 0, 0);
 
@@ -20,12 +27,56 @@ fun animate ()
         }
     }
 
+fun animate_strip ()
+    {
+    global.strip_ticks++;
+    if (strip_ticks >= strip_ticks_per_frame)
+        {
+        global.strip_ticks = 0;
+        global.strip_frame = (strip_frame + 1) % strip_frames;
+        strip.SetImage(strips[strip_frame]);
+        }
+    }
+
 if (ending)
     {
-    // The session's shutdown screen, drawn for the whole screen.
-    screen = Sprite(Image("shutdown.png").Scale(width, height));
+    // The session's shutdown screen, drawn for the whole screen: the Welcome screen's, or the classic
+    // logon's. greeter/last-picture.c leaves the first file while that one is on.
+    picture = "shutdown.png";
+    classic = Image("../../../../../run/win4wine-classic.png");
+    if (classic && strip_frames > 0)
+        picture = "shutdown-classic.png";
+    else
+        strip_frames = 0;
+    screen = Sprite(Image(picture).Scale(width, height));
     screen.SetX(Window.GetX());
     screen.SetY(Window.GetY());
+    // The classic logon's dialog has a moving strip.
+    if (strip_frames > 0)
+        {
+        scale_x = width / screen_width;
+        scale_y = height / screen_height;
+        for (i = 0; i < strip_frames; i++)
+            {
+            name = "strip-" + i + ".png";
+            if (i < 10)
+                name = "strip-0" + i + ".png";
+            part = Image(name);
+            strips[i] = part.Scale(Math.Int(part.GetWidth() * scale_x), Math.Int(part.GetHeight() * scale_y));
+            }
+        strip = Sprite(strips[0]);
+        strip.SetPosition(Window.GetX() + Math.Int(strip_x * scale_x), Window.GetY() + Math.Int(strip_y * scale_y), 1);
+        // Round in 2.5 seconds, as in the session
+        strip_ticks_per_frame = 2;
+        if (Plymouth.SetRefreshRate)
+            {
+            Plymouth.SetRefreshRate(25);
+            strip_ticks_per_frame = 1;
+            }
+        strip_ticks = 0;
+        strip_frame = 0;
+        Plymouth.SetRefreshFunction(animate_strip);
+        }
     }
 else
     {

@@ -224,6 +224,8 @@ helper win2k-greeter greeter/win2k-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-
     -I"$root/session" "$root/greeter/w2kdialog.c" "$root/greeter/textedit.c" "$root/greeter/rleavi.c" "$root/greeter/luna.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" \
     "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/greeter.c" \
     "$root/greeter/ldm.c" "$root/session/w4w.c" -ldl -lm
+# The last picture between two X servers, or before Plymouth's (greeter/install.sh installs it).
+helper last-picture greeter/last-picture.c x11
 # Windows 2000's status dialog while its shell starts and while the session ends (the supervisor runs it).
 helper w2k-splash greeter/w2k-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/w2kdialog.c" "$root/greeter/textedit.c" "$root/greeter/rleavi.c" "$root/greeter/luna.c" "$root/greeter/classic.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" \

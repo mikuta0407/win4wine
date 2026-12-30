@@ -40,6 +40,11 @@ typedef struct {
     cairo_surface_t *(*desktop)(void);
 } Splash;
 
+/* FILE of starting-up.h: the W x H part of BASE at X, Y; with MOVING (or NULL), which goes round in
+ * STRIP_W, its frames. The exit status. */
+int splash_write_starting_up(const char *file, cairo_surface_t *base, int x, int y, int w, int h,
+                             cairo_surface_t *(*moving)(gint64 phase, int *x, int *y), int strip_w, int step);
+
 /* The program: main. */
 int splash_run(const Splash *splash, int argc, char **argv);
 

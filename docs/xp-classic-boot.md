@@ -74,10 +74,30 @@ While you log on, the status dialog says "Loading your personal settings..."; yo
 behind it, and then the taskbar and the icons on that. (XP goes on to "Applying your personal settings..." only
 when there is group policy to apply; win4wine has none.) "Please wait..." is the dialog's title. The wallpaper is
 also behind "Logging off..." and "Saving your settings...", until the settings are saved: from there on the
-background is plain blue. The dialog's strip moves all the time.
+background is plain blue. The dialog's strip moves all the time, on Plymouth's shutdown screen too.
 
 Windows that are still open when the settings are saved are hidden then, before the compositor
 ends, and none is mapped after the window manager has ended. When the computer goes off, the dialog stays until the X server ends.
+
+Between two X servers (log off), and between X and Plymouth (shutdown), the kernel would show its text console with a
+cursor. `greeter/last-picture.c` keeps the last picture on the frame buffer there, with its strip moving: LightDM
+runs it as `session-cleanup-script` and `display-stopped-script`, and systemd as `ExecStop` of `lightdm.service`, and as
+`ExecStartPre` between the boot screen and the logon screen, where it shows XP's "Windows is starting up..."
+(`/etc/systemd/system/lightdm.service.d/win4wine.conf`). With several monitors of different sizes only the cursor is hidden.
+
+"Windows is starting up..." is winlogon.exe's line 1690, in msgina's dialog with its moving strip, or on the
+Welcome screen when that is on. `greeter/install.sh` makes both from your XP files
+(`/usr/local/share/win4wine/greeter/starting-up-classic`, `-welcome`; the latter for the screen's present size).
+The picture is on virtual console 62, so that the screen does not go off when the X server ends, and the next X
+server starts with it (`xserver-command=win4wine-last-picture --x-server -background none`, unless LightDM's configuration has a command
+already). `--x-server` starts X, but first sets the console that LightDM chose to
+graphics mode, so that its text and cursor do not show at a switch of users. LightDM also runs the program as `display-setup-script`, which moves the strip on the new X server until
+the logon screen draws, and as `session-setup-script`, which notes that a session started: LightDM runs
+`session-cleanup-script` after a wrong password and after a switch back to a running session too, where the
+picture must not come.
+
+`greeter/install.sh --remove` takes both away. While LightDM runs, a small script stays in the program's place: that
+LightDM still starts X with it until the computer restarts.
 
 While the password is checked, the logon dialog is greyed and its strip moves. Unlock Computer and Change
 Password stay as they are, as on XP.
@@ -149,8 +169,9 @@ If that fails too, or `--no-boot-screen` does, solve what the messages say and r
 
 On Arch with both mkinitcpio and dracut, mkinitcpio is used if it has presets (`/etc/mkinitcpio.d`), else dracut.
 
-The shutdown picture is drawn when you install, so use `--boot-screen` again after changing the
-classic logon setting or the screen resolution.
+Both shutdown pictures, the Welcome screen's and the classic dialog, are drawn when you install, so use
+`--boot-screen` again after changing the screen resolution. The theme shows the one in use: while the classic one
+is, `greeter/last-picture.c` leaves `/run/win4wine-classic.png` for it.
 
 To look at the bitmaps in your kernel:
 
