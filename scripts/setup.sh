@@ -1589,7 +1589,7 @@ else
 fi
 
 if [[ -n $classic ]]; then
-    "$root/greeter/install.sh" --classic-logon "$classic"
+    "$root/greeter/install.sh" --classic-logon "$classic" "$assets"
 fi
 [[ -z $cad ]] || "$root/greeter/install.sh" --ctrl-alt-del "$cad"
 

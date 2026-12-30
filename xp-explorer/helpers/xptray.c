@@ -3908,6 +3908,35 @@ static DWORD WINAPI watch_switch_user(void *unused)
     return 0;
 }
 
+/* Writes how each explorer.exe with the taskbar ended, its exit code, to the file
+ * WIN4WINE_SHELL_ENDED. The session's supervisor (session/supervisor.c) knows
+ * that of the one it started only; after Task Manager's End Process (0) another
+ * may have been run, and only a crash is to be answered with a new shell. */
+static DWORD WINAPI watch_shell(void *unused)
+{
+    WCHAR path[MAX_PATH];
+    DWORD size = GetEnvironmentVariableW(L"WIN4WINE_SHELL_ENDED", path, ARRAYSIZE(path)), pid, code, written;
+    HANDLE process, file;
+    char text[16];
+    HWND tray;
+
+    (void)unused;
+    if (!size || size >= ARRAYSIZE(path)) return 0;
+    for (;; Sleep(500))
+    {
+        if (!(tray = find_tray()) || !GetWindowThreadProcessId(tray, &pid)) continue;
+        if (!(process = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_INFORMATION, FALSE, pid))) continue;
+        if (!WaitForSingleObject(process, INFINITE) && GetExitCodeProcess(process, &code) &&
+            (file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL))
+                != INVALID_HANDLE_VALUE)
+        {
+            WriteFile(file, text, sprintf(text, "%lu\n", code), &written, NULL);
+            CloseHandle(file);
+        }
+        CloseHandle(process);
+    }
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line, int show)
 {
     WNDCLASSW main_class = {.lpfnWndProc = window_proc, .hInstance = instance, .lpszClassName = L"XPTrayHelper"};
@@ -3965,6 +3994,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
         HANDLE thread = CreateThread(NULL, 0, watch_ctrl_alt_delete, NULL, 0, NULL);
         if (thread) CloseHandle(thread);
         if ((thread = CreateThread(NULL, 0, watch_switch_user, NULL, 0, NULL))) CloseHandle(thread);
+        if ((thread = CreateThread(NULL, 0, watch_shell, NULL, 0, NULL))) CloseHandle(thread);
     }
     if (open_connections) PostMessageW(window, WM_OPEN_CONNECTIONS, 0, 0);
     if (open_wireless) PostMessageW(window, WM_OPEN_WIRELESS, 0, 0);

@@ -15,7 +15,7 @@
 #                                Windows 2000's logon screen (greeter/win2k-greeter.c) from
 #                                w4w extract-win2k's output, in its media's language; SESSION
 #                                defaults to win2k-shell
-#   greeter/install.sh --classic-logon on|off
+#   greeter/install.sh --classic-logon on [ASSETS] | off
 #                                XP's logon with the Welcome screen turned off (the "Log On
 #                                to Windows" dialog), for the logon screen and the session's
 #                                startup, log off and lock screens; after XP's was installed.
@@ -123,9 +123,19 @@ copy_sounds() {
         [[ ! -f $from/media/$name ]] || sudo install -Dm644 "$from/media/$name" "$share/assets/media/$name"
     done
 }
+# What the classic logon draws with and an install by an earlier version may not
+# have (a Japanese one had no Tahoma); all from the user's files.
+copy_classic_files() {
+    local f
+    for f in fonts/{tahoma,tahomabd,trebucbd}.ttf themes/Luna/luna.msstyles resources/user32.dll; do
+        [[ -f $share/assets/$f || ! -f $1/$f ]] || sudo install -Dm644 "$1/$f" "$share/assets/$f"
+    done
+    copy_sounds "$1"
+}
 if [[ ${1:-} == --classic-logon ]]; then
     case ${2:-} in
         on)
+            [[ ! -f /etc/win4wine/greeter.json || -z ${3:-} ]] || copy_classic_files "$3"
             [[ -f /etc/win4wine/greeter.json && -f $share/assets/fonts/tahoma.ttf &&
                 -f $share/assets/fonts/tahomabd.ttf ]] ||
                 { printf 'Install XP'\''s logon screen first: greeter/install.sh ASSETS\n' >&2; exit 1; }
@@ -139,7 +149,7 @@ if [[ ${1:-} == --classic-logon ]]; then
         off)
             [[ ! -f /etc/win4wine/greeter.json ]] || set_flag classic_logon false
             printf 'Classic logon is off. Restart LightDM and log in again.\n' ;;
-        *) printf 'Usage: greeter/install.sh --classic-logon on|off\n' >&2; exit 2 ;;
+        *) printf 'Usage: greeter/install.sh --classic-logon on [ASSETS] | off\n' >&2; exit 2 ;;
     esac
     exit 0
 fi

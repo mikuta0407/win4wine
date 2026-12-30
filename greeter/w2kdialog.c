@@ -1194,9 +1194,10 @@ static gboolean focusable(const Control *c)
     return !c->disabled && (c->kind == K_EDIT || c->kind == K_BUTTON || c->kind == K_COMBO || c->kind == K_CHECK);
 }
 
-static gboolean has_close(W2kPage page)
+/* Windows 2000's Shut Down; on XP Log Off and Change Password too. */
+static gboolean has_close(const W2kScreen *s)
 {
-    return page == W2K_SHUTDOWN || page == W2K_LOGOFF || page == W2K_PASSWORD;
+    return s->page == W2K_SHUTDOWN || (s->assets->xp && (s->page == W2K_LOGOFF || s->page == W2K_PASSWORD));
 }
 
 static Rect close_rect(W2kScreen *s, Rect outer)
@@ -1213,7 +1214,7 @@ guint32 w2k_hit(W2kScreen *s, int width, int height, int px, int py)
     layout(s, &l);
     w2k_geometry(s, width, height, &outer, &cx, &cy);
     Rect x = close_rect(s, outer);
-    if (has_close(s->page) && x.x <= px && px < x.x + x.w && x.y <= py && py < x.y + x.h)
+    if (has_close(s) && x.x <= px && px < x.x + x.w && x.y <= py && py < x.y + x.h)
         return W2K_IDCANCEL;
     for (int i = 0; i < l.count; i++) {
         const Control *c = &l.c[i];
@@ -1717,7 +1718,7 @@ static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
         return;
     layout(s, &l);
     w2k_geometry(s, width, height, &outer, &cx, &cy);
-    window(s, cr, outer.x, outer.y, outer.w, outer.h, t->caption, has_close(s->page));
+    window(s, cr, outer.x, outer.y, outer.w, outer.h, t->caption, has_close(s));
     if (s->page == W2K_WELCOME)
         classic_fill(cr, CLASSIC_WINDOW, cx, cy, l.client_w, l.client_h);
     draw_band(s, cr, cx, cy, l.client_w, s->page);

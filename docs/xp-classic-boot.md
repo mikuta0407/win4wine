@@ -40,12 +40,16 @@ had.) The same from a terminal:
 greeter/install.sh --classic-logon on     # or off
 ```
 
+Where an earlier version installed the logon screen, name the extracted files too, for the fonts it lacks:
+`greeter/install.sh --classic-logon on .local/assets` (`setup.sh` does).
+
 It sets `"classic_logon"` in `/etc/win4wine/greeter.json`.
 If the classic dialogs cannot be loaded, the Welcome screen is used instead.
 
 In the session, with classic logon on:
 
-- Ctrl+Alt+Del shows XP's "Windows Security" dialog instead of Task Manager.
+- Ctrl+Alt+Del shows XP's "Windows Security" dialog instead of Task Manager. In a Wayland session it
+  still opens Task Manager.
 - The Start menu's Shut Down and Log Off ask for Windows' classic dialogs (the session sets the
   Winlogon `LogonType` value to 0).
 
@@ -55,7 +59,8 @@ way back. Locking and unlocking are silent.
 
 The Start menu's Shut Down offers no Disconnect (the `NoDisconnect` policy), and Unlock Computer's Cancel is
 greyed unless Ctrl+Alt+Delete is required. Ending `explorer.exe` in Task Manager leaves the other windows and
-the wallpaper, as in XP; run `explorer` from Task Manager to bring the shell back. A crash still restarts it.
+the wallpaper, as in XP; run `explorer` from Task Manager to bring the shell back. A crash still restarts it,
+also of an `explorer` that was run this way.
 
 The logon text is unsmoothed, as XP's own logon screen draws Tahoma at this size. To smooth it, add
 `"font_smoothing": "cleartype"` (or `"standard"`, grey) to `/etc/win4wine/greeter.json`.
@@ -66,7 +71,7 @@ critical stop for a wrong unlock password, through `paplay`, `pw-play` or `aplay
 copies the sounds for the logon screen.
 
 The security dialog and the lock dialogs stand in front of your desktop's wallpaper. The security dialog's
-Change Password changes your Linux password (through `passwd`).
+Change Password changes your Linux password (through `passwd`); without one, leave the old password empty.
 
 Ctrl+Alt+Del before logging on and unlocking is off by default:
 

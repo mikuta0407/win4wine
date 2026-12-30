@@ -50,6 +50,19 @@ with tempfile.TemporaryDirectory() as temporary:
     # 274 x 126 units and the banner, less the locked half's 68, in the classic scheme's frame.
     assert shown['base'] == [6, 13] and shown['outer'][2:] == [417, 212], shown
 
+    # The caption's close button: XP's Log Off and Change Password have it, Windows 2000's only Shut Down.
+    for language, pages in (('xp', {'shutdown', 'logoff', 'password'}), ('en', {'shutdown'})):
+        for page in ('shutdown', 'logoff', 'password'):
+            state = {'page': page}
+            done = run(programs / 'w2k-render', assets, language, work / 'close.png', '800x600', json.dumps(state),
+                       env=environment)
+            assert done.returncode == 0, (language, page, done.stderr)
+            x, y, w, _ = json.loads(done.stdout)['outer']
+            state['points'] = [[x + w - 12, y + 12]]
+            done = run(programs / 'w2k-render', assets, language, work / 'close.png', '800x600', json.dumps(state),
+                       env=environment)
+            assert json.loads(done.stdout)['hits'] == [2 if page in pages else 0], (language, page, done.stdout)
+
     for word in ('logoff', 'saving', 'shutdown'):
         out = work / f'splash-{word}.png'
         done = run(programs / 'w2k-splash', 'logoff', '--xp', '--assets', assets, '--render', out,

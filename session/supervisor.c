@@ -80,7 +80,7 @@ static struct {
     Json *config;
     const Shell *shell;
     char *root;
-    char *wine, *prefix, *state, *ipc, *request, *proxy;
+    char *wine, *prefix, *state, *ipc, *request, *shell_ended, *proxy;
     char *template; /* the shell's own prefix, when PREFIX is the one that all shells share */
     char *config_path;
     char *language_notice; /* why the shell will not start in this locale, for the recovery terminal */
@@ -2114,6 +2114,16 @@ static void wait_for_update(void)
 
 /* The session ----------------------------------------------------------------------- */
 
+/* How an explorer.exe that the user ran ended, from xptray.exe (watch_shell): 0 on
+ * purpose, 1 not; -1 while it runs. */
+static int other_shell_ended(void)
+{
+    char *text = read_text(S.shell_ended);
+    int ended = text && strchr(text, '\n') ? strcmp(text, "0\n") != 0 : -1;
+    g_free(text);
+    return ended;
+}
+
 static bool end_requested(Proc *shell)
 {
     /* Finish the session after an XP log off, shut down or restart. */
@@ -2418,6 +2428,7 @@ static void run(void)
         bool ready = false;
         double missing = -1; /* since when the started shell's taskbar is away */
         bool left = false;   /* XP's explorer was ended on purpose; the session goes on */
+        bool again = false;  /* ... and one that the user ran is the shell now */
         while (!S.stopping) {
             check_wm("during the session");
             if (im && proc_poll(im))
@@ -2443,9 +2454,17 @@ static void run(void)
                                 { 12, start_shares }, { 15, start_network_places }, { 60, daily_check } };
                 later(tasks, G_N_ELEMENTS(tasks));
             }
-            if (ready && has_tray)
+            /* 0 when the shell was ended on purpose, 1 when it ended otherwise, -1 while it runs. */
+            int ended = again ? other_shell_ended() : proc_poll(shell) ? shell->status != 0 : -1;
+            if (ready && has_tray) {
                 missing = -1;
-            else if (ready && S.xp && !is_file(S.request) && (left || (proc_poll(shell) && shell->status == 0))) {
+                if (left) {
+                    left = false;
+                    again = true;
+                    unlink(S.shell_ended);
+                }
+            }
+            else if (ready && S.xp && !is_file(S.request) && (left || ended == 0)) {
                 /* As XP after Task Manager's End Process (exit status 0 in Wine;
                  * a crash has another): nothing restarts, the windows keep their
                  * frames and the wallpaper stays. A new explorer may be run. */
@@ -2454,7 +2473,7 @@ static void run(void)
                 left = true;
                 missing = -1;
             }
-            else if (ready && (proc_poll(shell) || is_file(S.request)))
+            else if (ready && (ended != -1 || is_file(S.request)))
                 break; /* The shell exited, or logs off: no waiting for the taskbar. */
             else if (ready && missing < 0)
                 missing = monotonic();
@@ -2804,6 +2823,12 @@ static void setup(const char *config_path)
     if ((dpms_value && dpms_value->type != J_NUMBER && dpms_value->type != J_BOOL) || dpms < 0 || dpms != floor(dpms))
         fatal("Invalid dpms: the seconds until the monitor goes off, 0 for never");
     S.dpms = (int)dpms;
+    S.shell_ended = path(S.ipc, "shell-ended", NULL);
+    if (S.xp) {
+        char *ended_windows = windows_path(S.shell_ended);
+        S.env = env_set(S.env, "WIN4WINE_SHELL_ENDED", ended_windows);
+        g_free(ended_windows);
+    }
     if (S.lock_screen) {
         char *request = path(S.ipc, "lock-request", NULL);
         char *request_windows = windows_path(request);

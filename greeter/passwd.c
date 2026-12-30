@@ -2,7 +2,9 @@
  *
  * passwd is setuid and asks PAM; without a terminal it reads its answers from
  * standard input, one at each of its prompts ("...password: "). Each answer is
- * written only when its prompt is there, so that none is read with another. */
+ * written only when its prompt is there, so that none is read with another, and
+ * is the one the prompt asks for: an account without a password is not asked
+ * for the old one. */
 #define _GNU_SOURCE
 #include <glib.h>
 #include <poll.h>
@@ -39,11 +41,23 @@ static char *complaint(const char *text)
     return result ? result : g_strdup("The password was not changed.");
 }
 
+/* Whether PROMPT, the text before "password: ", asks for the new password: "New ",
+ * "Retype new ", "Enter new UNIX ". The old one's is "Current ", "(current) UNIX ". */
+static gboolean asks_for_new(const char *text, const char *prompt)
+{
+    const char *line = prompt;
+    while (line > text && line[-1] != '\n' && line[-1] != ':')
+        line--;
+    char *lower = g_ascii_strdown(line, prompt - line);
+    gboolean new = strstr(lower, "new ") || strstr(lower, "retype ");
+    g_free(lower);
+    return new;
+}
+
 gboolean password_change(const char *old_password, const char *new_password, char **problem)
 {
     char *argv[] = {"passwd", NULL};
     char **env = g_environ_setenv(g_get_environ(), "LC_ALL", "C", TRUE);
-    const char *answers[3] = {old_password, new_password, new_password};
     GPid pid;
     int in, out, err;
     GError *error = NULL;
@@ -61,7 +75,7 @@ gboolean password_change(const char *old_password, const char *new_password, cha
 
     GString *said = g_string_new(NULL);
     gsize seen = 0;
-    int asked = 0, open = 2;
+    int asked_old = 0, asked_new = 0, open = 2;
     struct pollfd fds[2] = {{out, POLLIN, 0}, {err, POLLIN, 0}};
     gint64 deadline = g_get_monotonic_time() + 30 * G_USEC_PER_SEC;
     while (open && g_get_monotonic_time() < deadline) {
@@ -80,11 +94,12 @@ gboolean password_change(const char *old_password, const char *new_password, cha
         }
         const char *prompt;
         while (in >= 0 && (prompt = strstr(said->str + seen, "password: "))) {
+            gboolean new = asks_for_new(said->str + seen, prompt);
             seen = prompt - said->str + strlen("password: ");
-            if (asked < 3) {
-                char *line = g_strconcat(answers[asked++], "\n", NULL);
+            if (new ? asked_new++ < 2 : !asked_old++) {
+                char *line = g_strconcat(new ? new_password : old_password, "\n", NULL);
                 if (write(in, line, strlen(line)) < 0)
-                    asked = 3;
+                    asked_old = asked_new = 2;
                 memset(line, 0, strlen(line));
                 g_free(line);
             } else {

@@ -26,7 +26,7 @@
 static W2kPage page_of(const char *name)
 {
     static const char *const names[] = {"none", "welcome", "logon", "shutdown", "locked", "unlock", "security",
-                                        "logoff"};
+                                        "logoff", "password"};
     for (gsize i = 0; i < G_N_ELEMENTS(names); i++)
         if (!strcmp(name, names[i]))
             return (W2kPage)i;
