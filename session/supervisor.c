@@ -1817,6 +1817,8 @@ static void hold_update(void)
  * failure must not slow down every login. */
 static void add_additions(void)
 {
+    if (S.template && access(S.template, W_OK))
+        return; /* the template of all users: scripts/setup.sh made it whole */
     char *prefix = S.template ? S.template : S.prefix;
     char *pending = path(prefix, ".additions-pending", NULL);
     if (S.xp && !S.wine_waits && is_file(pending)) {
@@ -2028,7 +2030,8 @@ static void end_programs(void)
  * log-off screen says so, or a terminal window without one. */
 static void wait_for_update(void)
 {
-    char *lock = path(checkout_root(), ".local/setup-tool/job.lock", NULL);
+    char *root = settings_root(), *lock = path(root, ".local/setup-tool/job.lock", NULL);
+    g_free(root);
     int fd = open(lock, O_RDWR | O_CLOEXEC);
     if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK) {
         say("the log off waits for the update");
@@ -2308,7 +2311,8 @@ static void run(void)
     if (!locale || !*locale)
         locale = getenv("LANG");
     char **stage_env = g_environ_setenv(g_get_environ(), "WIN4WINE_LOCALE", locale ? locale : "", TRUE);
-    int staged = ahead ? 0 : run_command(command, stage_env, NULL, false, -1);
+    bool all_users = S.template && access(S.template, W_OK); /* staged by scripts/setup.sh */
+    int staged = all_users || ahead ? 0 : run_command(command, stage_env, NULL, false, -1);
     if (ahead)
         say("%s is for the new Wine already: left as it is", S.template);
     g_strfreev(stage_env);
@@ -2316,7 +2320,8 @@ static void run(void)
     g_free(w4w);
     if (staged != 0)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
-    use_template("prepare"); /* with what the stage brought, after an update */
+    if (!all_users)
+        use_template("prepare"); /* with what the stage brought, after an update */
     hold_update(); /* before the session's first Wine program there */
     check_language(locale);
     if (layout && !proc_wait(layout, 30))
@@ -2518,6 +2523,23 @@ static void take_wine(void)
 static bool window_snap(Json *config)
 {
     return json_truthy(config, "window_snap", true);
+}
+
+/* With an install for all users (scripts/system-install.sh), the user's
+ * configuration comes from its .local/session.json: at the first login, and
+ * once for a user who had a prefix in a checkout. */
+static void personal_config(const char *config_path)
+{
+    char *defaults = path(checkout_root(), SYSTEM_CONFIG, NULL);
+    if (is_file(defaults)) {
+        char *w4w = path(checkout_root(), W4W, NULL);
+        char **command = strv_new(w4w, "shared", "personal", defaults, config_path, NULL);
+        if (run_command(command, NULL, NULL, false, -1))
+            say("%s stays as it is", config_path);
+        g_strfreev(command);
+        g_free(w4w);
+    }
+    g_free(defaults);
 }
 
 static void setup(const char *config_path)
@@ -2800,6 +2822,7 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    bool own_config = config_path;
     if (!config_path)
         config_path = path(g_get_home_dir(), ".config/win4wine/session.json", NULL);
     if (value) {
@@ -2818,6 +2841,8 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     if (setjmp(S.fatal))
         return 1; /* before the session was set up */
+    if (!own_config)
+        personal_config(config_path);
     setup(config_path);
     struct sigaction action = { 0 };
     action.sa_handler = on_signal;
