@@ -144,7 +144,16 @@ func Files(top string) []string {
 		}
 		return nil
 	})
-	SortPaths(out)
+	// Of two files with the same name the first is taken. Linux shows a
+	// mounted CD's upper case names (ISO 9660) in lower case, which sorts "_"
+	// before the letters instead of after them: sorted as they are on the CD.
+	for _, p := range out {
+		if rel := Rel(p, top); rel != strings.ToLower(rel) {
+			SortPaths(out)
+			return out
+		}
+	}
+	sort.SliceStable(out, func(i, j int) bool { return lessParts(strings.ToUpper(out[i]), strings.ToUpper(out[j])) })
 	return out
 }
 

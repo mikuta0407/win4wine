@@ -20,13 +20,13 @@ win4wine がどの部品でできていて、どうつながっているかの�
 
 | 部品 | 役割 |
 |---|---|
-| `w4w extract` | ISO（または XP の Windows ディレクトリ）から、必要なファイルだけを `.local/assets` に取り出します。ネットワークは使いません。XP の SP3 でないメディアは、explorer.exe と shell32.dll のファイルの版で見分けて、何も書かずに止まります（`w4w media --check` も同じ）。XP の言語（日本語か英語）は `w4w media` が shell32.dll のリソースの言語から判断し、英語版では英語版にだけある字体も取り出します。ほかの言語の XP は英語版として扱います（試していません）。 |
+| `w4w extract` | ISO（または XP の Windows ディレクトリ）から、必要なファイルだけを `.local/assets` に取り出します。ネットワークは使いません。`setup.sh` は、Windows 7 と 2000 のものも含めて、ISO をコピーせず、w4w だけに見えるマウント名前空間に読み取り専用でマウントして渡します（w4w が終わればマウントも消えます）。マウントできないとき（コンテナなど）と NixOS では、ISO を渡し、w4w が `.local/tmp` に展開します。XP の SP3 でないメディアは、explorer.exe と shell32.dll のファイルの版で見分けて、何も書かずに止まります（`w4w media --check` も同じ）。XP の言語（日本語か英語）は `w4w media` が shell32.dll のリソースの言語から判断し、英語版では英語版にだけある字体も取り出します。ほかの言語の XP は英語版として扱います（試していません）。 |
 | `wine/build.sh` | Wine 11.0 を取得し、`wine/patches/` を当ててビルドします（[patches.md](patches.md)）。 |
 | `w4w create`、`w4w stage` | XP 用の Wine の prefix を作り、XP の DLL と COM の登録、レジストリの設定（registry profile）を入れます。設定は XP の言語に合わせます（日本語版は MS UI Gothic の字体の profile とコンソールの MS ゴシック、英語版はクラシックの Tahoma、MS Shell Dlg の Microsoft Sans Serif、コンソールの Terminal）。言語は `xp-shell.json` の `language` に記録します。 |
 | `bridge-wm/build.sh` | ウィンドウマネージャー、supervisor などの Linux のプログラムと、proxy.exe などの Win32 の補助プログラムをビルドします（`.local/bridge`）。作ったときのソースの印を `win4wine-sources` に残し、`setup.sh` は同じなら作り直しません。リリースには `scripts/bridge-package.sh` がまとめたもの（Debian 13、amd64 と arm64）を付け、そのタグの `setup.sh` は、ライブラリがそろうことを `ldd` で確かめてそれを使います。 |
 | `w4w extras` | XP のセッションの prefix に、[AshesTom さんのフォーク](https://github.com/AshesTom/win4wine)の XP Explorer から入れた追加（通知領域の XP のアイコン、画面のプロパティ、サウンド、Internet Explorer 6、Windows Media Player 9 など）を、そのフォークの prefix の作り方のコード（`w4w/internal/xpprefix`）で入れます。画面のプロパティの配色（New Schemes）は、XP が最初のログオンで作るものを `w4w xp-schemes` が ISO の HIVEDEF.INF と themeui.dll から作ります。変わったときは `VERSION` を上げ、setup.sh がもう一度入れます。 |
 | `w4w shared` | 全シェルで共通の prefix（`.local/shared`）の、シェルの部分を入れ替えます。`use` は、前のシェルのひな形、次のシェルのひな形、今の中身の三つを比べ（レジストリは wineserver が動いていない間に .reg のファイルのまま）、ひな形どうしで違うところだけを変えます。利用者がシェルの部分で変えた値とファイルは `.win4wine/layers/<シェル>` に取っておき、そのシェルに戻ると戻します。途中で止まっても、`plan.json` から次の回が続きをします。要る空き容量は、変える前に確かめます。アプリが取った拡張子の関連付けは、そのアプリがある間、どのシェルにも引き継ぎます。利用者が `windows\Resources\Themes` に足したビジュアル スタイルは、足したシェルのものです（別のシェルの一覧にも出るため）。シェルを替えるときに `.win4wine/stash/<シェル>` へ移し、戻ると戻します。Windows 2000 のひな形の `Documents and Settings` は `users` に読み替えます。`later` と `prepare` は、前の版のシェルごとの prefix からアプリ、ファイル、設定を一度だけ取り込みます。足したビジュアル スタイルと壁紙（`windows\Resources`、`windows\Web`）も取り込みます。これらを除いていた版で取り込みの済んだ prefix からは、それだけを後から取り込みます。`.update-timestamp` は、シェルのファイルとしては扱わず、`use` のたびにひな形のものにします（共通の prefix の Wine の部分と、その上のシェルの登録は、ひな形から来るため。ここで `wineboot -u` はしません）。別の Wine や前のセッションが書いた時刻も替え、利用者の `disable` だけ残します。Wine がこの prefix を自分で更新したときに書いた登録（シェルの DLL のクラス、その名前、インターフェースの proxy）は、利用者の変更とはみなさず、ひな形のものに戻します（`registry.go` の `wineClass`）。supervisor は、ログインの初めに `.win4wine/session.lock` を取り、前のセッションが残した Wine を止めてから `use`、シェルの更新（`stage`）の後に `prepare` を呼びます。 |
-| `w4w wine-install` | `.local/wine-install` を、動いているセッションから取り上げずに入れ替えます。使用中（そこの wineserver が動いている）なら、新しい Wine は `.local/wine-install.next` で待ち、次のログインの最初（`session/supervisor.c`）か次の `setup.sh` が入れ替えます。XP の追加（`w4w extras`）はプレフィックスの Wine を止めるので、セッションが動いていれば `setup.sh` が `.additions-pending` を置き、次の XP のログインが `scripts/xp-additions.sh` で入れます（記録は `additions.log`）。 |
+| `w4w wine-install` | `.local/wine-install` を、動いているセッションから取り上げずに入れ替えます。使用中（そこの wineserver が動いている）なら、新しい Wine は `.local/wine-install.next` で待ち、次のログインの最初（`session/supervisor.c`）か次の `setup.sh` が入れ替えます。その間も `setup.sh` は、シェルごとのひな形（`.local/shells`。セッションはここでは動かない）を、待っている Wine で更新しておきます（ARM64 と `--wine-install` では次のログインが更新します）。ひな形の更新中は入れ替えません。XP の追加（`w4w extras`）はプレフィックスの Wine を止めるので、そのプレフィックスでセッションが動いているとき（ひな形が無いとき）は `setup.sh` が `.additions-pending` を置き、次の XP のログインが `scripts/xp-additions.sh` で入れます（記録は `additions.log`）。 |
 | `w4w wine-hold` | セッションが使う prefix の `.update-timestamp` が今の Wine の `wine.inf` の時刻でないとき、`disable:w4w-update` にして、Wine が自分で prefix を更新しないようにします。Wine がセッションの中で更新すると、Wine Mono の導入を頼み（XP では「プログラムの追加と削除」が開きます）、シェルの登録を Wine のもので上書きします（ReactOS ではデスクトップとタスクバーが出なくなります）。更新は `stage`（更新の後でシェルを登録し直す）と `w4w shared`（ひな形の分を入れる）の仕事で、これはその後にまだ古いときの備えです。supervisor は `stage` と `shared prepare` の後、セッションの最初の Wine プログラム（proxy とシェル）の前に、古いときだけ呼びます（判定は `session/prefix-update.c`、`win4wine-wine` と共通）。次のログインの `stage` か `w4w shared` が更新します。 セッションの外から起動する `win4wine-wine` も、prefix が古いときはこれを呼びます |
 
 ## XP のシェルの動かし方
@@ -394,6 +394,16 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   「ポインタの精度を高める」、左右のボタンの入れ替え、キーのリピートの待ち時間と間隔を、Wine（パッチ `dlls-mouse-keyboard-to-linux`）が設定の補助に
   渡します。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
+  X で後からつないだデバイスには、セッション（`session/supervisor.c`、XInput 2 の HierarchyChanged）が、最後に当てた値
+  （`$XDG_RUNTIME_DIR/win4wine-input-UID.last`）を `settings input-again` で当て直します。Wayland では labwc が rc.xml から当てます。
+  「スクロール」タブ（スクロールの向き）は win4wine が足したものです。`linuxscroll.dll`（`xp-explorer/helpers/linuxscroll.c`。Windows 7 は
+  64 ビットの `linuxscroll64.dll`）を `Controls Folder\Mouse\shellex\PropertySheetHandlers` に登録し、シェル自身の main.cpl が
+  ページを読み込みます（XP は `w4w extras`、ほかは `session/shell-verbs.c`。ReactOS はパッチ `shell32-reactos-applets-com` も要ります）。
+  値は `HKCU\Software\win4wine\Input` の `NaturalScrollTouchpad` と `NaturalScrollMouse`（DWORD）で、変えたものだけを書きます。
+  値の無い種類には触らないので、xorg.conf.d などの設定が残ります。`settings scroll` が、X では `libinput Natural Scrolling Enabled`、
+  Wayland では rc.xml の `touchpad` と `non-touch` のカテゴリに書きます。labwc は 1 つのデバイスに 1 つのカテゴリしか使わないので、
+  速さと左右の入れ替えも同じカテゴリに写します。タップのできるデバイスをタッチパッドとみなします。
+  X で synaptics ドライバーを使うタッチパッドは、libinput のプロパティが無いので対象外です。
   「ポインタ」タブのデザインは XP の ACCESSOR.INF の「マウス ポインタ」の部品（配色とカーソルのファイル）で、選ぶと
   起動中のプログラムのポインタもすぐ変わります（パッチ `user32-win7-pointer-scheme`。Windows 7 と Windows 2000 も同じ。ReactOS は ReactOS の
   ただ 1 つの配色「ReactOS Default」で、「参照」で選んだカーソルが同じく効きます）。

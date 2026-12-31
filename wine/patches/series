@@ -559,3 +559,4 @@ display/winex11-win32u-flush-direct-drawing.patch
 window/winex11-external-own-move-loop.patch
 wine-fixes/ntdll-battery-energy-units.patch
 controls/comctl32-external-xp-static-face-colour.patch
+xp-reactos/shell32-reactos-applets-com.patch
