@@ -156,6 +156,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/update_media.py` | 新しいバージョンが ISO のファイルを追加で使うのに、ISO が前回の場所に無いとき、`setup.sh` が何も変えずに止まり、設定ツールからの更新ではソースも元のバージョンに戻る（仮のリポジトリ。sudo は必ず失敗させる） |
 | `tests/all_users.py` | すべてのユーザー用のインストール: `scripts/system-install.sh` のコピーと古いものの削除、`setup.sh` のオプション、`win4wine-wine` がシェルごとのインストールに渡すこと（仮のフォルダー。root は要らない） |
 | `tests/setup_tool.py` | win4wine の設定の Linux 側: 更新、シェルの追加と切り替え（ログイン画面が入っていないシェルへの切り替えを含む）、中断、1 日 1 回の確認（仮のリポジトリと `setup.sh`、root の代わりの `WIN4WINE_TEST_ROOT`） |
+| `tests/helper_requests.py [--wine WINE]` | 同時に送った 2 つの依頼が、それぞれ自分の答えを受け取ること（`xp-explorer/helpers/linuxhelper.h`、`tests/helper-requests.c`。プロセス ID と時刻が同じ 2 つのプログラム。専用の prefix と Xvfb） |
 | `tests/account_setup.py` | root の補助プログラムと polkit のアクションの導入と削除 |
 | `tests/recovery_integration.py CONFIG.json` | シェルが落ちたときの切り替え |
 | `tests/reactos_session.py CONFIG.json` | ReactOS のシェルのセッション: タスクバーとデスクトップ、`explorer.exe` で開くフォルダ（`explorer-external-folder-shell`）、ログオフ（`user32-external-session-request`） |

@@ -26,6 +26,7 @@ done
 compile "$out/size-move-snap-test.exe" "$root/tests/size-move-snap.c" -luser32
 compile "$out/file-acl-test.exe" -municode "$root/tests/file-acl.c" -ladvapi32
 compile "$out/accounts-test.exe" -municode "$root/tests/accounts.c" -ladvapi32 -lnetapi32
+compile "$out/helper-requests-test.exe" -municode -std=gnu11 -I"$root/xp-explorer/helpers" "$root/tests/helper-requests.c"
 compile "$out/accounts-provider-test.exe" -municode "$root/tests/accounts-provider.c" -ladvapi32 -lnetapi32
 compile "$out/computer-name-test.exe" -municode "$root/tests/computer-name.c" -lnetapi32
 compile "$out/toolbar-layout-test.exe" -municode "$root/tests/toolbar-layout.c" -luser32 -lgdi32
