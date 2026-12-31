@@ -89,8 +89,25 @@ func TestHome(t *testing.T) {
 			}
 		}
 	}
+	check(t, p.Dir, ".win4wine/folders/a/Pictures/desktop.ini", "ini")
+	check(t, p.Dir, ".win4wine/folders/win2k/Pictures/desktop.ini", "(none)")
+	if text, _ := os.ReadFile(p.in("folders", "map")); !strings.Contains(string(text), dir+"/デスクトップ\t"+p.in("folders", "a", "Desktop", "desktop.ini")+"\n") {
+		t.Errorf("map: %s", text)
+	}
+	if got := personalized([]byte("[x]\r\nPersonalizedName=Music\r\n"), "音"); string(got) !=
+		"\xff\xfe[\x00x\x00]\x00\r\x00\n\x00"+wide("PersonalizedName=")+"\xf3\x97\r\x00\n\x00" {
+		t.Errorf("%q", got)
+	}
 	h, _ := p.home()
 	if h.outsideHome(&plan{Steps: []step{{Path: strings.ToUpper(profile) + "x"}}}) == nil {
 		t.Error("a step in the home folder is allowed")
 	}
+}
+
+func wide(s string) string {
+	var out strings.Builder
+	for i := range s {
+		out.WriteString(s[i:i+1] + "\x00")
+	}
+	return out.String()
 }

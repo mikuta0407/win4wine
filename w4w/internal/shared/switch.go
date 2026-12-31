@@ -246,7 +246,9 @@ func (p Prefix) Use(shell, template string) error {
 			manifest[k] = Entry{Path: m.To, ID: "dir", Mtime: sticky} // a link leads there
 		}
 	}
+	var looks map[string]Entry
 	if h != nil {
+		looks = h.looks(manifest)
 		h.files(manifest)
 		h.registry(registries["user.reg"])
 		h.registry(registries["system.reg"])
@@ -257,6 +259,11 @@ func (p Prefix) Use(shell, template string) error {
 	}
 	if err := p.spell(manifest); err != nil {
 		return err
+	}
+	if h != nil {
+		if err := h.dress(p, shell, template, looks); err != nil {
+			return err
+		}
 	}
 	return p.record(template)
 }

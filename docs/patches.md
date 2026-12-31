@@ -213,6 +213,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-winex11-external-active-window-on-top` | win32u・winex11: アクティブになった窓を、Win32 の Z オーダーでも一番上にする（自分のダイアログは除く。デスクトップの窓は対象外）。画面で窓を上げるのはウィンドウ マネージャーだけで、Win32 の順は古いままだった。winex11 が Expose・EnterNotify・LeaveNotify から順を推測して窓を動かすのをやめ、実際のマウスの移動とクリックだけで直す。Win+D で戻した窓の順が変わっていた | 外部シェル |
 | `win32u-external-foreground-event` | win32u: スレッドのアクティブな窓のままだった窓が前面に戻ったときも、EVENT_SYSTEM_FOREGROUND を送る。セッションのプロキシがクリックを知らず、Win+D で古い順に戻すことがあった | 外部シェル |
 | `server-external-last-press-foreground` | server: シェルのセッションで、最後のキーかボタンを受け取ったプロセスは、その後 10 秒間、前面の窓を変えられる（Windows の SetForegroundWindow の決まり）。もう開いているフォルダーを「ファイル名を指定して実行」やスタート メニューから開き直しても、前に出てこなかった。デスクトップの窓は除く（LunaticOS L0057） | あり |
+| `ntdll-personal-folder-ini` | ntdll: 個人用フォルダー（Linux のデスクトップ、ピクチャなど）の desktop.ini を、Linux のフォルダーではなく、プレフィックスの中のシェルごとの場所（`.win4wine/folders`）に置く | `.win4wine/folders/map` があるプレフィックス |
 
 ### `display`: bridge、X11、Wayland、複数モニター
 

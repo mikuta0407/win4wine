@@ -2,14 +2,17 @@ package shared
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf16"
 
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/winerun"
+	"win4wine/w4w/internal/xattr"
 )
 
 // home makes the user's Windows profile (%USERPROFILE%, C:\users\NAME) the
@@ -83,6 +86,13 @@ func (h *home) link(prefix string) error {
 			return err
 		}
 	}
+	// Without a drive of its own: the shells would keep a recycle bin in it.
+	drive := filepath.Join(prefix, "dosdevices/h:")
+	if to, err := os.Readlink(drive); err == nil && filepath.Clean(to) == h.dir {
+		if err := os.Remove(drive); err != nil {
+			return err
+		}
+	}
 	profile := filepath.Join(prefix, users+h.user)
 	id, err := identify(profile)
 	if err != nil || id == "link:"+h.dir {
@@ -129,6 +139,73 @@ func (h *home) files(m Manifest) {
 		}
 	}
 	m.spare()
+}
+
+// looks are the template's own desktop.ini files of the personal folders by
+// their names, and the attributes of the folders; M is before files.
+func (h *home) looks(m Manifest) map[string]Entry {
+	found := map[string]Entry{}
+	for name := range h.folders {
+		low := strings.ToLower(users + h.store() + "/" + name)
+		if ini, ok := m[low+"/desktop.ini"]; ok && len(ini.ID) == 64 {
+			ini.Attr = m[low].Attr
+			found[name] = ini
+		}
+	}
+	return found
+}
+
+// dress gives SHELL its desktop.ini of each personal folder. They are in the
+// state folder, where Wine finds them by the file "map" (patch
+// ntdll-personal-folder-ini): nothing is written into the Linux folders but the
+// DOS attribute with which a shell looks for the file. What the shell or the
+// user made of a file stays.
+func (h *home) dress(p Prefix, shell, template string, looks map[string]Entry) error {
+	var list strings.Builder
+	for name, dir := range h.folders {
+		ini := p.in("folders", shell, name, "desktop.ini")
+		if err := os.MkdirAll(filepath.Dir(ini), 0o755); err != nil {
+			return err
+		}
+		fmt.Fprintf(&list, "%s\t%s\n", dir, ini)
+		look, ok := looks[name]
+		if !ok {
+			continue
+		}
+		if _, err := os.Lstat(ini); os.IsNotExist(err) {
+			source := filepath.Join(template, look.source())
+			text, err := os.ReadFile(source)
+			if err != nil {
+				return err
+			}
+			if err := os.WriteFile(ini, personalized(text, filepath.Base(dir)), 0o644); err != nil {
+				return err
+			}
+			copyAttributes(source, ini)
+		}
+		if attributes(dir) == "" && look.Attr != "" {
+			_ = xattr.Set(dir, dosAttributes, []byte(look.Attr), false) // only the look depends on it
+		}
+	}
+	file := p.in("folders", "map")
+	if err := writeSynced(file+".new", []byte(list.String())); err != nil {
+		return err
+	}
+	return os.Rename(file+".new", file)
+}
+
+// personalized is XP's desktop.ini TEXT for the folder NAME: XP calls it "My
+// Pictures" only while it has the name in PersonalizedName.
+func personalized(text []byte, name string) []byte {
+	line := regexp.MustCompile(`(?m)^PersonalizedName=.*?(\r?)$`)
+	if !line.Match(text) || bytes.IndexByte(text, 0) >= 0 {
+		return text
+	}
+	out := []byte{0xff, 0xfe}
+	for _, c := range utf16.Encode([]rune(line.ReplaceAllString(string(text), "PersonalizedName="+strings.ReplaceAll(name, "$", "$$")+"${1}"))) {
+		out = append(out, byte(c), byte(c>>8))
+	}
+	return out
 }
 
 var folderValues = map[string]string{`"desktop"`: "Desktop", `"personal"`: "Documents", `"my pictures"`: "Pictures",
