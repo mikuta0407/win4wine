@@ -1,0 +1,47 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: a static control leaves the 3D face colour out of its picture
+
+Purpose: XP's System Properties (General) and Display Properties (Screen
+Saver) showed their monitor pictures on a grey box on the themed tab page.
+XP behavior: the version 6 static control does not draw a bitmap's pixels
+that are exactly in COLOR_3DFACE, wherever they are in the picture, so the
+WM_CTLCOLORSTATIC background shows there; also with SS_CENTERIMAGE and
+SS_REALSIZECONTROL. Other colours are drawn, and so are 32-bit bitmaps with
+an alpha channel, by their alpha. The version 5 control draws every pixel.
+Wine before: every pixel was copied. sysdm.cpl loads its picture with
+LR_LOADTRANSPARENT | LR_LOADMAP3DCOLORS, which gives the background the face
+colour, as in XP; the tab page is lighter.
+Change: bitmaps without alpha are drawn with the face colour transparent.
+Monochrome bitmaps are drawn as before, which equals XP.
+Evidence: tests/static-face-colour.c, measured on XP SP3; the LoadImage flags
+are from a WINEDEBUG=+relay trace.
+Scope: version 6 static controls, only in the XP shell (not with
+WIN4WINE_SHELL): other versions of Windows were not measured.
+---
+ dlls/comctl32_v6/static.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/dlls/comctl32_v6/static.c b/dlls/comctl32_v6/static.c
+--- a/dlls/comctl32_v6/static.c
++++ b/dlls/comctl32_v6/static.c
+@@ -38,6 +38,7 @@
+ #include "commctrl.h"
+ 
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ #include "comctl32.h"
+ 
+@@ -894,6 +895,12 @@
+             GdiAlphaBlend(hdc, rcClient.left, rcClient.top, rcClient.right - rcClient.left,
+                    rcClient.bottom - rcClient.top, hMemDC,
+                    0, 0, bm.bmWidth, bm.bmHeight, blend);
++        /* XP's version 6 control leaves out the pixels in the 3D face colour, so
++         * that pictures loaded with LR_LOADMAP3DCOLORS show a themed tab page. */
++        else if (bm.bmBitsPixel > 1 && win4wine_shell() == WIN4WINE_SHELL_XP)
++            GdiTransparentBlt(hdc, rcClient.left, rcClient.top, rcClient.right - rcClient.left,
++                   rcClient.bottom - rcClient.top, hMemDC,
++                   0, 0, bm.bmWidth, bm.bmHeight, GetSysColor(COLOR_3DFACE));
+         else
+             StretchBlt(hdc, rcClient.left, rcClient.top, rcClient.right - rcClient.left,
+                    rcClient.bottom - rcClient.top, hMemDC,

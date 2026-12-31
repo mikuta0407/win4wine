@@ -303,6 +303,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `comctl32-external-start-button` | user32, comctl32: スタートボタンを XP と同じく描き、大きさを決める。通知領域の山形のボタン（シェブロン）も、テーマ付きのボタンの背景を WM_CTLCOLORBTN のブラシで塗りつぶさない（丸い Luna の画像の周りに灰色の四角が出ていた）（シェブロンは LunaticOS） | あり |
 | `comctl32-external-themed-shell-controls` | user32, comctl32: XP のシェルのコントロールを Wine のテーマ付きの実装で作る | あり |
 | `comctl32-external-label-offsets` | comctl32: テーマ付きのチェックボックスとグループボックスの文字の位置を XP に合わせる | あり |
+| `comctl32-external-xp-static-face-colour` | comctl32: バージョン 6 のスタティック コントロールは、ビットマップの 3D 表面色（COLOR_3DFACE）と同じ色の画素を描かない（XP の実測値と同じ。アルファ付きのビットマップを除く）。システムのプロパティと、画面のプロパティのスクリーン セーバーで、モニターの絵の後ろに灰色の四角が出ていた。`tests/static-face-colour.c` | XP のシェル |
 
 ### `theme`: テーマ（uxtheme）
 
