@@ -79,9 +79,10 @@ var shellFiles = concat(
 	// dialog and texts, and win32k.sys, for the "(Not Responding)" of a hung
 	// window's title, a message of its message table (bridge-wm/hung.c). And
 	// a connection's Properties (xp-explorer/helpers/netprops.c): netcfgx.dll's
-	// TCP/IP pages and texts, and the network INFs that name the items.
-	fromKeys(keys("stobject.dll", "powercfg.cpl", "batmeter.dll", "netshell.dll", "sndvol32.exe", "xpsp2res.dll",
-		"hotplug.dll", "newdev.dll", "winsrv.dll", "win32k.sys", "netcfgx.dll", "nettcpip.inf",
+	// TCP/IP pages and texts, and the network INFs that name the items. And the
+	// service packs' texts, xpsp1res.dll's for an item of Customize Start Menu.
+	fromKeys(keys("stobject.dll", "powercfg.cpl", "batmeter.dll", "netshell.dll", "sndvol32.exe",
+		"xpsp1res.dll", "xpsp2res.dll", "hotplug.dll", "newdev.dll", "winsrv.dll", "win32k.sys", "netcfgx.dll", "nettcpip.inf",
 		"netmscli.inf", "netserv.inf", "netpschd.inf"), "tray"),
 	// Internet Explorer 6 for the desktop's Internet icon, installed beside its
 	// iexplore.exe (`w4w extras`), never over Wine's system DLLs.
@@ -360,7 +361,7 @@ func missingGroups(output string) []string {
 	}
 	checks := map[string][]string{
 		"cpl":  {"cpl/desk.cpl"},
-		"tray": {"tray/hotplug.dll", "tray/winsrv.dll", "tray/win32k.sys", "tray/netcfgx.dll", "tray/nettcpip.inf"},
+		"tray": {"tray/xpsp1res.dll", "tray/hotplug.dll", "tray/winsrv.dll", "tray/win32k.sys", "tray/netcfgx.dll", "tray/nettcpip.inf"},
 		"ie":   {"ie/iexplore.exe"}, "wmp": {"wmp/wmplayer.exe"}, "inf": {"inf/hivecls.inf", "inf/font.inf", "inf/shell.inf"},
 		"shell": {"shell/shimgvw.dll", "shell/photowiz.dll"},
 		"media": {"media"}, "duser": {"system32/duser.dll"}, "intl": {"intl/input.dll"},
