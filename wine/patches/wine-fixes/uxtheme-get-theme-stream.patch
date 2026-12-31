@@ -1,0 +1,75 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: GetThemeStream for the disk streams of format 4 themes
+
+Purpose: read the atlas picture of Windows 7's "DWMWindow" theme class, from
+which win4wine draws Aero window frames.
+Windows behavior: GetThemeStream(theme, part, state, TMT_DISKSTREAM, ...) gives
+a pointer to the theme file's "STREAM" resource; on Windows 7 SP1 every part of
+"DWMWindow" gives the same PNG of 1357x780 (inherited from part 0).
+Wine before: a stub returning E_NOTIMPL, and the format 4 reader dropped these
+properties.
+Change: the reader keeps them and GetThemeStream returns the resource, from the
+module given or the theme's own.
+Evidence: a probe calling GetThemeStream on Windows 7 SP1.
+Scope: GetThemeStream only; no other value changes.
+---
+ dlls/uxtheme/draw.c     | 27 +++++++++++++++++++++++++--
+ dlls/uxtheme/msstyles.c |  6 +++++-
+ 2 files changed, 30 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+index 2153fec..10820e5 100644
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -2925,9 +2925,32 @@ HRESULT WINAPI GetThemeBitmap(HTHEME hTheme, int iPartId, int iStateId,
+ HRESULT WINAPI GetThemeStream(HTHEME hTheme, int iPartId, int iStateId, int iPropId,
+                               void **ppvStream, DWORD *pcbStream, HINSTANCE hInst)
+ {
+-    FIXME("(%p,%d,%d,%d,%p,%p,%p) stub\n", hTheme, iPartId, iStateId, iPropId, ppvStream, pcbStream, hInst);
++    PTHEME_CLASS tc = (PTHEME_CLASS)hTheme;
++    PTHEME_PROPERTY prop;
++    WCHAR value[32];
++    HMODULE module;
++    HRSRC resource;
++    int id;
+ 
+-    return E_NOTIMPL;
++    TRACE("(%p,%d,%d,%d,%p,%p,%p)\n", hTheme, iPartId, iStateId, iPropId, ppvStream, pcbStream, hInst);
++
++    if (!hTheme)
++        return E_HANDLE;
++    if (!ppvStream || !pcbStream)
++        return E_POINTER;
++    if (!(prop = MSSTYLES_FindProperty(hTheme, iPartId, iStateId, TMT_DISKSTREAM, iPropId)))
++        return E_PROP_ID_UNSUPPORTED;
++
++    /* a format 4 theme's "STREAM" resource; the module the caller loaded the
++     * theme file into, or the theme's own */
++    lstrcpynW(value, prop->lpValue, min(prop->dwValueLen + 1, ARRAY_SIZE(value)));
++    module = hInst ? hInst : tc->hTheme;
++    if (wcsncmp(value, L"STREAM#", 7) || !(id = wcstol(value + 7, NULL, 10)) ||
++        !(resource = FindResourceW(module, MAKEINTRESOURCEW(id), L"STREAM")))
++        return E_PROP_ID_UNSUPPORTED;
++    *pcbStream = SizeofResource(module, resource);
++    *ppvStream = LockResource(LoadResource(module, resource));
++    return *ppvStream ? S_OK : E_FAIL;
+ }
+ 
+ /* compute part size for "borderfill" backgrounds */
+diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
+index f00cf53..9b3373b 100644
+--- a/dlls/uxtheme/msstyles.c
++++ b/dlls/uxtheme/msstyles.c
+@@ -2188,7 +2188,11 @@ static BOOL format_v4_value(PTHEME_FILE tf, const struct v4_record *rec, const B
+             swprintf(buffer, count, L"IMAGE#%d", rec->resource);
+             return TRUE;
+         }
+-        if (rec->type == TMT_DISKSTREAM) return FALSE;
++        if (rec->type == TMT_DISKSTREAM)
++        {
++            swprintf(buffer, count, L"STREAM#%d", rec->resource);
++            return TRUE;
++        }
+         if (tf->strings && LoadStringW(tf->strings, rec->resource, buffer, count) > 0) return TRUE;
+         return LoadStringW(tf->hTheme, rec->resource, buffer, count) > 0;
+     }

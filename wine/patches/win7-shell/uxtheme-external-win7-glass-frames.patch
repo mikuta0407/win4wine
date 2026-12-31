@@ -1,0 +1,1042 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] uxtheme: Aero window frames under a compositor
+
+Purpose: give the windows of Windows 7's programs Aero's glass frames in
+win4wine's Wayland session, when the user asks for it.
+Windows behavior: with composition DWM draws the frames from the visual
+style's "DWMWindow" class: an atlas with the top, sides and bottom (parts 56,
+33, 41, 1; a second picture each for inactive windows), a highlight down the
+sides of the active window (43), caption buttons of 29, 27 and 49 by 20 pixels
+(5, 3, 7, or 9 alone; glyphs 25, 21, 29, 12, 17) and a glow behind the title
+(55).
+A window with a thick border and no title bar, such as a taskbar jump list,
+gets the same edge. The highlight ends a little over a quarter of the way down
+the window, lower under a title bar. Text drawn with DrawThemeTextEx without
+DTT_COMPOSITED clears the alpha of its pixels on Windows 7 too, yet the jump
+list's text, drawn that way, shows solid on its glass window.
+Wine before: the Windows 7 Basic frame, a grey classic border for the jump
+list, and the desktop showing through the jump list's letters.
+Change: with WIN4WINE_AERO and WIN4WINE_COMPOSITED, a window with a title bar
+of a program made for Windows 7 or older gets this frame, drawn with
+premultiplied alpha; its caption buttons are hit tested where DWM has them. A
+window with a thick border and no title bar gets the glass edge.
+DrawThemeTextEx keeps opaque the pixels that were opaque before. Why Windows
+shows that text solid is not known; this matches what it shows, not how.
+Programs are not told there is composition, so ribbons and programs that draw
+in their frames behave as on Windows 7 Basic.
+Not drawn: the drop shadow, the reflections that stay with the screen, hover
+animations; tool windows keep the Basic frame.
+Evidence: GetThemeRect and GetThemeMargins on the "DWMWindow" class of Windows
+7 SP1, pixels of its frames over a black and a white window, the highlight's
+end for windows 80 to 700 rows high, and the alpha that text drawing leaves
+(identical without WIN4WINE_AERO). Compared with
+those, the frame here differs where the reflections are.
+Scope: WIN4WINE_SHELL=win7 with WIN4WINE_AERO; otherwise as before.
+---
+ dlls/uxtheme/Makefile.in  |   1 +
+ dlls/uxtheme/draw.c       |  14 +-
+ dlls/uxtheme/glass.c      | 611 ++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/uxtheme/msstyles.c   |  24 +-
+ dlls/uxtheme/msstyles.h   |   1 +
+ dlls/uxtheme/uxthemedll.h |  19 ++
+ dlls/uxtheme/window.c     | 165 +++++++++++--
+ 7 files changed, 810 insertions(+), 25 deletions(-)
+
+diff --git a/dlls/uxtheme/Makefile.in b/dlls/uxtheme/Makefile.in
+index 8bbc9fe..adc7da8 100644
+--- a/dlls/uxtheme/Makefile.in
++++ b/dlls/uxtheme/Makefile.in
+@@ -10,6 +10,7 @@ SOURCES = \
+ 	dialog.c \
+ 	draw.c \
+ 	font-profile.c \
++	glass.c \
+ 	main.c \
+ 	menu.c \
+ 	metric.c \
+diff --git a/dlls/uxtheme/draw.c b/dlls/uxtheme/draw.c
+index 10820e5..d8f9fe0 100644
+--- a/dlls/uxtheme/draw.c
++++ b/dlls/uxtheme/draw.c
+@@ -2514,6 +2514,7 @@ static void draw_continuous_shadow(HDC hdc, LPCWSTR text, int count, DWORD flags
+ 
+ /* DTT_COMPOSITED: text on a surface with alpha (a buffered paint's), which
+  * GDI's text leaves transparent: the pixels the text changed become opaque.
++ * With keep_opaque, only those that were opaque before (see below).
+  * DTT_CALLBACK: the caller's callback draws instead of DrawText (Windows 7's
+  * DirectUI draws the Start menu's search prompt so). */
+ static void draw_text_or_callback(HDC hdc, const WCHAR *text, int count, DWORD flags, RECT *rect,
+@@ -2532,7 +2533,7 @@ static DWORD *dib_row(const DIBSECTION *dib, int y)
+ }
+ 
+ static void draw_composited_text(HDC hdc, const WCHAR *text, int count, DWORD flags, RECT *rect,
+-                                 const DTTOPTS *options)
++                                 const DTTOPTS *options, BOOL keep_opaque)
+ {
+     DIBSECTION dib;
+     RECT area = *rect;
+@@ -2566,7 +2567,8 @@ static void draw_composited_text(HDC hdc, const WCHAR *text, int count, DWORD fl
+     {
+         DWORD *row = dib_row(&dib, area.top + y) + area.left;
+         for (x = 0; x < width; x++)
+-            if ((row[x] & 0xffffff) != (before[y * width + x] & 0xffffff)) row[x] |= 0xff000000;
++            if ((row[x] & 0xffffff) != (before[y * width + x] & 0xffffff) &&
++                (!keep_opaque || (before[y * width + x] >> 24) == 0xff)) row[x] |= 0xff000000;
+     }
+     free(before);
+ }
+@@ -2644,7 +2646,13 @@ HRESULT WINAPI DrawThemeTextEx(HTHEME hTheme, HDC hdc, int iPartId, int iStateId
+             draw_continuous_shadow(hdc, pszText, iCharCount, flags, rect, offset, shadow_color);
+     }
+     if (options && (options->dwFlags & DTT_COMPOSITED) && !(flags & DT_CALCRECT))
+-        draw_composited_text(hdc, pszText, iCharCount, flags, rect, options);
++        draw_composited_text(hdc, pszText, iCharCount, flags, rect, options, FALSE);
++    /* Under Aero, text over opaque pixels stays opaque also without
++     * DTT_COMPOSITED. Windows 7's own GDI clears that alpha, yet the text of
++     * its taskbar jump lists, drawn this way onto a glass window, shows solid;
++     * here the desktop would show through the letters. */
++    else if (glass_frames() && !(flags & DT_CALCRECT))
++        draw_composited_text(hdc, pszText, iCharCount, flags, rect, options, TRUE);
+     else
+         draw_text_or_callback(hdc, pszText, iCharCount, flags, rect, options);
+     SetBkMode(hdc, oldBkMode);
+diff --git a/dlls/uxtheme/glass.c b/dlls/uxtheme/glass.c
+new file mode 100644
+index 0000000..4169209
+--- /dev/null
++++ b/dlls/uxtheme/glass.c
+@@ -0,0 +1,611 @@
++/*
++ * win4wine: Windows 7's Aero window frames
++ *
++ * Under win4wine's compositor, when the session asks for glass (WIN4WINE_AERO),
++ * the frame of a window is drawn as Windows 7's desktop window manager draws
++ * it, from the atlas picture of the visual style's "DWMWindow" class, with
++ * premultiplied alpha: the compositor shows the blurred, tinted desktop behind
++ * it (dwmapi says which kind). Places and part numbers were measured on
++ * Windows 7 SP1 with pixels over a black and a white window.
++ *
++ * Not drawn: the drop shadow and the reflections that stay with the screen.
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdlib.h>
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winuser.h"
++#include "wingdi.h"
++#include "uxtheme.h"
++#include "vssym32.h"
++
++#include "msstyles.h"
++#include "uxthemedll.h"
++
++#include "wine/debug.h"
++#include "wine/win4wine.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(uxtheme);
++
++void WINAPI __wine_win4wine_glass_frame(HWND hwnd, const RECT *frame, BOOL active);
++
++/* parts of the "DWMWindow" class; a window that looks inactive takes the next
++ * button part and the second picture of a frame part */
++enum
++{
++    PART_BOTTOM = 1,
++    PART_MAXBUTTON = 3,
++    PART_MINBUTTON = 5,
++    PART_CLOSEBUTTON = 7,
++    PART_LONECLOSEBUTTON = 9,
++    PART_CLOSEGLYPH = 12,
++    PART_HELPGLYPH = 17,
++    PART_MAXGLYPH = 21,
++    PART_MINGLYPH = 25,
++    PART_RESTOREGLYPH = 29,
++    PART_LEFT = 33,
++    PART_RIGHT = 41,
++    PART_SIDEHIGHLIGHT = 43,
++    PART_TEXTGLOW = 55,
++    PART_TOP = 56,
++};
++
++/* the atlas, premultiplied, and the theme file it came from */
++static DWORD *atlas;
++static int atlas_width, atlas_height;
++static HMODULE atlas_module;
++
++static CRITICAL_SECTION atlas_section;
++static CRITICAL_SECTION_DEBUG atlas_section_debug =
++{
++    0, 0, &atlas_section,
++    { &atlas_section_debug.ProcessLocksList, &atlas_section_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": atlas_section") }
++};
++static CRITICAL_SECTION atlas_section = { &atlas_section_debug, -1, 0, 0, 0, 0 };
++
++/* A part of the window, in window coordinates, being composed */
++struct canvas
++{
++    DWORD *bits;
++    RECT rect;
++};
++
++static inline DWORD mul255(DWORD value, DWORD alpha)
++{
++    value = value * alpha + 128;
++    return (value + (value >> 8)) >> 8;
++}
++
++/* premultiplied source over premultiplied destination */
++static inline DWORD blend(DWORD dst, DWORD src)
++{
++    DWORD inverse = 255 - (src >> 24), ret = 0, i;
++
++    for (i = 0; i < 32; i += 8)
++        ret |= min(((src >> i) & 0xff) + mul255((dst >> i) & 0xff, inverse), 255) << i;
++    return ret;
++}
++
++static BOOL load_atlas(HTHEME theme)
++{
++    HMODULE module = ((PTHEME_CLASS)theme)->hTheme;
++    BITMAPINFO info = {{sizeof(info.bmiHeader)}};
++    HBITMAP bitmap;
++    BITMAP bm;
++    void *data;
++    DWORD size, *bits;
++    int i;
++    HDC dc;
++
++    if (atlas && atlas_module == module) return TRUE;
++    if (FAILED(GetThemeStream(theme, 0, 0, TMT_DISKSTREAM, &data, &size, NULL))) return FALSE;
++    if (!(bitmap = MSSTYLES_DecodePng(data, size))) return FALSE;
++    GetObjectW(bitmap, sizeof(bm), &bm);
++    info.bmiHeader.biWidth = bm.bmWidth;
++    info.bmiHeader.biHeight = -bm.bmHeight;
++    info.bmiHeader.biPlanes = 1;
++    info.bmiHeader.biBitCount = 32;
++    info.bmiHeader.biCompression = BI_RGB;
++    dc = CreateCompatibleDC(NULL);
++    if ((bits = malloc((size_t)bm.bmWidth * bm.bmHeight * 4)) &&
++        GetDIBits(dc, bitmap, 0, bm.bmHeight, bits, &info, DIB_RGB_COLORS))
++    {
++        for (i = 0; i < bm.bmWidth * bm.bmHeight; i++)
++        {
++            DWORD a = bits[i] >> 24;
++            bits[i] = (a << 24) | (mul255((bits[i] >> 16) & 0xff, a) << 16) |
++                      (mul255((bits[i] >> 8) & 0xff, a) << 8) | mul255(bits[i] & 0xff, a);
++        }
++        free(atlas);
++        atlas = bits;
++        atlas_width = bm.bmWidth;
++        atlas_height = bm.bmHeight;
++        atlas_module = module;
++    }
++    else
++    {
++        free(bits);
++        bits = NULL;
++    }
++    DeleteDC(dc);
++    DeleteObject(bitmap);
++    return bits != NULL;
++}
++
++/* the picture number INDEX of a part: they lie one under another */
++static BOOL atlas_rect(HTHEME theme, int part, int index, RECT *rect)
++{
++    int count = 1, height;
++
++    if (FAILED(GetThemeRect(theme, part, 0, TMT_ATLASRECT, rect))) return FALSE;
++    GetThemeInt(theme, part, 0, TMT_IMAGECOUNT, &count);
++    height = (rect->bottom - rect->top) / max(count, 1);
++    rect->top += height * min(index, max(count, 1) - 1);
++    rect->bottom = rect->top + height;
++    return rect->left >= 0 && rect->top >= 0 && rect->right <= atlas_width && rect->bottom <= atlas_height;
++}
++
++/* where in a picture of length SRC with fixed ends NEAR_END and FAR_END the
++ * pixel POS of a drawing of length DST is */
++static int slice(int pos, int dst, int src, int near_end, int far_end)
++{
++    int middle = src - near_end - far_end, drawn = dst - near_end - far_end;
++
++    if (pos < near_end && pos < dst) return min(pos, src - 1);
++    if (pos >= dst - far_end) return max(src - (dst - pos), 0);
++    if (middle <= 0 || drawn <= 0) return max(min(near_end, src - 1), 0);
++    return near_end + (2 * (pos - near_end) + 1) * middle / (2 * drawn);
++}
++
++/* Draw picture INDEX of a part into DST, its ends (MARGINS) kept and the
++ * middle stretched */
++static void draw_part(struct canvas *canvas, HTHEME theme, int part, int index, const RECT *dst,
++                      const MARGINS *margins)
++{
++    int x, y, width = dst->right - dst->left, height = dst->bottom - dst->top;
++    int stride = canvas->rect.right - canvas->rect.left;
++    MARGINS m;
++    RECT src, draw;
++
++    if (width <= 0 || height <= 0 || !atlas_rect(theme, part, index, &src)) return;
++    if (!IntersectRect(&draw, dst, &canvas->rect)) return;
++    if (margins) m = *margins;
++    else if (FAILED(GetThemeMargins(theme, NULL, part, 0, TMT_SIZINGMARGINS, NULL, &m))) memset(&m, 0, sizeof(m));
++
++    for (y = draw.top; y < draw.bottom; y++)
++    {
++        int sy = src.top + slice(y - dst->top, height, src.bottom - src.top, m.cyTopHeight, m.cyBottomHeight);
++        DWORD *out = canvas->bits + (y - canvas->rect.top) * stride + (draw.left - canvas->rect.left);
++        const DWORD *in = atlas + sy * atlas_width + src.left;
++
++        for (x = draw.left; x < draw.right; x++, out++)
++            *out = blend(*out, in[slice(x - dst->left, width, src.right - src.left,
++                                        m.cxLeftWidth, m.cxRightWidth)]);
++    }
++}
++
++/* a picture at its own size */
++static void draw_glyph(struct canvas *canvas, HTHEME theme, int part, int index, const RECT *button)
++{
++    RECT src, dst;
++    MARGINS none = {0};
++
++    if (!atlas_rect(theme, part, index, &src)) return;
++    dst.left = (button->left + button->right - (src.right - src.left)) / 2;
++    dst.top = (button->top + button->bottom - (src.bottom - src.top)) / 2;
++    dst.right = dst.left + src.right - src.left;
++    dst.bottom = dst.top + src.bottom - src.top;
++    draw_part(canvas, theme, part, index, &dst, &none);
++}
++
++static HBITMAP create_dib(int width, int height, DWORD **bits)
++{
++    BITMAPINFO info = {{sizeof(info.bmiHeader), width, -height, 1, 32, BI_RGB}};
++    return CreateDIBSection(NULL, &info, DIB_RGB_COLORS, (void **)bits, NULL, 0);
++}
++
++/* GDI draws no alpha: the icon over black and over white gives it */
++static void draw_icon(struct canvas *canvas, HICON icon, int left, int top, int width, int height)
++{
++    DWORD *black = NULL, *white = NULL;
++    HBITMAP bitmap[2];
++    HDC dc;
++    int x, y, i, stride = canvas->rect.right - canvas->rect.left;
++    RECT dst = {left, top, left + width, top + height}, draw;
++
++    if (!IntersectRect(&draw, &dst, &canvas->rect) || !(dc = CreateCompatibleDC(NULL))) return;
++    bitmap[0] = create_dib(width, height, &black);
++    bitmap[1] = create_dib(width, height, &white);
++    if (bitmap[0] && bitmap[1])
++    {
++        for (i = 0; i < width * height; i++) white[i] = 0x00ffffff;
++        for (i = 0; i < 2; i++)
++        {
++            HGDIOBJ old = SelectObject(dc, bitmap[i]);
++            DrawIconEx(dc, 0, 0, icon, width, height, 0, NULL, DI_NORMAL);
++            SelectObject(dc, old);
++        }
++        GdiFlush();
++        for (y = draw.top; y < draw.bottom; y++)
++            for (x = draw.left; x < draw.right; x++)
++            {
++                DWORD *out = canvas->bits + (y - canvas->rect.top) * stride + (x - canvas->rect.left);
++                int at = (y - top) * width + (x - left);
++                int alpha = 255 - ((int)((white[at] >> 8) & 0xff) - (int)((black[at] >> 8) & 0xff));
++
++                alpha = max(0, min(alpha, 255));
++                *out = blend(*out, (black[at] & 0x00ffffff) | ((DWORD)alpha << 24));
++            }
++    }
++    if (bitmap[0]) DeleteObject(bitmap[0]);
++    if (bitmap[1]) DeleteObject(bitmap[1]);
++    DeleteDC(dc);
++}
++
++/* the title: its shape from GDI as white on black, in the given colour */
++static void draw_text(struct canvas *canvas, const WCHAR *text, HFONT font, COLORREF color, const RECT *rect)
++{
++    int x, y, width = rect->right - rect->left, height = rect->bottom - rect->top;
++    int stride = canvas->rect.right - canvas->rect.left;
++    DWORD *bits = NULL;
++    HBITMAP bitmap;
++    HGDIOBJ old_bitmap, old_font;
++    RECT local = {0, 0, width, height}, draw;
++    HDC dc;
++
++    if (width <= 0 || height <= 0 || !IntersectRect(&draw, rect, &canvas->rect)) return;
++    if (!(dc = CreateCompatibleDC(NULL))) return;
++    if ((bitmap = create_dib(width, height, &bits)))
++    {
++        old_bitmap = SelectObject(dc, bitmap);
++        old_font = SelectObject(dc, font);
++        SetBkMode(dc, TRANSPARENT);
++        SetTextColor(dc, RGB(255, 255, 255));
++        DrawTextW(dc, text, -1, &local, DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
++        GdiFlush();
++        for (y = draw.top; y < draw.bottom; y++)
++            for (x = draw.left; x < draw.right; x++)
++            {
++                DWORD *out = canvas->bits + (y - canvas->rect.top) * stride + (x - canvas->rect.left);
++                DWORD cover = (bits[(y - rect->top) * width + (x - rect->left)] >> 8) & 0xff;
++
++                *out = blend(*out, (cover << 24) | (mul255(GetRValue(color), cover) << 16) |
++                                   (mul255(GetGValue(color), cover) << 8) | mul255(GetBValue(color), cover));
++            }
++        SelectObject(dc, old_font);
++        SelectObject(dc, old_bitmap);
++        DeleteObject(bitmap);
++    }
++    DeleteDC(dc);
++}
++
++/* Whether this program's windows get Aero's glass frames */
++BOOL glass_frames(void)
++{
++    static int frames = -1;
++
++    if (frames < 0)
++    {
++        OSVERSIONINFOW version = {sizeof(version)};
++
++        /* as dwmapi: only programs made for Windows 7 and older */
++        frames = win4wine_shell() == WIN4WINE_SHELL_WIN7 && win4wine_external_shell() &&
++                 GetEnvironmentVariableW(L"WIN4WINE_AERO", NULL, 0) &&
++                 GetEnvironmentVariableW(L"WIN4WINE_COMPOSITED", NULL, 0) && GetVersionExW(&version) &&
++                 (version.dwMajorVersion < 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion < 3));
++    }
++    return frames;
++}
++
++/* Whether the window's frame is drawn here */
++BOOL glass_window(HWND hwnd)
++{
++    DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
++    HTHEME theme;
++    BOOL ret;
++
++    if (!glass_frames() || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD) ||
++        (exstyle & (WS_EX_TOOLWINDOW | WS_EX_LAYERED)))
++        return FALSE;
++    if (!(theme = OpenThemeData(NULL, L"DWMWindow"))) return FALSE;
++    EnterCriticalSection(&atlas_section);
++    ret = load_atlas(theme);
++    LeaveCriticalSection(&atlas_section);
++    CloseThemeData(theme);
++    return ret;
++}
++
++/* A window with a thick border and no title bar, such as a taskbar jump list:
++ * Windows 7's desktop window manager gives it the frame's glass edge too */
++BOOL glass_popup(HWND hwnd)
++{
++    DWORD style = GetWindowLongW(hwnd, GWL_STYLE);
++    HTHEME theme;
++    BOOL ret;
++
++    if (!glass_frames() || (style & WS_CAPTION) == WS_CAPTION || !(style & WS_THICKFRAME) ||
++        (style & (WS_CHILD | WS_MAXIMIZE | WS_MINIMIZE)))
++        return FALSE;
++    if (!(theme = OpenThemeData(NULL, L"DWMWindow"))) return FALSE;
++    EnterCriticalSection(&atlas_section);
++    ret = load_atlas(theme);
++    LeaveCriticalSection(&atlas_section);
++    CloseThemeData(theme);
++    return ret;
++}
++
++static BOOL window_maximized(HWND hwnd)
++{
++    return IsZoomed(hwnd) || GetPropW(hwnd, L"Win4WineMaximized");
++}
++
++/* The caption buttons of a glass frame (close, maximize or help, minimize), in
++ * window coordinates: 29, 27 and 49 pixels wide and 20 high at 96 DPI, against
++ * the top edge, 6 from the right one */
++void glass_buttons(HWND hwnd, int border, RECT buttons[3])
++{
++    static const int widths[3] = {49, 27, 29};
++    UINT dpi = GetDpiForWindow(hwnd);
++    RECT window;
++    int i, right, top;
++
++    GetWindowRect(hwnd, &window);
++    right = window.right - window.left - border + MulDiv(2, dpi, 96);
++    top = window_maximized(hwnd) ? border : MulDiv(1, dpi, 96);
++    for (i = 0; i < 3; i++)
++    {
++        buttons[i].right = right;
++        buttons[i].left = right -= MulDiv(widths[i], dpi, 96);
++        buttons[i].top = top;
++        buttons[i].bottom = top + MulDiv(window_maximized(hwnd) ? 19 : 20, dpi, 96);
++    }
++}
++
++/* the frame's shape: corners as round as the top and bottom pictures' */
++HRGN glass_region(int width, int height, BOOL maximized)
++{
++    /* pixels cut at each end of the rows from a corner */
++    static const BYTE corner[] = {5, 3, 2, 1, 1};
++    HRGN region = CreateRectRgn(0, 0, width, height), cut;
++    int i;
++
++    if (!region || maximized) return region;
++    for (i = 0; i < ARRAY_SIZE(corner); i++)
++    {
++        const RECT ends[] = {{0, i, corner[i], i + 1}, {width - corner[i], i, width, i + 1},
++                             {0, height - i - 1, corner[i], height - i},
++                             {width - corner[i], height - i - 1, width, height - i}};
++        int j;
++
++        for (j = 0; j < ARRAY_SIZE(ends); j++)
++        {
++            if (!(cut = CreateRectRgnIndirect(&ends[j]))) continue;
++            CombineRgn(region, region, cut, RGN_DIFF);
++            DeleteObject(cut);
++        }
++    }
++    return region;
++}
++
++struct frame
++{
++    HTHEME theme;
++    int width, height;     /* the window's */
++    int border, caption;   /* the frame's sides, and the bottom of its title bar */
++    RECT content;          /* what the frame's inner lines go around */
++    RECT buttons[3];
++    BOOL active, maximized, lone;
++    const struct glass_caption *info;
++};
++
++static void draw_frame(struct canvas *canvas, const struct frame *frame)
++{
++    static const MARGINS top_margins = {10, 10, 6, 2}, bottom_margins = {10, 10, 2, 6};
++    const struct glass_caption *info = frame->info;
++    int i, inactive = !frame->active, width = frame->width, height = frame->height, border = frame->border;
++    HTHEME theme = frame->theme;
++    RECT rect, src;
++    static const int button_parts[3] = {PART_CLOSEBUTTON, PART_MAXBUTTON, PART_MINBUTTON};
++    int glyphs[3] = {PART_CLOSEGLYPH, PART_MAXGLYPH, PART_MINGLYPH};
++
++    /* the highlight down the upper sides of an active window: stretched to end
++     * a little over a quarter of the way down, lower by 3/4 of a title bar. Its
++     * brightest row lies within 3 rows of Windows 7's, 80 to 700 rows high */
++    if (frame->active && !frame->maximized && atlas_rect(theme, PART_SIDEHIGHLIGHT, 0, &src))
++    {
++        MARGINS none = {0};
++        int w = src.right - src.left, h = src.bottom - src.top;
++        /* the picture's brightest row lands at end * 0.915 */
++        int end = (height + 3 * (frame->caption - border) + 4) * 35 / 128;
++        /* as much of the picture above the window as in a window 200 high */
++        int top = -end * 44 / max(h - 44, 1);
++
++        SetRect(&rect, 0, top, w, end);
++        draw_part(canvas, theme, PART_SIDEHIGHLIGHT, 0, &rect, &none);
++        SetRect(&rect, width - w, top, width, end);
++        draw_part(canvas, theme, PART_SIDEHIGHLIGHT, 0, &rect, &none);
++    }
++
++    /* the frame's lines; its pictures reach a pixel beyond the window */
++    if (!frame->maximized)
++    {
++        SetRect(&rect, -1, -1, width + 1, frame->content.top + 1);
++        draw_part(canvas, theme, PART_TOP, inactive, &rect, &top_margins);
++        SetRect(&rect, -1, frame->content.top - 1, border + 1, height - border - 1);
++        draw_part(canvas, theme, PART_LEFT, inactive, &rect, NULL);
++        SetRect(&rect, width - border - 1, frame->content.top - 1, width + 1, height - border - 1);
++        draw_part(canvas, theme, PART_RIGHT, inactive, &rect, NULL);
++        SetRect(&rect, -1, height - border - 1, width + 1, height + 1);
++        draw_part(canvas, theme, PART_BOTTOM, inactive, &rect, &bottom_margins);
++    }
++
++    if (info->icon)
++        draw_icon(canvas, info->icon, border, frame->maximized ? border + (frame->caption - border - info->icon_size) / 2
++                  : border, info->icon_size, info->icon_size);
++
++    if (info->title && info->title[0] && info->font)
++    {
++        int left = border + (info->icon ? info->icon_size + 5 : 2);
++        int right = (info->button[2] >= 0 ? frame->buttons[2].left : info->button[1] >= 0 ? frame->buttons[1].left
++                     : info->button[0] >= 0 ? frame->buttons[0].left : width - border) - 4;
++        int middle = frame->maximized ? (border + frame->caption) / 2 : frame->caption / 2;
++        SIZE size = {0};
++        HDC dc = CreateCompatibleDC(NULL);
++        HGDIOBJ old = SelectObject(dc, info->font);
++
++        GetTextExtentPoint32W(dc, info->title, lstrlenW(info->title), &size);
++        SelectObject(dc, old);
++        DeleteDC(dc);
++        size.cx = min(size.cx, right - left);
++        if (size.cx > 0)
++        {
++            SetRect(&rect, left - 16, middle - 20, left + size.cx + 16, middle + 20);
++            draw_part(canvas, theme, PART_TEXTGLOW, 0, &rect, NULL);
++            SetRect(&rect, left, middle - 10, left + size.cx, middle + 10);
++            draw_text(canvas, info->title, info->font, info->color, &rect);
++        }
++    }
++
++    if (frame->maximized) glyphs[1] = PART_RESTOREGLYPH;
++    if (info->help) glyphs[1] = PART_HELPGLYPH;
++    /* left to right: each one's dark left edge stays over its neighbour. The
++     * pictures start a row above the window's inside, under the outline. */
++    for (i = 2; i >= 0; i--)
++    {
++        /* where the glyphs lie on Windows 7, from the middle of the button */
++        static const int nudge[3] = {0, 0, 2};
++        int part = i == 0 && frame->lone ? PART_LONECLOSEBUTTON : button_parts[i];
++        struct canvas inside = *canvas;
++        RECT glyph;
++
++        if (info->button[i] < 0) continue;
++        if (!frame->maximized && inside.rect.top < 1)
++        {
++            inside.bits += (1 - inside.rect.top) * (inside.rect.right - inside.rect.left);
++            inside.rect.top = 1;
++            if (inside.rect.bottom <= 1) continue;
++        }
++        /* the pictures are a pixel wider than the button on each side */
++        rect = frame->buttons[i];
++        rect.left -= 1;
++        rect.right += 1;
++        rect.top -= 1;
++        rect.bottom += 1;
++        draw_part(&inside, theme, part + inactive, info->button[i], &rect, NULL);
++        glyph = frame->buttons[i];
++        OffsetRect(&glyph, nudge[i], -1);
++        draw_glyph(&inside, theme, glyphs[i], info->button[i], &glyph);
++    }
++}
++
++/* the widths of the frame that are glass: not the menu bar below the title
++ * bar, and not the scroll bars beside the client area */
++static void glass_edges(HWND hwnd, int border, int caption, RECT *client, RECT *glass, SIZE *size)
++{
++    RECT window;
++    POINT origin = {0, 0};
++
++    GetWindowRect(hwnd, &window);
++    GetClientRect(hwnd, client);
++    ClientToScreen(hwnd, &origin);
++    OffsetRect(client, origin.x - window.left, origin.y - window.top);
++    size->cx = window.right - window.left;
++    size->cy = window.bottom - window.top;
++    SetRect(glass, min(border, client->left), min(border + caption, client->top),
++            min(border, size->cx - client->right), min(border, size->cy - client->bottom));
++}
++
++/* tell dwmapi which of the window's edges are glass, and of which kind */
++void glass_update(HWND hwnd, int border, int caption, BOOL active)
++{
++    RECT client, glass;
++    SIZE size;
++
++    glass_edges(hwnd, border, caption, &client, &glass, &size);
++    if (size.cx > 0 && size.cy > 0) __wine_win4wine_glass_frame(hwnd, &glass, active);
++}
++
++/* Draw the frame of a window: the part of it outside CONTENT (the client area,
++ * or what a program that extended its frame left solid). */
++void glass_draw(HWND hwnd, HDC dc, int border, int caption, const struct glass_caption *info)
++{
++    struct frame frame = {0};
++    RECT client, strips[4], glass;
++    SIZE size;
++    int i;
++
++    glass_edges(hwnd, border, caption, &client, &glass, &size);
++    frame.width = size.cx;
++    frame.height = size.cy;
++    if (frame.width <= 0 || frame.height <= 0) return;
++    frame.border = border;
++    frame.caption = min(border + caption, client.top);
++    SetRect(&frame.content, glass.left, glass.top, frame.width - glass.right, frame.height - glass.bottom);
++    frame.active = info->active;
++    frame.maximized = window_maximized(hwnd);
++    frame.info = info;
++    frame.lone = info->button[1] < 0 && info->button[2] < 0;
++    glass_buttons(hwnd, border, frame.buttons);
++
++    /* DwmExtendFrameIntoClientArea: dwmapi left where the glass ends */
++    if ((ULONG_PTR)GetPropW(hwnd, L"__wine_win4wine_glass") & 2)
++    {
++        DWORD lt = HandleToUlong(GetPropW(hwnd, L"__wine_win4wine_glass_inner_lt"));
++        DWORD rb = HandleToUlong(GetPropW(hwnd, L"__wine_win4wine_glass_inner_rb"));
++        RECT content = {LOWORD(lt), HIWORD(lt), frame.width - LOWORD(rb), frame.height - HIWORD(rb)};
++
++        /* inside the client area that the program left solid */
++        if (content.left < content.right && content.top < content.bottom) frame.content = content;
++    }
++
++    SetRect(&strips[0], 0, 0, frame.width, glass.top);
++    SetRect(&strips[1], 0, glass.top, glass.left, frame.height - glass.bottom);
++    SetRect(&strips[2], frame.width - glass.right, glass.top, frame.width, frame.height - glass.bottom);
++    SetRect(&strips[3], 0, frame.height - glass.bottom, frame.width, frame.height);
++
++    TRACE("%p %dx%d, active %d\n", hwnd, frame.width, frame.height, frame.active);
++    if (!(frame.theme = OpenThemeData(NULL, L"DWMWindow"))) return;
++    EnterCriticalSection(&atlas_section);
++    if (load_atlas(frame.theme))
++    {
++        for (i = 0; i < ARRAY_SIZE(strips); i++)
++        {
++            struct canvas canvas = {NULL, strips[i]};
++            int w = strips[i].right - strips[i].left, h = strips[i].bottom - strips[i].top;
++            HBITMAP bitmap;
++            HGDIOBJ old;
++            HDC memory;
++
++            if (w <= 0 || h <= 0 || !RectVisible(dc, &strips[i])) continue;
++            if (!(memory = CreateCompatibleDC(NULL))) break;
++            if ((bitmap = create_dib(w, h, &canvas.bits)))
++            {
++                draw_frame(&canvas, &frame);
++                old = SelectObject(memory, bitmap);
++                BitBlt(dc, strips[i].left, strips[i].top, w, h, memory, 0, 0, SRCCOPY);
++                SelectObject(memory, old);
++                DeleteObject(bitmap);
++            }
++            DeleteDC(memory);
++        }
++    }
++    LeaveCriticalSection(&atlas_section);
++    CloseThemeData(frame.theme);
++}
+diff --git a/dlls/uxtheme/msstyles.c b/dlls/uxtheme/msstyles.c
+index 9b3373b..ac30b09 100644
+--- a/dlls/uxtheme/msstyles.c
++++ b/dlls/uxtheme/msstyles.c
+@@ -2448,8 +2448,8 @@ static HRESULT convert_to_bgra(IWICImagingFactory *factory, IWICBitmapFrameDecod
+     return hr;
+ }
+ 
+-/* A PNG image of a format 4 theme ("IMAGE#<id>") as a 32 bpp DIB section. */
+-static HBITMAP load_png_image(HMODULE module, LPCWSTR name)
++/* A PNG image as a 32 bpp DIB section. */
++HBITMAP MSSTYLES_DecodePng(const void *data, DWORD size)
+ {
+     IWICImagingFactory *factory = NULL;
+     IWICStream *stream = NULL;
+@@ -2458,14 +2458,9 @@ static HBITMAP load_png_image(HMODULE module, LPCWSTR name)
+     IWICBitmapSource *source = NULL;
+     BITMAPINFO info = {{sizeof(info.bmiHeader)}};
+     HBITMAP bitmap = NULL;
+-    const void *data;
+     void *bits;
+     UINT width, height;
+-    DWORD size;
+-    int id;
+ 
+-    if (wcsncmp(name, L"IMAGE#", 6) || !(id = wcstol(name + 6, NULL, 10))) return NULL;
+-    if (!(data = find_v4_resource(module, L"IMAGE", MAKEINTRESOURCEW(id), &size))) return NULL;
+     if (FAILED(WICCreateImagingFactory_Proxy(WINCODEC_SDK_VERSION, &factory))) return NULL;
+     if (SUCCEEDED(IWICImagingFactory_CreateStream(factory, &stream)) &&
+         SUCCEEDED(IWICStream_InitializeFromMemory(stream, (BYTE *)data, size)) &&
+@@ -2492,6 +2487,19 @@ static HBITMAP load_png_image(HMODULE module, LPCWSTR name)
+     if (decoder) IWICBitmapDecoder_Release(decoder);
+     if (stream) IWICStream_Release(stream);
+     IWICImagingFactory_Release(factory);
+-    if (!bitmap) WARN("Failed to load image %s\n", debugstr_w(name));
++    return bitmap;
++}
++
++/* A PNG image of a format 4 theme ("IMAGE#<id>") as a 32 bpp DIB section. */
++static HBITMAP load_png_image(HMODULE module, LPCWSTR name)
++{
++    HBITMAP bitmap;
++    const void *data;
++    DWORD size;
++    int id;
++
++    if (wcsncmp(name, L"IMAGE#", 6) || !(id = wcstol(name + 6, NULL, 10))) return NULL;
++    if (!(data = find_v4_resource(module, L"IMAGE", MAKEINTRESOURCEW(id), &size))) return NULL;
++    if (!(bitmap = MSSTYLES_DecodePng(data, size))) WARN("Failed to load image %s\n", debugstr_w(name));
+     return bitmap;
+ }
+diff --git a/dlls/uxtheme/msstyles.h b/dlls/uxtheme/msstyles.h
+index 1a3fc1b..2594ad7 100644
+--- a/dlls/uxtheme/msstyles.h
++++ b/dlls/uxtheme/msstyles.h
+@@ -140,6 +140,7 @@ PTHEME_PARTSTATE MSSTYLES_FindPartState(PTHEME_CLASS tc, int iPartId, int iState
+ PTHEME_PROPERTY MSSTYLES_FindProperty(PTHEME_CLASS tc, int iPartId, int iStateId, int iPropertyPrimitive, int iPropertyId);
+ PTHEME_PROPERTY MSSTYLES_FindMetric(int iPropertyPrimitive, int iPropertyId);
+ PTHEME_PROPERTY MSSTYLES_FindThemeMetric(HTHEME theme, int iPropertyPrimitive, int iPropertyId);
++HBITMAP MSSTYLES_DecodePng(const void *data, DWORD size);
+ HBITMAP MSSTYLES_LoadBitmap(PTHEME_CLASS tc, LPCWSTR lpFilename, BOOL* hasAlpha, BOOL *hasDefaultTransparentColour);
+ 
+ HRESULT MSSTYLES_GetPropertyBool(PTHEME_PROPERTY tp, BOOL *pfVal);
+diff --git a/dlls/uxtheme/uxthemedll.h b/dlls/uxtheme/uxthemedll.h
+index 8913a67..026352b 100644
+--- a/dlls/uxtheme/uxthemedll.h
++++ b/dlls/uxtheme/uxthemedll.h
+@@ -133,4 +133,23 @@ int MSSTYLES_AppliedPaddedBorder(void);
+ 
+ BOOL has_classic_frame(HWND hwnd);
+ 
++/* glass.c: win4wine's Aero window frames */
++struct glass_caption
++{
++    BOOL active, help;
++    int button[3];      /* close, maximize or help, minimize: normal, hot, pushed, disabled; -1 none */
++    HICON icon;
++    int icon_size;
++    const WCHAR *title;
++    HFONT font;
++    COLORREF color;
++};
++BOOL glass_frames(void);
++BOOL glass_window(HWND hwnd);
++BOOL glass_popup(HWND hwnd);
++void glass_buttons(HWND hwnd, int border, RECT buttons[3]);
++HRGN glass_region(int width, int height, BOOL maximized);
++void glass_update(HWND hwnd, int border, int caption, BOOL active);
++void glass_draw(HWND hwnd, HDC dc, int border, int caption, const struct glass_caption *info);
++
+ #endif /* __WINE_UXTHEMEDLL_H */
+diff --git a/dlls/uxtheme/window.c b/dlls/uxtheme/window.c
+index 1e34a49..cd49453 100644
+--- a/dlls/uxtheme/window.c
++++ b/dlls/uxtheme/window.c
+@@ -34,6 +34,9 @@ static BOOL themed_tool_window(DWORD exstyle);
+ BOOL WINAPI Win4WineDrawNonClient(HWND hwnd, HDC target);
+ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint);
+ static BOOL themed_frame(HWND hwnd);
++static void draw_glass_popup(HWND hwnd, HDC target);
++static void draw_glass_non_client(HWND hwnd, HDC target, int border);
++static int frame_width(DWORD style, BOOL vertical);
+ 
+ struct caption_region
+ {
+@@ -412,9 +415,16 @@ static void caption_region_update(HWND hwnd, HTHEME theme, const RECT *caption,
+         region->shape_window.cx == window.right - window.left &&
+         region->shape_window.cy == window.bottom - window.top)
+         goto done;
+-    if (FAILED(GetThemeBackgroundRegion(theme, NULL, part, CS_ACTIVE, caption, &shape))) goto done;
+-    body = CreateRectRgn(0, caption->bottom, window.right - window.left, window.bottom - window.top);
+-    if (!body || CombineRgn(shape, shape, body, RGN_OR) == ERROR) goto done;
++    if (glass_window(hwnd))
++    {
++        if (!(shape = glass_region(window.right - window.left, window.bottom - window.top, maximized))) goto done;
++    }
++    else
++    {
++        if (FAILED(GetThemeBackgroundRegion(theme, NULL, part, CS_ACTIVE, caption, &shape))) goto done;
++        body = CreateRectRgn(0, caption->bottom, window.right - window.left, window.bottom - window.top);
++        if (!body || CombineRgn(shape, shape, body, RGN_OR) == ERROR) goto done;
++    }
+     if (region && region->managed && EqualRgn(current, shape))
+     {
+         caption_region_made(region, part, caption, &window);
+@@ -583,6 +593,12 @@ void WINAPI UXTHEME_NonClientButtonDraw(HWND hwnd, HDC hdc, enum NONCLIENT_BUTTO
+             user_api.pNonClientButtonDraw(hwnd, hdc, type, rect, down, grayed);
+             break;
+         }
++        if (glass_window(hwnd))
++        {
++            /* the whole title bar: the button lies on glass */
++            draw_glass_non_client(hwnd, hdc, frame_width(GetWindowLongW(hwnd, GWL_STYLE), FALSE));
++            break;
++        }
+         themed_caption_geometry(hwnd, theme, &caption, buttons);
+         if (type == CAPTION_CLOSE_BUTTON)
+         {
+@@ -682,6 +698,11 @@ static void themed_caption_geometry(HWND hwnd, HTHEME theme, RECT *caption, RECT
+         width = GetSystemMetrics(SM_CXSMSIZE) - 4;
+         height = GetSystemMetrics(SM_CYSMSIZE) - 4;
+     }
++    if (glass_window(hwnd))
++    {
++        glass_buttons(hwnd, border_x, buttons);
++        return;
++    }
+     buttons[0].right = window.right - border_x - 2;
+     buttons[0].left = buttons[0].right - width;
+     buttons[0].bottom = caption->bottom - padding;
+@@ -737,6 +758,15 @@ static LRESULT caption_button_hit(HWND hwnd, HTHEME theme, POINT point, LRESULT
+             ? HTNOWHERE : HTSYSMENU;
+     themed_caption_geometry(hwnd, theme, &caption, buttons);
+     GetWindowRect(hwnd, &window);
++    if (glass_window(hwnd))
++    {
++        if (PtInRect(&buttons[0], point)) return HTCLOSE;
++        if (!(style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX)))
++            return (exstyle & WS_EX_CONTEXTHELP) && PtInRect(&buttons[1], point) ? HTHELP : HTNOWHERE;
++        if ((style & WS_MAXIMIZEBOX) && PtInRect(&buttons[1], point)) return HTMAXBUTTON;
++        if ((style & WS_MINIMIZEBOX) && PtInRect(&buttons[2], point)) return HTMINBUTTON;
++        return HTNOWHERE;
++    }
+     /* XP's public NC hit regions include caption padding around the images.
+      * The close/max slots touch; the min/max slots retain their two-pixel gap. */
+     margin = MulDiv(1, GetDpiForWindow(hwnd), 96);
+@@ -988,6 +1018,112 @@ BOOL WINAPI Win4WineCaptionBand(HWND hwnd, RECT *band)
+     return TRUE;
+ }
+ 
++/* Small icons first, as the classic caption: the window's own or the one
++ * made from its big icon's 16x16 image, then the class's. */
++static HICON caption_icon(HWND hwnd, DWORD exstyle)
++{
++    HICON icon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_SMALL2, 0);
++
++    if (!icon) icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICONSM);
++    if (!icon) icon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0);
++    if (!icon) icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICON);
++    /* Match the classic caption's default icon, without adding one to modal dialogs. */
++    if (!icon && !(exstyle & WS_EX_DLGMODALFRAME))
++        icon = LoadImageW(NULL, (LPCWSTR)IDI_WINLOGO, IMAGE_ICON,
++                         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
++                         LR_DEFAULTCOLOR | LR_SHARED);
++    return icon;
++}
++
++/* The glass edge of a window with no title bar (glass.c) */
++static void draw_glass_popup(HWND hwnd, HDC target)
++{
++    struct glass_caption info = {0};
++    RECT window;
++    POINT origin = {0, 0};
++    int border;
++    HDC dc;
++
++    GetWindowRect(hwnd, &window);
++    ClientToScreen(hwnd, &origin);
++    if ((border = origin.x - window.left) <= 0) return;
++    info.active = TRUE;
++    info.button[0] = info.button[1] = info.button[2] = -1;
++    glass_update(hwnd, border, 0, TRUE);
++    if (!(dc = target ? target : GetWindowDC(hwnd))) return;
++    glass_draw(hwnd, dc, border, 0, &info);
++    if (!target) ReleaseDC(hwnd, dc);
++}
++
++/* A window's Aero frame (glass.c): what its title bar shows */
++static void draw_glass_non_client(HWND hwnd, HDC target, int border)
++{
++    DWORD style = GetWindowLongW(hwnd, GWL_STYLE), exstyle = GetWindowLongW(hwnd, GWL_EXSTYLE);
++    DWORD options = (DWORD)(DWORD_PTR)GetPropW(hwnd, L"Win4WineNonClientOptions");
++    int caption = GetSystemMetrics(SM_CYCAPTION);
++    struct glass_caption info = {0};
++    NONCLIENTMETRICSW ncm = {sizeof(ncm)};
++    RECT window, client;
++    WCHAR title[512];
++    POINT cursor;
++    int hit = HTNOWHERE, pressed;
++    HDC dc;
++
++    info.active = caption_active(hwnd);
++    /* before the DC: this may give the window another surface */
++    glass_update(hwnd, border, caption, info.active);
++
++    info.button[0] = info.button[1] = info.button[2] = -1;
++    if (style & WS_SYSMENU)
++    {
++        UINT close_state = GetMenuState(GetSystemMenu(hwnd, FALSE), SC_CLOSE, MF_BYCOMMAND);
++
++        GetCursorPos(&cursor);
++        if (cursor.x >= 0 && cursor.y >= 0)
++            hit = SendMessageW(hwnd, WM_NCHITTEST, 0, MAKELPARAM(cursor.x, cursor.y));
++        pressed = GetKeyState(VK_LBUTTON) < 0 ? 2 : 1;
++        info.button[0] = (close_state == (UINT)-1 || (close_state & (MF_DISABLED | MF_GRAYED)))
++            ? 3 : hit == HTCLOSE ? pressed : 0;
++        if (style & (WS_MINIMIZEBOX | WS_MAXIMIZEBOX))
++        {
++            info.button[1] = !(style & WS_MAXIMIZEBOX) ? 3 : hit == HTMAXBUTTON ? pressed : 0;
++            info.button[2] = !(style & WS_MINIMIZEBOX) ? 3 : hit == HTMINBUTTON ? pressed : 0;
++        }
++        else if (exstyle & WS_EX_CONTEXTHELP)
++        {
++            info.help = TRUE;
++            info.button[1] = hit == HTHELP ? pressed : 0;
++        }
++    }
++    if (!(options & WTNCA_NODRAWICON) && (style & WS_SYSMENU)) info.icon = caption_icon(hwnd, exstyle);
++    info.icon_size = GetSystemMetrics(SM_CXSMICON);
++    title[0] = 0;
++    if (!(options & WTNCA_NODRAWCAPTION)) GetWindowTextW(hwnd, title, ARRAY_SIZE(title));
++    info.title = title;
++    if (SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0))
++    {
++        ncm.lfCaptionFont.lfQuality = ANTIALIASED_QUALITY;
++        info.font = CreateFontIndirectW(&ncm.lfCaptionFont);
++    }
++    info.color = GetSysColor(COLOR_CAPTIONTEXT);
++
++    if ((dc = target ? target : GetWindowDC(hwnd)))
++    {
++        int saved = SaveDC(dc);
++
++        GetWindowRect(hwnd, &window);
++        GetClientRect(hwnd, &client);
++        cursor.x = cursor.y = 0;
++        ClientToScreen(hwnd, &cursor);
++        OffsetRect(&client, cursor.x - window.left, cursor.y - window.top);
++        ExcludeClipRect(dc, client.left, client.top, client.right, client.bottom);
++        glass_draw(hwnd, dc, border, caption, &info);
++        if (saved) RestoreDC(dc, saved);
++        if (!target) ReleaseDC(hwnd, dc);
++    }
++    if (info.font) DeleteObject(info.font);
++}
++
+ /* Without PAINT, only the window's region follows its caption (TARGET NULL). */
+ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+ {
+@@ -1005,6 +1141,11 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     HICON icon;
+     DWORD options;
+ 
++    if (glass_popup(hwnd))
++    {
++        if (paint) draw_glass_popup(hwnd, target);
++        return TRUE;
++    }
+     if (!win4wine_external_shell()
+         || (style & WS_CAPTION) != WS_CAPTION || (style & WS_CHILD)
+         || ((exstyle & WS_EX_TOOLWINDOW) && (!IsThemeActive() || !themed_tool_window(exstyle))))
+@@ -1076,6 +1217,12 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+         CloseThemeData(theme);
+         return TRUE;
+     }
++    if (glass_window(hwnd))
++    {
++        CloseThemeData(theme);
++        draw_glass_non_client(hwnd, target, border_x);
++        return TRUE;
++    }
+     dc = target ? target : GetWindowDC(hwnd);
+     if (!dc) { CloseThemeData(theme); return FALSE; }
+     saved = SaveDC(dc);
+@@ -1110,17 +1257,7 @@ static BOOL draw_non_client(HWND hwnd, HDC target, BOOL paint)
+     text.left += border_x + 2;
+     text.right -= border_x + 2;
+     options = (DWORD)(DWORD_PTR)GetPropW(hwnd, L"Win4WineNonClientOptions");
+-    /* Small icons first, as the classic caption: the window's own or the one
+-     * made from its big icon's 16x16 image, then the class's. */
+-    icon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_SMALL2, 0);
+-    if (!icon) icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICONSM);
+-    if (!icon) icon = (HICON)SendMessageW(hwnd, WM_GETICON, ICON_BIG, 0);
+-    if (!icon) icon = (HICON)GetClassLongPtrW(hwnd, GCLP_HICON);
+-    /* Match the classic caption's default icon, without adding one to modal dialogs. */
+-    if (!icon && !(exstyle & WS_EX_DLGMODALFRAME))
+-        icon = LoadImageW(NULL, (LPCWSTR)IDI_WINLOGO, IMAGE_ICON,
+-                         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+-                         LR_DEFAULTCOLOR | LR_SHARED);
++    icon = caption_icon(hwnd, exstyle);
+     /* SetWindowThemeAttribute: Windows 7's folder windows draw neither */
+     if ((options & WTNCA_NODRAWICON) || tool) icon = NULL;
+     if (icon && (style & WS_SYSMENU))

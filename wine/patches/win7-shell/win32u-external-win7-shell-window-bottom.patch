@@ -1,0 +1,58 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Keep explorer's shell window at the bottom in an Aero session
+
+Purpose: the desktop's icons after a change of wallpaper, with glass.
+Windows behavior: the shell window (Progman) stays below every other window.
+With composition, explorer moves the icons into a second top-level WorkerW and
+sends it, and then a third, to HWND_BOTTOM. On Windows 7 SP1 the order is then,
+from the top: the icons' WorkerW, the empty WorkerW, Progman.
+Wine before: HWND_BOTTOM goes below the shell window too, so Progman covered
+the icons' window.
+Change: after a top-level window is sent to HWND_BOTTOM, explorer sends its
+own shell window there again. Only in the process of the shell window, so
+other programs' moves to the bottom are as before.
+Evidence: a probe on Windows 7 SP1 x64 and in Wine that lists the desktop
+windows before and after the message 0x052c to Progman, and a trace of
+explorer in Wine.
+Scope: WIN4WINE_SHELL=win7 with WIN4WINE_AERO and WIN4WINE_COMPOSITED; without
+them explorer makes no such window.
+---
+ dlls/win32u/window.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+)
+
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+index f67a08a..a0bdd42 100644
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -4817,6 +4817,23 @@ done:
+     return after;
+ }
+ 
++/* win4wine: Windows keeps the shell's window below every other, also those
++ * sent to the bottom. Under Aero, explorer moves the desktop's icons into a
++ * second window and sends it there. Only explorer's own shell window, and only
++ * in an Aero session, is put back. */
++static void keep_shell_window_at_bottom( const WINDOWPOS *winpos )
++{
++    HWND shell;
++
++    if ((winpos->flags & SWP_NOZORDER) || winpos->hwndInsertAfter != HWND_BOTTOM) return;
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7 || !getenv( "WIN4WINE_AERO" ) ||
++        !getenv( "WIN4WINE_COMPOSITED" )) return;
++    if (!(shell = get_shell_window()) || shell == winpos->hwnd || !is_current_process_window( shell )) return;
++    if (get_window_long( winpos->hwnd, GWL_STYLE ) & WS_CHILD) return;
++    NtUserSetWindowPos( shell, HWND_BOTTOM, 0, 0, 0, 0,
++                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER );
++}
++
+ /* NtUserSetWindowPos implementation */
+ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+ {
+@@ -4970,6 +4987,7 @@ BOOL set_window_pos( WINDOWPOS *winpos, int parent_x, int parent_y )
+     if ((winpos->flags & (SWP_NOSIZE|SWP_NOMOVE|SWP_FRAMECHANGED)) != (SWP_NOSIZE|SWP_NOMOVE))
+         NtUserNotifyWinEvent( EVENT_OBJECT_LOCATIONCHANGE, winpos->hwnd, OBJID_WINDOW, 0 );
+ 
++    keep_shell_window_at_bottom( winpos );
+     ret = TRUE;
+ done:
+     set_thread_dpi_awareness_context( context );

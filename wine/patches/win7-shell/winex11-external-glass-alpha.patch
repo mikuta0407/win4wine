@@ -1,0 +1,194 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: Keep the alpha of glass windows
+
+Purpose: let the compositor blend the glass of Windows 7's shell and window
+frames (dwmapi-external-win7-glass).
+Windows behavior: the desktop window manager blends the premultiplied pixels
+of a glass window with what is under it. The frame, an extended frame or all
+of a window with blur behind it are glass; the rest stays opaque.
+Wine before: only layered windows got an ARGB visual; other windows' alpha
+was dropped, so explorer's glass came out black.
+Change: a top-level window that dwmapi marked with __wine_win4wine_glass gets
+the ARGB visual, and its pixels are sent to the X server with their alpha.
+Everything outside the glass parts is made opaque, as GDI leaves alpha 0. The
+tint goes to the compositor as the _WIN4WINE_GLASS property.
+Scope: only windows with that property, which only dwmapi sets (WIN4WINE_AERO).
+---
+ dlls/winex11.drv/bitblt.c | 118 +++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 116 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
+index 72070c3..b9895ab 100644
+--- a/dlls/winex11.drv/bitblt.c
++++ b/dlls/winex11.drv/bitblt.c
+@@ -1641,6 +1641,9 @@ struct x11drv_window_surface
+     GC                    gc;
+     struct x11drv_image  *image;
+     BOOL                  byteswap;
++    BOOL                  glass;  /* win4wine: a glass window, its alpha is kept */
++    UINT                  reasons; /* 1: all of it, 2: only between outer and inner, 4: the frame */
++    RECT                  outer, inner, frame; /* from the window's edges */
+ };
+ 
+ static struct x11drv_window_surface *get_x11_surface( struct window_surface *surface )
+@@ -1970,6 +1973,8 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+          * setting them in each pixel took longer than sending the picture */
+         if (ximage->depth == 24 && win4wine_external_shell()) alpha_bits = 0;
+     }
++    /* win4wine: the compositor blends the premultiplied pixels, as DWM does */
++    if (surface->glass) alpha_bits = 0;
+ 
+     if (src != dst)
+     {
+@@ -1991,6 +1996,43 @@ static BOOL x11drv_surface_flush( struct window_surface *window_surface, const R
+                 ptr[x] |= alpha_bits;
+     }
+ 
++    /* win4wine: a glass frame, or a frame extended into the client area, is glass,
++     * and the rest of the window is opaque */
++    if (surface->glass && surface->reasons != 1 && ximage->bits_per_pixel == 32)
++    {
++        int x, y, stride = ximage->bytes_per_line / 4, width, height;
++        DWORD *ptr = (DWORD *)ximage->data + dirty->top * stride;
++        RECT window;
++
++        NtUserGetWindowRect( window_surface->hwnd, &window, NtUserGetDpiForWindow( window_surface->hwnd ) );
++        width = window.right - window.left;
++        height = window.bottom - window.top;
++
++        for (y = dirty->top; y < dirty->bottom; y++, ptr += stride)
++        {
++            int wy = y + rect->top;
++            for (x = dirty->left; x < dirty->right; x++)
++            {
++                int wx = x + rect->left;
++                BOOL glass = surface->reasons & 1;
++
++                /* the frame itself, which uxtheme draws */
++                if ((surface->reasons & 4) &&
++                    (wx < surface->frame.left || wx >= width - surface->frame.right ||
++                     wy < surface->frame.top || wy >= height - surface->frame.bottom))
++                    glass = TRUE;
++                /* the band of the client area a program extended it into */
++                if ((surface->reasons & 2) &&
++                    wx >= surface->outer.left && wx < width - surface->outer.right &&
++                    wy >= surface->outer.top && wy < height - surface->outer.bottom &&
++                    !(wx >= surface->inner.left && wx < width - surface->inner.right &&
++                      wy >= surface->inner.top && wy < height - surface->inner.bottom))
++                    glass = TRUE;
++                if (!glass) ptr[x] |= 0xff000000;
++            }
++        }
++    }
++
+     /* win4wine: place, size, shape and picture change at once, or the edges are cut for a moment */
+     if ((grabbed = (followed_window && followed_window == surface->window)))
+     {
+@@ -2179,16 +2221,65 @@ static BOOL enable_direct_drawing( struct x11drv_win_data *data, BOOL layered )
+  */
+ BOOL X11DRV_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surface_rect, struct window_surface **surface )
+ {
++    static const WCHAR glassW[] = {'_','_','w','i','n','e','_','w','i','n','4','w','i','n','e','_','g','l','a','s','s',0};
+     struct window_surface *previous;
+     struct x11drv_win_data *data;
++    BOOL glass, was_glass = FALSE;
++    UINT reasons = 0;
++    unsigned long tint[3];
++    RECT outer = {0}, inner = {0}, frame = {0};
+ 
+     TRACE( "hwnd %p, layered %u, surface_rect %s, surface %p\n", hwnd, layered, wine_dbgstr_rect( surface_rect ), surface );
+ 
++    /* win4wine: dwmapi marks the windows that asked for glass */
++    glass = !layered && win4wine_external_shell() && NtUserGetProp( hwnd, glassW );
++    if (glass)
++    {
++        /* and how the compositor tints what shows through them */
++        static const WCHAR blurW[] = {'_','_','w','i','n','e','_','w','i','n','4','w','i','n','e','_','g','l','a','s','s','_','b','l','u','r',0};
++        static const WCHAR colorW[] = {'_','_','w','i','n','e','_','w','i','n','4','w','i','n','e','_','g','l','a','s','s','_','c','o','l','o','r',0};
++        static const WCHAR glowW[] = {'_','_','w','i','n','e','_','w','i','n','4','w','i','n','e','_','g','l','a','s','s','_','g','l','o','w',0};
++
++        reasons = (ULONG_PTR)NtUserGetProp( hwnd, glassW );
++        /* an extended frame (DwmExtendFrameIntoClientArea) */
++        if (reasons & 2)
++        {
++            static const WCHAR outer_ltW[] = {'_','_','w','i','n','e','_','w','i','n','4','w','i','n','e','_','g','l','a','s','s','_','o','u','t','e','r','_','l','t',0};
++            static const WCHAR outer_rbW[] = {'_','_','w','i','n','e','_','w','i','n','4','w','i','n','e','_','g','l','a','s','s','_','o','u','t','e','r','_','r','b',0};
++            static const WCHAR inner_ltW[] = {'_','_','w','i','n','e','_','w','i','n','4','w','i','n','e','_','g','l','a','s','s','_','i','n','n','e','r','_','l','t',0};
++            static const WCHAR inner_rbW[] = {'_','_','w','i','n','e','_','w','i','n','4','w','i','n','e','_','g','l','a','s','s','_','i','n','n','e','r','_','r','b',0};
++            ULONG_PTR lt = (ULONG_PTR)NtUserGetProp( hwnd, outer_ltW ), rb = (ULONG_PTR)NtUserGetProp( hwnd, outer_rbW );
++
++            SetRect( &outer, LOWORD(lt), HIWORD(lt), LOWORD(rb), HIWORD(rb) );
++            lt = (ULONG_PTR)NtUserGetProp( hwnd, inner_ltW );
++            rb = (ULONG_PTR)NtUserGetProp( hwnd, inner_rbW );
++            SetRect( &inner, LOWORD(lt), HIWORD(lt), LOWORD(rb), HIWORD(rb) );
++        }
++        /* a glass frame (uxtheme) */
++        if (reasons & 4)
++        {
++            static const WCHAR frame_ltW[] = {'_','_','w','i','n','e','_','w','i','n','4','w','i','n','e','_','g','l','a','s','s','_','f','r','a','m','e','_','l','t',0};
++            static const WCHAR frame_rbW[] = {'_','_','w','i','n','e','_','w','i','n','4','w','i','n','e','_','g','l','a','s','s','_','f','r','a','m','e','_','r','b',0};
++            ULONG_PTR lt = (ULONG_PTR)NtUserGetProp( hwnd, frame_ltW ), rb = (ULONG_PTR)NtUserGetProp( hwnd, frame_rbW );
++
++            SetRect( &frame, LOWORD(lt), HIWORD(lt), LOWORD(rb), HIWORD(rb) );
++        }
++        tint[0] = (ULONG_PTR)NtUserGetProp( hwnd, blurW ) & 0xffffff;  /* in 1/1000 */
++        tint[1] = (ULONG_PTR)NtUserGetProp( hwnd, colorW ) & 0xffffff;
++        tint[2] = (ULONG_PTR)NtUserGetProp( hwnd, glowW ) & 0xffffff;
++    }
++
+     if (!(data = get_win_data( hwnd ))) return TRUE; /* use default surface */
+     if ((previous = *surface) && previous->funcs == &x11drv_surface_funcs)
+     {
+         Window window = get_x11_surface(previous)->window;
+-        if (data->whole_window == window && !enable_direct_drawing( data, layered )) goto done; /* use default surface */
++        was_glass = get_x11_surface(previous)->glass;
++        if (data->whole_window == window && get_x11_surface(previous)->glass == glass &&
++            get_x11_surface(previous)->reasons == reasons &&
++            EqualRect( &get_x11_surface(previous)->outer, &outer ) &&
++            EqualRect( &get_x11_surface(previous)->inner, &inner ) &&
++            EqualRect( &get_x11_surface(previous)->frame, &frame ) &&
++            !enable_direct_drawing( data, layered )) goto done; /* use default surface */
+         /* re-create window surface is window has changed, which can happen when changing visual */
+         TRACE( "re-creating hwnd %p surface with new window %lx\n", data->hwnd, data->whole_window );
+     }
+@@ -2199,6 +2290,10 @@ BOOL X11DRV_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surface_re
+         data->layered = TRUE;
+         if (!data->embedded && argb_visual.visualid) set_window_visual( data, &argb_visual, TRUE );
+     }
++    else if (glass && !data->embedded && argb_visual.visualid)
++    {
++        set_window_visual( data, &argb_visual, TRUE );
++    }
+     else if (enable_direct_drawing( data, layered ))
+     {
+         *surface = NULL;  /* indicate that we want to draw directly to the window */
+@@ -2206,9 +2301,28 @@ BOOL X11DRV_CreateWindowSurface( HWND hwnd, BOOL layered, const RECT *surface_re
+     }
+ 
+     *surface = create_surface( data->hwnd, data->whole_window, &data->vis, surface_rect,
+-                               layered ? data->use_alpha : FALSE );
++                               layered || glass ? data->use_alpha : FALSE );
++    if (*surface)
++    {
++        get_x11_surface( *surface )->glass = glass;
++        get_x11_surface( *surface )->reasons = reasons;
++        get_x11_surface( *surface )->frame = frame;
++        get_x11_surface( *surface )->outer = outer;
++        get_x11_surface( *surface )->inner = inner;
++    }
+ 
+ done:
++    if ((glass || was_glass) && data->whole_window)
++    {
++        Atom atom = XInternAtom( data->display, "_WIN4WINE_GLASS", False );
++
++        if (glass)
++            XChangeProperty( data->display, data->whole_window, atom, XA_CARDINAL, 32,
++                             PropModeReplace, (unsigned char *)tint, ARRAY_SIZE(tint) );
++        else
++            XDeleteProperty( data->display, data->whole_window, atom );
++        XFlush( data->display );
++    }
+     release_win_data( data );
+     return TRUE;
+ }

@@ -1,0 +1,410 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwmapi, uxtheme: Glass for Windows 7's shell and frames under a compositor
+
+Purpose: Aero glass in win4wine's Wayland session, when the user asks for it.
+Windows behavior: with desktop composition, explorer picks the "Composited"
+theme classes (TaskBand2Composited, TrayNotifyComposited, ...), draws
+premultiplied translucent pixels, and calls DwmEnableBlurBehindWindow and, for
+folder windows, DwmExtendFrameIntoClientArea. Where the pixels are transparent
+DWM shows the blurred picture behind, tinted by the colorization parameters.
+An active window, the taskbar and the Start menu get one tint (the picture
+times BlurBalance, plus the colour times ColorBalance, plus the afterglow),
+an inactive window a paler or darker one (the picture times 0.6 + 0.4
+BlurBalance, 0.4 ColorBalance of the colour).
+Wine before: DwmIsCompositionEnabled gave FALSE to Windows 7's programs,
+uxtheme's IsCompositionActive was a stub giving FALSE,
+DwmEnableBlurBehindWindow gave E_NOTIMPL and DwmExtendFrameIntoClientArea did
+nothing.
+Change: with WIN4WINE_AERO and WIN4WINE_COMPOSITED, explorer (under C:\\w7)
+is told there is composition. Both calls, and __wine_win4wine_glass_frame for
+uxtheme's frames, mark the window with properties that winex11 reads
+(winex11-external-glass-alpha): which parts are glass and the tint to draw,
+redone when the parameters are set. A DWM_BB_BLURREGION region of at most a
+pixel, or above or left of the window, makes the window see-through with no
+blur: explorer asks that of the second desktop window that holds the icons
+after a change of wallpaper. With any other region the whole window is
+blurred.
+Not as Windows: a plain blur-behind window gets the inactive tint there even
+when active; here only explorer has such windows, and gets the taskbar's.
+Evidence: a trace of Windows 7 SP1 x64 explorer in Wine. Both tints are fitted
+to pixels read back on Windows 7 SP1 (729 settings each; active: median error
+0.4 of 255, except with blur and afterglow both zero).
+Scope: WIN4WINE_SHELL=win7 with WIN4WINE_AERO; otherwise as before. Programs
+other than explorer are not told there is composition.
+---
+ dlls/dwmapi/Makefile.in   |   2 +-
+ dlls/dwmapi/dwmapi.spec   |   1 +
+ dlls/dwmapi/dwmapi_main.c | 248 +++++++++++++++++++++++++++++++++++++++++++++-
+ dlls/uxtheme/Makefile.in  |   2 +-
+ dlls/uxtheme/system.c     |   7 ++
+ 5 files changed, 254 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/dwmapi/Makefile.in b/dlls/dwmapi/Makefile.in
+index 0bfb112..d968a1f 100644
+--- a/dlls/dwmapi/Makefile.in
++++ b/dlls/dwmapi/Makefile.in
+@@ -1,5 +1,5 @@
+ MODULE    = dwmapi.dll
+-IMPORTS   = user32
++IMPORTS   = user32 gdi32
+ DELAYIMPORTS = advapi32
+ IMPORTLIB = dwmapi
+ 
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index 8f0dfd3..413d809 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -93,3 +93,4 @@
+ # @ stub DwmTransitionOwnedWindow
+ @ stdcall DwmUnregisterThumbnail(long)
+ @ stdcall DwmUpdateThumbnailProperties(ptr ptr)
++@ stdcall __wine_win4wine_glass_frame(long ptr long)
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index d5c5db6..bfb9b6f 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -55,6 +55,38 @@ static BOOL win7_basic_process(void)
+     return basic;
+ }
+ 
++/* Glass: under win4wine's compositor, and only when the session asks for it
++ * (WIN4WINE_AERO). The frames of all of Windows 7's programs are glass
++ * (uxtheme draws them), but only explorer is told there is desktop composition,
++ * as with an Aero theme: a ribbon would leave its title bar to DWM. */
++static BOOL win7_glass_process(void)
++{
++    static int glass = -1;
++
++    if (glass < 0)
++        glass = win7_basic_process() &&
++                GetEnvironmentVariableW( L"WIN4WINE_AERO", NULL, 0 ) &&
++                GetEnvironmentVariableW( L"WIN4WINE_COMPOSITED", NULL, 0 );
++    return glass;
++}
++
++static BOOL win7_aero_process(void)
++{
++    static int aero = -1;
++
++    if (aero < 0)
++    {
++        /* C:\\w7\\w7-explorer.exe, or its copy C:\\w7\\explorer\\explorer.exe */
++        WCHAR path[MAX_PATH], *name;
++
++        aero = win7_glass_process() &&
++               GetModuleFileNameW( NULL, path, ARRAY_SIZE(path) ) && !wcsnicmp( path, L"C:\\w7\\", 6 ) &&
++               (name = wcsrchr( path, '\\' )) &&
++               (!wcsicmp( name + 1, L"explorer.exe" ) || !wcsicmp( name + 1, L"w7-explorer.exe" ));
++    }
++    return aero;
++}
++
+ /* The colorization parameters, Windows 7's "Window Color": the values the
+  * desktop window manager keeps under HKCU, in the order of ordinals 127 and
+  * 131. Measured on Windows 7 SP1 (tests/dwm-colorization-color.c). */
+@@ -186,6 +218,134 @@ static DWORD colorization_color( const DWORD *params, BOOL saturate )
+     return ret;
+ }
+ 
++/* TRUE when the property gets another value */
++static BOOL set_glass_prop( HWND hwnd, const WCHAR *name, DWORD value )
++{
++    if (HandleToUlong( GetPropW( hwnd, name ) ) == value) return FALSE;
++    SetPropW( hwnd, name, UlongToHandle( value ) );
++    return TRUE;
++}
++
++/* winex11 reads the glass properties when the window's surface is looked at
++ * again. Only for a change: explorer extends its frame again for each such
++ * message, so doing it every time never ends. */
++static void apply_glass( HWND hwnd )
++{
++    SetWindowPos( hwnd, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER |
++                  SWP_NOOWNERZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED );
++}
++
++/* DWM's two kinds of glass: an active window's, the taskbar's and the Start
++ * menu's, or an inactive window's. Of the windows here without a title bar,
++ * the taskbar's kind: they are the shell's. */
++static BOOL glass_active( HWND hwnd )
++{
++    UINT state;
++
++    if ((GetWindowLongW( hwnd, GWL_STYLE ) & WS_CAPTION) != WS_CAPTION) return TRUE;
++    if ((state = HandleToUlong( GetPropW( hwnd, L"__wine_win4wine_glass_active" ) ))) return state == 2;
++    return GetForegroundWindow() == hwnd;
++}
++
++/* What the compositor draws where a glass window is transparent, from the
++ * colorization parameters, as measured on Windows 7 SP1 by reading pixels
++ * (within 2 of 255). Active: the blurred picture behind times BlurBalance,
++ * plus ColorBalance of the colour, plus AfterglowBalance of the afterglow
++ * times the picture's luminance. Inactive: the picture times 0.6 + 0.4
++ * BlurBalance, 0.4 ColorBalance of the colour, and the same afterglow. With
++ * opaque blend: a light grey (223) with the colour over it at ColorBalance, or
++ * 0.4 of it when inactive. */
++static BOOL set_glass_tint( HWND hwnd )
++{
++    DWORD params[COLORIZATION_COUNT], color = 0, glow = 0, blur = 0;
++    BOOL active = glass_active( hwnd );
++    UINT cb, scale, i;
++
++    if (GetPropW( hwnd, L"__wine_win4wine_glass_clear" ) &&
++        HandleToUlong( GetPropW( hwnd, L"__wine_win4wine_glass" ) ) == 1)
++    {
++        /* see-through without blur or colour: a weight no glass has */
++        return set_glass_prop( hwnd, L"__wine_win4wine_glass_blur", 0x1ffffff ) |
++               set_glass_prop( hwnd, L"__wine_win4wine_glass_color", 0x1000000 ) |
++               set_glass_prop( hwnd, L"__wine_win4wine_glass_glow", 0x1000000 );
++    }
++
++    read_colorization( params );
++    clamp_colorization( params );
++    /* the colour's weight, in 1/250 */
++    cb = min( params[COLOR_BALANCE], 100 ) * (active ? 5 : 2) / 2;
++
++    for (i = 0; i < 24; i += 8)
++    {
++        DWORD c = (params[COLOR] >> i) & 0xff, a = (params[AFTERGLOW] >> i) & 0xff, value;
++
++        if (params[OPAQUE_BLEND])
++            value = (223 * (250 - cb) + c * cb + 125) / 250;
++        else
++        {
++            value = (c * cb + 125) / 250;
++            /* half of it: the compositor doubles the glow */
++            glow |= min( (a * params[AFTERGLOW_BALANCE] + 100) / 200, 255 ) << i;
++        }
++        color |= min( value, 255 ) << i;
++    }
++    if (!params[OPAQUE_BLEND])  /* in 1/1000 */
++        blur = active ? min( params[BLUR_BALANCE], 100 ) * 10 : 600 + 4 * min( params[BLUR_BALANCE], 100 );
++    scale = 0x1000000;  /* winex11 hands these to the compositor; bit 24 keeps a black from being 0 */
++
++    return set_glass_prop( hwnd, L"__wine_win4wine_glass_blur", blur | scale ) |
++           set_glass_prop( hwnd, L"__wine_win4wine_glass_color", color | scale ) |
++           set_glass_prop( hwnd, L"__wine_win4wine_glass_glow", glow | scale );
++}
++
++/* changed: something else about the window's glass is new */
++static void set_glass( HWND hwnd, UINT reason, BOOL set, BOOL changed )
++{
++    UINT old = HandleToUlong( GetPropW( hwnd, L"__wine_win4wine_glass" ) );
++    UINT reasons = set ? old | reason : old & ~reason;
++
++    if (reasons)
++    {
++        changed |= set_glass_prop( hwnd, L"__wine_win4wine_glass", reasons );
++        changed |= set_glass_tint( hwnd );
++    }
++    else if (old)
++    {
++        RemovePropW( hwnd, L"__wine_win4wine_glass" );
++        changed = TRUE;
++    }
++    else changed = FALSE;
++
++    if (changed) apply_glass( hwnd );
++}
++
++static BOOL CALLBACK update_glass_window( HWND hwnd, LPARAM lparam )
++{
++    if (GetPropW( hwnd, L"__wine_win4wine_glass" ) && set_glass_tint( hwnd )) apply_glass( hwnd );
++    return TRUE;
++}
++
++/**********************************************************************
++ *           __wine_win4wine_glass_frame     (DWMAPI.@)
++ *
++ * For uxtheme, which draws the glass frames: the widths of the window's frame
++ * that are glass (left, top, right, bottom; NULL for none) and whether the
++ * window looks active.
++ */
++void WINAPI __wine_win4wine_glass_frame( HWND hwnd, const RECT *frame, BOOL active )
++{
++    BOOL changed = FALSE;
++
++    if (!win7_glass_process()) return;
++    if (frame)
++    {
++        changed = set_glass_prop( hwnd, L"__wine_win4wine_glass_frame_lt", MAKELONG(frame->left, frame->top) ) |
++                  set_glass_prop( hwnd, L"__wine_win4wine_glass_frame_rb", MAKELONG(frame->right, frame->bottom) );
++        set_glass_prop( hwnd, L"__wine_win4wine_glass_active", active ? 2 : 1 );
++    }
++    set_glass( hwnd, 4, !!frame, changed );
++}
++
+ /**********************************************************************
+  *           DwmIsCompositionEnabled         (DWMAPI.@)
+  */
+@@ -200,7 +360,10 @@ HRESULT WINAPI DwmIsCompositionEnabled(BOOL *enabled)
+ 
+     *enabled = FALSE;
+     if (win7_basic_process())
++    {
++        *enabled = win7_aero_process();
+         return S_OK;
++    }
+     version.dwOSVersionInfoSize = sizeof(version);
+     if (!RtlGetVersion(&version))
+         *enabled = (version.dwMajorVersion > 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion >= 3));
+@@ -223,8 +386,46 @@ HRESULT WINAPI DwmEnableComposition(UINT uCompositionAction)
+  */
+ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
+ {
+-    FIXME("(%p, %p) stub\n", hwnd, margins);
++    RECT window, client;
++    int outer[4], inner[4], i;
++    BOOL whole, set, changed;
+ 
++    if (!win7_aero_process())
++    {
++        FIXME("(%p, %p) stub\n", hwnd, margins);
++        return S_OK;
++    }
++
++    if (!margins)
++        return E_INVALIDARG;
++    if (!GetWindowRect(hwnd, &window) || !GetClientRect(hwnd, &client))
++        return E_HANDLE;
++    MapWindowPoints(hwnd, 0, (POINT *)&client, 2);
++
++    TRACE("(%p, %d %d %d %d)\n", hwnd, margins->cxLeftWidth, margins->cyTopHeight,
++          margins->cxRightWidth, margins->cyBottomHeight);
++
++    /* glass is the part of the client area between these two, as distances
++     * from the window's edges; a negative margin makes all of it glass */
++    whole = margins->cxLeftWidth < 0 || margins->cyTopHeight < 0 ||
++            margins->cxRightWidth < 0 || margins->cyBottomHeight < 0;
++    set = whole || margins->cxLeftWidth || margins->cyTopHeight ||
++          margins->cxRightWidth || margins->cyBottomHeight;
++    outer[0] = client.left - window.left;
++    outer[1] = client.top - window.top;
++    outer[2] = window.right - client.right;
++    outer[3] = window.bottom - client.bottom;
++    inner[0] = margins->cxLeftWidth;
++    inner[1] = margins->cyTopHeight;
++    inner[2] = margins->cxRightWidth;
++    inner[3] = margins->cyBottomHeight;
++    for (i = 0; i < 4; i++) inner[i] = whole ? 0x7fff : min(outer[i] + inner[i], 0x7fff);
++
++    changed = set_glass_prop(hwnd, L"__wine_win4wine_glass_outer_lt", MAKELONG(outer[0], outer[1])) |
++              set_glass_prop(hwnd, L"__wine_win4wine_glass_outer_rb", MAKELONG(outer[2], outer[3])) |
++              set_glass_prop(hwnd, L"__wine_win4wine_glass_inner_lt", MAKELONG(inner[0], inner[1])) |
++              set_glass_prop(hwnd, L"__wine_win4wine_glass_inner_rb", MAKELONG(inner[2], inner[3]));
++    set_glass(hwnd, 2, set, changed);
+     return S_OK;
+ }
+ 
+@@ -330,9 +531,41 @@ HRESULT WINAPI DwmGetGraphicsStreamTransformHint(UINT uIndex, MilMatrix3x2D *pTr
+  */
+ HRESULT WINAPI DwmEnableBlurBehindWindow(HWND hWnd, const DWM_BLURBEHIND *pBlurBuf)
+ {
+-    FIXME("%p %p\n", hWnd, pBlurBuf);
++    if (!win7_aero_process())
++    {
++        FIXME("%p %p\n", hWnd, pBlurBuf);
++        return E_NOTIMPL;
++    }
+ 
+-    return E_NOTIMPL;
++    if (!pBlurBuf)
++        return E_INVALIDARG;
++    if (!IsWindow(hWnd))
++        return E_HANDLE;
++
++    TRACE("%p flags %#lx enable %d region %p\n", hWnd, pBlurBuf->dwFlags, pBlurBuf->fEnable,
++          pBlurBuf->hRgnBlur);
++
++    /* winex11 keeps the alpha of a window with this property. A blur region
++     * of at most a pixel, or above or left of the window, is a program's way to
++     * be see-through with no blur (explorer's desktop icons over the
++     * wallpaper); with any other region the whole window is blurred */
++    if (pBlurBuf->dwFlags & DWM_BB_ENABLE)
++    {
++        BOOL changed = FALSE;
++
++        if (pBlurBuf->dwFlags & DWM_BB_BLURREGION)
++        {
++            RECT box;
++            BOOL clear = pBlurBuf->hRgnBlur && GetRgnBox(pBlurBuf->hRgnBlur, &box) &&
++                         (IsRectEmpty(&box) || box.right <= 0 || box.bottom <= 0 ||
++                          (box.right - box.left <= 1 && box.bottom - box.top <= 1));
++
++            if (clear) changed = set_glass_prop(hWnd, L"__wine_win4wine_glass_clear", 1);
++            else changed = !!RemovePropW(hWnd, L"__wine_win4wine_glass_clear");
++        }
++        set_glass(hWnd, 1, pBlurBuf->fEnable, changed);
++    }
++    return S_OK;
+ }
+ 
+ /**********************************************************************
+@@ -549,7 +782,7 @@ HRESULT WINAPI DwmpIsCompositionCapable(void *reserved, BOOL *capable)
+ 
+     if (!capable)
+         return E_INVALIDARG;
+-    *capable = FALSE;
++    *capable = win7_aero_process();
+     return S_OK;
+ }
+ 
+@@ -592,6 +825,7 @@ HRESULT WINAPI DwmpSetColorizationParameters(const DWORD *params, UINT preview)
+     memcpy( values, params, sizeof(values) );
+     clamp_colorization( values );
+     write_colorization( values, !preview );
++    EnumWindows( update_glass_window, 0 );
+     if (!preview)
+         PostMessageW( HWND_BROADCAST, WM_DWMCOLORIZATIONCOLORCHANGED,
+                       colorization_color( values, TRUE ), values[OPAQUE_BLEND] );
+@@ -625,6 +859,12 @@ HRESULT WINAPI DwmpActivateLivePreview(void)
+ HRESULT WINAPI DwmpRestartComposition(void)
+ {
+     TRACE( "\n" );
++    /* a restarted window manager reads the colorization from the registry again */
++    if (win7_aero_process())
++    {
++        RegDeleteKeyW( HKEY_CURRENT_USER, unsaved_key );
++        EnumWindows( update_glass_window, 0 );
++    }
+     return S_OK;
+ }
+ 
+diff --git a/dlls/uxtheme/Makefile.in b/dlls/uxtheme/Makefile.in
+index 142a839..8bbc9fe 100644
+--- a/dlls/uxtheme/Makefile.in
++++ b/dlls/uxtheme/Makefile.in
+@@ -2,7 +2,7 @@ EXTRADEFS = -D_UXTHEME_
+ MODULE    = uxtheme.dll
+ IMPORTLIB = uxtheme
+ IMPORTS   = uuid user32 gdi32 advapi32 win32u
+-DELAYIMPORTS = msimg32 windowscodecs
++DELAYIMPORTS = dwmapi msimg32 windowscodecs
+ 
+ SOURCES = \
+ 	buffer.c \
+diff --git a/dlls/uxtheme/system.c b/dlls/uxtheme/system.c
+index b394bf9..8a9f070 100644
+--- a/dlls/uxtheme/system.c
++++ b/dlls/uxtheme/system.c
+@@ -33,6 +33,7 @@
+ #include "ddk/wdm.h"
+ #include "vfwmsgs.h"
+ #include "uxtheme.h"
++#include "dwmapi.h"
+ #include "vssym32.h"
+ 
+ #include "uxthemedll.h"
+@@ -797,6 +798,12 @@ BOOL WINAPI IsThemeActive(void)
+ */
+ BOOL WINAPI IsCompositionActive(void)
+ {
++    BOOL enabled;
++
++    /* win4wine: what dwmapi says, when the session asks for glass */
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 && GetEnvironmentVariableW(L"WIN4WINE_AERO", NULL, 0))
++        return DwmIsCompositionEnabled(&enabled) == S_OK && enabled;
++
+     FIXME(": stub\n");
+ 
+     SetLastError(ERROR_CALL_NOT_IMPLEMENTED);

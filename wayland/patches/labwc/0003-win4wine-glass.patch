@@ -1,0 +1,231 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] xwayland: _WIN4WINE_GLASS
+
+Wine marks glass windows (winex11-external-glass-alpha) with _WIN4WINE_GLASS:
+the blurred picture's weight in 1/1000, the colour added to it and half the
+glow. Their slices get wlroots' glass (0009-scene-glass).
+---
+ include/xwayland-scale.h |  3 +++
+ src/win4wine.c           | 52 ++++++++++++++++++++++++++++++++++++++++++++++--
+ src/xwayland-scale.c     | 47 +++++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 100 insertions(+), 2 deletions(-)
+
+diff --git a/include/xwayland-scale.h b/include/xwayland-scale.h
+index ba09727..5f0dd9d 100644
+--- a/include/xwayland-scale.h
++++ b/include/xwayland-scale.h
+@@ -76,4 +76,7 @@ void xwayland_slices_clear(struct xwayland_slices *slices);
+  */
+ void xwayland_shape_set(uint32_t window, const pixman_region32_t *shape);
+ void xwayland_shape_forget(uint32_t window);
++/* _WIN4WINE_GLASS: the window's glass, NULL for none */
++struct wlr_glass;
++void xwayland_glass_set(uint32_t window, const struct wlr_glass *glass);
+ #endif
+diff --git a/src/win4wine.c b/src/win4wine.c
+index 94ecb7f..48ba0fc 100644
+--- a/src/win4wine.c
++++ b/src/win4wine.c
+@@ -88,6 +88,7 @@ struct win4wine_view {
+ 	char wclass[32];
+ 	unsigned int pending;       /* outstanding property replies */
+ 	bool settled;               /* reclassified since its class or HWND last changed */
++	bool glass;                 /* _WIN4WINE_GLASS: composited by its alpha */
+ 	bool no_activation;         /* _NET_WM_USER_TIME 0: Wine shows it without activating it */
+ 	bool disabled;              /* WS_DISABLED, as the owner of a modal dialog (_MOTIF_WM_HINTS) */
+ 	bool activate_on_map;       /* Wine asked to activate it before it was mapped */
+@@ -146,7 +147,7 @@ static struct {
+ 	/* the X connection */
+ 	xcb_connection_t *x;
+ 	xcb_window_t root;
+-	xcb_atom_t atom_hwnd, atom_class, atom_net_wm_icon, atom_gtk_workareas,
++	xcb_atom_t atom_hwnd, atom_class, atom_glass, atom_net_wm_icon, atom_gtk_workareas,
+ 		atom_net_active_window, atom_user_time, atom_motif, atom_ping;
+ 	struct wl_list requests;    /* struct request, in sequence order */
+ 	int origin_x, origin_y;     /* the primary output in X space: Win32's 0,0 */
+@@ -406,8 +407,11 @@ classify(struct view *view, struct win4wine_view *data)
+ 	/*
+ 	 * A top-level WorkerW is not the desktop: Show Desktop moves the
+ 	 * desktop's icons into one and raises it over the minimized windows.
++	 * With Aero, explorer also keeps the icons in one above Progman, as
++	 * after a change of wallpaper: that one has the glass mark.
+ 	 */
+ 	if (!strcasecmp(data->wclass, "progman")
++			|| (data->glass && !strcasecmp(data->wclass, "workerw"))
+ 			|| view_contains_window_type(view, NET_WM_WINDOW_TYPE_DESKTOP)) {
+ 		return WIN4WINE_DESKTOP;
+ 	}
+@@ -503,7 +507,7 @@ request_property(xcb_window_t window, xcb_atom_t atom, uint32_t length)
+ 	request->atom = atom;
+ 	wl_list_insert(w.requests.prev, &request->link);
+ 	struct view *view = view_for_id(window);
+-	if (view && atom != w.atom_net_wm_icon) {
++	if (view && atom != w.atom_net_wm_icon && atom != w.atom_glass) {
+ 		data_of(view)->pending++;
+ 	}
+ }
+@@ -542,6 +546,10 @@ win4wine_watch_shape(uint32_t window)
+ 	}
+ 	xcb_shape_select_input(w.x, window, 1);
+ 	request_shape(window, false);
++	/* and its glass, also of an override-redirect window */
++	uint32_t mask = XCB_EVENT_MASK_PROPERTY_CHANGE;
++	xcb_change_window_attributes(w.x, window, XCB_CW_EVENT_MASK, &mask);
++	request_property(window, w.atom_glass, 3);
+ 	xcb_flush(w.x);
+ }
+ 
+@@ -590,6 +598,7 @@ watch_window(struct view *view)
+ 	request_property(data->id, w.atom_hwnd, 1);
+ 	request_property(data->id, w.atom_user_time, 1);
+ 	request_property(data->id, w.atom_motif, 5);
++	request_property(data->id, w.atom_glass, 3);
+ 	xcb_flush(w.x);
+ }
+ 
+@@ -686,6 +695,34 @@ win4wine_view_app_id(struct view *view)
+ static void
+ handle_reply(struct request *request, xcb_get_property_reply_t *reply)
+ {
++	if (request->atom == w.atom_glass) {
++		/*
++		 * Wine patch winex11-external-glass-alpha: the blurred picture's
++		 * weight in 1/1000, then the colour added to it and half the
++		 * glow, both 0xRRGGBB
++		 */
++		bool marked = reply && reply->format == 32
++			&& xcb_get_property_value_length(reply) >= 12;
++		const uint32_t *v = marked ? xcb_get_property_value(reply) : NULL;
++		/* A weight over 1000: see-through only, with no blur or colour */
++		if (marked && v[0] <= 1000) {
++			struct wlr_glass glass = { .blur = v[0] / 1000.f };
++			for (int i = 0; i < 3; i++) {
++				glass.color[i] = ((v[1] >> (16 - 8 * i)) & 0xff) / 255.f;
++				glass.glow[i] = ((v[2] >> (16 - 8 * i)) & 0xff) / 127.5f;
++			}
++			xwayland_glass_set(request->window, &glass);
++		} else {
++			xwayland_glass_set(request->window, NULL);
++		}
++		struct view *glass_view = view_for_id(request->window);
++		if (glass_view && data_of(glass_view)->glass != marked) {
++			data_of(glass_view)->glass = marked;
++			reclassify(glass_view);
++			win4wine_changed();
++		}
++		return;
++	}
+ 	struct view *view = view_for_id(request->window);
+ 	struct win4wine_view *data = data_of(view);
+ 	if (!data) {
+@@ -828,6 +865,8 @@ handle_x_events(int fd, uint32_t mask, void *unused)
+ 				request_property(ev->window, ev->atom, 262144);
+ 			} else if (ev->atom == w.atom_motif) {
+ 				request_property(ev->window, ev->atom, 5);
++			} else if (ev->atom == w.atom_glass) {
++				request_property(ev->window, ev->atom, 3);
+ 			} else if (ev->atom == w.atom_class || ev->atom == w.atom_hwnd
+ 					|| ev->atom == w.atom_user_time) {
+ 				request_property(ev->window, ev->atom, ev->atom == w.atom_class ? 8 : 32);
+@@ -924,6 +963,7 @@ win4wine_xwayland_ready(struct server *server)
+ 	w.root = xcb_setup_roots_iterator(xcb_get_setup(w.x)).data->root;
+ 	w.atom_hwnd = intern("_WIN4WINE_HWND");
+ 	w.atom_class = intern("_WIN4WINE_CLASS");
++	w.atom_glass = intern("_WIN4WINE_GLASS");
+ 	w.atom_net_wm_icon = intern("_NET_WM_ICON");
+ 	w.atom_gtk_workareas = intern("_GTK_WORKAREAS_D0");
+ 	w.atom_net_active_window = intern("_NET_ACTIVE_WINDOW");
+@@ -1299,6 +1339,14 @@ restack(void)
+ 			break;
+ 		}
+ 	}
++	/* Progman below the desktop's other windows */
++	wl_list_for_each(view, &w.server->views, link) {
++		struct win4wine_view *data = data_of(view);
++		if (data && view->mapped && data->kind == WIN4WINE_DESKTOP
++				&& !strcasecmp(data->wclass, "progman")) {
++			wlr_scene_node_lower_to_bottom(&view->scene_tree->node);
++		}
++	}
+ 	if (covering) {
+ 		cover_taskbar(covering);
+ 	}
+diff --git a/src/xwayland-scale.c b/src/xwayland-scale.c
+index 5616153..7ea6f2d 100644
+--- a/src/xwayland-scale.c
++++ b/src/xwayland-scale.c
+@@ -314,6 +314,26 @@ struct shape {
+ };
+ static struct wl_list shapes = {&shapes, &shapes};
+ 
++/* Glass X windows (xwayland_glass_set) */
++struct glass {
++	uint32_t window;
++	struct wlr_glass glass;
++	struct wl_list link;
++};
++static struct wl_list glasses = {&glasses, &glasses};
++
++static struct glass *
++glass_of(uint32_t window)
++{
++	struct glass *glass;
++	wl_list_for_each(glass, &glasses, link) {
++		if (glass->window == window) {
++			return glass;
++		}
++	}
++	return NULL;
++}
++
+ static struct shape *
+ shape_of(uint32_t window)
+ {
+@@ -331,10 +351,13 @@ static void
+ apply_shape(struct xwayland_slices *slices, uint32_t window)
+ {
+ 	struct shape *shape = window ? shape_of(window) : NULL;
++	struct glass *glass = window ? glass_of(window) : NULL;
+ 	for (int i = 0; i < slices->count; i++) {
+ 		if (slices->slice[i].scene_surface) {
+ 			wlr_scene_surface_set_shape(slices->slice[i].scene_surface,
+ 				shape ? &shape->region : NULL);
++			wlr_scene_surface_set_glass(slices->slice[i].scene_surface,
++				glass ? &glass->glass : NULL);
+ 		}
+ 	}
+ }
+@@ -397,9 +420,33 @@ xwayland_shape_set(uint32_t window, const pixman_region32_t *region)
+ 	}
+ }
+ 
++void
++xwayland_glass_set(uint32_t window, const struct wlr_glass *values)
++{
++	struct glass *glass = glass_of(window);
++	if (values) {
++		if (!glass) {
++			glass = znew(*glass);
++			glass->window = window;
++			wl_list_insert(&glasses, &glass->link);
++		}
++		glass->glass = *values;
++	} else if (glass) {
++		wl_list_remove(&glass->link);
++		free(glass);
++	} else {
++		return;
++	}
++	/* as a shape: only mapped windows keep it */
++	if (!reapply_shape(window) && values) {
++		xwayland_glass_set(window, NULL);
++	}
++}
++
+ void
+ xwayland_shape_forget(uint32_t window)
+ {
++	xwayland_glass_set(window, NULL);
+ 	struct shape *shape = shape_of(window);
+ 	if (shape) {
+ 		wl_list_remove(&shape->link);
