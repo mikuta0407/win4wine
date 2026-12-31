@@ -514,6 +514,7 @@ Windows 7 の「ユーザー アカウント」とユーザーの切り替えを
 | `winbio-no-units` | winbio: 生体認証の装置の無いコンピューター（装置・プロバイダーは 0 個、セッションは WINBIO_E_INVALID_UNIT、資格情報は無し）。「ユーザー アカウント」がアカウントの削除の前に指紋の資格情報を消そうとして、スタブでシェルが落ちていた | すべてのプログラム |
 | `vaultcli-no-service` | vaultcli: 資格情報コンテナーのサービスの無いクライアント（コンテナーは見つからない、ERROR_NOT_FOUND）。Windows 7 の vaultcli.dll はサービスが無いと落ち、「資格情報マネージャー」を開くとシェルが終わっていた | すべてのプログラム |
 | `setupapi-win7-device-manager-classes` | setupapi, win32u: Windows 7 の「デバイス マネージャー」で、デバイスの種類にアイコンと訳した名前を出す。画像リストを Windows 7 の comctl32 で作り、画面を調べ直すときにディスプレイとモニターの種類の名前とアイコンを消さない | comctl32 の選択は Windows 7 のシェル。ほかはなし |
+| `setupapi-win7-system-devices` | setupapi: Windows 7 の「デバイス マネージャー」に、Linux の USB のコントローラー・ハブ・機器、ディスク、CD/DVD ドライブを出す（見るだけ）。/sys から読み、Windows 7 で測ったハードウェア ID で、Windows 7 の INF と照らす。機器の名前（`DEVPKEY_NAME`）に、レジストリの FriendlyName も使う | デバイスは Windows 7 のシェル。名前はすべて |
 
 ### `win2k`: Windows 2000 のシェル
 

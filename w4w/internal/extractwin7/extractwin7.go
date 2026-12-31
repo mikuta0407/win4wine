@@ -45,7 +45,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 49
+const ExtractVersion = 50
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -234,9 +234,11 @@ const netClass = "{4D36E972-E325-11CE-BFC1-08002BE10318}"
 
 // deviceClasses: the mouse and keyboard classes, whose devices Wine patch
 // setupapi-input-devices makes of the Linux ones with these INFs (in the prefix's
-// inf\win4wine) and their strings' translations.
+// inf\win4wine) and their strings' translations. The INFs after input are for
+// the USB devices and disks (setupapi-win7-system-devices).
 var deviceClasses = []string{"{4D36E96F-E325-11CE-BFC1-08002BE10318}", "{4D36E96B-E325-11CE-BFC1-08002BE10318}"}
-var deviceINFs = []string{"msmouse", "keyboard", "input"}
+var deviceINFs = []string{"msmouse", "keyboard", "input",
+	"usb", "usbport", "usbstor", "bth", "usbvideo", "wdma_usb", "usbprint", "disk", "cdrom"}
 
 // namedClasses: the other classes that Wine has devices of, with the DLL and
 // the number of their names. Only the name and the icon are taken, for Device
@@ -246,13 +248,17 @@ var namedClasses = []struct {
 	guid, dll string
 	id        int
 }{
+	{"{36FC9E60-C465-11CF-8056-444553540000}", "", 0},                 // USB controllers (SysClass.dll)
+	{"{4D36E965-E325-11CE-BFC1-08002BE10318}", "storprop.dll", 17001}, // DVD/CD-ROM drives
 	{"{4D36E967-E325-11CE-BFC1-08002BE10318}", "storprop.dll", 17000}, // disk drives
 	{"{4D36E968-E325-11CE-BFC1-08002BE10318}", "dispci.dll", 3100},    // display adapters
+	{"{4D36E96C-E325-11CE-BFC1-08002BE10318}", "mmci.dll", 3000},      // sound, video and game controllers
 	{"{4D36E96E-E325-11CE-BFC1-08002BE10318}", "montr_ci.dll", 3100},  // monitors
 	{"{4D36E978-E325-11CE-BFC1-08002BE10318}", "msports.dll", 10000},  // ports
 	{"{4D36E97D-E325-11CE-BFC1-08002BE10318}", "", 0},                 // system devices (SysClass.dll, in the prefix)
 	{"{6BDD1FC6-810F-11D0-BEC7-08002BE2092F}", "sti_ci.dll", 52},      // imaging devices
 	{"{745A17A0-74D3-11D0-B6FE-00A0C90F57DA}", "hid.dll", 101},        // human interface devices
+	{"{E0CBF06C-CD8B-4647-BB8A-263B43F0F974}", "bthci.dll", 4001},     // Bluetooth radios
 }
 
 // classIcons: where the prefix keeps Windows 7's setupapi.dll, read for the
