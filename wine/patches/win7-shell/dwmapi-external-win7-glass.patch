@@ -24,6 +24,12 @@ pixel, or above or left of the window, makes the window see-through with no
 blur: explorer asks that of the second desktop window that holds the icons
 after a change of wallpaper. With any other region the whole window is
 blurred.
+Ordinal 107 (DwmpGetGlobalState, no public description), a stub until now:
+Windows 7's Window Color page calls it, and Personalization's "Window Color"
+ended explorer once there was composition. Seen on Windows 7 SP1
+(tests/dwm-global-state.c): a structure of 20 bytes, a mask, and for bits
+1, 2 and 4 the values 1, 1 and 2, transparency on or off; with composition
+off, DWM_E_COMPOSITIONDISABLED. What the values stand for is not known.
 Not as Windows: a plain blur-behind window gets the inactive tint there even
 when active; here only explorer has such windows, and gets the taskbar's.
 Evidence: a trace of Windows 7 SP1 x64 explorer in Wine. Both tints are fitted
@@ -33,11 +39,11 @@ Scope: WIN4WINE_SHELL=win7 with WIN4WINE_AERO; otherwise as before. Programs
 other than explorer are not told there is composition.
 ---
  dlls/dwmapi/Makefile.in   |   2 +-
- dlls/dwmapi/dwmapi.spec   |   1 +
- dlls/dwmapi/dwmapi_main.c | 248 +++++++++++++++++++++++++++++++++++++++++++++-
+ dlls/dwmapi/dwmapi.spec   |   3 +-
+ dlls/dwmapi/dwmapi_main.c | 281 +++++++++++++++++++++++++++++++++++++++++++++-
  dlls/uxtheme/Makefile.in  |   2 +-
  dlls/uxtheme/system.c     |   7 ++
- 5 files changed, 254 insertions(+), 6 deletions(-)
+ 5 files changed, 288 insertions(+), 7 deletions(-)
 
 diff --git a/dlls/dwmapi/Makefile.in b/dlls/dwmapi/Makefile.in
 index 0bfb112..d968a1f 100644
@@ -51,16 +57,25 @@ index 0bfb112..d968a1f 100644
  IMPORTLIB = dwmapi
  
 diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
-index 8f0dfd3..413d809 100644
+index 8f0dfd3..3f0aef9 100644
 --- a/dlls/dwmapi/dwmapi.spec
 +++ b/dlls/dwmapi/dwmapi.spec
+@@ -6,7 +6,7 @@
+ 104 stub -noname DwmpSetColorizationColor
+ 105 stub -noname DwmpStartOrStopFlip3D
+ 106 stdcall -noname DwmpIsCompositionCapable(ptr ptr)
+-107 stub -noname DwmpGetGlobalState
++107 stdcall -noname DwmpGetGlobalState(ptr)
+ 108 stub -noname DwmpEnableRedirection
+ 109 stub -noname DwmpOpenGraphicsStream
+ 110 stub -noname DwmpCloseGraphicsStream
 @@ -93,3 +93,4 @@
  # @ stub DwmTransitionOwnedWindow
  @ stdcall DwmUnregisterThumbnail(long)
  @ stdcall DwmUpdateThumbnailProperties(ptr ptr)
 +@ stdcall __wine_win4wine_glass_frame(long ptr long)
 diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
-index d5c5db6..bfb9b6f 100644
+index d5c5db6..892e01d 100644
 --- a/dlls/dwmapi/dwmapi_main.c
 +++ b/dlls/dwmapi/dwmapi_main.c
 @@ -55,6 +55,38 @@ static BOOL win7_basic_process(void)
@@ -256,13 +271,13 @@ index d5c5db6..bfb9b6f 100644
 +    RECT window, client;
 +    int outer[4], inner[4], i;
 +    BOOL whole, set, changed;
- 
++
 +    if (!win7_aero_process())
 +    {
 +        FIXME("(%p, %p) stub\n", hwnd, margins);
 +        return S_OK;
 +    }
-+
+ 
 +    if (!margins)
 +        return E_INVALIDARG;
 +    if (!GetWindowRect(hwnd, &window) || !GetClientRect(hwnd, &client))
@@ -349,7 +364,7 @@ index d5c5db6..bfb9b6f 100644
      return S_OK;
  }
  
-@@ -592,6 +825,7 @@ HRESULT WINAPI DwmpSetColorizationParameters(const DWORD *params, UINT preview)
+@@ -592,12 +825,46 @@ HRESULT WINAPI DwmpSetColorizationParameters(const DWORD *params, UINT preview)
      memcpy( values, params, sizeof(values) );
      clamp_colorization( values );
      write_colorization( values, !preview );
@@ -357,7 +372,46 @@ index d5c5db6..bfb9b6f 100644
      if (!preview)
          PostMessageW( HWND_BROADCAST, WM_DWMCOLORIZATIONCOLORCHANGED,
                        colorization_color( values, TRUE ), values[OPAQUE_BLEND] );
-@@ -625,6 +859,12 @@ HRESULT WINAPI DwmpActivateLivePreview(void)
+     return S_OK;
+ }
+ 
++/**********************************************************************
++ *           DwmpGetGlobalState         (DWMAPI.107)
++ *
++ * No public description. Windows 7's Window Color page calls it before it
++ * draws itself. Seen on Windows 7 SP1 (tests/dwm-global-state.c): the caller
++ * gives the structure's size, which must be 20, and a mask; each of the bits
++ * 1, 2 and 4 fills one value, 1, 1 and 2 with composition on, whether
++ * transparency is on or off. What the values stand for is not known.
++ */
++struct global_state
++{
++    DWORD size;
++    DWORD mask;
++    DWORD values[3];
++};
++
++HRESULT WINAPI DwmpGetGlobalState(struct global_state *state)
++{
++    static const DWORD seen[] = { 1, 1, 2 };
++    unsigned int i;
++
++    TRACE("(%p)\n", state);
++
++    if (!colorization_composited())
++        return DWM_E_COMPOSITIONDISABLED;
++    if (!state || state->size != sizeof(*state))
++        return E_INVALIDARG;
++
++    for (i = 0; i < ARRAY_SIZE(seen); i++)
++        if (state->mask & (1 << i)) state->values[i] = seen[i];
++    return S_OK;
++}
++
+ /**********************************************************************
+  *           DwmpActivateLivePreview         (DWMAPI.113)
+  *
+@@ -625,6 +892,12 @@ HRESULT WINAPI DwmpActivateLivePreview(void)
  HRESULT WINAPI DwmpRestartComposition(void)
  {
      TRACE( "\n" );
