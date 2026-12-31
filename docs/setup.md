@@ -171,7 +171,7 @@ XP の設定ファイルは `~/.config/win4wine/session.json` です。ほかの
 }
 ```
 
-- `outputs`: `scale`（倍率）、`position`（位置）、`mode`（解像度）。モニターの名前は `wlr-randr` で確認できます。
+- `outputs`: `scale`（倍率。無ければシェルの DPI に合わせます。`position` を使うときは一緒に書いてください）、`position`（位置）、`mode`（解像度）。モニターの名前は `wlr-randr` で確認できます。
 - `removable`: `forget_autoplay` を `true` にすると、自動再生の「常に選択した動作を実行する」をログインのたびにリセットします。
 - `network_places`: `show` は表示する種類（`web`、`printer`、`ssh`、`computer`）、`limit` は最大数（既定は 30）、`grace` は見つからなくなった機器を残す秒数（既定は 60）です。
 
@@ -187,6 +187,21 @@ Windows 7 と同じ操作を、すべてのシェルで使えます。
 | Win+Shift+↑ | 縦方向だけ最大化 |
 | Win+Shift+← / Win+Shift+→ | 隣のモニターへ移動 |
 | Win+Home、ウィンドウを振る | ほかのウィンドウを最小化 |
+
+### 小さいアプリの引き伸ばし
+
+画面の拡大率（DPI）を上げると、DPI に対応していない Windows アプリは引き伸ばして表示します。大きさはそろいますが、文字が少しぼけます。
+ゲーム（DirectX や OpenGL を使うもの）は、全画面の表示が崩れないように引き伸ばしません。
+ぼけるのが気になるアプリは、引き伸ばしを切れます。アプリを起動し直すと反映されます。
+
+```sh
+cd ~/win4wine
+export WINEPREFIX=$PWD/.local/shared WINE=$PWD/.local/wine-install/bin/wine
+.local/bin/w4w display --scaling off --program old.exe   # old.exe だけ引き伸ばさない
+.local/bin/w4w display --scaling on --program game.exe   # ゲームなども引き伸ばす
+.local/bin/w4w display --scaling auto --program old.exe  # 元に戻す
+.local/bin/w4w display --scaling off                     # どのアプリも引き伸ばさない
+```
 
 ### 「win4wine の設定」を直接起動する
 
@@ -258,7 +273,7 @@ echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf    # 次回起動時か�
 ## Docker
 
 > [!NOTE]
-> 実験的な機能です。コンテナで動作を確認したのは ReactOS のシェルだけです。
+> 実験的な機能です。コンテナで動作を確認したのは ReactOS と XP のシェルだけです。
 
 [Dockerfile](../Dockerfile) を使うと、Docker（23 以降）だけで win4wine をビルドできます。Wine の最初のビルドには時間がかかります（4 コアで 30 分）。2 回目からは、変わった部分だけをコンパイルします。
 

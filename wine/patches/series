@@ -561,6 +561,7 @@ wine-fixes/ntdll-battery-energy-units.patch
 controls/comctl32-external-xp-static-face-colour.patch
 xp-reactos/shell32-reactos-applets-com.patch
 wine-fixes/kernelbase-GetOsSafeBootMode.patch
+text-gdi/win32u-external-stretch-dpi-unaware.patch
 wine-fixes/win32u-popup-menu-position.patch
 wine-fixes/win32u-alpha-blend-saturate.patch
 display/winex11-external-drop-shadow-refresh.patch

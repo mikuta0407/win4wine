@@ -81,6 +81,51 @@ class Splash(screens.Display):
         self.assertNotIn('ESETROOT_PMAP_ID(PIXMAP)', self.tool('xprop', '-root'))
         d.close()
 
+    def frames(self):
+        """The compositor, bridge-wm/frames.c."""
+        process = subprocess.Popen([str(ROOT / '.local/bridge/frames')], env=self.env)
+        self.addCleanup(self.stop, process)
+        return process
+
+    def test_root_picture_with_the_compositor(self):
+        """Where no window is, it shows the picture on the root window, and not black."""
+        splash = self.start('logoff')
+        self.wait_for(self.window, 'the window')
+        splash.terminate()
+        splash.wait(timeout=10)
+        frames = self.frames()
+        time.sleep(1)
+        self.assertIsNone(frames.poll())
+        self.tool('import', '-window', 'root', str(self.dir / 'root.png'))
+        self.assertTrue(pixels(self.dir / 'root.png') == pixels(self.rendered('logoff')))
+
+    def test_nothing_raised_over_it_shows(self):
+        """With the compositor (bridge-wm/frames.c), not even until the splash has raised itself again."""
+        from Xlib import X, display
+        frames = self.frames()
+        splash = self.start('logoff')
+        self.wait_for(self.window, 'the window')
+        d = display.Display(self.display)
+        self.addCleanup(d.close)
+        root = d.screen().root
+        other = root.create_window(100, 100, 200, 200, 0, d.screen().root_depth, override_redirect=True,
+                                   background_pixel=0xffffff)
+        other.map()
+        d.sync()
+        time.sleep(0.5)
+        self.assertIsNone(frames.poll())
+        seen = 0
+        for _ in range(200):
+            other.configure(stack_mode=X.Above)
+            d.sync()
+            for _ in range(20):
+                seen += root.get_image(150, 150, 1, 1, X.ZPixmap, 0xffffffff).data[:3] == b'\xff\xff\xff'
+        self.assertEqual(seen, 0)
+        # And once it is gone, that window does.
+        splash.kill()
+        self.wait_for(lambda: root.get_image(150, 150, 1, 1, X.ZPixmap, 0xffffffff).data[:3] == b'\xff\xff\xff',
+                      'the window below')
+
     def test_logoff_and_its_words(self):
         splash = self.start('logoff')
         self.wait_for(self.window, 'the window')

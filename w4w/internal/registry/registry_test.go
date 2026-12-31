@@ -147,6 +147,9 @@ func TestJapaneseProfile(t *testing.T) {
 	if got := values(issued, `HKCU\Control Panel\Desktop\WindowMetrics`, "IconSpacing"); !reflect.DeepEqual(got, []string{"-1170"}) {
 		t.Errorf("IconSpacing %q", got)
 	}
+	if got := values(issued, `HKCU\Control Panel\Desktop\WindowMetrics`, "AppliedDPI"); !reflect.DeepEqual(got, []string{"96"}) {
+		t.Errorf("AppliedDPI %q", got)
+	}
 	if got := values(issued, `HKCU\Console`, "FaceName"); !reflect.DeepEqual(got, []string{"MS Gothic"}) {
 		t.Errorf("Console FaceName %q", got)
 	}

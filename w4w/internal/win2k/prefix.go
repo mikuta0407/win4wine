@@ -311,6 +311,11 @@ func (p *prefix) windowMetrics(overwrite bool) {
 			p.sz(key, m[0], m[1])
 		}
 	}
+	// The DPI that the fonts below are for: themeui.dll scales them at logon
+	// when the screen's DPI is another, and not at all without the value.
+	if overwrite || !p.regValuePresent(key, "AppliedDPI", 0) {
+		p.reg(key, "AppliedDPI", "96", "REG_DWORD")
+	}
 	face := uiFonts[p.lang]
 	height := int32(-11)
 	if p.lang == "ja" {

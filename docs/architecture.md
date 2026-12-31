@@ -686,7 +686,13 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - XP と Windows 2000 のシェルでは、「画面のプロパティ」で選んだ HKLM の `LogPixels` を先に使います（Windows と同じ。
   supervisor の `dpi_prefix` も同じ順で読みます）。
 - supervisor は同じ値を Linux のアプリに渡します（`session/dpi.c`）。`Xft.dpi`、fontconfig の dpi、`XCURSOR_SIZE`、
-  192 以上では GTK の `GDK_SCALE` も設定します。
+  Qt 5 の拡大（`QT_ENABLE_HIGHDPI_SCALING`。Qt 6 は自分で拡大します）です。192 以上では、GTK の部品の倍率を XSETTINGS
+  （`Gdk/WindowScalingFactor`）で渡します。環境変数の `GDK_SCALE` では、Chromium が `Xft.dpi` と掛け合わせて 4 倍の大きさになるためです
+  （ほかの XSETTINGS のマネージャがあるときだけ `GDK_SCALE` を使います）。X11 の GTK の倍率は整数だけなので、125% や 150% では文字だけが大きくなります。
+- Wayland では、`session.json` の `"outputs"` に `scale` の無い出力の倍率を、同じ DPI に合わせます（144 なら 1.5。`position` を書いた配置があれば、隙間ができないように変えません）。GTK や Chromium などの
+  Wayland のアプリは、出力の倍率で大きさを決めるためです。
+- 題名やメニューのフォントは、ログオンのときに XP と Windows 2000 の themeui.dll が、前の DPI（`WindowMetrics` の `AppliedDPI`）との比で直します。
+  この値が無いと直さないので、`w4w create` と `w4w stage` が 96 を入れます。
 - XP のようこそ画面のアカウントは、上下の帯の間に入らない数になるとスクロールします（Luna のスクロール バー、ホイール、
   矢印キー。800x600、15 人の実機で測りました）。入らない名前は「...」で切ります。
 - ログオン画面の休止状態は、logind ができると答えたときに出ます。XP は実機と同じく「コンピュータの電源を切る」で

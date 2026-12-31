@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check session/xsettings.c, the session's XSETTINGS manager (cursor theme).
+"""Check session/xsettings.c, the session's XSETTINGS manager (cursor theme, GTK's scale).
 
 xvfb-run -a python3 tests/xsettings.py
 
@@ -31,7 +31,7 @@ xcb.xcb_connect.restype = ctypes.c_void_p
 xcb.xcb_connect.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_int)]
 xcb.xcb_disconnect.argtypes = [ctypes.c_void_p]
 lib.xsettings_serve.restype = ctypes.c_uint32
-lib.xsettings_serve.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+lib.xsettings_serve.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.c_int]
 
 
 class xsettings:
@@ -39,12 +39,13 @@ class xsettings:
     connections = []
 
     @classmethod
-    def serve(cls, settings):
+    def serve(cls, settings, scale=1, dpi=96):
         screen = ctypes.c_int()
         connection = xcb.xcb_connect(None, ctypes.byref(screen))
         cls.connections.append(connection)
-        return lib.xsettings_serve(connection, screen.value, settings['Gtk/CursorThemeName'].encode(),
-                                   settings.get('Gtk/CursorThemeSize', -1)) or None
+        theme = settings.get('Gtk/CursorThemeName')
+        return lib.xsettings_serve(connection, screen.value, theme and theme.encode(),
+                                   settings.get('Gtk/CursorThemeSize', -1), scale, dpi) or None
 
     @classmethod
     def close(cls):
@@ -73,14 +74,18 @@ def decode(data):
 
 
 class XSettings(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        # Xvfb starts anew when its last client leaves, as between two tests.
+        cls.keep = display.Display()
+        cls.addClassCleanup(cls.keep.close)
+
     def setUp(self):
         self.d = display.Display()
         self.addCleanup(self.d.close)
         self.addCleanup(xsettings.close)
 
-    def test_settings(self):
-        wanted = {'Gtk/CursorThemeName': 'win4wine-xp', 'Gtk/CursorThemeSize': 32}
-        window = xsettings.serve(wanted)
+    def check(self, window, wanted):
         self.assertIsNotNone(window)
         other = display.Display()
         self.addCleanup(other.close)
@@ -88,6 +93,20 @@ class XSettings(unittest.TestCase):
         self.assertEqual(owner.id, window)
         prop = owner.get_full_property(other.intern_atom('_XSETTINGS_SETTINGS'), X.AnyPropertyType)
         self.assertEqual(decode(bytes(prop.value)), wanted)
+
+    def test_scale(self):
+        # As GNOME gives them: Xft/DPI with the factor, Gdk/UnscaledDPI without.
+        scaled = {'Gdk/WindowScalingFactor': 2, 'Gdk/UnscaledDPI': 108 * 1024, 'Xft/DPI': 216 * 1024}
+        cursor = {'Gtk/CursorThemeName': 'win4wine-xp', 'Gtk/CursorThemeSize': 64}
+        self.check(xsettings.serve(cursor, 2, 216), {**cursor, **scaled})
+
+    def test_scale_without_theme(self):
+        self.check(xsettings.serve({}, 2, 192),
+                   {'Gdk/WindowScalingFactor': 2, 'Gdk/UnscaledDPI': 96 * 1024, 'Xft/DPI': 192 * 1024})
+
+    def test_settings(self):
+        wanted = {'Gtk/CursorThemeName': 'win4wine-xp', 'Gtk/CursorThemeSize': 32}
+        self.check(xsettings.serve(wanted, 1, 144), wanted)
         # Another manager (the user's own) keeps the selection.
         self.assertIsNone(xsettings.serve({'Gtk/CursorThemeName': 'other'}))
 
