@@ -1838,11 +1838,58 @@ static void add_additions(void)
     g_free(pending);
 }
 
+typedef struct {
+    char *name;
+    int x, width, height; /* the place now, the mode's size */
+    bool turned;
+} Output;
+
+static void output_free(gpointer p)
+{
+    g_free(((Output *)p)->name);
+    g_free(p);
+}
+
+static int json_whole(const Json *object, const char *key)
+{
+    Json *v = json_get(object, key);
+    return v && v->type == J_NUMBER ? (int)v->number : 0;
+}
+
+static gint by_x(gconstpointer a, gconstpointer b)
+{
+    return (*(Output *const *)a)->x - (*(Output *const *)b)->x;
+}
+
+/* The width that OUTPUT has in the layout with SCALE and its SETTINGS. */
+static int output_width(const Output *output, const Json *settings, double scale)
+{
+    int width = output->width, height = output->height, w, h;
+    const char *mode = json_str(settings, "custom_mode", json_str(settings, "mode", ""));
+    if (sscanf(mode, "%dx%d", &w, &h) == 2)
+        width = w, height = h;
+    bool turned = output->turned;
+    Json *transform = json_get(settings, "transform");
+    if (transform) {
+        char *text = transform->type == J_STRING ? g_strdup(transform->string) : json_dump(transform);
+        turned = g_str_has_suffix(text, "90") || g_str_has_suffix(text, "270");
+        g_free(text);
+    }
+    return (int)((turned ? height : width) / scale);
+}
+
 /* Wayland: the outputs' scale and place (wlr-randr), and Win32's primary monitor.
  *
  * The compositor puts the primary output first for Xwayland and makes it
  * RandR's primary; Wine puts Win32's 0,0 at its top-left. Without "primary"
- * in the configuration it is the leftmost output. */
+ * in the configuration it is the leftmost output.
+ *
+ * The shell and Windows programs draw at LogPixels themselves, whatever the
+ * scale; Linux applications take it from the output. An output without a
+ * "scale" of its own gets the shell's, so that both have the same size, unless
+ * the configuration places outputs: the places are for the scales written there.
+ * The compositor leaves an output where it is when the scale of the one beside
+ * it changes, so they are put in a row again (wlr-randr 0.4 has no --right-of). */
 static void configure_outputs(void)
 {
     if (S.primary) {
@@ -1853,7 +1900,7 @@ static void configure_outputs(void)
         g_free(target);
         g_free(tmp);
     }
-    GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray *names = g_ptr_array_new_with_free_func(output_free);
     char **list = strv_new("wlr-randr", "--json", NULL);
     char *listing = run_output(list, S.env, 10);
     g_strfreev(list);
@@ -1866,23 +1913,40 @@ static void configure_outputs(void)
             valid = false;
             break;
         }
-        if (!enabled || json_is_true(enabled))
-            g_ptr_array_add(names, g_strdup(name->string));
+        if (enabled && !json_is_true(enabled))
+            continue;
+        Output *output = g_new0(Output, 1);
+        output->name = g_strdup(name->string);
+        output->x = json_whole(json_get(o, "position"), "x");
+        const char *transform = json_str(o, "transform", "");
+        output->turned = g_str_has_suffix(transform, "90") || g_str_has_suffix(transform, "270");
+        Json *modes = json_get(o, "modes");
+        for (guint k = 0; modes && modes->type == J_ARRAY && k < modes->items->len; k++) {
+            Json *mode = modes->items->pdata[k], *current = json_get(mode, "current");
+            if (current && json_is_true(current)) {
+                output->width = json_whole(mode, "width");
+                output->height = json_whole(mode, "height");
+            }
+        }
+        g_ptr_array_add(names, output);
     }
+    g_ptr_array_sort(names, by_x);
     if (!valid) {
         g_ptr_array_set_size(names, 0);
         say("wlr-randr is not available: outputs keep their settings");
     }
     json_free(outputs);
     g_free(listing);
+    bool follow = S.dpi > DPI_DEFAULT;
+    for (guint i = 0; i < names->len; i++)
+        follow = follow && !json_get(json_get(S.outputs, ((Output *)names->pdata[i])->name), "position");
+    int x = 0;
     char **command = strv_new("wlr-randr", NULL);
-    for (guint i = 0; S.outputs && S.outputs->type == J_OBJECT && i < S.outputs->keys->len; i++) {
-        const char *name = S.outputs->keys->pdata[i];
-        Json *settings = S.outputs->items->pdata[i];
-        bool known = false;
-        for (guint k = 0; k < names->len; k++)
-            known = known || !strcmp(names->pdata[k], name);
-        if (!known)
+    for (guint i = 0; i < names->len; i++) {
+        Output *output = names->pdata[i];
+        const char *name = output->name;
+        Json *settings = json_get(S.outputs, name);
+        if (!settings && !follow)
             continue;
         /* One call for all outputs: one at a time, the compositor would move
          * the others out of the way in between. */
@@ -1901,6 +1965,25 @@ static void configure_outputs(void)
             strv_append(&command, options[k][1]);
             strv_append(&command, text);
             g_free(text);
+        }
+        if (!follow)
+            continue;
+        double scale = dpi_output_scale(S.dpi);
+        char text[G_ASCII_DTOSTR_BUF_SIZE];
+        Json *own = json_get(settings, "scale");
+        if (own) {
+            char *number = own->type == J_STRING ? g_strdup(own->string) : json_dump(own);
+            scale = g_ascii_strtod(number, NULL);
+            g_free(number);
+        } else {
+            strv_append(&command, "--scale");
+            strv_append(&command, g_ascii_formatd(text, sizeof(text), "%.6f", scale));
+        }
+        if (names->len > 1 && scale > 0) {
+            snprintf(text, sizeof(text), "%d,0", x);
+            strv_append(&command, "--pos");
+            strv_append(&command, text);
+            x += output_width(output, settings, scale);
         }
     }
     if (g_strv_length(command) > 1)
@@ -2555,7 +2638,7 @@ static void setup(const char *config_path)
     /* Linux applications take the XP shell's DPI (LogPixels) and ClearType too. */
     S.dpi = dpi_prefix(S.prefix, !strcmp(S.shell->key, "xp") || !strcmp(S.shell->key, "win2k"));
     S.cleartype = dpi_prefix_cleartype(S.prefix);
-    S.env = dpi_environment(S.env, S.dpi, S.compositor);
+    S.env = dpi_environment(S.env, S.dpi);
     /* Wayland: each output's scale, and the one Win32 takes as its primary monitor. */
     S.outputs = json_get(S.config, "outputs");
     Json *primary = json_get(S.config, "primary");
@@ -2664,13 +2747,17 @@ static void setup(const char *config_path)
         xcb_screen_next(&it);
     S.root_window = it.data->root;
     dpi_set_resources(S.x, S.root_window, S.dpi, S.cleartype);
-    /* GTK would take a cursor theme of the user's settings.ini over XCURSOR_THEME. */
-    if (S.cursor_theme) {
+    /* GTK would take a cursor theme of the user's settings.ini over XCURSOR_THEME.
+     * From 192 DPI on it learns its scale here too. */
+    if (S.cursor_theme || dpi_gtk_scale(S.dpi) > 1) {
         const char *size_text = g_environ_getenv(S.env, "XCURSOR_SIZE");
         bool digits = size_text && *size_text;
         for (const char *p = size_text; digits && *p; p++)
             digits = g_ascii_isdigit(*p);
-        S.xsettings = xsettings_serve(S.x, S.screen_number, S.cursor_theme, digits ? atoi(size_text) : -1);
+        S.xsettings = xsettings_serve(S.x, S.screen_number, S.cursor_theme, digits ? atoi(size_text) : -1,
+                                      dpi_gtk_scale(S.dpi), S.dpi);
+        if (!S.xsettings && !S.compositor)
+            S.env = dpi_gtk_environment(S.env, S.dpi);
     }
     S.class_atom = atom("_WIN4WINE_CLASS");
     /* The supervisor sleeps until a top-level window changes, a child exits
