@@ -213,7 +213,7 @@ static BOOL login_name(const WCHAR *name, WCHAR login[LOGIN_CHARS])
     for (number = 2; login_taken(tried); number++)
     {
         if (number > 999) return FALSE;
-        sprintf(tried, "%s%d", base, number);
+        sprintf(tried, "%.*s%d", LOGIN_CHARS - 5, base, number);
     }
     MultiByteToWideChar(CP_ACP, 0, tried, -1, login, LOGIN_CHARS);
     return TRUE;
