@@ -257,6 +257,24 @@ class Greeter(screens.Greeter):
         self.start()
         self.check('again', page='logon', user='anna', focus=PASSWORD)
 
+    def test_moving_the_dialog(self):
+        self.start()
+        state = dict(page='logon', user='anna', focus=PASSWORD)
+        self.check('first', **state)
+        x, y = render(self.dir / 'g.png', page='logon')['outer'][:2]
+        # Not by the client area
+        self.xdo('mousemove', x + 20, y + 60, 'mousedown', 1, 'mousemove', x + 50, y + 90, 'mouseup', 1)
+        self.check('client', **state)
+        self.xdo('mousemove', x + 60, y + 10, 'mousedown', 1, 'mousemove', x + 100, y + 40, 'mousemove', x - 40, y + 130)
+        self.check('held', **state, moved=[-100, 120])
+        self.xdo('mouseup', 1, 'mousemove', x, y)
+        self.check('moved', **state, moved=[-100, 120])
+        self.xdo('mousemove', *self.centre(OPTIONS, page='logon', moved=[-100, 120]), 'click', 1)
+        self.check('expanded', page='logon', user='anna', focus=OPTIONS, expanded=True, moved=[-100, 120])
+        # Shut Down opens at its own place.
+        self.xdo('mousemove', *self.centre(SHUTDOWN, page='logon', expanded=True, moved=[-100, 120]), 'click', 1)
+        self.check('shutdown', page='shutdown', user='anna', focus=ACTION)
+
     def test_options_and_shut_down(self):
         self.start()
         self.xdo('key', 'alt+o')

@@ -745,13 +745,49 @@ void w2k_geometry(W2kScreen *s, int width, int height, Rect *outer, int *client_
     layout(s, &l);
     int outer_w = l.client_w + 2 * FRAME, outer_h = l.client_h + 2 * FRAME + CAPTION_HEIGHT + 1;
     /* A winlogon dialog sits one third down the free space. */
-    int x = floor_div(width - outer_w, 2), y = MAX(0, floor_div(height - outer_h, 3));
+    int x = floor_div(width - outer_w, 2) + s->moved[s->page][0],
+        y = MAX(0, floor_div(height - outer_h, 3)) + s->moved[s->page][1];
     if (outer)
         *outer = (Rect){x, y, outer_w, outer_h};
     if (client_x)
         *client_x = x + FRAME;
     if (client_y)
         *client_y = y + FRAME + CAPTION_HEIGHT + 1;
+}
+
+gboolean w2k_drag_press(W2kScreen *s, int width, int height, int x, int y)
+{
+    Rect r;
+    if (s->page == W2K_NONE || s->message)
+        return FALSE;
+    w2k_geometry(s, width, height, &r, NULL, NULL);
+    int right = r.x + r.w - FRAME - (s->page == W2K_SHUTDOWN ? CAPTION_HEIGHT : 0);   /* the close button */
+    s->dragging = r.x + FRAME <= x && x < right && r.y + FRAME <= y && y < r.y + FRAME + CAPTION_HEIGHT;
+    s->drag_x = x, s->drag_y = y;
+    return s->dragging;
+}
+
+/* The point that was pressed stays under the pointer, so on the screen. */
+gboolean w2k_drag_motion(W2kScreen *s, int x, int y)
+{
+    if (!s->dragging || (x == s->drag_x && y == s->drag_y))
+        return FALSE;
+    s->moved[s->page][0] += x - s->drag_x, s->moved[s->page][1] += y - s->drag_y;
+    s->drag_x = x, s->drag_y = y;
+    return TRUE;
+}
+
+gboolean w2k_drag_release(W2kScreen *s)
+{
+    gboolean held = s->dragging;
+    s->dragging = FALSE;
+    return held;
+}
+
+void w2k_place(W2kScreen *s, W2kPage page)
+{
+    s->moved[page][0] = s->moved[page][1] = 0;
+    s->dragging = FALSE;
 }
 
 static gboolean focusable(const Control *c)
