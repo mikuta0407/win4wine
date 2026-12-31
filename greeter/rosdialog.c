@@ -388,14 +388,6 @@ Rect ros_bar(RosScreen *s, int width, int height)
     return (Rect){cx, cy + s->assets->banner->height, s->assets->bar->width, s->assets->bar->height};
 }
 
-static void frame_line(cairo_t *cr, int x, int y, int w, int h)
-{
-    classic_rgb(cr, CLASSIC_TEXT);
-    cairo_rectangle(cr, x + 0.5, y + 0.5, w - 1, h - 1);
-    cairo_set_line_width(cr, 1);
-    cairo_stroke(cr);
-}
-
 static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
 {
     const ResDialog *t = current(s);
@@ -507,13 +499,8 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
         } else if (is_kind(c, "button")) {
             gboolean is_default = c->style & 1;   /* BS_DEFPUSHBUTTON */
             gboolean pressed = s->pressed == id;
-            const ClassicEdge *border = pressed ? &CLASSIC_PUSHED : &CLASSIC_RAISED;
-            classic_fill(cr, CLASSIC_FACE, px, py, pw, ph);
-            if (is_default || s->focus == id) {
-                frame_line(cr, px, py, pw, ph);
-                classic_edge(cr, px + 1, py + 1, pw - 2, ph - 2, border);
-            } else
-                classic_edge(cr, px, py, pw, ph, border);
+            classic_button(cr, px, py, pw, ph, is_default || s->focus == id,
+                           pressed ? &CLASSIC_PUSHED : &CLASSIC_RAISED);
             int shift = pressed ? 1 : 0;
             style.width = pw, style.height = ph, style.center = TRUE;
             text_at(s, cr, c->label, px + shift, py + shift, style);
@@ -544,9 +531,7 @@ static void draw_message(RosScreen *s, cairo_t *cr, int width, int height)
     text_at(s, cr, s->message, x + 12, top, style);
     int button_w = 75, button_h = 23;
     int ox = x + floor_div(w - button_w, 2), oy = top + text_h + 14;
-    classic_fill(cr, CLASSIC_FACE, ox, oy, button_w, button_h);
-    frame_line(cr, ox, oy, button_w, button_h);
-    classic_edge(cr, ox + 1, oy + 1, button_w - 2, button_h - 2, &CLASSIC_RAISED);
+    classic_button(cr, ox, oy, button_w, button_h, TRUE, &CLASSIC_RAISED);
     style = STYLE;
     style.width = button_w, style.height = button_h, style.center = TRUE;
     text_at(s, cr, "OK", ox, oy, style);

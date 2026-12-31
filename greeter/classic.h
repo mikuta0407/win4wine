@@ -27,6 +27,8 @@ void classic_fill(cairo_t *cr, const guint8 color[3], int x, int y, int w, int h
 void classic_edge(cairo_t *cr, int x, int y, int w, int h, const ClassicEdge *edge);
 /* DrawFocusRect: a dotted rectangle, every other pixel. */
 void classic_focus_rect(cairo_t *cr, int x, int y, int w, int h);
+/* A push button without its text; OUTLINED with the default button's black line. */
+void classic_button(cairo_t *cr, int x, int y, int w, int h, gboolean outlined, const ClassicEdge *edge);
 /* TEXT in FAMILY at PX pixels, unsmoothed, with the letter after its first
  * "&" underlined. To be freed with g_object_unref. */
 PangoLayout *classic_layout(cairo_t *cr, const char *text, gboolean bold, const char *family, int px);

@@ -50,6 +50,19 @@ void classic_focus_rect(cairo_t *cr, int x, int y, int w, int h)
     cairo_fill(cr);
 }
 
+void classic_button(cairo_t *cr, int x, int y, int w, int h, gboolean outlined, const ClassicEdge *edge)
+{
+    classic_fill(cr, CLASSIC_FACE, x, y, w, h);
+    if (outlined) {
+        classic_rgb(cr, CLASSIC_TEXT);
+        cairo_rectangle(cr, x + .5, y + .5, w - 1, h - 1);
+        cairo_set_line_width(cr, 1);
+        cairo_stroke(cr);
+        x++, y++, w -= 2, h -= 2;
+    }
+    classic_edge(cr, x, y, w, h, edge);
+}
+
 PangoLayout *classic_layout(cairo_t *cr, const char *text, gboolean bold, const char *family, int px)
 {
     PangoLayout *layout = pango_cairo_create_layout(cr);

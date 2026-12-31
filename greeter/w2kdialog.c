@@ -809,14 +809,6 @@ cairo_surface_t *w2k_background(int width, int height)
     return surface;
 }
 
-static void frame_line(cairo_t *cr, int x, int y, int w, int h)
-{
-    classic_rgb(cr, CLASSIC_TEXT);
-    cairo_rectangle(cr, x + 0.5, y + 0.5, w - 1, h - 1);
-    cairo_set_line_width(cr, 1);
-    cairo_stroke(cr);
-}
-
 /* A classic dialog window: raised frame, active caption, maybe the close button. */
 static void window(W2kScreen *s, cairo_t *cr, int x, int y, int w, int h, const char *caption, gboolean close)
 {
@@ -988,13 +980,8 @@ static void draw_button(W2kScreen *s, cairo_t *cr, const Control *c, int px, int
 {
     int pw = c->r.w, ph = c->r.h;
     gboolean pressed = s->pressed == c->id && !c->disabled;
-    const ClassicEdge *border = pressed ? &CLASSIC_PUSHED : &CLASSIC_RAISED;
-    classic_fill(cr, CLASSIC_FACE, px, py, pw, ph);
-    if ((is_default || focused) && !c->disabled) {
-        frame_line(cr, px, py, pw, ph);
-        classic_edge(cr, px + 1, py + 1, pw - 2, ph - 2, border);
-    } else
-        classic_edge(cr, px, py, pw, ph, border);
+    classic_button(cr, px, py, pw, ph, (is_default || focused) && !c->disabled,
+                   pressed ? &CLASSIC_PUSHED : &CLASSIC_RAISED);
     int shift = pressed ? 1 : 0;
     /* A caption's ink sits one pixel lower in Pango than in GDI centred the same way (measured). */
     int up = round_even(s->base_y / 12.0);
@@ -1160,10 +1147,8 @@ static void draw_message(W2kScreen *s, cairo_t *cr, int width, int height)
     Style style = STYLE;
     style.width = box.w - 24, style.wrap = TRUE;
     text_at(s, cr, s->message, box.x + 12, box.y + FRAME + CAPTION_HEIGHT + 1 + 12, style);
-    classic_fill(cr, CLASSIC_FACE, ok.x, ok.y, ok.w, ok.h);
-    frame_line(cr, ok.x, ok.y, ok.w, ok.h);
     int shift = s->message_pressed ? 1 : 0;
-    classic_edge(cr, ok.x + 1, ok.y + 1, ok.w - 2, ok.h - 2, shift ? &CLASSIC_SUNKEN : &CLASSIC_RAISED);
+    classic_button(cr, ok.x, ok.y, ok.w, ok.h, TRUE, shift ? &CLASSIC_SUNKEN : &CLASSIC_RAISED);
     style = STYLE;
     style.width = ok.w, style.height = ok.h, style.center = TRUE;
     text_at(s, cr, "OK", ok.x + shift, ok.y + shift, style);
