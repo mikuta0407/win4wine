@@ -304,12 +304,28 @@ static void release(int x, int y)
         activate(pressed);
 }
 
+static gboolean on_x(gint fd, GIOCondition condition, gpointer unused);
+
+/* Xlib reads the events that arrive while it sends a picture into its queue, where the connection's being
+ * readable no longer tells of them (as in greeter.c). */
+static guint drain_source;
+
+static gboolean drain(gpointer unused)
+{
+    (void)unused;
+    drain_source = 0;
+    on_x(-1, G_IO_IN, NULL);
+    return G_SOURCE_REMOVE;
+}
+
 static void draw(void)
 {
     cairo_surface_t *surface = w2k_render(screen, width, height);
     xwin_present(d, window, &frame, surface);
     cairo_surface_destroy(surface);
     XFlush(d);
+    if (!drain_source && XEventsQueued(d, QueuedAlready))
+        drain_source = g_idle_add(drain, NULL);
 }
 
 static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
@@ -337,9 +353,10 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
             release(e.xbutton.x, e.xbutton.y);
             changed = TRUE;
         } else if (e.type == MotionNotify) {
-            /* Only the last of the motions that wait. */
-            while (XCheckTypedWindowEvent(d, window, MotionNotify, &e))
-                ;
+            /* Only the last of the motions that wait, up to another event. */
+            XEvent next;
+            while (XPending(d) && (XPeekEvent(d, &next), next.type == MotionNotify))
+                XNextEvent(d, &e);
             if (w2k_pointer_move(screen, width, height, e.xmotion.x, e.xmotion.y) ||
                 w2k_hover(screen, width, height, e.xmotion.x, e.xmotion.y))
                 changed = TRUE;

@@ -158,9 +158,10 @@ static int moving_strip(const char *root)
                     note_dialog(d, status, FALSE);
                 held = FALSE;
             } else if (e.type == MotionNotify) {
-                /* Only the last of the motions that wait. */
-                while (XCheckTypedWindowEvent(d, mouse, MotionNotify, &e))
-                    ;
+                /* Only the last of the motions that wait, up to another event. */
+                XEvent next;
+                while (XPending(d) && (XPeekEvent(d, &next), next.type == MotionNotify))
+                    XNextEvent(d, &e);
                 if (!held || !w2k_status_move(screen, e.xmotion.x_root, e.xmotion.y_root))
                     continue;
                 w2k_status_free(status);

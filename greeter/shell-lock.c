@@ -450,10 +450,9 @@ static void w2k_wrong(void)
 
 static void w2k_reset(void)
 {
-    w2k->page = w2k_cad ? W2K_LOCKED : W2K_UNLOCK;
+    /* At its first place, wherever it was dragged before (measured of Windows 2000). */
+    w2k_turn_to(w2k, w2k_cad ? W2K_LOCKED : W2K_UNLOCK, W2K_IDC_UNLOCK_PASSWORD);
     w2k->no_cancel = w2k_xp && !w2k_cad;
-    if (!w2k_cad)
-        w2k->focus = W2K_IDC_UNLOCK_PASSWORD;
     g_string_truncate(w2k->password, 0);
     w2k_set_message(w2k, NULL, NULL);
     w2k->pressed = 0;
@@ -517,7 +516,9 @@ static Action w2k_activate(guint32 id)
         w2k_set_message(w2k, w2k_string(w2k->assets, W2K_IDS_LOCKED), text);
         g_free(text);
         g_string_truncate(w2k->password, 0);
-    } else if (id == W2K_IDCANCEL)
+    } else if (id == W2K_IDCANCEL && w2k->no_cancel)
+        g_string_truncate(w2k->password, 0);   /* the Escape key; the dialog stays */
+    else if (id == W2K_IDCANCEL)
         w2k_reset();
     return NOTHING;
 }
@@ -552,10 +553,9 @@ static Action w2k_key(const char *name, gunichar character, gboolean ctrl, gbool
     }
     if (w2k->page == W2K_LOCKED) {
         if (ctrl && alt && is(name, "Delete", "KP_Delete")) {
-            w2k->page = W2K_UNLOCK;
             g_string_assign(w2k->user, user);
             g_string_truncate(w2k->password, 0);
-            w2k->focus = W2K_IDC_UNLOCK_PASSWORD;
+            w2k_turn_to(w2k, W2K_UNLOCK, W2K_IDC_UNLOCK_PASSWORD);
         }
         return NOTHING;
     }
@@ -813,9 +813,10 @@ static int run(gboolean start_behind)
                     action = shell->release(width, height, e.xbutton.x_root, e.xbutton.y_root);
                 draw();
             } else if (e.type == MotionNotify) {
-                /* Only the last of the motions that wait. */
-                while (XCheckTypedWindowEvent(d, window, MotionNotify, &e))
-                    ;
+                /* Only the last of the motions that wait, up to another event. */
+                XEvent next;
+                while (XPending(d) && (XPeekEvent(d, &next), next.type == MotionNotify))
+                    XNextEvent(d, &e);
                 if (shell->motion(width, height, e.xmotion.x_root, e.xmotion.y_root))
                     draw();
             } else if (e.type == VisibilityNotify && e.xvisibility.state != VisibilityUnobscured) {

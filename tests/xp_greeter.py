@@ -385,6 +385,17 @@ class Classic(screens.Greeter):
         self.xdo('key', 'Escape')
         self.assertEqual(self.box('again'), (x, y, w, h))
 
+    def test_shut_down_stays(self):
+        """As on Windows (measured): its title bar does not move it."""
+        self.classic()
+        self.xdo('key', 'alt+o')
+        self.xdo('key', 'alt+s')
+        x, y, w, _ = self.box('shutdown')
+        self.xdo('mousemove', x + 100, y + 12, 'mousedown', 1)
+        self.xdo('mousemove', x + 40, y + 92, 'mouseup', 1)
+        self.xdo('mousemove', 1, 1)
+        self.assertEqual(self.box('dragged')[:3], (x, y, w))
+
     def test_the_status_dialog_is_dragged(self):
         """While the session starts the greeter is gone, and the session's splash goes on where the dialog is."""
         self.classic()

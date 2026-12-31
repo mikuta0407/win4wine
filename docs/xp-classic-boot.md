@@ -104,7 +104,8 @@ Password stay as they are, as on XP.
 
 The dialogs are dragged by their title bars, the status dialog too: at the logon from the start, and the session's
 splash goes on where it was dragged to (`_WIN4WINE_DIALOG` on the root window). "Log On to Windows" comes where the
-"Welcome to Windows" dialog was dragged to; the others open at their own places. A dialog that another one
+"Welcome to Windows" dialog was dragged to; the others open at their own places. "Shut Down Windows" cannot be
+dragged, as on XP. A dialog that another one
 opened stays behind it, with an inactive title bar.
 
 The fields are edited as on XP: Shift with the arrows, Home and End, Ctrl with the arrows, a double click for a

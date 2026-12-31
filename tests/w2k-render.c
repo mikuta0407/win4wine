@@ -13,6 +13,8 @@
  * "message_strings" (the numbers of msgina's strings), "session" (Shut Down's
  * choices in the session), "can_sleep", "can_hibernate", "action",
  * "combo_open", "highlight", "lock_message", "logon_name", "logon_date";
+ * "moved" [x, y] (the dialog's way from its first place), "message_moved" [x, y]
+ * (the message box's place);
  * what is left out is as a new screen has it. It prints, as JSON, the dialog's
  * outer rectangle and client origin, the base units, the controls that Tab
  * visits, and with "points" [[x, y]] the control at each.
@@ -100,6 +102,17 @@ int main(int argc, char **argv)
     set_text(&s->logon_name, state, "logon_name");
     set_text(&s->logon_date, state, "logon_date");
     set_text(&s->logoff_user, state, "logoff_user");
+
+    if ((v = json_get(state, "moved")) && v->type == J_ARRAY && v->items->len == 2) {
+        Rect first;
+        w2k_geometry(s, width, height, &first, NULL, NULL);
+        s->moved = (Rect){first.x + (int)((Json *)v->items->pdata[0])->number,
+                          first.y + (int)((Json *)v->items->pdata[1])->number, 1, 1};
+        s->moved_page = s->page;
+    }
+    if ((v = json_get(state, "message_moved")) && v->type == J_ARRAY && v->items->len == 2)
+        s->message_moved = (Rect){(int)((Json *)v->items->pdata[0])->number,
+                                  (int)((Json *)v->items->pdata[1])->number, 1, 1};
 
     cairo_surface_t *surface;
     if (!strcmp(page, "status")) {

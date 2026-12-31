@@ -1221,8 +1221,8 @@ static Rect *moved_of(W2kScreen *s)
 
 void w2k_turn_to(W2kScreen *s, W2kPage page, guint32 focus)
 {
-    /* XP's logon dialog stays where the welcome dialog was dragged to. */
-    if (s->assets->xp && s->page == W2K_WELCOME && page == W2K_LOGON && s->moved_page == W2K_WELCOME)
+    /* The logon dialog stays where the welcome dialog was dragged to; every other one opens at its own place. */
+    if (s->page == W2K_WELCOME && page == W2K_LOGON && s->moved_page == W2K_WELCOME)
         s->moved_page = W2K_LOGON;
     else
         s->moved.w = 0;
@@ -1258,8 +1258,8 @@ void w2k_geometry(W2kScreen *s, int width, int height, Rect *outer, int *client_
     const Rect *moved = moved_of(s);
     if (moved->w)
         x = moved->x, y = moved->y;
-    else if (s->page == W2K_HELP || (s->assets->xp && s->page == W2K_LOGON && s->from == W2K_WELCOME)) {
-        /* XP: the logon dialog comes where the welcome dialog was; its help beside that (measured). */
+    else if (s->page == W2K_HELP || (s->page == W2K_LOGON && s->from == W2K_WELCOME)) {
+        /* The logon dialog comes where the welcome dialog was; XP's help beside that (measured). */
         W2kPage page = s->page, under = s->under;
         Rect welcome;
         s->page = W2K_WELCOME, s->under = W2K_NONE;
@@ -1274,6 +1274,14 @@ void w2k_geometry(W2kScreen *s, int width, int height, Rect *outer, int *client_
         *client_x = x + FRAME;
     if (client_y)
         *client_y = y + FRAME + caption_of(s);
+}
+
+/* Whether a window at R is held by its title bar at the point. Measured: of a classic window the frame round
+ * the caption does not count, of Luna's it does. */
+static gboolean on_caption(W2kScreen *s, Rect r, int x, int y)
+{
+    int frame = s->assets->luna ? 0 : FRAME;
+    return r.x + frame <= x && x < r.x + r.w - frame && r.y + frame <= y && y < r.y + FRAME + caption_of(s);
 }
 
 static gboolean focusable(const Control *c)
@@ -1490,8 +1498,9 @@ gboolean w2k_pointer_press(W2kScreen *s, int width, int height, int x, int y, gb
         outer = message_rect(s, width, height);
     else
         w2k_geometry(s, width, height, &outer, NULL, NULL);
-    if (!s->combo_open && outer.x <= x && x < outer.x + outer.w && outer.y <= y &&
-        y < outer.y + FRAME + caption_of(s) && (s->message ? !w2k_message_ok_hit(s, width, height, x, y) : !w2k_hit(s, width, height, x, y))) {
+    /* Shut Down stays where it is, on Windows 2000 and XP (measured). */
+    if ((s->message || s->page != W2K_SHUTDOWN) && on_caption(s, outer, x, y) &&
+        !(s->message ? (guint32)w2k_message_ok_hit(s, width, height, x, y) : w2k_hit(s, width, height, x, y))) {
         s->drag = s->message ? 2 : 1;
         s->drag_x = x - outer.x, s->drag_y = y - outer.y;
         return TRUE;
@@ -2356,7 +2365,7 @@ W2kStatus *w2k_status_of_page(W2kScreen *s, int width, int height)
 gboolean w2k_status_press(W2kScreen *s, const W2kStatus *status, int x, int y)
 {
     Rect r = status->outer;
-    if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + FRAME + caption_of(s))
+    if (!on_caption(s, r, x, y))
         return FALSE;
     s->drag = 3;
     s->drag_x = x - r.x, s->drag_y = y - r.y;

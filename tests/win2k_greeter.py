@@ -194,6 +194,13 @@ class Greeter(screens.Greeter):
         blinking = state.get('focus') in (USERNAME, PASSWORD, 1953, 1954)
         self.compare(name, state, blinking)
 
+    def place(self, **state):
+        return render(self.dir / 'g.png', **state)['outer'][:2]
+
+    def from_place_of(self, other, **state):
+        """STATE's way from its first place to the dialog of the state OTHER: "moved"."""
+        return [a - b for a, b in zip(self.place(**other), self.place(**state))]
+
     def test_passwords(self):
         self.start()
         # msgina's logon dialog at once (no Ctrl+Alt+Delete by default), LightDM's first user.
@@ -228,9 +235,10 @@ class Greeter(screens.Greeter):
         self.xdo('click', 1)
         self.check('still', page='welcome', user='ben')
         self.xdo('key', 'ctrl+alt+Delete')
-        self.check('logon', page='logon', user='ben', focus=PASSWORD)
+        moved = self.from_place_of(dict(page='welcome'), page='logon')   # where the welcome dialog was
+        self.check('logon', page='logon', user='ben', focus=PASSWORD, moved=moved)
         self.xdo('key', 'shift+Tab')
-        self.check('name', page='logon', user='ben', focus=USERNAME)
+        self.check('name', page='logon', user='ben', focus=USERNAME, moved=moved)
         for _ in range(3):
             self.xdo('key', 'BackSpace')
         self.xdo('type', 'anna')
@@ -257,6 +265,58 @@ class Greeter(screens.Greeter):
         self.assertEqual(state.read_text(), 'anna')
         self.start()
         self.check('again', page='logon', user='anna', focus=PASSWORD)
+
+    def test_moving_the_dialog(self):
+        self.start()
+        state = dict(page='logon', user='anna', focus=PASSWORD)
+        self.check('first', **state)
+        x, y = self.place(page='logon')
+        # Not by the client area, nor by the frame round the caption
+        for name, at in (('client', (x + 20, y + 60)), ('above', (x + 60, y + 2)), ('left', (x + 2, y + 10)),
+                         ('below', (x + 60, y + 22))):
+            self.xdo('mousemove', *at, 'mousedown', 1, 'mousemove', at[0] + 30, at[1] + 30, 'mouseup', 1)
+            self.check(name, **state)
+        self.xdo('mousemove', x + 60, y + 10, 'mousedown', 1, 'mousemove', x + 100, y + 40, 'mousemove', x - 40, y + 130)
+        self.check('held', **state, moved=[-100, 120])
+        self.xdo('mouseup', 1, 'mousemove', x, y)
+        self.check('moved', **state, moved=[-100, 120])
+        self.xdo('mousemove', *self.centre(OPTIONS, page='logon', moved=[-100, 120]), 'click', 1)
+        # Its corner stays.
+        moved = self.from_place_of(dict(page='logon', moved=[-100, 120]), page='logon', expanded=True)
+        logon = dict(page='logon', user='anna', focus=OPTIONS, expanded=True, moved=moved)
+        self.check('expanded', **logon)
+        # Shut Down opens at its own place, and cannot be moved.
+        self.xdo('mousemove', *self.centre(SHUTDOWN, page='logon', expanded=True, moved=moved), 'click', 1)
+        self.check('shutdown', page='shutdown', user='anna', focus=ACTION)
+        x, y = self.place(page='shutdown')
+        self.xdo('mousemove', x + 60, y + 10, 'mousedown', 1, 'mousemove', x + 100, y + 40, 'mouseup', 1)
+        self.check('shutdown-stays', page='shutdown', user='anna', focus=ACTION)
+        self.xdo('key', 'Escape')
+        self.check('cancelled', **dict(logon, focus=SHUTDOWN))
+
+    def test_moving_a_message(self):
+        self.start()
+        self.xdo('type', 'wrong')
+        self.xdo('key', 'Return')
+        time.sleep(0.5)
+        state = dict(page='logon', user='anna', focus=PASSWORD)
+        self.check('message', **state, message_strings=WRONG)
+        # Its place: where the pictures with and without it begin to differ.
+        self.render(self.dir / 'without.png', domain=self.host, caret=False, **state)
+        self.render(self.dir / 'with.png', domain=self.host, caret=False, message_strings=WRONG, **state)
+        plain, box = (screens.pixels(self.dir / f'{name}.png') for name in ('without', 'with'))
+        size = len(box[0]) // SIZE[0]
+        rows = [row for row in range(SIZE[1]) if plain[row] != box[row]]
+        x = min(i // size for row in rows for i in range(len(box[row])) if plain[row][i] != box[row][i])
+        y = rows[0]
+        self.xdo('mousemove', x + 60, y + 10, 'mousedown', 1, 'mousemove', x + 130, y + 90, 'mouseup', 1)
+        self.check('moved', **state, message_strings=WRONG, message_moved=[x + 70, y + 80])
+        self.xdo('key', 'Return')
+        self.check('closed', **state)
+        self.xdo('type', 'wrong')
+        self.xdo('key', 'Return')
+        time.sleep(0.5)
+        self.check('again', **state, message_strings=WRONG)   # at its first place
 
     def test_options_and_shut_down(self):
         self.start()
@@ -323,6 +383,46 @@ class Security(screens.Display):
         self.xdo('key', 'Return')  # Lock Computer has the focus
         self.ended()
         self.assertEqual((self.ipc / 'lock-request').read_text(), 'lock\n')
+
+    def corner(self, name):
+        """The top left corner of what is on the desktop's colour."""
+        rows = screens.pixels(self.shown(name))
+        size = len(rows[0]) // self.SIZE[0]
+        plain = rows[-1]
+        ys = [y for y, row in enumerate(rows) if row != plain]
+        return min(i // size for y in ys for i in range(len(plain)) if rows[y][i] != plain[i]), ys[0]
+
+    def drag(self, x, y, dx, dy):
+        self.xdo('mousemove', x + 60, y + 10, 'mousedown', 1, 'mousemove', x + 60 + dx, y + 10 + dy, 'mouseup', 1)
+
+    def test_moving_the_dialogs(self):
+        self.start()
+        x, y = self.corner('security')
+        self.drag(x, y, 40, 60)
+        self.assertEqual(self.corner('moved'), (x + 40, y + 60))
+        self.xdo('key', 'alt+l', 'key', 'Escape')
+        self.assertEqual(self.corner('back'), (x + 40, y + 60))
+
+    @unittest.skipUnless(Path('/etc/pam.d/win4wine-lock').is_file(), 'the lock screen is not set up on this computer')
+    def test_moving_the_lock_screens_dialogs(self):
+        """Computer Locked and Unlock Computer: each opens at its first place, as on Windows (measured)."""
+        self.env.pop('WINEPREFIX', None)
+        lock = subprocess.Popen([str(BRIDGE / 'shell-lock'), '--shell', 'win2k', '--assets', str(ASSETS), '--lang', LANG],
+                                env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self.stop, lock)
+        time.sleep(3)
+        locked = self.corner('locked')
+        self.drag(*locked, -50, 70)
+        self.assertEqual(self.corner('locked-moved'), (locked[0] - 50, locked[1] + 70))
+        self.xdo('key', 'ctrl+alt+Delete')
+        unlock = self.corner('unlock')
+        self.assertEqual(unlock[0], locked[0])
+        self.drag(*unlock, 80, 40)
+        self.assertEqual(self.corner('unlock-moved'), (unlock[0] + 80, unlock[1] + 40))
+        self.xdo('key', 'Escape')
+        self.assertEqual(self.corner('locked-again'), locked)
+        self.xdo('key', 'ctrl+alt+Delete')
+        self.assertEqual(self.corner('unlock-again'), unlock)
 
     def test_task_manager_and_cancel(self):
         self.start()
