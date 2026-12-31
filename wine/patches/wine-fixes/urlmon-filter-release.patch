@@ -1,0 +1,163 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] urlmon: free a MIME filter when the binding is done
+
+Purpose: XP's shell rewrites Desktop.htt, the page that it shows while the
+desktop's icons are hidden, when the wallpaper changes. It opens the file
+without sharing, which failed because the first download of the page still
+had it open, so the old wallpaper stayed.
+Wine before: the binding holds the filter until its last reference goes,
+and the filter holds the binding (pProtocol and the sink that it gets in
+Start) until it is freed. Neither was ever freed, nor was the file closed.
+Change: count the references that go through the interfaces given to the
+filter apart from the others. When no others are left, release the filter.
+The object is freed when the filter's references are gone too. Until then
+the others together hold one of them, so no thread reads the object after
+giving up its last reference, also when several release it at once.
+Evidence: tests/mime-filter.c opens the file for writing after the binding:
+"still open" before, "closed" and no filter references after. A
+WINEDEBUG=+urlmon log of XP's shell showed the last reference of the
+binding staying, and /proc showed explorer with Desktop.htt open.
+Scope: all programs that read a file or page through a MIME filter.
+Upstream: good: a leak, with a probe.
+---
+ dlls/urlmon/bindprot.c    |   61 ++++++++++++++++++++++++++++++++-------------
+ dlls/urlmon/urlmon_main.h |    2 +
+ 2 files changed, 45 insertions(+), 18 deletions(-)
+
+diff --git a/dlls/urlmon/bindprot.c b/dlls/urlmon/bindprot.c
+--- a/dlls/urlmon/bindprot.c
++++ b/dlls/urlmon/bindprot.c
+@@ -301,36 +301,44 @@
+     BindProtocol *This = impl_from_IInternetProtocolEx(iface);
+     LONG ref = InterlockedIncrement(&This->ref);
+     TRACE("(%p) ref=%ld\n", This, ref);
++    /* A MIME filter may still call us after the last other reference is gone. */
++    if(ref == 1)
++        InterlockedIncrement(&This->object_ref);
+     return ref;
+ }
+ 
++static void release_mime_filter(BindProtocol *This)
++{
++    IInternetProtocol *handler;
++    IInternetProtocolSink *sink_handler;
++
++    handler = InterlockedExchangePointer((void**)&This->protocol_handler,
++            &This->default_protocol_handler.IInternetProtocol_iface);
++    sink_handler = InterlockedExchangePointer((void**)&This->protocol_sink_handler,
++            &This->default_protocol_handler.IInternetProtocolSink_iface);
++
++    if(sink_handler && sink_handler != &This->default_protocol_handler.IInternetProtocolSink_iface)
++        IInternetProtocolSink_Release(sink_handler);
++    if(handler && handler != &This->default_protocol_handler.IInternetProtocol_iface)
++        IInternetProtocol_Release(handler);
++}
++
+ static void release_protocol_handler(BindProtocol *This)
+ {
+     if(This->protocol) {
+         IInternetProtocol_Release(This->protocol);
+         This->protocol = NULL;
+     }
+-    if(This->protocol_handler && This->protocol_handler != &This->default_protocol_handler.IInternetProtocol_iface) {
+-        IInternetProtocol_Release(This->protocol_handler);
+-        This->protocol_handler = &This->default_protocol_handler.IInternetProtocol_iface;
+-    }
+-    if(This->protocol_sink_handler &&
+-       This->protocol_sink_handler != &This->default_protocol_handler.IInternetProtocolSink_iface) {
+-        IInternetProtocolSink_Release(This->protocol_sink_handler);
+-        This->protocol_sink_handler = &This->default_protocol_handler.IInternetProtocolSink_iface;
+-    }
++    release_mime_filter(This);
+     if(This->protocol_unk) {
+         IUnknown_Release(This->protocol_unk);
+         This->protocol_unk = NULL;
+     }
+ }
+ 
+-static ULONG WINAPI BindProtocol_Release(IInternetProtocolEx *iface)
++static ULONG release_object(BindProtocol *This)
+ {
+-    BindProtocol *This = impl_from_IInternetProtocolEx(iface);
+-    LONG ref = InterlockedDecrement(&This->ref);
+-
+-    TRACE("(%p) ref=%ld\n", This, ref);
++    LONG ref = InterlockedDecrement(&This->object_ref);
+ 
+     if(!ref) {
+         release_protocol_handler(This);
+@@ -358,6 +366,22 @@
+     return ref;
+ }
+ 
++static ULONG WINAPI BindProtocol_Release(IInternetProtocolEx *iface)
++{
++    BindProtocol *This = impl_from_IInternetProtocolEx(iface);
++    LONG ref = InterlockedDecrement(&This->ref);
++
++    TRACE("(%p) ref=%ld\n", This, ref);
++
++    if(!ref) {
++        /* Only the MIME filter may still use this object, and this object is what keeps the filter. */
++        release_mime_filter(This);
++        release_object(This);
++    }
++
++    return ref;
++}
++
+ static HRESULT WINAPI BindProtocol_Start(IInternetProtocolEx *iface, LPCWSTR szUrl,
+         IInternetProtocolSink *pOIProtSink, IInternetBindInfo *pOIBindInfo,
+         DWORD grfPI, HANDLE_PTR dwReserved)
+@@ -635,13 +659,13 @@
+ static ULONG WINAPI ProtocolHandler_AddRef(IInternetProtocol *iface)
+ {
+     BindProtocol *This = impl_from_IInternetProtocol(iface);
+-    return IInternetProtocolEx_AddRef(&This->IInternetProtocolEx_iface);
++    return InterlockedIncrement(&This->object_ref);
+ }
+ 
+ static ULONG WINAPI ProtocolHandler_Release(IInternetProtocol *iface)
+ {
+     BindProtocol *This = impl_from_IInternetProtocol(iface);
+-    return IInternetProtocolEx_Release(&This->IInternetProtocolEx_iface);
++    return release_object(This);
+ }
+ 
+ static HRESULT WINAPI ProtocolHandler_Start(IInternetProtocol *iface, LPCWSTR szUrl,
+@@ -853,13 +877,13 @@
+ static ULONG WINAPI ProtocolSinkHandler_AddRef(IInternetProtocolSink *iface)
+ {
+     BindProtocol *This = impl_from_IInternetProtocolSinkHandler(iface);
+-    return IInternetProtocolEx_AddRef(&This->IInternetProtocolEx_iface);
++    return IInternetProtocol_AddRef(&This->default_protocol_handler.IInternetProtocol_iface);
+ }
+ 
+ static ULONG WINAPI ProtocolSinkHandler_Release(IInternetProtocolSink *iface)
+ {
+     BindProtocol *This = impl_from_IInternetProtocolSinkHandler(iface);
+-    return IInternetProtocolEx_Release(&This->IInternetProtocolEx_iface);
++    return IInternetProtocol_Release(&This->default_protocol_handler.IInternetProtocol_iface);
+ }
+ 
+ static HRESULT WINAPI ProtocolSinkHandler_Switch(IInternetProtocolSink *iface,
+@@ -1470,6 +1494,7 @@
+     ret->default_protocol_handler.IInternetProtocolSink_iface.lpVtbl = &InternetProtocolSinkHandlerVtbl;
+ 
+     ret->ref = 1;
++    ret->object_ref = 1;
+     ret->apartment_thread = GetCurrentThreadId();
+     ret->notif_hwnd = get_notif_hwnd();
+     ret->protocol_handler = &ret->default_protocol_handler.IInternetProtocol_iface;
+diff --git a/dlls/urlmon/urlmon_main.h b/dlls/urlmon/urlmon_main.h
+--- a/dlls/urlmon/urlmon_main.h
++++ b/dlls/urlmon/urlmon_main.h
+@@ -211,6 +211,8 @@
+     LPWSTR mime;
+     IUri *uri;
+     BSTR display_uri;
++
++    LONG object_ref;  /* references from the MIME filter, plus one for all of ref together */
+ }  BindProtocol;
+ 
+ HRESULT create_binding_protocol(BindProtocol**);

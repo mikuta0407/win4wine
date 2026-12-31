@@ -1,0 +1,75 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] urlmon: report the type that a MIME filter gives its output
+
+Purpose: XP's desktop with its icons hidden is a page, Desktop.htt
+(Active Desktop). shell32's filter turns it from text/webviewhtml into
+text/html. Internet Explorer's engine was told text/webviewhtml, and
+opened the page in a window of its own instead of on the desktop.
+Windows behavior: a filter reports the type of its output with
+BINDSTATUS_FILTERREPORTMIMETYPE (documented), and the program gets that
+type.
+Wine before: "unsupported ulStatusCode 27"; the program got the type of
+the input, and the object was created for that type.
+Change: keep the type that the filter reports while it is started, and
+report it instead of the input's. The filter gets the caller's string,
+since the stored one can now change while it is started.
+Evidence: tests/mime-filter.c; in a real XP SP3 the program gets text/html
+as the type and as the data's format. A WINEDEBUG=+urlmon log of XP's shell shows
+the filter reporting text/html, and the page then stays on the desktop.
+Scope: all programs that read a type with a filter that reports another.
+Upstream: good: implements a documented status, small, with a probe.
+---
+ dlls/urlmon/bindprot.c | 13 +-
+
+diff --git a/dlls/urlmon/bindprot.c b/dlls/urlmon/bindprot.c
+--- a/dlls/urlmon/bindprot.c
++++ b/dlls/urlmon/bindprot.c
+@@ -187,7 +187,7 @@
+     return !(This->pi & PI_APARTMENTTHREADED) || (is_apartment_thread(This) && !This->continue_call);
+ }
+ 
+-static HRESULT handle_mime_filter(BindProtocol *This, IInternetProtocol *mime_filter)
++static HRESULT handle_mime_filter(BindProtocol *This, IInternetProtocol *mime_filter, const WCHAR *mime)
+ {
+     PROTOCOLFILTERDATA filter_data = { sizeof(PROTOCOLFILTERDATA), NULL, NULL, NULL, 0 };
+     HRESULT hres;
+@@ -202,7 +202,7 @@
+     This->protocol_handler = mime_filter;
+ 
+     filter_data.pProtocol = &This->default_protocol_handler.IInternetProtocol_iface;
+-    hres = IInternetProtocol_Start(mime_filter, This->mime, &This->default_protocol_handler.IInternetProtocolSink_iface,
++    hres = IInternetProtocol_Start(mime_filter, mime, &This->default_protocol_handler.IInternetProtocolSink_iface,
+             &This->IInternetBindInfo_iface, PI_FILTER_MODE|PI_FORCE_ASYNC,
+             (HANDLE_PTR)&filter_data);
+     if(FAILED(hres)) {
+@@ -231,7 +231,7 @@
+             && (mime_filter = get_mime_filter(mime))) {
+         TRACE("Got mime filter for %s\n", debugstr_w(mime));
+ 
+-        hres = handle_mime_filter(This, mime_filter);
++        hres = handle_mime_filter(This, mime_filter, mime);
+         IInternetProtocol_Release(mime_filter);
+         if(FAILED(hres))
+             FIXME("MIME filter failed: %08lx\n", hres);
+@@ -239,7 +239,8 @@
+ 
+     if(This->reported_mime || verified || !(This->pi & PI_MIMEVERIFICATION)) {
+         This->reported_mime = TRUE;
+-        IInternetProtocolSink_ReportProgress(This->protocol_sink, BINDSTATUS_MIMETYPEAVAILABLE, mime);
++        /* A filter may have reported the type of what it returns while it was started. */
++        IInternetProtocolSink_ReportProgress(This->protocol_sink, BINDSTATUS_MIMETYPEAVAILABLE, This->mime);
+     }
+ }
+ 
+@@ -910,6 +911,11 @@
+         mime_available(This, status_text, TRUE);
+         break;
+ 
++    case BINDSTATUS_FILTERREPORTMIMETYPE:
++        free(This->mime);
++        This->mime = wcsdup(status_text);
++        break;
++
+     default:
+         FIXME("unsupported ulStatusCode %lu\n", status_code);
+     }
