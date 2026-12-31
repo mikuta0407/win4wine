@@ -3,12 +3,13 @@
 //
 // A new Wine that arrives while programs run from the old one waits beside
 // it, as DIR.next; the next login (session/supervisor.c) or the next
-// scripts/setup.sh takes it once the old one is free.
+// scripts/setup.sh takes it once the old one is free. Meanwhile setup.sh
+// prepares the shells' templates with it, from there.
 //
 //	w4w wine-install --in-use DIR           status 0 while a wineserver runs from DIR
 //	w4w wine-install --prefix-in-use PREFIX status 0 while a Wine runs in PREFIX
 //	w4w wine-install --take DIR             put DIR.next in DIR's place, unless
-//	                                        DIR is in use; status 1 when it stays
+//	                                        either is in use; status 1 when it stays
 package wineinstall
 
 import (
@@ -91,7 +92,9 @@ func Take(dir string) (bool, error) {
 		return true, nil
 	}
 	// The wineserver of a session that just ended stays for a few seconds.
-	for end := time.Now().Add(patience); InUse(dir); time.Sleep(200 * time.Millisecond) {
+	// And setup.sh may be preparing a template with the new one: its programs
+	// would lose their files in the middle of it.
+	for end := time.Now().Add(patience); InUse(dir) || InUse(next); time.Sleep(200 * time.Millisecond) {
 		if time.Now().After(end) {
 			return false, nil
 		}

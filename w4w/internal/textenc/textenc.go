@@ -9,6 +9,7 @@ import (
 	_ "embed"
 	"fmt"
 	"os"
+	"regexp"
 	"strings"
 	"sync"
 	"unicode/utf16"
@@ -386,4 +387,16 @@ func CP1252Strict(data []byte) string {
 		b.WriteRune(r)
 	}
 	return b.String()
+}
+
+var lineEnd = regexp.MustCompile(`\r\n|[\n\r\v\f\x1c-\x1e\x{85}\x{2028}\x{2029}]`)
+
+// Lines are the lines of TEXT without their ends. Besides newlines, a form
+// feed and Unicode's separators end a line.
+func Lines(text string) []string {
+	lines := lineEnd.Split(text, -1)
+	if last := len(lines) - 1; lines[last] == "" {
+		lines = lines[:last]
+	}
+	return lines
 }

@@ -11,7 +11,7 @@
 
 | Item | Details |
 |---|---|
-| OS | Debian 13 (recommended) or 12, Ubuntu 24.04 or 26.04, Fedora 45, Arch Linux (NixOS is [experimental](nixos.en.md) and installed differently) |
+| OS | Debian 13 (recommended) or 12, Ubuntu 24.04 or 26.04, Fedora 45, Arch Linux (Solus is experimental; NixOS is [experimental](nixos.en.md) and installed differently) |
 | CPU | x86_64 (ARM64 is [experimental](setup.en.md#arm64-machines)) |
 | Free disk space | A release: 10 GB or more<br>Building from source (master, Debian 12): 40 GB or more |
 | User | a normal user who can use `sudo` |
@@ -97,7 +97,7 @@ Start → All Programs → Settings → "win4wine Settings" → "Update"
 
 - It updates all installed shells.
 - **Keep the Windows ISO where it was.** A new version may use more files from it. If the ISO is not there, the update changes nothing and says where to put it.
-- You can go on working. The new version is used from the next login.
+- You can go on working. The new version is used from the next login. The computer may be a little slower until the update has finished.
 - If your version has no win4wine Settings, update from a terminal as below.
 
 ### From a terminal
@@ -114,7 +114,7 @@ scripts/setup.sh --shell xp --greeter   # the options you used the first time; -
 - git reports a "detached HEAD". That is fine.
 
 > [!IMPORTANT]
-> The first login after an update can take several minutes. Please do not turn the computer off.
+> The first login after an update can take longer than usual. Please do not turn the computer off.
 
 ### From a version with separate environments
 

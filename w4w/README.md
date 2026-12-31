@@ -1,9 +1,9 @@
 # w4w
 
 One Go binary for win4wine's tools. They were Python scripts once: each
-subcommand took the place of one, with the same arguments and the same
-results (stdout, exit status, files and registry contents, byte for byte),
-and the scripts are gone. `w4w` with no argument lists the subcommands.
+subcommand took the place of one, with the same options and the same results
+(exit status, installed files and registry contents). `w4w` with no argument
+lists the subcommands.
 
     w4w/build.sh          builds CHECKOUT/.local/bin/w4w
     w4w/build.sh --path   the same, quietly, and prints the binary's path
@@ -29,7 +29,7 @@ those of w4w run .local/bin/w4w (tests/lib/w4w.py builds it).
     binary formats (hive cells, PE headers and resources, ISO offsets, file
     sizes over 2 GB), for DWORD and QWORD registry values and for counts
     read from files. pe.Slice treats a negative bound as one that overflowed
-    (past the end), since the Python code never slices with negative bounds.
+    (past the end).
 - Before each commit:
 
       gofmt -l .                       # prints nothing
@@ -40,11 +40,11 @@ those of w4w run .local/bin/w4w (tests/lib/w4w.py builds it).
   and run the tests at least once with a 386 binary (`GOARCH=386 go test
   ./...` runs on an amd64 host). A 386 binary outside CHECKOUT/.local/bin
   needs `W4W_ROOT=CHECKOUT`.
-- Keep the behavior: what a command prints, its exit status and the files
-  and registry it writes were verified byte for byte against the Python
-  scripts it replaced. A change to them is a change of behavior: check it on
-  real inputs (same files with cmp, the .reg text or `wine reg export` of
-  the prefixes). On an error w4w prints one line, `w4w CMD: message`.
+- Keep the behavior: the options, the exit statuses and the files and registry
+  contents written. The wording of messages and the layout of JSON files may
+  change. Check a change to the rest on real inputs (same files with cmp, the
+  .reg text or `wine reg export` of the prefixes). On an error w4w prints one
+  line, `w4w CMD: message`.
 - No Microsoft data in the repository, test fixtures included: tests that
   need real files read the user's local media under .local/ (or a folder an
   environment variable names) and skip without it. testkit.VersionPE makes
@@ -58,167 +58,55 @@ those of w4w run .local/bin/w4w (tests/lib/w4w.py builds it).
     testdata/deccmp/            cp932/cp1252/UTF-8 decoding, for the codecs
 
 A command package has `func Main(args []string) int`; main.go runs it as
-`exit.Run("w4w "+name, ...)`, which turns a panic into Python's ending (see
+`exit.Run("w4w "+name, ...)`, which turns a panic into a message and a status (see
 exit below). Packages other commands use (xpreg, registry, samefile, media,
 hive, manifests, ...) export the functions they call.
 
 ## Shared helpers
 
-### winerun: running programs and Wine
-
-- `Root()`: the checkout (Python's `Path(__file__).resolve().parents[1]`):
-  `$W4W_ROOT`, else two folders above the binary (CHECKOUT/.local/bin/w4w).
-  Helpers under .local/ and repository files are found from it.
-- `Run(Opts, cmd...) (status, error)` and `Output(Opts, cmd...) (stdout,
-  status, error)` are subprocess.run. `Opts{Env, Check, Timeout, Quiet,
-  Stdin, Stdout, Stderr, Dir, NoStdin}`. Check gives a `*CalledProcessError`
-  for a nonzero status (its message is Python's), Timeout a
-  `*TimeoutError`. A status killed by a signal is negative, as in Python.
-- `Env(base, "K=V"...)` is `dict(os.environ, K=V)` (base nil: os.Environ());
-  `Unset(env, names...)`, `Getenv(env, name)`.
-- `WindowsPath(p)` ("Z:" + backslashes), `HexBytes`.
-- `LoginName()`: pwd.getpwuid(os.getuid()).pw_name.
-
-### exit: SystemExit and uncaught exceptions
-
-- `exit.Fail(format, ...)` is `SystemExit(message)` (status 1),
-  `exit.Code(n)` is `sys.exit(n)`. Return `exit.Report(prog, err)` from Main,
-  or panic with the `*exit.Error` from deep code.
-- Any other panic is an uncaught exception: its message on stderr, status 1.
-  So code that would raise in Python may simply panic (a decode error, a
-  KeyError), as long as no Python caller catches it.
-- `exit.OSError(err)` formats an error as `str(OSError)`:
-  `[Errno 2] No such file or directory: 'path'`. `exit.Strerror(errno)`.
-
-### argparse
-
-`argparse.New(prog, description)` (-h/--help added), then
-`Option(Arg{...}, "--name", "-n")`, `Positional("name", Arg{...})` or
-`Add(names, Arg)`, `Subparsers(dest, required).AddParser(name, help)`;
-`Parse(args)` gives a Namespace (`String`, `Bool`, `Strings`, `IsSet`) or an
-`*exit.Error` (usage and message on stderr, status 2, as Python). Arg has
-Action (Store, StoreTrue, Append, Help), Nargs, Choices, Default, Type (a
-converter returning `argparse.TypeError{Msg}` for argparse.ArgumentTypeError),
-TypeName, Metavar, Help, Required. Abbreviated long options, `--opt=value`
-and Python 3.13's matching rules work as in Python.
-
-### Python's text semantics
-
-- pystr: `SplitLines` (str.splitlines: also \v \f \x1c-\x1e \x85 \u2028
-  \u2029, which matters for latin-1 decoded INFs), `Strip`/`LStrip`/
-  `RStrip`/`StripChars`/`Fields` (Unicode whitespace as str.isspace, which
-  includes \x1c-\x1f, \x85 and \xa0), `SplitN` (str.split with maxsplit),
-  `Lower` (str.lower, U+0130 and final sigma included),
-  `Slice(s, n)` (s[:n] in code points, negative n too), `Repr` (repr() of a
-  str), `Sorted` (sorted() of strs: code point order).
-- textenc: `Latin1`, `CP1252`, `CP932`, `GBK` (bytes.decode(..., 'replace');
-  cp932.txt and tables_gbk.go are generated from Python's own codecs: the
-  code page mappings, no Microsoft data), `Decode(data, name)`,
-  `UTF8Replace`, `ReadUTF8Replace`,
-  `UTF16`/`UTF16LE` (strict: panic with a `*DecodeError` where Python
-  raises), `UTF16Replace`/`UTF16LEReplace`, `UTF16Bytes` (BOM + LE, as
-  encode('utf-16')), `UTF16LEBytes`, `WriteUTF16(path, text)` (write_text(text,
-  encoding='utf-16'); no newline translation on Linux), `Universal`
-  (universal newlines of read_text()).
-- pyint: `Parse(text, base)`/`ParseBig` are int(text, base): whitespace,
-  sign, underscores, 0x/0o/0b with base 0, Unicode decimal digits; errors
-  carry Python's ValueError message. `Must` panics with it.
-- pyjson: `Object` (a dict: insertion order), `Dumps`, `DumpsIndent`,
-  `DumpsOpts(v, Options{Indent, SortKeys, Unicode})` as json.dumps
-  (ensure_ascii unless Unicode, which is ensure_ascii=False; ", " and ": ",
-  indent=0 newlines, Python's float repr, NaN/Infinity);
-  `Loads`/`Load`/`LoadObject` as json.loads (numbers stay json.Number,
-  NaN/Infinity accepted, lone surrogates kept); `Quote`.
-  Names that are not UTF-8 round-trip as \udc80-\udcff (surrogateescape).
-- omap: `omap.New[K, V]()`, an ordered map (Set, Get, SetDefault,
-  Keys, Len, All). For `d.setdefault(k, []).append(x)` store a
-  pointer (`omap.Map[string, *[]string]`) so the value can be changed in
-  place.
-- pypath: pathlib's `Join` (an absolute part starts over), `Clean`, `Name`,
-  `Suffix`, `Parent`, `Parts`, `Resolve` (strict=False), `ResolveStrict`.
-- pywalk: `Walk(top, fn(dir, *dirs, files))` is os.walk of Python 3.14:
-  directory order as the file system gives it (not sorted), symbolic links
-  to folders listed in dirs but not entered, and `*dirs` can be changed to
-  prune, as `dirnames[:] = ...`.
-
-### Formats
-
-- pe: `Parse(data)` (headers, sections, resource RVA), `Offset(rva)` (the
-  first section holding it), `Entries(at)` (resource directory entries,
-  named then IDs), `U16`/`U32`, `Slice` (Python's slice clamping).
-- etree: `Parse`/`ParseBytes` as xml.etree.ElementTree: tags as
-  "{namespace}local", `Get`, `Iter(tag)`, `FindAll`, `Find`, Text, Tail;
-  UTF-16 and BOMs, attribute-value whitespace normalized as expat does.
-- hive: a reader of regf hives (Open, Key, Subkeys, Values, Export,
-  ValueLine).
-- xattr: `Get`, `List`, `Set`, `Remove`, with follow true or false
-  (os.getxattr(..., follow_symlinks=...)).
-- samefile: whether a staged file is still its source's copy, remembered
-  in the prefix; **call `samefile.Save()` before the command returns**
-  (Python saved it at exit with atexit).
-
-### The extractors
-
-The extract package has what the four extractors share: `Files(top)`
-(sorted() of rglob's files: pathlib orders paths by their parts, not as
-strings), `IterDir` (iterdir's unsorted order), `Run` (check=True,
-stdout to /dev/null), `CopyFile`, `Entry` and `Manifest` (manifest.json),
-`SetupSources` and `ANSICodePage` (TXTSETUP.SIF), `DecodeANSI` (text in
-the medium's code page: 932, 936, 1252), `Compressed` (NAME.EX_) and `IsX86`.
-They take TMPDIR for their temporary folders, as Python's tempfile does
-(Windows 7's install.wim is over 2 GB: keep TMPDIR off a small tmpfs).
-
-### The shell prefixes (win7, reactos)
-
-shellprefix has what `w4w win7` and `w4w reactos` share:
-`Prefix{Path, Wine, Lang, Env}` with `Run`/`Try`/`Call` (wine with output
-to /dev/null, check and timeout as their run(); errors panic), `Wait`,
-`Kill`, `WineRoot`; `ResolveWine` (shutil.which + resolve(strict=True)),
-`Env` (the prefix's environment), `Place` (copy through a 0600 temporary
-file unless equal: filecmp.cmp), `CopyFile`/`CopyTree` (shutil's),
-`RegistryValues` (registry_values()), `Glob`/`RGlob` (sorted pathlib
-globs), `IterDir` (unsorted, for first-match lookups by case), `ReadText`
-(strict UTF-8, universal newlines) and `WindowsC`.
-
-### The XP prefix commands
-
-create, stage, extras, migrate and pins call each other
-in-process where the Python modules imported each other (stage.Prepare,
-stage.Stage, extras.State/Stage, create.Create, pins.Run with an
-environment). What they share beyond the packages above:
-
-- pyshutil: shutil's copyfile, copy, copy2, copystat (with xattrs) and
-  copytree, unlink(missing_ok=True), pathlib's `glob('*')` (unsorted) and
-  `rglob` (3.14's order), is_file/is_dir/exists/is_symlink.
-- xputil: read_text/write_text, `Run`/`RunQuiet`/`Capture` as
-  subprocess.run (raising panics), `Regedit` (a named .reg file in a new
-  temporary folder, as the scripts' TemporaryDirectory blocks), `Which`.
-- tempfile.NamedTemporaryFile makes files with mode 0600, and the staged
-  DLLs keep it: use os.CreateTemp, not a file of your own mode.
+- winerun runs Wine and other programs: `Run`, `Output` (`Opts`: Env, Check,
+  Timeout, ...), `Env`, `EnvOr`, `WindowsPath`, `LoginName`, and `Root()`, the
+  checkout: `$W4W_ROOT`, else two folders above the binary.
+- exit: `exit.Fail(format, ...)` is a message and status 1, `exit.Code(n)` a
+  status. Return `exit.Report(prog, err)` from Main, or panic with either from
+  deep code. Any other panic is its message on stderr and status 1, so code
+  may panic where it cannot go on.
+- cli: the flag package, with options before, between or after the other
+  arguments (`New`, `Choice`, `Command`, `Parse`, `Fail`). Wrong arguments are
+  status 2.
+- files: file tests, copies (`Copy`, `Clone` with times and attributes,
+  `CopyTree`), sorted listings (`List`, `Glob`), `Find` (without regard to
+  case) and `Resolve`.
+- jsonfile: reads and writes JSON files. Decode into a struct where the keys
+  are known, into an `Object` where the others must be kept. Numbers in an
+  `Object` are float64: use a struct with int64 for more than 53 bits.
+- number: the numbers of INF files, manifests and .reg files.
+- textenc: `Latin1`, `CP1252`, `CP932`, `GBK` (U+FFFD for bad data; the tables
+  are the code page mappings, no Microsoft data), `Decode(data, name)`, UTF-8
+  and UTF-16 (strict ones panic with a `*DecodeError`, the Replace ones do
+  not), `WriteUTF16`, `Universal` (newlines) and `Lines`.
+- omap: a map in the order of insertion, for anything that is printed or
+  written in order. For lists that grow, store a pointer
+  (`omap.Map[string, *[]string]`).
+- xmltree: an XML document as a tree, names as "{namespace}local", UTF-16 too.
+- pe (headers, sections, resources), hive (a reader of regf hives), xattr.
+- samefile: whether a staged file is still its source's copy, remembered in the
+  prefix; **call `samefile.Save()` before the command returns**.
+- extract: what the four extractors share. They take TMPDIR for their temporary
+  folders (Windows 7's install.wim is over 2 GB: keep it off a small tmpfs).
+- shellprefix: what the shells' prefixes share: `Prefix` with `Run`, `Try`,
+  `Call`, `Wait` and `Kill`, `Place` (through a temporary file of mode 0600,
+  unless equal), `RegistryValues`, `RGlob`, `ReadText`, `WindowsC`.
+- xputil: the same for the XP commands (create, stage, extras, migrate, pins),
+  which call each other in-process.
 
 ## Pitfalls
 
-- Python's str methods differ from Go's strings package: split()/strip()
-  use Unicode whitespace, splitlines() breaks on more than \n and \r,
-  lower() is not strings.ToLower in every case, `\d`/`\s`/`\w` in Python's
-  re are Unicode. Use pystr and write the character classes out (see
-  progress's nonSpace).
-- Python decodes strictly unless told otherwise: bytes.decode() or
-  read_text() on bad data raises and the script stops with status 1. Use
-  the strict decoders, and the Replace ones only where Python passes
-  errors='replace'.
-- media.ResourceIDs returns media.Named (-1) for a name (None in Python).
-  ResourcePayloads returns what it read so far together with the error, as
-  the Python generator had yielded those before raising.
-- dict order: Python keeps insertion order. Use omap or pyjson.Object, never
-  a Go map, for anything that is printed or written in order.
-- os.walk order is the file system's, not sorted: use pywalk.
+- `textenc.Lines` ends a line at more than \n and \r (\v, \f, \x1c-\x1e, \x85,
+  \u2028, \u2029), as INF files decoded as latin-1 need.
+- media.ResourceIDs returns media.Named (-1) for a name. ResourcePayloads
+  returns what it read so far together with an error.
 - Root() depends on where the binary is; tests with a binary elsewhere set
   W4W_ROOT.
-- python3-hivex, which the Python hive-to-reg used, raises on a key that
-  lacks a value it is asked for, so that script stopped (status 1, no
-  output) on a SOFTWARE hive whose namespace keys lack a default or
-  LocalizedString value, such as Windows 7's. `w4w hive-to-reg` does the
-  same on purpose.
-- Python's int() of floats truncates and `//`/`%` floor: negative numbers
-  give other results than Go's / and % (see progress's clock).
+- `w4w hive-to-reg` stops (status 1, no output) on a SOFTWARE hive whose
+  namespace keys lack a default or LocalizedString value, such as Windows 7's.

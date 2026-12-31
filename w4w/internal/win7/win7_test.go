@@ -112,3 +112,25 @@ func TestThemeFilesReplaceWine(t *testing.T) {
 		}
 	}
 }
+
+// "Resources" and "resources" are one folder on a file system that ignores case, as with a link here: it stays.
+func TestThemeFilesOneFolder(t *testing.T) {
+	dest := t.TempDir()
+	windows := filepath.Join(dest, "drive_c/windows")
+	theme := filepath.Join(windows, "resources/Themes/mine.theme")
+	if err := os.MkdirAll(filepath.Dir(theme), 0o777); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(theme, nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("resources", filepath.Join(windows, "Resources")); err != nil {
+		t.Fatal(err)
+	}
+	themeFiles(dest, t.TempDir())
+	for _, path := range []string{theme, filepath.Join(windows, "Resources")} {
+		if _, err := os.Stat(path); err != nil {
+			t.Error(err)
+		}
+	}
+}

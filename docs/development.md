@@ -16,7 +16,7 @@
 | `scripts/` | まとめて入れる（`setup.sh`）、開発用の chroot（`debian.sh`）、ARM64 で Box64 を通す Wine（`box64-wine.sh`）と、それに要る x86-64 のライブラリ（`box64-libs.sh`） |
 | `flake.nix`、`nix/` | NixOS のパッケージとモジュール（[nixos.md](nixos.md)）。`setup.sh` や `build.sh` に必要なものが増えたら、ここにも足す |
 | `tests/` | 統合試験と、Wine と実際の XP の両方で動かす公開 API のプローブ（C） |
-| `xp-explorer/helpers/` | XP のシェルの補助プログラム: 通知領域（`xptray.c`）、自動再生（`autoplay.c`）、Linux の列と「Linux の端末で開く」（`linuxcols.c`）、「ファイル名を指定して実行」の Linux のコマンド（`linuxrun.c`）、ReactOS の入力候補（`roscomplete.c`）、ネットワーク プロバイダー（`linuxnp.c`）、共有とアカウントのプロバイダー（`linuxshare.c`、`linuxaccounts.c`）、「ユーザー アカウント」の入口（`linuxusers.c`） |
+| `xp-explorer/helpers/` | XP のシェルの補助プログラム: 通知領域（`xptray.c`）、自動再生（`autoplay.c`）、Linux の列と「Linux の端末で開く」（`linuxcols.c`）、「ファイル名を指定して実行」の Linux のコマンド（`linuxrun.c`）、「マウスのプロパティ」の「スクロール」タブ（`linuxscroll.c`）、ReactOS の入力候補（`roscomplete.c`）、ネットワーク プロバイダー（`linuxnp.c`）、共有とアカウントのプロバイダー（`linuxshare.c`、`linuxaccounts.c`）、「ユーザー アカウント」の入口（`linuxusers.c`） |
 | `Dockerfile`, `docker/` | Docker でのビルドと、ブラウザーで使うセッション（`desktop.sh`）。[setup.md](setup.md#docker) を参照。パッケージの一覧は `.github/workflows/wine.yml` と `setup.sh` の写しなので、変えるときは両方を直します |
 | `resources/` | 自前のアイコン（.iso のアイコンなど）。描き方はリポジトリの直下の `XP-Style Icon Guide.md` |
 | `localres/`, `.local/` | ISO、取り出したファイル、prefix、ビルド、ログ、画面。**Git の管理外です** |
@@ -111,7 +111,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/shown-file-system.c` | プログラムには C: が NTFS のまま見え、シェルのプロパティに出す名前は Linux のもの（引数: `C:\ ext4 Z:\dev\shm tmpfs`） |
 | `tests/ncm-frames.c` | `SPI_SETNONCLIENTMETRICS` でタイトル バーを高くしたとき、開いている窓（`WM_SETTINGCHANGE` を DefWindowProc に渡さない窓、渡す窓、子プロセスの窓）の枠が変わり、クライアント領域の大きさが変わらないか（`win32u-refit-frames`。参照機の Windows 7、XP、Windows 2000 と同じ。どのシェルのセッションでも。終わりに元の高さに戻す。PASS/FAIL） |
 | `tests/desktop-listview.c` | user32 の序数 2000 が TRUE を返し、デスクトップのリスト ビューが透明（`CLR_NONE`、`LVS_EX_TRANSPARENTBKGND`）か（`user32-ordinal-2000`。参照機の Windows 7 と同じ。デスクトップのあるセッションで。PASS/FAIL） |
-| `tests/foreign-child.c` | ほかのプロセスの子の窓（スクリーン セーバーのプレビュー）が描いたものが画面に出て、`WS_CLIPCHILDREN` の親が描き直しても残るか（`win32u-win7-other-process-children`。参照機の Windows 7 と同じ。Windows 7 のセッションで。PASS/FAIL） |
+| `tests/foreign-child.c` | ほかのプロセスの子の窓（スクリーン セーバーのプレビュー）が描いたものが画面に出て、`WS_CLIPCHILDREN` の親が描き直しても残るか（`win32u-win7-other-process-children`。参照機の Windows 7、実機の XP と同じ。Windows 7 か XP のセッションで。PASS/FAIL） |
 | `tests/replace-attributes.c` | `ReplaceFile` で入れ替えたファイルの属性と日時の一覧（`kernelbase-replacefile-keep-attributes`。参照機の Windows 7 では元のファイルの属性が残る） |
 | `tests/registry-values-by-name.c` | 値を名前で読む答えが、まとめて受け取る場合と 1 つずつの場合で同じか（`ntdll-external-registry-values-by-name`。シェルのセッションの環境で `tests/registry-values-list.sh WINE registry-values-by-name.exe`） |
 | `tests/thread-token.c` | スレッドのトークンの有無を正しく答えるか。自分、別のスレッド、別のプロセス、パイプの相手から受け取る場合（`ntdll-server-external-no-token-known`。PASS/FAIL） |
@@ -142,6 +142,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/win7_sounds.py ASSETS` | Windows 7 の取り出し（`w4w extract-win7` の出力）に、セッションと MessageBeep が鳴らすイベントの音（`registry-sounds.reg` の `.Current` と `media/` のファイル）がある |
 | `tests/win7_cursors.py ASSETS` | Windows 7 の取り出しに、「マウスのプロパティ」が並べる 12 のポインターの配色（`registry-cursors.reg` の `Control Panel\Cursors\Schemes`）と、それが指す `cursors/` のファイルがある |
 | `tests/path-valid-char.c` | `PathIsValidCharA`・`PathIsValidCharW` の答えを、文字 0〜126 と 127・128・200・255・256・65535 について、クラス 0 と全部のビットで書き出す（`kernelbase-PathIsValidChar-letters`。Windows でも動きます。Windows 8.1 の出力と同じなら正常） |
+| `tests/safe-boot-mode.c [null]` | `GetOsSafeBootMode` を kernel32 と kernelbase のどちらが持つかと、12345 を入れた変数で呼んだ答えを書き出す（`kernelbase-GetOsSafeBootMode`。Windows でも動きます。`null` を付けると NULL で呼ぶ（Windows 8.1 では落ちる）。Windows 8.1 の出力と同じなら正常） |
 | `tests/release_tag.py` | 導入の手順（README.md、INSTALL.md と英語版）が、すべて同じ、最新か出すところのリリースのタグを指す |
 | `tests/bridge_integration.py` | WM と proxy と XP のシェル |
 | `tests/native_frames.py` | Linux のウィンドウの XP の枠（Luna とクラシック） |

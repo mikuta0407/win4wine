@@ -10,8 +10,8 @@ package media
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
-	"win4wine/w4w/internal/pypath"
 
 	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/pe"
@@ -192,7 +192,7 @@ func ResourcePayloads(path string, rtype, lang uint32) ([]Payload, error) {
 
 // Tested is the recognized language of the extracted XP files in ASSETS, or "".
 func Tested(assets string) (string, error) {
-	langs, err := ResourceLanguages(pypath.Join(assets, "system32/shell32.dll"), RTVersion)
+	langs, err := ResourceLanguages(filepath.Join(assets, "system32/shell32.dll"), RTVersion)
 	if err != nil {
 		return "", err
 	}
@@ -218,7 +218,7 @@ func Warning(assets string) (string, error) {
 	if l, err := Tested(assets); l != "" || err != nil {
 		return "", err
 	}
-	shell32 := pypath.Join(assets, "system32/shell32.dll")
+	shell32 := filepath.Join(assets, "system32/shell32.dll")
 	langs, err := ResourceLanguages(shell32, RTVersion)
 	if err != nil {
 		return "", err

@@ -1,8 +1,8 @@
 package extract
 
 // Helpers the extractors share (extract, extract-win2k, extract-win7,
-// extract-reactos): pathlib's rglob and iterdir, shutil.copyfile, the
-// manifest's entries and subprocess.run(..., check=True).
+// extract-reactos): listing files, the manifest's entries and running
+// programs.
 
 import (
 	"crypto/sha256"
@@ -10,12 +10,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
-	"win4wine/w4w/internal/pyjson"
-	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/files"
+	"win4wine/w4w/internal/jsonfile"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 )
@@ -90,41 +90,6 @@ func FindPath(root, path string) string {
 	return dir
 }
 
-// IsFile is Path.is_file(): a regular file, symbolic links followed.
-func IsFile(p string) bool {
-	info, err := os.Stat(p)
-	return err == nil && info.Mode().IsRegular()
-}
-
-// IsDir is Path.is_dir().
-func IsDir(p string) bool {
-	info, err := os.Stat(p)
-	return err == nil && info.IsDir()
-}
-
-// Exists is Path.exists().
-func Exists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
-}
-
-// lessParts orders paths as pathlib does: by their parts, each compared as
-// a string (code point order).
-func lessParts(a, b string) bool {
-	pa, pb := strings.Split(a, "/"), strings.Split(b, "/")
-	for i := 0; i < len(pa) && i < len(pb); i++ {
-		if pa[i] != pb[i] {
-			return pa[i] < pb[i]
-		}
-	}
-	return len(pa) < len(pb)
-}
-
-// SortPaths is sorted() of Paths.
-func SortPaths(paths []string) {
-	sort.SliceStable(paths, func(i, j int) bool { return lessParts(paths[i], paths[j]) })
-}
-
 // Files is sorted(p for p in Path(top).rglob('*') if p.is_file()): symbolic
 // links to folders are not walked into.
 func Files(top string) []string {
@@ -134,7 +99,7 @@ func Files(top string) []string {
 			return nil
 		}
 		if d.Type()&os.ModeSymlink != 0 {
-			if IsFile(p) {
+			if files.IsFile(p) {
 				out = append(out, p)
 			}
 			return nil
@@ -144,22 +109,16 @@ func Files(top string) []string {
 		}
 		return nil
 	})
-	SortPaths(out)
-	return out
-}
-
-// IterDir is Path(dir).iterdir(): the entries' paths in the directory's own
-// order (os.scandir), not sorted.
-func IterDir(dir string) []string {
-	f, err := os.Open(dir)
-	Must(err)
-	defer f.Close()
-	names, err := f.Readdirnames(-1)
-	Must(err)
-	out := make([]string, len(names))
-	for i, n := range names {
-		out[i] = filepath.Join(dir, n)
+	// Of two files with the same name the first is taken. Linux shows a
+	// mounted CD's upper case names (ISO 9660) in lower case, which sorts "_"
+	// before the letters instead of after them: sorted as they are on the CD.
+	if slices.ContainsFunc(out, func(p string) bool { return Rel(p, top) != strings.ToLower(Rel(p, top)) }) {
+		files.Sort(out)
+		return out
 	}
+	slices.SortStableFunc(out, func(a, b string) int {
+		return slices.Compare(strings.Split(strings.ToUpper(a), "/"), strings.Split(strings.ToUpper(b), "/"))
+	})
 	return out
 }
 
@@ -173,20 +132,6 @@ func Rel(p, base string) string {
 
 // Name is Path(p).name.
 func Name(p string) string { return filepath.Base(p) }
-
-// CopyFile is shutil.copyfile(src, dst).
-func CopyFile(src, dst string) {
-	in, err := os.Open(src)
-	Must(err)
-	defer in.Close()
-	out, err := os.Create(dst)
-	Must(err)
-	_, err = io.Copy(out, in)
-	if cerr := out.Close(); err == nil {
-		err = cerr
-	}
-	Must(err)
-}
 
 // MkdirAll is Path.mkdir(parents=True, exist_ok=True).
 func MkdirAll(p string) { Must(os.MkdirAll(p, 0o777)) }
@@ -209,20 +154,19 @@ func SHA256(data []byte) string {
 }
 
 // Entry is a manifest entry: {'name': ..., 'source': ..., 'sha256': ...}.
-func Entry(name, source, sha string) *pyjson.Object {
-	return pyjson.NewObject("name", name, "source", source, "sha256", sha)
+func Entry(name, source, sha string) jsonfile.Object {
+	return jsonfile.Object{"name": name, "source": source, "sha256": sha}
 }
 
 // WriteText is Path.write_text(text) (UTF-8, no newline translation).
 func WriteText(p, text string) { Must(os.WriteFile(p, []byte(text), 0o666)) }
 
-// Manifest is json.dumps(manifest, indent=2) + '\n'.
-func Manifest(entries []*pyjson.Object) string {
-	list := make([]any, len(entries))
-	for i, e := range entries {
-		list[i] = e
+// Manifest is the text of manifest.json.
+func Manifest(entries []jsonfile.Object) string {
+	if entries == nil {
+		entries = []jsonfile.Object{}
 	}
-	return pyjson.DumpsIndent(list, 2) + "\n"
+	return jsonfile.Text(entries)
 }
 
 // ANSICodePage is the ANSI code page of the medium's language: the number
@@ -230,20 +174,20 @@ func Manifest(entries []*pyjson.Object) string {
 // [nls] ("c_932.nls,932"), or 0 when it does not say.
 func ANSICodePage(paths []string) int {
 	for _, p := range paths {
-		if pystr.Lower(Name(p)) != "txtsetup.sif" {
+		if strings.ToLower(Name(p)) != "txtsetup.sif" {
 			continue
 		}
 		data, err := os.ReadFile(p)
 		Must(err)
 		section := ""
-		for _, raw := range pystr.SplitLines(textenc.Latin1(data)) {
-			line := pystr.Strip(strings.SplitN(raw, ";", 2)[0])
+		for _, raw := range textenc.Lines(textenc.Latin1(data)) {
+			line := strings.TrimSpace(strings.SplitN(raw, ";", 2)[0])
 			if strings.HasPrefix(line, "[") {
-				section = pystr.Lower(pystr.StripChars(line, "[]"))
+				section = strings.ToLower(strings.Trim(line, "[]"))
 			} else if section == "nls" && strings.Contains(line, "=") {
 				kv := strings.SplitN(line, "=", 2)
 				fields := strings.Split(kv[1], ",")
-				if pystr.Lower(pystr.Strip(kv[0])) == "ansicodepage" && len(fields) > 1 {
+				if strings.ToLower(strings.TrimSpace(kv[0])) == "ansicodepage" && len(fields) > 1 {
 					page, _ := strconv.Atoi(strings.TrimSpace(fields[1]))
 					return page
 				}
@@ -275,7 +219,7 @@ func SetupSources(paths []string) map[string]string {
 	sources := map[string]string{}
 	var sif string
 	for _, p := range paths {
-		if pystr.Lower(Name(p)) == "txtsetup.sif" {
+		if strings.ToLower(Name(p)) == "txtsetup.sif" {
 			sif = p
 			break
 		}
@@ -286,16 +230,16 @@ func SetupSources(paths []string) map[string]string {
 	data, err := os.ReadFile(sif)
 	Must(err)
 	section, haveSection := "", false
-	for _, raw := range pystr.SplitLines(textenc.Latin1(data)) {
-		line := pystr.Strip(strings.SplitN(raw, ";", 2)[0])
+	for _, raw := range textenc.Lines(textenc.Latin1(data)) {
+		line := strings.TrimSpace(strings.SplitN(raw, ";", 2)[0])
 		if strings.HasPrefix(line, "[") {
-			section, haveSection = pystr.Lower(pystr.StripChars(line, "[]")), true
+			section, haveSection = strings.ToLower(strings.Trim(line, "[]")), true
 		} else if haveSection && strings.HasPrefix(section, "sourcedisksfiles") && strings.Contains(line, "=") {
 			kv := strings.SplitN(line, "=", 2)
-			name, value := pystr.Lower(pystr.Strip(kv[0])), pystr.Lower(pystr.Strip(kv[1]))
+			name, value := strings.ToLower(strings.TrimSpace(kv[0])), strings.ToLower(strings.TrimSpace(kv[1]))
 			fields := strings.Split(value, ",")
 			for i := range fields {
-				fields[i] = pystr.Strip(fields[i])
+				fields[i] = strings.TrimSpace(fields[i])
 			}
 			if len(fields) > 10 && fields[10] != "" && fields[10] != name {
 				if _, ok := sources[fields[10]]; !ok {
@@ -307,12 +251,12 @@ func SetupSources(paths []string) map[string]string {
 	return sources
 }
 
-// Compressed is the medium's name of NAME compressed (stem.ex_), as
-// name.rsplit('.', 1) splits it; a name without a dot raises.
+// Compressed is the medium's name of NAME compressed (stem.ex_).
+// It panics for a name without a dot.
 func Compressed(name string) string {
 	i := strings.LastIndex(name, ".")
 	if i < 0 {
-		panic("ValueError: not enough values to unpack (expected 2, got 1)")
+		panic("no extension: " + name)
 	}
-	return name[:i] + "." + pystr.Slice(name[i+1:], 2) + "_"
+	return name[:min(i+3, len(name))] + "_"
 }

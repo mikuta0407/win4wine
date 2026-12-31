@@ -10,7 +10,8 @@
 # shell's own (w4w shared). A log off or Turn Off Computer ends the container.
 #
 # Environment:
-#   MEDIA         the ISO of the xp, win7 and win2k shells (default: /media.iso)
+#   MEDIA         the ISO of the xp, win7 and win2k shells, or the folder where
+#                 the host has it mounted (default: /media.iso)
 #   GEOMETRY      the screen's size (default: 1280x800); noVNC's settings can
 #                 also resize it to the browser's window
 #   VNC_PASSWORD  asked for by noVNC and VNC viewers (default: none). VNC uses
