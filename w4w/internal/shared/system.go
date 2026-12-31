@@ -172,8 +172,8 @@ func (s *system) dress(source, target string) {
 }
 
 // moveOut moves what the user has in the prefix DIR's own Desktop, My Pictures
-// and so on to the Linux folders that take their place. WAS is the manifest
-// that DIR was last made from.
+// and so on to the Linux folders that take their place. WAS is the manifest of
+// the shell whose part is in DIR.
 func (s *system) moveOut(dir string, was Manifest) error {
 	places := map[string]string{}
 	for name, target := range s.folders() {
@@ -189,6 +189,13 @@ func (s *system) moveOut(dir string, was Manifest) error {
 		}
 		if err := merge(dir, source, target, was); err != nil {
 			return err
+		}
+		// WAS can have the link already, where an earlier version left the
+		// folder in its place: the plan then sees nothing to do.
+		if link, ok := strings.CutPrefix(was[strings.ToLower(rel)].ID, "link:"); ok && os.Remove(source) == nil {
+			if err := os.Symlink(link, source); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

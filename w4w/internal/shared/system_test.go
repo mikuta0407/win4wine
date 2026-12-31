@@ -125,3 +125,63 @@ func TestPersonal(t *testing.T) {
 		t.Error("the old settings are not kept")
 	}
 }
+
+// The user's files stay in sight when the prefix comes from an installation for
+// one user, whichever shell was used last there.
+func TestMoveOut(t *testing.T) {
+	root := t.TempDir()
+	home, template, reactos := filepath.Join(root, "home"), filepath.Join(root, "opt"), filepath.Join(root, "reactos")
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	SharedDocuments = filepath.Join(root, "srv")
+	put(t, root, map[string]string{"srv/.keep": ""})
+	me := winerun.LoginName()
+	user := "drive_c/users/" + me + "/"
+	registry := map[string]string{"system.reg": hive(""), "user.reg": hive(""), "userdef.reg": hive("")}
+	put(t, reactos, registry)
+	put(t, reactos, map[string]string{user + "Desktop/shell.lnk": "ReactOS", user + "Pictures/desktop.ini": "ReactOS",
+		"drive_c/users/Public/Documents/desktop.ini": "ReactOS"})
+	put(t, template, registry)
+	put(t, template, map[string]string{"drive_c/users/maker/Desktop/desktop.ini": "Owner=maker\r\n",
+		systemFile: `{"user": "maker", "home": "/home/maker", "dir": "` + template + `"}`})
+	for _, dir := range []string{template, reactos} {
+		if err := os.MkdirAll(filepath.Join(dir, "dosdevices"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := Prefix{filepath.Join(root, "prefix")}
+	if err := os.MkdirAll(p.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	places := map[string]string{user + "Desktop": filepath.Join(home, "Desktop"), user + "Pictures": filepath.Join(home, "Pictures"),
+		"drive_c/users/Public/Documents": SharedDocuments}
+	login := func(name string) {
+		t.Helper()
+		use(t, p, "xp", template)
+		for path, target := range places {
+			if got, _ := os.Readlink(filepath.Join(p.Dir, path)); got != target {
+				t.Errorf("%s: %s is a link to %q, not %q", name, path, got, target)
+			}
+			check(t, p.Dir, path+"/mine/"+name, name)
+			check(t, target, "mine/"+name, name)
+		}
+	}
+	use(t, p, "reactos", reactos)
+	for path := range places {
+		put(t, p.Dir, map[string]string{path + "/mine/first": "first"})
+	}
+	login("first")
+	login("first")
+	if _, err := os.Lstat(filepath.Join(home, "Desktop/shell.lnk")); !os.IsNotExist(err) {
+		t.Errorf("ReactOS's own shortcut is on the desktop: %v", err)
+	}
+
+	// As an earlier version left it: folders where the manifest has links.
+	for path := range places {
+		if err := os.Remove(filepath.Join(p.Dir, path)); err != nil {
+			t.Fatal(err)
+		}
+		put(t, p.Dir, map[string]string{path + "/mine/second": "second"})
+	}
+	login("second")
+}

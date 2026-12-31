@@ -239,8 +239,14 @@ func (p Prefix) Use(shell, template string) error {
 	moves, links := layout(registries["system.reg"], registries["user.reg"])
 	if sys != nil {
 		moves = append(sys.moves(), moves...)
-		if active == shell {
-			if err := sys.moveOut(p.Dir, last); err != nil {
+		if active != "" {
+			// Another shell's part can be there: the prefix comes from an
+			// installation for one user, which the shells share.
+			var there Manifest
+			if err := readJSON(p.layer(active, "files.json"), &there); err != nil {
+				return err
+			}
+			if err := sys.moveOut(p.Dir, there); err != nil {
 				return err
 			}
 		}

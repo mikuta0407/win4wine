@@ -111,6 +111,8 @@ With `--all-users`, XP's X11 session runs from a copy, in `/opt/win4wine`, of wh
    ```
 
    XP uses the prefix in `~/win4wine/.local/shared` again. It is as you left it before `--all-users`; programs installed since then have to be installed again.
+
+   XP's X11 session then runs from the home folder of the user who ran the command. **The other users can no longer log in to XP on X11.**
 2. Your files stay in the Linux folders. My Documents is your home folder again, so `Documents` is in it. Copy what XP should show on its desktop and in My Pictures and so on, for example:
 
    ```sh
