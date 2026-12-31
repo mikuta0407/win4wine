@@ -22,7 +22,7 @@ data's suite mask and sets its console session to 1, and
 WinStationDisconnect of the current session writes "switch" to the
 session's lock request file (WIN4WINE_LOCK_REQUEST, as LockWorkStation does
 since patch user32-lock-work-station-request): the session locks the screen
-and then runs dm-tool switch-to-greeter. prefix/win7.py sets the license
+and then runs dm-tool switch-to-greeter. w4w win7 sets the license
 value.
 Scope: the suite mask and console session in the Windows 7 shell only;
 WinStationDisconnect in any external shell session (elsewhere it stays
