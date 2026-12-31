@@ -11,7 +11,7 @@ Change: Use the supplied encoding only when detection returns unknown.
 The BOM and existing detection paths retain precedence.
 
 Evidence: The regression test reads a synthetic BOM-less UTF-16 document
-through the public IXmlReader input API. See Microsoft's XmlLite API docs:
+and checks that a UTF-8 BOM overrides a UTF-16 hint. See Microsoft's XmlLite API docs:
 https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ms752899(v=vs.85)
 
 Scope: Any XmlLite caller that supplies an encoding and whose stream
@@ -19,8 +19,8 @@ encoding cannot be detected.
 
 ---
  dlls/xmllite/reader.c       |  3 +++
- dlls/xmllite/tests/reader.c | 41 +++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 44 insertions(+)
+ dlls/xmllite/tests/reader.c | 54 +++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 57 insertions(+)
 
 diff --git a/dlls/xmllite/reader.c b/dlls/xmllite/reader.c
 index 71dee22..93cc1ec 100644
@@ -37,16 +37,15 @@ index 71dee22..93cc1ec 100644
                  readerinput_switchencoding(reader->input, enc);
  
 diff --git a/dlls/xmllite/tests/reader.c b/dlls/xmllite/tests/reader.c
-index 0dd490f..092da97 100644
+index 0dd490f..6af2c4e 100644
 --- a/dlls/xmllite/tests/reader.c
 +++ b/dlls/xmllite/tests/reader.c
-@@ -2226,6 +2226,46 @@ static void test_encoding_detection(void)
+@@ -2226,6 +2226,59 @@ static void test_encoding_detection(void)
      IXmlReader_Release(reader);
  }
  
-+static void test_input_encoding_fallback(void)
++static void check_utf16_hint(const void *data, unsigned int size)
 +{
-+    static const WCHAR xml[] = L" \n<root/>";
 +    IXmlReaderInput *input;
 +    IXmlReader *reader;
 +    XmlNodeType type;
@@ -57,7 +56,7 @@ index 0dd490f..092da97 100644
 +    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
 +    if (FAILED(hr)) return;
 +
-+    stream = create_stream_on_data(xml, sizeof(xml) - sizeof(WCHAR));
++    stream = create_stream_on_data(data, size);
 +    hr = CreateXmlReaderInputWithEncodingName((IUnknown *)stream, NULL,
 +            L"UTF-16", TRUE, NULL, &input);
 +    ok(hr == S_OK, "Unexpected hr %#lx.\n", hr);
@@ -84,10 +83,24 @@ index 0dd490f..092da97 100644
 +    IXmlReader_Release(reader);
 +}
 +
++static void test_input_encoding_fallback(void)
++{
++    static const WCHAR utf16[] = L" \n<root/>";
++    static const char utf8_bom[] = "\xef\xbb\xbf<root/>";
++
++    winetest_push_context("UTF-16 without BOM");
++    check_utf16_hint(utf16, sizeof(utf16) - sizeof(WCHAR));
++    winetest_pop_context();
++
++    winetest_push_context("UTF-8 BOM overrides UTF-16 hint");
++    check_utf16_hint(utf8_bom, sizeof(utf8_bom) - 1);
++    winetest_pop_context();
++}
++
  static void test_eof_state(IXmlReader *reader, BOOL eof)
  {
      LONG_PTR state;
-@@ -2694,6 +2734,7 @@ START_TEST(reader)
+@@ -2694,6 +2747,7 @@ START_TEST(reader)
      test_namespaceuri();
      test_read_charref();
      test_encoding_detection();
