@@ -56,6 +56,8 @@ class AllUsers(unittest.TestCase):
         first = self.install()
         template = self.base / '.local/shells/xp'
         self.assertFalse((template / '.staged.json').exists())
+        settings = json.loads((self.base / '.local/session.json').read_text())
+        self.assertEqual((settings['checkout'], settings['locale']), (str(self.checkout), 'en_US.UTF-8'))
         self.assertEqual(json.loads((template / 'xp-shell.json').read_text()), {'x': f'{self.base}/.local/assets'})
         self.assertEqual(json.loads((template / '.win4wine-system.json').read_text())['dir'], str(template))
         self.assertEqual(json.loads((self.base / '.local/session.json').read_text())['template'], str(template))
