@@ -5,8 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"win4wine/w4w/internal/number"
 	"win4wine/w4w/internal/omap"
-	"win4wine/w4w/internal/pyint"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 )
@@ -67,7 +67,7 @@ func (r *Reg) Text() string {
 		root, rest, _ := strings.Cut(key, `\`)
 		long, ok := roots[root]
 		if !ok {
-			panic(fmt.Errorf("KeyError: %q", root))
+			panic(fmt.Errorf("unknown: %q", root))
 		}
 		out = append(out, "["+long+`\`+rest+"]")
 		for _, v := range *values {
@@ -77,7 +77,7 @@ func (r *Reg) Text() string {
 			}
 			switch v.kind {
 			case "REG_DWORD":
-				n := pyint.Must(v.value, 10)
+				n := number.Must(v.value, 10)
 				out = append(out, fmt.Sprintf("%s=dword:%08x", lhs, n))
 			case "REG_EXPAND_SZ":
 				out = append(out, lhs+"=hex(2):"+winerun.HexBytes(textenc.UTF16LEBytes(v.value+"\x00")))

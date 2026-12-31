@@ -17,7 +17,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 
 ## 使う Windows 7 のファイル
 
-`w4w extract-win7` が、ISO の `sources/install.wim` から次のものだけを `.local/assets-win7` に取り出します。
+`w4w extract-win7` が、ISO（またはそれをマウントしたフォルダ）の `sources/install.wim` から次のものだけを `.local/assets-win7` に取り出します。
 エディションごとのイメージのうち Professional を使います（無ければ最後のもの）。シェルのファイルはどのエディションでも同じです。
 言語はイメージの既定の言語で決まり、その言語の MUI ファイル（`ja-JP\shell32.dll.mui` など）も取り出します。
 

@@ -1,7 +1,7 @@
 // Package pe reads the resource directory of PE files the way the Python
 // modules did with struct.unpack_from: the headers' fields, the sections,
 // RVA to file offset, and resource directory entries. Out-of-range reads
-// panic (as struct.error ended the scripts).
+// panic.
 package pe
 
 import "encoding/binary"
