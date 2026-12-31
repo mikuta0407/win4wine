@@ -6,28 +6,26 @@ package extractwin7
 import (
 	"fmt"
 	"html"
-	"math/big"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
-	"unicode"
 
-	"win4wine/w4w/internal/argparse"
-	"win4wine/w4w/internal/etree"
+	"win4wine/w4w/internal/cli"
 	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/extract"
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/hive"
+	"win4wine/w4w/internal/jsonfile"
 	"win4wine/w4w/internal/manifests"
 	"win4wine/w4w/internal/media"
 	"win4wine/w4w/internal/omap"
-	"win4wine/w4w/internal/pyint"
-	"win4wine/w4w/internal/pyjson"
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
+	"win4wine/w4w/internal/xmltree"
 )
 
 const description = `Extract the files of Windows 7's shell from a user supplied Windows 7 SP1 x64 ISO.
@@ -380,13 +378,13 @@ const shortcutsGroup = "shortcuts"
 
 // shortcutProgram: TARGET is one of shortcutsGroup's programs.
 func shortcutProgram(target string) bool {
-	name := pystr.Lower(target[strings.LastIndex(target, `\`)+1:])
+	name := strings.ToLower(target[strings.LastIndex(target, `\`)+1:])
 	for _, g := range apps {
 		if g.group != shortcutsGroup {
 			continue
 		}
 		for _, f := range g.files {
-			if pystr.Lower(f.name) == name {
+			if strings.ToLower(f.name) == name {
 				return true
 			}
 		}
@@ -420,42 +418,26 @@ var wow64Runtime = func() map[string]string {
 // [1].xml, unless it is told to show the number.
 const wim = "-mis=on"
 
-var versionRe = regexp.MustCompile(`_(` + digit + `+)\.(` + digit + `+)\.(` + digit + `+)\.(` + digit + `+)_`)
+var versionRe = regexp.MustCompile(`_(\d+)\.(\d+)\.(\d+)\.(\d+)_`)
 
-// version is the component's version in NAME (as numbers), or (0,).
-func version(name string) []*big.Int {
+// version is the component's version in NAME, or 0.
+func version(name string) []int {
 	m := versionRe.FindStringSubmatch(name)
 	if m == nil {
-		return []*big.Int{big.NewInt(0)}
+		return []int{0}
 	}
-	out := make([]*big.Int, 4)
+	out := make([]int, 4)
 	for i := range out {
-		n, err := pyint.ParseBig(m[i+1], 10)
+		n, err := strconv.Atoi(m[i+1])
 		extract.Must(err)
 		out[i] = n
 	}
 	return out
 }
 
-// compareVersions compares two versions as Python compares tuples.
-func compareVersions(a, b []*big.Int) int {
-	for i := 0; i < len(a) && i < len(b); i++ {
-		if c := a[i].Cmp(b[i]); c != 0 {
-			return c
-		}
-	}
-	return len(a) - len(b)
-}
-
-// sortByVersion is sorted(items, key=version) (stable).
+// sortByVersion sorts ITEMS by their versions.
 func sortByVersion(items []string) []string {
-	keys := make(map[string][]*big.Int, len(items))
-	for _, it := range items {
-		if _, ok := keys[it]; !ok {
-			keys[it] = version(it)
-		}
-	}
-	sort.SliceStable(items, func(i, j int) bool { return compareVersions(keys[items[i]], keys[items[j]]) < 0 })
+	slices.SortStableFunc(items, func(a, b string) int { return slices.Compare(version(a), version(b)) })
 	return items
 }
 
@@ -468,7 +450,7 @@ type image struct{ index, edition, language string }
 
 // findText is element.findtext(path): the text of the element at PATH
 // (slash-separated tags), "" for no text; ok is false when there is none.
-func findText(e *etree.Element, path string) (string, bool) {
+func findText(e *xmltree.Element, path string) (string, bool) {
 	for _, tag := range strings.Split(path, "/") {
 		if e = e.Find(tag); e == nil {
 			return "", false
@@ -482,20 +464,16 @@ func images(wimPath, temp string) []image {
 	runQuiet("7z", "x", "-y", wim, "-o"+temp, wimPath, "[1].xml")
 	data, err := os.ReadFile(filepath.Join(temp, "[1].xml"))
 	extract.Must(err)
-	root, err := etree.ParseBytes([]byte(textenc.UTF16(data)))
+	root, err := xmltree.Parse([]byte(textenc.UTF16(data)))
 	extract.Must(err)
 	var found []image
-	for _, img := range root.Iter("IMAGE") {
+	for _, img := range root.All("IMAGE") {
 		if arch, ok := findText(img, "WINDOWS/ARCH"); !ok || arch != "9" {
 			continue
 		}
-		index, ok := img.Get("INDEX")
-		if !ok {
-			index = "None"
-		}
 		edition, _ := findText(img, "WINDOWS/EDITIONID")
 		lang, _ := findText(img, "WINDOWS/LANGUAGES/DEFAULT")
-		found = append(found, image{index, edition, lang})
+		found = append(found, image{img.Get("INDEX"), edition, lang})
 	}
 	return found
 }
@@ -506,10 +484,10 @@ func listing(wimPath, index string) *omap.Map[string, string] {
 	extract.Must(err)
 	prefix := index + "/"
 	paths := omap.New[string, string]()
-	for _, line := range pystr.SplitLines(textenc.UTF8Replace(out)) {
+	for _, line := range textenc.Lines(textenc.UTF8Replace(out)) {
 		if strings.HasPrefix(line, "Path = ") && strings.HasPrefix(line[7:], prefix) {
 			path := line[7+len(prefix):]
-			paths.Set(pystr.Lower(path), path)
+			paths.Set(strings.ToLower(path), path)
 		}
 	}
 	return paths
@@ -547,7 +525,7 @@ func appComponents(paths *omap.Map[string, string], langDir string) *omap.Map[ap
 			manifestDir[m[1]] = path
 		}
 	}
-	marker := "_" + pystr.Lower(langDir) + "_"
+	marker := "_" + strings.ToLower(langDir) + "_"
 	found := omap.New[appKey, string]()
 	for _, g := range apps {
 		for _, f := range g.files {
@@ -558,7 +536,7 @@ func appComponents(paths *omap.Map[string, string], langDir string) *omap.Map[ap
 			for _, item := range []struct {
 				file    string
 				strings bool
-			}{{pystr.Lower(f.name), false}, {stringsFile(pystr.Lower(f.name)), true}} {
+			}{{strings.ToLower(f.name), false}, {stringsFile(strings.ToLower(f.name)), true}} {
 				var stems []string
 				for _, e := range folders[item.file] {
 					if _, ok := manifestDir[e.stem]; prefixes[e.prefix] && strings.Contains(e.stem, marker) == item.strings && ok {
@@ -625,7 +603,7 @@ type selection struct {
 }
 
 func (s *selection) want(path, target string, required bool) {
-	if real, ok := s.paths.Get(pystr.Lower(path)); ok && real != "" {
+	if real, ok := s.paths.Get(strings.ToLower(path)); ok && real != "" {
 		s.wanted.Set(real, target)
 	} else if required {
 		panic(exit.Fail("Not in this Windows 7 image: %s", path))
@@ -675,7 +653,7 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 			manifestKeys = append(manifestKeys, p)
 		}
 	}
-	lowerDir := pystr.Lower(langDir)
+	lowerDir := strings.ToLower(langDir)
 	// controlsMUI is Common Controls 6's own MUI file: the newest resources
 	// assembly of the language. The one in System32 (SYSTEM, used when the
 	// image has no such assembly) is that of Common Controls 5.82 and lacks
@@ -723,18 +701,18 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 	s.want("Windows/WindowsShell.Manifest", "sxs/WindowsShell.Manifest", true)
 	fontRe := fonts[lang]
 	for path, real := range paths.All() {
-		name := pypath.Name(path)
+		name := filepath.Base(path)
 		switch {
 		case strings.HasPrefix(path, "windows/fonts/") && fontRe.MatchString(name):
-			s.wanted.Set(real, "fonts/"+pypath.Name(real))
+			s.wanted.Set(real, "fonts/"+filepath.Base(real))
 		case strings.HasPrefix(path, "windows/resources/themes/aero/") && !strings.HasSuffix(path, "/"):
 			s.wanted.Set(real, "themes/"+dropRunes(real, len("Windows/Resources/Themes/")))
 		case fontsRe.MatchString(path):
 			// Personalization's themes (Aero's, with their wallpapers below)
-			s.wanted.Set(real, "themes/"+pypath.Name(real))
+			s.wanted.Set(real, "themes/"+filepath.Base(real))
 		case strings.HasPrefix(path, "windows/resources/ease of access themes/") && !strings.HasSuffix(path, "/"):
 			// Its basic and high contrast themes
-			s.wanted.Set(real, "ease-themes/"+pypath.Name(real))
+			s.wanted.Set(real, "ease-themes/"+filepath.Base(real))
 		case strings.HasPrefix(path, "windows/web/wallpaper/") && !strings.HasSuffix(path, "/"):
 			// The desktop backgrounds, by theme
 			s.wanted.Set(real, "web/wallpaper/"+dropRunes(real, len("Windows/Web/Wallpaper/")))
@@ -745,7 +723,7 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 		case cursorsRe.MatchString(path):
 			// The cursors of the pointer schemes (Windows\Cursors); the Aero
 			// scheme's normal size makes the session's X cursor theme
-			s.wanted.Set(real, "cursors/"+pypath.Name(real))
+			s.wanted.Set(real, "cursors/"+filepath.Base(real))
 		case strings.HasPrefix(path, "programdata/microsoft/user account pictures/"):
 			s.wanted.Set(real, "pictures/"+dropRunes(real, len("ProgramData/Microsoft/User Account Pictures/")))
 		case strings.HasPrefix(path, "windows/media/") && !strings.HasSuffix(path, "/"):
@@ -774,7 +752,7 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 	for _, path := range keys {
 		if locRe.MatchString(path) {
 			real, _ := paths.Get(path)
-			s.wanted.Set(real, "network/DriverStore/"+langDir+"/"+pypath.Name(real))
+			s.wanted.Set(real, "network/DriverStore/"+langDir+"/"+filepath.Base(real))
 		}
 	}
 	// Only read: the names of the device classes
@@ -840,7 +818,7 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 		for path, real := range paths.All() {
 			// shortcuts: the manifest only (the items' names are shell32's strings)
 			if strings.HasPrefix(path, prefix) && !strings.HasSuffix(path, appSkip) && key.group != shortcutsGroup {
-				s.wanted.Set(real, "apps/"+key.group+"/"+key.arch+"/"+key.stem+"/"+pypath.Name(real))
+				s.wanted.Set(real, "apps/"+key.group+"/"+key.arch+"/"+key.stem+"/"+filepath.Base(real))
 			}
 		}
 	}
@@ -866,7 +844,7 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 		if m == nil {
 			continue
 		}
-		if old, ok := layouts.Get(m[1]); !ok || compareVersions(version(path), version(old)) > 0 {
+		if old, ok := layouts.Get(m[1]); !ok || slices.Compare(version(path), version(old)) > 0 {
 			layouts.Set(m[1], path)
 		}
 	}
@@ -913,12 +891,12 @@ var variableRe = regexp.MustCompile(`\$\(([^)]+)\)`)
 func resolve(text string, runtime map[string]string, strs map[string]string) (string, bool) {
 	lower := map[string]string{}
 	for k, v := range runtime {
-		lower[pystr.Lower(k)] = v
+		lower[strings.ToLower(k)] = v
 	}
 	ok := true
 	out := variableRe.ReplaceAllStringFunc(text, func(m string) string {
 		name := m[2 : len(m)-1]
-		if v, found := lower[pystr.Lower(name)]; found {
+		if v, found := lower[strings.ToLower(name)]; found {
 			return v
 		}
 		if v, found := strs[name]; found {
@@ -938,7 +916,7 @@ func glob(base string, parts []string) []string {
 		last := i == len(parts)-1
 		var next []string
 		for _, dir := range current {
-			if !extract.IsDir(dir) {
+			if !files.IsDir(dir) {
 				continue
 			}
 			f, err := os.Open(dir)
@@ -955,7 +933,7 @@ func glob(base string, parts []string) []string {
 					continue
 				}
 				p := filepath.Join(dir, n)
-				if !last && !extract.IsDir(p) {
+				if !last && !files.IsDir(p) {
 					continue
 				}
 				next = append(next, p)
@@ -967,18 +945,6 @@ func glob(base string, parts []string) []string {
 }
 
 type appManifest struct{ target, path string }
-
-func isDigits(s string) bool {
-	if s == "" {
-		return false
-	}
-	for _, r := range s {
-		if !unicode.IsDigit(r) {
-			return false
-		}
-	}
-	return true
-}
 
 func writeUTF16(path, text string) { extract.Must(textenc.WriteUTF16(path, text)) }
 
@@ -993,7 +959,7 @@ func writeUTF16(path, text string) { extract.Must(textenc.WriteUTF16(path, text)
 func writeApps(output string, found []appManifest, icons map[string][]int, muis *omap.Map[string, string]) {
 	for _, path := range append(glob(output, []string{"system32", "*", "*.mui"}),
 		glob(output, []string{"apps", "*", "amd64", "*", "*.mui"})...) {
-		muis.SetDefault(pystr.Lower(filepath.Base(path)), path)
+		muis.SetDefault(strings.ToLower(filepath.Base(path)), path)
 	}
 	tables := map[string]map[int]string{}
 	resourceString := func(reference string) string {
@@ -1003,9 +969,10 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 			file, number = ref[:i], ref[i+1:]
 		}
 		file = strings.ReplaceAll(file, "/", `\`)
-		name := pystr.Lower(file[strings.LastIndex(file, `\`)+1:]) + ".mui"
+		name := strings.ToLower(file[strings.LastIndex(file, `\`)+1:]) + ".mui"
 		mui, ok := muis.Get(name)
-		if !isDigits(strings.TrimLeft(number, "-")) || !ok {
+		n, err := strconv.Atoi(strings.TrimLeft(number, "-"))
+		if err != nil || !ok {
 			return ""
 		}
 		if _, ok := tables[name]; !ok {
@@ -1013,13 +980,7 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 			extract.Must(err)
 			tables[name] = t
 		}
-		n, err := pyint.ParseBig(number, 10)
-		extract.Must(err)
-		n.Abs(n)
-		if !n.IsInt64() || n.Int64() > int64(^uint(0)>>1) {
-			return ""
-		}
-		return tables[name][int(n.Int64())]
+		return tables[name][n]
 	}
 	sorted := append([]appManifest(nil), found...)
 	sort.SliceStable(sorted, func(i, j int) bool {
@@ -1033,54 +994,52 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 	for _, f := range sorted {
 		parts := strings.Split(f.target, "/")
 		if len(parts) != 5 {
-			panic(fmt.Sprintf("ValueError: too many values to unpack (expected 5, got %d)", len(parts)))
+			panic("not manifests/apps/GROUP/ARCH/COMPONENT: " + f.target)
 		}
 		list := groups.SetDefault(parts[2], &[]component{})
 		*list = append(*list, component{parts[3], strings.TrimSuffix(parts[4], ".manifest"), f.path})
 	}
 	for group, list := range groups.All() {
-		files, shortcuts := []any{}, []any{}
+		placed, shortcuts := []any{}, []any{}
 		views := map[string][]string{"amd64": nil, "wow64": nil}
 		for _, c := range *list {
 			runtime := manifests.Runtime
 			if c.arch != "amd64" {
 				runtime = wow64Runtime
 			}
-			root, err := etree.Parse(c.path)
+			root, err := xmltree.Read(c.path)
 			extract.Must(err)
 			strs := map[string]string{}
-			for _, e := range root.Iter(manifests.NS + "string") {
-				strs["string."+e.GetDefault("id", "")] = e.GetDefault("value", "")
+			for _, e := range root.All(manifests.NS + "string") {
+				strs["string."+e.Get("id")] = e.Get("value")
 			}
 			folderFiles := map[string]string{}
 			for _, p := range glob(filepath.Join(output, "apps", group, c.arch, c.stem), []string{"*"}) {
-				folderFiles[pystr.Lower(filepath.Base(p))] = filepath.Base(p)
+				folderFiles[strings.ToLower(filepath.Base(p))] = filepath.Base(p)
 			}
-			for _, e := range root.Iter(manifests.NS + "file") {
+			for _, e := range root.All(manifests.NS + "file") {
 				if group == shortcutsGroup {
 					break
 				}
-				name := e.GetDefault("name", "")
-				folder, ok := resolve(e.GetDefault("destinationPath", ""), runtime, strs)
-				source, have := folderFiles[pystr.Lower(name)]
+				name := e.Get("name")
+				folder, ok := resolve(e.Get("destinationPath"), runtime, strs)
+				source, have := folderFiles[strings.ToLower(name)]
 				if !ok || folder == "" || !have || source == "" {
 					continue
 				}
-				files = append(files, pyjson.NewObject(
-					"source", "apps/"+group+"/"+c.arch+"/"+c.stem+"/"+source,
-					"target", strings.TrimRight(folder, `\`)+`\`+name))
+				placed = append(placed, jsonfile.Object{"source": "apps/" + group + "/" + c.arch + "/" + c.stem + "/" + source, "target": strings.TrimRight(folder, `\`) + `\` + name})
 			}
-			for _, e := range root.Iter(manifests.NS + "shortCut") {
-				item := pyjson.NewObject()
+			for _, e := range root.All(manifests.NS + "shortCut") {
+				item := jsonfile.Object{}
 				values := map[string]string{}
 				known := map[string]bool{}
 				for _, key := range []string{"destinationPath", "destinationName", "targetPath", "arguments", "iconPath",
 					"description", "displayResource"} {
-					if v, ok := resolve(e.GetDefault(key, ""), runtime, strs); ok {
-						item.Set(key, v)
+					if v, ok := resolve(e.Get(key), runtime, strs); ok {
+						item[key] = v
 						values[key], known[key] = v, true
 					} else {
-						item.Set(key, nil)
+						item[key] = nil
 					}
 				}
 				if values["destinationPath"] == "" || values["destinationName"] == "" || values["targetPath"] == "" {
@@ -1089,14 +1048,11 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 				if group == shortcutsGroup && !shortcutProgram(values["targetPath"]) {
 					continue
 				}
-				if !known["displayResource"] {
-					panic("AttributeError: 'NoneType' object has no attribute 'lstrip'")
+				if !known["displayResource"] || !known["description"] {
+					panic("unknown variable in the shortcut " + values["destinationName"])
 				}
-				item.Set("name", resourceString(values["displayResource"]))
-				if !known["description"] {
-					panic("AttributeError: 'NoneType' object has no attribute 'lstrip'")
-				}
-				item.Set("text", resourceString(values["description"]))
+				item["name"] = resourceString(values["displayResource"])
+				item["text"] = resourceString(values["description"])
 				shortcuts = append(shortcuts, item)
 			}
 			if group != shortcutsGroup {
@@ -1104,7 +1060,7 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 			}
 		}
 		extract.WriteText(filepath.Join(output, "apps", group+".json"),
-			pyjson.DumpsOpts(pyjson.NewObject("files", files, "shortcuts", shortcuts), pyjson.Options{Indent: 2, Unicode: true})+"\n")
+			jsonfile.Text(jsonfile.Object{"files": placed, "shortcuts": shortcuts}))
 		for _, view := range []struct{ arch, suffix string }{{"amd64", ""}, {"wow64", "-wow64"}} {
 			if group == shortcutsGroup {
 				break
@@ -1139,9 +1095,9 @@ func networkINFs(path string) map[string]bool {
 	var walk func(key *hive.Key)
 	walk = func(key *hive.Key) {
 		for _, v := range system.Values(key) {
-			if pystr.Lower(v.Name) == "infpath" && v.Kind == 1 {
+			if strings.ToLower(v.Name) == "infpath" && v.Kind == 1 {
 				text := strings.SplitN(textenc.UTF16LE(v.Data), "\x00", 2)[0]
-				names[strings.TrimSuffix(pystr.Lower(text), ".inf")] = true
+				names[strings.TrimSuffix(strings.ToLower(text), ".inf")] = true
 			}
 		}
 		for _, sub := range system.Subkeys(key) {
@@ -1187,7 +1143,7 @@ func networkRegistry(path string, muis *omap.Map[string, string]) string {
 	source := fmt.Sprintf("ControlSet%03d", current)
 	target := `HKEY_LOCAL_MACHINE\System\CurrentControlSet`
 	icons := func(key, name string, kind uint32, data []byte) (uint32, []byte) {
-		if pystr.Lower(name) == "iconpath" {
+		if strings.ToLower(name) == "iconpath" {
 			text := strings.SplitN(textenc.UTF16LE(data), "\x00", 2)[0]
 			if m := iconPathRe.FindStringSubmatch(text); m != nil {
 				return 1, textenc.UTF16LEBytes(classIcons + "," + m[1] + "\x00")
@@ -1197,7 +1153,7 @@ func networkRegistry(path string, muis *omap.Map[string, string]) string {
 	}
 	var lines []string
 	hive.Export(system, source+`\Control\Network`, target+`\Control\Network`, &lines,
-		map[string]bool{pystr.Lower(netClass): true}, map[string]bool{"config": true}, true, nil)
+		map[string]bool{strings.ToLower(netClass): true}, map[string]bool{"config": true}, true, nil)
 	for _, name := range networkClasses {
 		hive.Export(system, source+`\Control\Class\`+name, target+`\Control\Class\`+name, &lines, nil, nil, true, icons)
 	}
@@ -1212,7 +1168,7 @@ func networkRegistry(path string, muis *omap.Map[string, string]) string {
 			continue
 		}
 		lines = append(lines, "["+target+"]")
-		if mui, ok := muis.Get(class.dll + ".mui"); ok && extract.IsFile(mui) {
+		if mui, ok := muis.Get(class.dll + ".mui"); ok && files.IsFile(mui) {
 			table, err := media.StringTable(mui)
 			extract.Must(err)
 			if name := table[class.id]; name != "" {
@@ -1220,7 +1176,7 @@ func networkRegistry(path string, muis *omap.Map[string, string]) string {
 			}
 		}
 		for _, v := range system.Values(key) {
-			if name := pystr.Lower(v.Name); name == "iconpath" || name == "classdesc" && class.dll == "" {
+			if name := strings.ToLower(v.Name); name == "iconpath" || name == "classdesc" && class.dll == "" {
 				kind, data := icons(target, v.Name, v.Kind, v.Data)
 				lines = append(lines, hive.ValueLine(v.Name, kind, data))
 			}
@@ -1266,38 +1222,30 @@ var (
 
 // fontNames are the registry's names of the extracted fonts ({file: name}),
 // from their components, sorted by file.
-func fontNames(paths []string, fontsDir string) *pyjson.Object {
-	files := map[string]bool{}
-	if extract.IsDir(fontsDir) {
-		for _, p := range extract.IterDir(fontsDir) {
-			files[pystr.Lower(filepath.Base(p))] = true
+func fontNames(paths []string, fontsDir string) jsonfile.Object {
+	present := map[string]bool{}
+	if files.IsDir(fontsDir) {
+		for _, p := range files.List(fontsDir) {
+			present[strings.ToLower(filepath.Base(p))] = true
 		}
 	}
-	names := map[string]string{}
+	names := jsonfile.Object{}
 	for _, path := range paths {
 		raw, err := os.ReadFile(path)
 		extract.Must(err)
 		text := textenc.Universal(textenc.UTF8Replace(raw))
 		for _, m := range registryKeyRe.FindAllStringSubmatch(text, -1) {
-			if !strings.HasSuffix(pystr.Lower(strings.TrimRight(m[1], `\`)), `\currentversion\fonts`) {
+			if !strings.HasSuffix(strings.ToLower(strings.TrimRight(m[1], `\`)), `\currentversion\fonts`) {
 				continue
 			}
 			for _, v := range registryValueRe.FindAllStringSubmatch(m[2], -1) {
-				if files[pystr.Lower(v[2])] {
-					names[pystr.Lower(v[2])] = html.UnescapeString(v[1])
+				if present[strings.ToLower(v[2])] {
+					names[strings.ToLower(v[2])] = html.UnescapeString(v[1])
 				}
 			}
 		}
 	}
-	keys := make([]string, 0, len(names))
-	for k := range names {
-		keys = append(keys, k)
-	}
-	out := pyjson.NewObject()
-	for _, k := range pystr.Sorted(keys) {
-		out.Set(k, names[k])
-	}
-	return out
+	return names
 }
 
 // zoneStrings are urlmon.dll's strings of the security zones 0 to 4, as
@@ -1307,7 +1255,7 @@ var zoneStrings = [][2]int{{4126, 4131}, {4127, 4132}, {4128, 4133}, {4129, 4134
 
 // zoneNames are the security zones' [name, description], from urlmon.dll.mui.
 func zoneNames(mui string, ok bool) []any {
-	if !ok || !extract.IsFile(mui) {
+	if !ok || !files.IsFile(mui) {
 		return []any{}
 	}
 	table, err := media.StringTable(mui)
@@ -1320,23 +1268,21 @@ func zoneNames(mui string, ok bool) []any {
 }
 
 func run(source, output string) {
-	source, err := pypath.ResolveStrict(source)
-	extract.Must(err)
-	output, err = pypath.Resolve(output)
-	extract.Must(err)
-	if extract.Exists(output) {
+	source = files.ResolveExisting(source)
+	output = files.Resolve(output)
+	if files.Exists(output) {
 		panic(exit.Fail("Refusing existing destination: %s", output))
 	}
 	temp, err := os.MkdirTemp("", "win7-extract-")
 	extract.Must(err)
 	defer os.RemoveAll(temp)
 	folder := source
-	if extract.IsFile(source) {
+	if files.IsFile(source) {
 		folder = temp
 		extract.ExtractISO(folder, source, "sources/install.wim", "sources/install.wim")
 	}
 	wimPath := extract.FindPath(folder, "sources/install.wim")
-	if !extract.IsFile(wimPath) {
+	if !files.IsFile(wimPath) {
 		panic(exit.Fail("%s: no sources/install.wim (not Windows 7 installation media)", source))
 	}
 	found := images(wimPath, temp)
@@ -1359,26 +1305,26 @@ func run(source, output string) {
 	}
 	paths := listing(wimPath, index)
 	wanted, appSources := selectFiles(paths, langDir, lang)
-	files := filepath.Join(temp, "image")
+	unpacked := filepath.Join(temp, "image")
 	listfile := filepath.Join(temp, "list.txt")
 	var list strings.Builder
 	for _, p := range wanted.Keys() {
 		list.WriteString(index + "/" + p + "\n")
 	}
 	extract.WriteText(listfile, list.String())
-	runQuiet("7z", "x", "-y", wim, "-o"+files, wimPath, "@"+listfile)
+	runQuiet("7z", "x", "-y", wim, "-o"+unpacked, wimPath, "@"+listfile)
 	extract.Must(os.MkdirAll(filepath.Dir(output), 0o777))
 	extract.Must(os.Mkdir(output, 0o777))
-	var manifest []*pyjson.Object
+	var manifest []jsonfile.Object
 	manifestPaths := map[string][]string{}
-	imagePath := func(source string) string { return pypath.Join(files, index, source) }
+	imagePath := func(source string) string { return filepath.Join(unpacked, index, source) }
 	hivePath := func(target string) string {
 		for source, t := range wanted.All() {
 			if t == target {
 				return imagePath(source)
 			}
 		}
-		panic("StopIteration")
+		panic("not in this Windows 7 image: " + target)
 	}
 	systemHive, userHive, softwareHive := hivePath("hive/SYSTEM"), hivePath("hive/NTUSER.DAT"), hivePath("hive/SOFTWARE")
 	componentINFs := networkINFs(systemHive)
@@ -1402,12 +1348,12 @@ func run(source, output string) {
 	}
 	for _, it := range items {
 		path := imagePath(it.source)
-		if extract.IsDir(path) {
+		if files.IsDir(path) {
 			continue
 		}
-		if strings.HasSuffix(pystr.Lower(it.target), ".inf_loc") {
-			name := pypath.Name(it.target)
-			stem := pystr.Lower(strings.TrimSuffix(name, pypath.Suffix(name)))
+		if strings.HasSuffix(strings.ToLower(it.target), ".inf_loc") {
+			name := filepath.Base(it.target)
+			stem := strings.ToLower(strings.TrimSuffix(name, filepath.Ext(name)))
 			if !componentINFs[stem] && !isDeviceINF(strings.TrimSuffix(stem, ".inf")) {
 				continue
 			}
@@ -1425,7 +1371,7 @@ func run(source, output string) {
 		if strings.HasPrefix(it.target, "hive/") || strings.HasPrefix(it.target, "strings/") {
 			continue
 		}
-		dest := pypath.Join(output, it.target)
+		dest := filepath.Join(output, it.target)
 		extract.MkdirAll(filepath.Dir(dest))
 		extract.Must(os.WriteFile(dest, data, 0o666))
 		manifest = append(manifest, extract.Entry(it.target, index+"/"+it.source, extract.SHA256(data)))
@@ -1438,7 +1384,7 @@ func run(source, output string) {
 	muis := omap.New[string, string]()
 	for source, target := range wanted.All() {
 		if strings.HasPrefix(target, "strings/") {
-			muis.Set(pystr.Lower(pypath.Name(target)), imagePath(source))
+			muis.Set(strings.ToLower(filepath.Base(target)), imagePath(source))
 		}
 	}
 	icons := map[string][]int{"shell32.dll": ids}
@@ -1460,26 +1406,19 @@ func run(source, output string) {
 	writeUTF16(filepath.Join(output, "registry-cursors.reg"), cursorsRegistry(softwareHive))
 	writeApps(output, appManifests, icons, muis)
 	extract.WriteText(filepath.Join(output, "fonts.json"),
-		pyjson.DumpsOpts(fontNames(manifestPaths["fonts"], filepath.Join(output, "fonts")), pyjson.Options{Indent: 2, Unicode: true})+"\n")
+		jsonfile.Text(fontNames(manifestPaths["fonts"], filepath.Join(output, "fonts"))))
 	extract.WriteText(filepath.Join(output, "manifest.json"), extract.Manifest(manifest))
-	imageNumber, err := pyint.Parse(index, 10)
+	imageNumber, err := strconv.Atoi(index)
 	extract.Must(err)
 	urlmon, haveUrlmon := muis.Get("urlmon.dll.mui")
-	info := pyjson.NewObject("lang", lang, "ui_language", langDir, "image", imageNumber, "edition", edition,
-		"zones", zoneNames(urlmon, haveUrlmon), "extract_version", ExtractVersion)
-	extract.WriteText(filepath.Join(output, "media.json"), pyjson.DumpsOpts(info, pyjson.Options{Indent: 2, Unicode: true})+"\n")
+	info := jsonfile.Object{"lang": lang, "ui_language": langDir, "image": imageNumber, "edition": edition, "zones": zoneNames(urlmon, haveUrlmon), "extract_version": ExtractVersion}
+	extract.WriteText(filepath.Join(output, "media.json"), jsonfile.Text(info))
 	fmt.Printf("Extracted %d files of Windows 7 %s (%s) to %s\n", len(manifest), edition, langDir, output)
 }
 
 // Main runs `w4w extract-win7 ISO OUTPUT`.
 func Main(args []string) int {
-	p := argparse.New("w4w extract-win7", description)
-	p.Positional("iso", argparse.Arg{})
-	p.Positional("output", argparse.Arg{})
-	ns, failure := p.Parse(args)
-	if failure != nil {
-		return exit.Report("w4w extract-win7", failure)
-	}
-	run(ns.String("iso"), ns.String("output"))
+	given := cli.Parse(cli.New("w4w extract-win7", "ISO OUTPUT", description), args, 2, 2)
+	run(given[0], given[1])
 	return 0
 }

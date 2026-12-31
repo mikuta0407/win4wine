@@ -7,15 +7,14 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
-	"sort"
+	"path/filepath"
 	"strings"
 	"syscall"
 
-	"win4wine/w4w/internal/argparse"
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
-	"win4wine/w4w/internal/pywalk"
+	"win4wine/w4w/internal/cli"
+	"win4wine/w4w/internal/files"
 )
 
 const description = `Lets visitors read what was shared before the folders above a share were opened to visitors: lists, and with --fix gives it the rights.
@@ -41,23 +40,13 @@ const (
 // Shares are the paths of the shares in DIRECTORY (usershare files, as "net usershare" writes them).
 func Shares(directory string) []string {
 	var paths []string
-	f, err := os.Open(directory)
-	if err != nil {
-		return paths
-	}
-	entries, err := f.ReadDir(-1)
-	f.Close()
-	if err != nil {
-		return paths
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].Name() < entries[j].Name() })
+	entries, _ := os.ReadDir(directory)
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), ":") || strings.HasPrefix(e.Name(), ".") {
 			continue
 		}
-		path := pywalk.Join(directory, e.Name())
-		info, err := os.Stat(path)
-		if err != nil || !info.Mode().IsRegular() {
+		path := filepath.Join(directory, e.Name())
+		if !files.IsFile(path) {
 			continue
 		}
 		data, err := os.ReadFile(path)
@@ -84,7 +73,7 @@ func lstat(path string) *syscall.Stat_t {
 // eligible is the path's status when this tool looks at it: not a dot
 // name, not a link, on the share's file system, the user's own.
 func eligible(path string, device uint64, uid uint32) *syscall.Stat_t {
-	if strings.HasPrefix(basename(path), ".") {
+	if strings.HasPrefix(filepath.Base(path), ".") {
 		return nil
 	}
 	st := lstat(path)
@@ -92,13 +81,6 @@ func eligible(path string, device uint64, uid uint32) *syscall.Stat_t {
 		return nil
 	}
 	return st
-}
-
-func basename(p string) string {
-	if i := strings.LastIndex(p, "/"); i >= 0 {
-		return p[i+1:]
-	}
-	return p
 }
 
 // Found is a path below a share and its mode bits.
@@ -109,31 +91,33 @@ type Found struct {
 
 // Unreadable are the files and folders below SHARE that others cannot read as they must.
 func Unreadable(share string, uid uint32) []Found {
-	device := uint64(lstat(share).Dev)
+	top := share + "/" // also enters a SHARE that is a link
+	device := uint64(lstat(top).Dev)
 	var found []Found
-	pywalk.Walk(share, func(folder string, dirs *[]string, files []string) {
-		// Folders that are left out are not walked into either.
-		var kept []string
-		for _, name := range *dirs {
-			if eligible(pywalk.Join(folder, name), device, uid) != nil {
-				kept = append(kept, name)
-			}
+	err := filepath.WalkDir(top, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || path == top {
+			return nil // a folder that cannot be read
 		}
-		*dirs = kept
-		for _, name := range kept {
-			path := pywalk.Join(folder, name)
-			mode := lstat(path).Mode
-			if mode&folderBits != folderBits {
-				found = append(found, Found{path, mode & 0o7777})
+		st := eligible(path, device, uid)
+		if st == nil {
+			// Folders that are left out are not walked into either.
+			if d.IsDir() {
+				return fs.SkipDir
 			}
+			return nil
 		}
-		for _, name := range files {
-			path := pywalk.Join(folder, name)
-			if st := eligible(path, device, uid); st != nil && st.Mode&0o004 == 0 {
-				found = append(found, Found{path, st.Mode & 0o7777})
-			}
+		need := uint32(0o004)
+		if d.IsDir() {
+			need = folderBits
 		}
+		if st.Mode&need != need {
+			found = append(found, Found{path, st.Mode & 0o7777})
+		}
+		return nil
 	})
+	if err != nil {
+		panic(err)
+	}
 	return found
 }
 
@@ -176,34 +160,24 @@ func ask(share string, count int) bool {
 		return false
 	}
 	answer = strings.TrimSuffix(answer, "\n")
-	a := pystr.Lower(pystr.Strip(answer))
+	a := strings.ToLower(strings.TrimSpace(answer))
 	return a == "y" || a == "yes"
-}
-
-func isDir(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
 }
 
 // Main runs `w4w share-rights [--fix] [FOLDER...]`.
 func Main(args []string) int {
-	parser := argparse.New("w4w share-rights", description)
-	parser.Option(argparse.Arg{Action: argparse.StoreTrue, Help: "give the rights, after asking for each share"}, "--fix")
-	parser.Positional("folders", argparse.Arg{Nargs: "*", Metavar: "FOLDER", Help: "the shares (default: all usershares)"})
-	ns, failure := parser.Parse(args)
-	if failure != nil {
-		return failure.Code
-	}
+	flags := cli.New("w4w share-rights", "[FOLDER...]", description)
+	fix := flags.Bool("fix", false, "give the rights, after asking for each share")
 	var shares []string
-	for _, folder := range ns.Strings("folders") {
-		shares = append(shares, realpath(folder))
+	for _, folder := range cli.Parse(flags, args, 0, -1) {
+		shares = append(shares, files.Resolve(folder))
 	}
 	if len(shares) == 0 {
 		shares = Shares(Usershares)
 	}
 	status := 0
 	for _, share := range shares {
-		if !isDir(share) {
+		if !files.IsDir(share) {
 			fmt.Fprintf(os.Stderr, "%s: not a folder\n", share)
 			status = 1
 			continue
@@ -213,16 +187,9 @@ func Main(args []string) int {
 		for _, f := range found {
 			fmt.Printf("  %04o %s\n", f.Mode, f.Path)
 		}
-		if ns.Bool("fix") && len(found) > 0 && ask(share, len(found)) {
+		if *fix && len(found) > 0 && ask(share, len(found)) {
 			Fix(found)
 		}
 	}
 	return status
-}
-
-func realpath(path string) string {
-	if real, err := pypath.Resolve(path); err == nil {
-		return real
-	}
-	return path
 }

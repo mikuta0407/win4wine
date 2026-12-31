@@ -1,30 +1,24 @@
 // Package shellprefix has what `w4w win7` and `w4w reactos` share:
-// a dedicated prefix's Wine (found and resolved as shutil.which and
-// Path.resolve(strict=True) did), its environment, running wine and its
-// server as subprocess.run did, placing files without truncating a mapped
-// image, reading values from a prefix's registry files and file helpers
-// with shutil's and pathlib's semantics.
+// a dedicated prefix's Wine, its environment, running wine and its server,
+// placing files without truncating a mapped image, and reading values from a
+// prefix's registry files.
 package shellprefix
 
 import (
 	"errors"
-	"io"
-	"io/fs"
 	"os"
 	"os/user"
 	"path/filepath"
-	"sort"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
 	"unicode/utf8"
 
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
-	"win4wine/w4w/internal/xattr"
 )
 
 // Must panics with ERR (an uncaught exception in Python).
@@ -75,8 +69,7 @@ func ResolveWine(wine string) string {
 	if found, ok := Which(wine); ok {
 		path = found
 	}
-	resolved, err := pypath.ResolveStrict(path)
-	Must(err)
+	resolved := files.ResolveExisting(path)
 	return resolved
 }
 
@@ -177,113 +170,11 @@ func (p *Prefix) Kill() { p.ServerRun("-k", 15*time.Second) }
 // WineRoot is self.wine.parent.parent: the Wine installation.
 func (p *Prefix) WineRoot() string { return filepath.Dir(filepath.Dir(p.Wine)) }
 
-// IsFile is Path.is_file().
-func IsFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
-}
-
-// IsDir is Path.is_dir().
-func IsDir(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.IsDir()
-}
-
-// Exists is Path.exists().
-func Exists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
-// IsSymlink is Path.is_symlink().
-func IsSymlink(path string) bool {
-	info, err := os.Lstat(path)
-	return err == nil && info.Mode()&fs.ModeSymlink != 0
-}
-
-// SameFile is filecmp.cmp(A, B, shallow=False): both regular files of
-// the same size and contents. A file that cannot be read panics.
-// A stage that called samefile.Use does not read a pair again that was equal
-// and has not been touched since.
-func SameFile(a, b string) bool {
-	sa, err := os.Stat(a)
-	Must(err)
-	sb, err := os.Stat(b)
-	Must(err)
-	if !sa.Mode().IsRegular() || !sb.Mode().IsRegular() || sa.Size() != sb.Size() {
-		return false
-	}
-	return samefile.Same(a, b)
-}
-
-// CopyFile is shutil.copyfile(SOURCE, TARGET): the contents, the target's
-// mode kept when it exists (0666 & ~umask when made).
-func CopyFile(source, target string) {
-	in, err := os.Open(source)
-	Must(err)
-	defer in.Close()
-	if info, err := in.Stat(); err == nil && info.IsDir() {
-		Must(&fs.PathError{Op: "open", Path: source, Err: syscall.EISDIR})
-	}
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666)
-	Must(err)
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		panic(err)
-	}
-	Must(out.Close())
-}
-
-// copyStat is shutil.copystat: mode, access and modification times and the
-// extended attributes that can be copied.
-func copyStat(source, target string) {
-	info, err := os.Stat(source)
-	Must(err)
-	if names, err := xattr.List(source, true); err == nil {
-		for _, name := range names {
-			if value, err := xattr.Get(source, name, true); err == nil {
-				_ = xattr.Set(target, name, value, true)
-			}
-		}
-	}
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		atime := time.Unix(int64(st.Atim.Sec), int64(st.Atim.Nsec))
-		Must(os.Chtimes(target, atime, info.ModTime()))
-	} else {
-		Must(os.Chtimes(target, info.ModTime(), info.ModTime()))
-	}
-	Must(os.Chmod(target, info.Mode().Perm()|info.Mode()&(fs.ModeSetuid|fs.ModeSetgid|fs.ModeSticky)))
-}
-
-// Copy2 is shutil.copy2: the contents and copystat's metadata.
-func Copy2(source, target string) {
-	CopyFile(source, target)
-	copyStat(source, target)
-}
-
-// CopyTree is shutil.copytree(SOURCE, TARGET, dirs_exist_ok=True): links
-// followed, files with copy2, each folder's metadata copied after its
-// contents.
-func CopyTree(source, target string) {
-	entries, err := os.ReadDir(source)
-	Must(err)
-	Must(os.MkdirAll(target, 0o777))
-	for _, entry := range entries {
-		s, t := filepath.Join(source, entry.Name()), filepath.Join(target, entry.Name())
-		if IsDir(s) {
-			CopyTree(s, t)
-		} else {
-			Copy2(s, t)
-		}
-	}
-	copyStat(source, target)
-}
-
 // Place copies SOURCE over TARGET unless they are equal, through a
 // temporary file (PREFIX followed by random letters, mode 0600) beside it,
 // so that a mapped image is not truncated.
 func Place(source, target, prefix string) {
-	if IsFile(target) && SameFile(source, target) {
+	if files.IsFile(target) && samefile.Same(source, target) {
 		return
 	}
 	Must(os.MkdirAll(filepath.Dir(target), 0o777))
@@ -292,7 +183,7 @@ func Place(source, target, prefix string) {
 	path := temp.Name()
 	Must(temp.Close())
 	defer os.Remove(path)
-	CopyFile(source, path)
+	files.Copy(source, path)
 	Must(os.Rename(path, target))
 }
 
@@ -347,7 +238,7 @@ func registryLines(path string) ([]string, error) {
 		return nil, err
 	}
 	known := registry[path]
-	known.info, known.lines = info, pystr.SplitLines(textenc.UTF8Replace(data))
+	known.info, known.lines = info, textenc.Lines(textenc.UTF8Replace(data))
 	registry[path] = known
 	return known.lines, nil
 }
@@ -373,42 +264,6 @@ func RegistryValues(path, key string) map[string]string {
 	return values
 }
 
-// SortPaths sorts PATHS as sorted() sorts pathlib paths: part by part.
-func SortPaths(paths []string) {
-	sort.SliceStable(paths, func(i, j int) bool {
-		a, b := strings.Split(paths[i], "/"), strings.Split(paths[j], "/")
-		for k := 0; k < len(a) && k < len(b); k++ {
-			if a[k] != b[k] {
-				return a[k] < b[k]
-			}
-		}
-		return len(a) < len(b)
-	})
-}
-
-// Glob is sorted(Path(DIR).glob(PATTERN)) for patterns of names separated
-// by slashes ("*.dll", "*/*.mui"): hidden files match, case matters.
-func Glob(dir, pattern string) []string {
-	matches := []string{dir}
-	for _, part := range strings.Split(pattern, "/") {
-		var next []string
-		for _, m := range matches {
-			entries, err := os.ReadDir(m)
-			if err != nil {
-				continue
-			}
-			for _, e := range entries {
-				if ok, _ := filepath.Match(part, e.Name()); ok {
-					next = append(next, filepath.Join(m, e.Name()))
-				}
-			}
-		}
-		matches = next
-	}
-	SortPaths(matches)
-	return matches
-}
-
 // RGlob is sorted(Path(DIR).rglob(NAME)) (NAME "*" for everything): files
 // and folders below DIR, symbolic links to folders not entered.
 func RGlob(dir, name string) []string {
@@ -430,22 +285,7 @@ func RGlob(dir, name string) []string {
 		}
 	}
 	walk(dir)
-	SortPaths(out)
-	return out
-}
-
-// IterDir is Path.iterdir(): the entries of DIR in the order the file
-// system gives them (os.scandir's), which first-match lookups depend on.
-func IterDir(dir string) []string {
-	f, err := os.Open(dir)
-	Must(err)
-	defer f.Close()
-	entries, err := f.ReadDir(-1)
-	Must(err)
-	out := make([]string, len(entries))
-	for i, e := range entries {
-		out[i] = filepath.Join(dir, e.Name())
-	}
+	files.Sort(out)
 	return out
 }
 
@@ -462,4 +302,13 @@ func Relative(path, base string) string {
 // WindowsC is 'C:\\' + str(PATH.relative_to(DRIVE_C)).replace('/', '\\').
 func WindowsC(path, driveC string) string {
 	return `C:\` + strings.ReplaceAll(Relative(path, driveC), "/", `\`)
+}
+
+// AppliedVersion is the number that the words of a prefix's version file start with.
+func AppliedVersion(applied []string) (int, bool) {
+	if len(applied) == 0 {
+		return 0, false
+	}
+	n, err := strconv.Atoi(applied[0])
+	return n, err == nil
 }

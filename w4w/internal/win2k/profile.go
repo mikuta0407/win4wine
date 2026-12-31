@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/files"
+	"win4wine/w4w/internal/jsonfile"
+	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
@@ -100,7 +102,7 @@ func (p *prefix) profileLayout() {
 	}
 	drive := filepath.Join(p.path, "drive_c")
 	profiles := filepath.Join(drive, "Documents and Settings")
-	userRoot := pypath.Join(profiles, user)
+	userRoot := filepath.Join(profiles, user)
 	allUsers := filepath.Join(profiles, "All Users")
 	defaultUser := filepath.Join(profiles, "Default User")
 	desktop := folder("Desktop")
@@ -111,7 +113,7 @@ func (p *prefix) profileLayout() {
 	plantINI := func(path string, body []byte) {
 		mkdirs(filepath.Dir(path))
 		installDefaultINI(path, body)
-		if isFile(path) && !isSymlink(path) {
+		if files.IsFile(path) && !files.IsSymlink(path) {
 			setDOSAttrib(path, hidden|system)
 		}
 	}
@@ -152,7 +154,7 @@ func (p *prefix) profileLayout() {
 				skelEntry{"Favorites/" + folder("Media"), 0})
 		}
 		for _, e := range entries {
-			target := pypath.Join(root, e.path)
+			target := filepath.Join(root, e.path)
 			mkdirs(target)
 			if e.attrib != 0 {
 				setDOSAttrib(target, e.attrib)
@@ -201,7 +203,7 @@ func (p *prefix) profileLayout() {
 		{startMenu + "/" + programs + "/" + folder("Administrative Tools"), 0},
 		{desktop, 0},
 	} {
-		target := pypath.Join(allUsers, e.path)
+		target := filepath.Join(allUsers, e.path)
 		mkdirs(target)
 		if e.attrib != 0 {
 			setDOSAttrib(target, e.attrib)
@@ -351,42 +353,43 @@ var (
 // shared prefix has Windows 2000's as links into C:\users, where the other
 // shells keep these very folders), so nothing is removed there.
 func dropVistaFolders(profiles, user string) {
-	if isSymlink(profiles) {
+	if files.IsSymlink(profiles) {
 		return
 	}
 	drop := func(root string, folders []string) {
-		if isSymlink(root) || !isDir(root) {
+		if files.IsSymlink(root) || !files.IsDir(root) {
 			return
 		}
 		for _, name := range folders {
 			folder := filepath.Join(root, name)
-			if isDir(folder) && !isSymlink(folder) && emptyDir(folder) {
+			if files.IsDir(folder) && !files.IsSymlink(folder) && len(files.List(folder)) == 0 {
 				os.Remove(folder) // a folder that cannot go stays
 			}
 		}
 	}
 	drop(filepath.Join(profiles, "All Users"), vistaCommonFolders)
-	drop(pypath.Join(profiles, user), vistaUserFolders)
+	drop(filepath.Join(profiles, user), vistaUserFolders)
 	// Wine's own "Desktop" beside the Japanese Windows 2000's.
-	if isDir(filepath.Join(pypath.Join(profiles, user), "デスクトップ")) {
-		drop(pypath.Join(profiles, user), []string{"Desktop"})
+	if files.IsDir(filepath.Join(filepath.Join(profiles, user), "デスクトップ")) {
+		drop(filepath.Join(profiles, user), []string{"Desktop"})
 	}
 }
 
 // retireTree folds C:\users into Documents and Settings: Public into All
 // Users, each other profile into the profile of its name.
 func retireTree(usersTree, profiles, allUsers string) {
-	if !isDir(usersTree) {
+	if !files.IsDir(usersTree) {
 		return
 	}
-	for _, name := range listDir(usersTree) {
+	for _, path := range files.List(usersTree) {
+		name := filepath.Base(path)
 		dest := filepath.Join(profiles, name)
 		if name == "Public" {
 			dest = allUsers
 		}
 		retire(filepath.Join(usersTree, name), dest)
 	}
-	if emptyDir(usersTree) {
+	if len(files.List(usersTree)) == 0 {
 		must(os.Remove(usersTree))
 	}
 }
@@ -395,7 +398,7 @@ func retireTree(usersTree, profiles, allUsers string) {
 func moveAside(entry, dest string) {
 	name := filepath.Base(entry)
 	aside := filepath.Join(dest, name+".pre-win2k")
-	for number := 2; exists(aside) || isSymlink(aside); number++ {
+	for number := 2; files.Exists(aside) || files.IsSymlink(aside); number++ {
 		aside = filepath.Join(dest, fmt.Sprintf("%s.pre-win2k-%d", name, number))
 	}
 	mkdirs(filepath.Dir(aside))
@@ -404,15 +407,16 @@ func moveAside(entry, dest string) {
 
 // retire folds the Vista tree SOURCE into DEST.
 func retire(source, dest string) {
-	if !isDir(source) {
+	if !files.IsDir(source) {
 		return
 	}
-	for _, name := range listDir(source) {
+	for _, path := range files.List(source) {
+		name := filepath.Base(path)
 		entry := filepath.Join(source, name)
 		target := filepath.Join(dest, name)
 		switch {
-		case isDir(entry) && !isSymlink(entry):
-			if isSymlink(target) || (exists(target) && !isDir(target)) {
+		case files.IsDir(entry) && !files.IsSymlink(entry):
+			if files.IsSymlink(target) || (files.Exists(target) && !files.IsDir(target)) {
 				// The genuine side holds a link or a file under the
 				// directory's name: fold nothing into it, preserve the whole
 				// directory beside it.
@@ -420,33 +424,27 @@ func retire(source, dest string) {
 			} else {
 				retire(entry, target)
 			}
-		case !exists(target) && !isSymlink(target):
+		case !files.Exists(target) && !files.IsSymlink(target):
 			mkdirs(filepath.Dir(target))
 			must(os.Rename(entry, target))
-		case isFile(entry) && !isSymlink(entry) && isFile(target) && !isSymlink(target) && sameFileOrFalse(entry, target):
+		case files.IsFile(entry) && !files.IsSymlink(entry) && files.IsFile(target) && !files.IsSymlink(target) && samefile.Same(entry, target):
 			must(os.Remove(entry))
 		default:
 			moveAside(entry, dest)
 		}
 	}
-	if emptyDir(source) {
+	if len(files.List(source)) == 0 {
 		must(os.Remove(source))
 	}
-}
-
-// sameFileOrFalse is profile_layout's same_file: an OSError is "not the same".
-func sameFileOrFalse(a, b string) bool {
-	same, err := cmpFiles(a, b)
-	return err == nil && same
 }
 
 // quickLaunch is quick_launch: the Quick Launch folder, as Windows 2000's
 // user profiles have it. Without it the taskbar's Toolbars menu cannot
 // create the Quick Launch toolbar ("Cannot create toolbar").
 func quickLaunch(dest string) {
-	folder := pypath.Join(dest, "drive_c/Documents and Settings/"+winerun.LoginName()+
+	folder := filepath.Join(dest, "drive_c/Documents and Settings/"+winerun.LoginName()+
 		"/Application Data/Microsoft/Internet Explorer/Quick Launch")
-	if !exists(folder) && !isSymlink(folder) {
+	if !files.Exists(folder) && !files.IsSymlink(folder) {
 		must(os.MkdirAll(folder, 0o777))
 	}
 }
@@ -458,7 +456,7 @@ func quickLaunch(dest string) {
 // again (H58).
 func (p *prefix) shortcuts(assets string) {
 	user := winerun.LoginName()
-	descriptions := getObject(object(loadJSON(pypath.Join(assets, "media.json")), "media"), "shortcut_descriptions")
+	descriptions, _ := jsonfile.Read(filepath.Join(assets, "media.json"))["shortcut_descriptions"].(jsonfile.Object)
 	names := profileFolderNames[p.lang]
 	name := func(english string) string {
 		if v, ok := names[english]; ok {
@@ -467,13 +465,13 @@ func (p *prefix) shortcuts(assets string) {
 		return english
 	}
 	profiles := filepath.Join(p.path, "drive_c/Documents and Settings")
-	commonMenu := pypath.Join(profiles, "All Users", name("Start Menu"))
+	commonMenu := filepath.Join(profiles, "All Users", name("Start Menu"))
 	folders := map[string]string{
 		"true":  commonMenu,
-		"false": pypath.Join(profiles, user, name("Desktop")),
-		"ql":    pypath.Join(profiles, user, "Application Data/Microsoft/Internet Explorer/Quick Launch"),
+		"false": filepath.Join(profiles, user, name("Desktop")),
+		"ql":    filepath.Join(profiles, user, "Application Data/Microsoft/Internet Explorer/Quick Launch"),
 		"smc":   commonMenu,
-		"smu":   pypath.Join(profiles, user, name("Start Menu")),
+		"smu":   filepath.Join(profiles, user, name("Start Menu")),
 	}
 	type job struct {
 		dest     string
@@ -488,22 +486,20 @@ func (p *prefix) shortcuts(assets string) {
 		}
 		dest := folders[spec.Common]
 		if sub := spec.Sub[p.lang]; sub != "" {
-			dest = pypath.Join(dest, strings.Split(sub, `\`)...)
+			dest = filepath.Join(dest, strings.ReplaceAll(sub, `\`, "/"))
 		}
 		description, hasDescription := "", false
 		if entry[1] != "" {
-			if v, ok := descriptions.Get(entry[1]); ok && v != nil {
-				description, hasDescription = v.(string), true
-			}
+			description, hasDescription = descriptions[entry[1]].(string)
 		}
-		jobs = append(jobs, job{pypath.Join(dest, entry[0]), shortcutBytes(spec, description, hasDescription), spec.Replaces})
+		jobs = append(jobs, job{filepath.Join(dest, entry[0]), shortcutBytes(spec, description, hasDescription), spec.Replaces})
 	}
 	if scf, ok := showDesktopNames[p.lang]; ok {
-		jobs = append(jobs, job{pypath.Join(folders["ql"], scf), showDesktopSCF, showDesktopSCFBefore})
+		jobs = append(jobs, job{filepath.Join(folders["ql"], scf), showDesktopSCF, showDesktopSCFBefore})
 	}
 	record := filepath.Join(p.path, ".w2k-seeded-shortcuts")
 	seeded := map[string]bool{}
-	if isFile(record) {
+	if files.IsFile(record) {
 		data, err := os.ReadFile(record)
 		if err != nil || !utf8.Valid(data) {
 			// A record that exists but cannot be read is not the same as no
@@ -512,14 +508,14 @@ func (p *prefix) shortcuts(assets string) {
 			fmt.Println("WARNING: the seeded-shortcuts record cannot be read; shortcuts are left as they are")
 			return
 		}
-		for _, line := range pystr.SplitLines(textenc.Universal(string(data))) {
+		for _, line := range textenc.Lines(textenc.Universal(string(data))) {
 			seeded[line] = true
 		}
 	}
 	drive := filepath.Join(p.path, "drive_c")
 	for _, j := range jobs {
 		key := strings.TrimPrefix(j.dest, drive+"/")
-		if isFile(j.dest) {
+		if files.IsFile(j.dest) {
 			// A link an earlier version planted with a target since changed
 			// is planted again; any other is the user's.
 			if j.replaces != "" {
@@ -545,7 +541,7 @@ func (p *prefix) shortcuts(assets string) {
 		keys = append(keys, k)
 	}
 	var b strings.Builder
-	for _, k := range pystr.Sorted(keys) {
+	for _, k := range slices.Sorted(slices.Values(keys)) {
 		b.WriteString(k + "\n")
 	}
 	replaceText(record, b.String())
@@ -556,8 +552,8 @@ func (p *prefix) shortcuts(assets string) {
 func (p *prefix) desktopPatterns(assets string) {
 	record := filepath.Join(p.path, ".w2k-desktop-defaults")
 	installed := map[string]bool{}
-	if isFile(record) {
-		for _, name := range pystr.Fields(readText(record)) {
+	if files.IsFile(record) {
+		for _, name := range strings.Fields(shellprefix.ReadText(record)) {
 			installed[name] = true
 		}
 	}
@@ -565,19 +561,18 @@ func (p *prefix) desktopPatterns(assets string) {
 	for k := range installed {
 		updated[k] = true
 	}
-	defaults := pypath.Join(assets, "desktop/patterns.json")
-	if !installed["patterns"] && isFile(defaults) {
+	defaults := filepath.Join(assets, "desktop/patterns.json")
+	if !installed["patterns"] && files.IsFile(defaults) {
 		key := `HKCU\Control Panel\Patterns`
-		patterns := object(loadJSON(defaults), "patterns")
-		for _, name := range patterns.Keys() {
-			value, _ := patterns.Get(name)
+		patterns := jsonfile.Read(defaults)
+		for name, value := range patterns {
 			if !p.regValuePresent(key, name, 0) {
-				p.sz(key, name, pyStr(value))
+				p.sz(key, name, jsonfile.Show(value))
 			}
 		}
 		updated["patterns"] = true
 	}
-	if !installed["wallpaper"] && isDir(pypath.Join(assets, "desktop/wallpaper")) {
+	if !installed["wallpaper"] && files.IsDir(filepath.Join(assets, "desktop/wallpaper")) {
 		key := `HKLM\Software\Microsoft\Windows\CurrentVersion`
 		if !p.regValuePresent(key, "WallPaperDir", 32) {
 			p.regView(key, "WallPaperDir", `%SystemRoot%\Web\Wallpaper`, "REG_EXPAND_SZ", 32)
@@ -590,7 +585,7 @@ func (p *prefix) desktopPatterns(assets string) {
 			keys = append(keys, k)
 		}
 		var b strings.Builder
-		for _, k := range pystr.Sorted(keys) {
+		for _, k := range slices.Sorted(slices.Values(keys)) {
 			b.WriteString(k + "\n")
 		}
 		replaceText(record, b.String())

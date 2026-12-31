@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+
+	"win4wine/w4w/internal/files"
 )
 
 // Updating is what .update-timestamp has while UpdateWine works. Wine reads
@@ -80,7 +82,7 @@ func HoldWineUpdate(prefix, wine string) error {
 // `wineboot --init` can load Wine's DLLs before they are in the prefix. It
 // is the update there, and `wineboot` without -u follows it.
 func UpdateWine(prefix, wine string, run func(args ...string) error) error {
-	if !IsFile(filepath.Join(prefix, "system.reg")) {
+	if !files.IsFile(filepath.Join(prefix, "system.reg")) {
 		return run("wineboot")
 	}
 	time, ok := infTime(wine)

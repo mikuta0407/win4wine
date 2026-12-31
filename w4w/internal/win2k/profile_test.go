@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"win4wine/w4w/internal/files"
 )
 
 func TestDropVistaFolders(t *testing.T) {
@@ -87,7 +89,7 @@ func TestDropVistaFoldersEmptyTree(t *testing.T) {
 		}
 	}
 	dropVistaFolders(profiles, "me")
-	if names := listDir(filepath.Join(profiles, "me")); len(names) != 0 {
+	if names := files.List(filepath.Join(profiles, "me")); len(names) != 0 {
 		t.Errorf("left: %q", names)
 	}
 	dropVistaFolders(profiles, "nobody") // no such profile, no All Users
@@ -106,7 +108,7 @@ func TestDropVistaFoldersLinkedProfiles(t *testing.T) {
 	check := func() {
 		t.Helper()
 		for _, name := range []string{"Public/Music", "Public/Videos", "me/Contacts", "me/AppData/Local/Temp"} {
-			if !isDir(filepath.Join(users, name)) {
+			if !files.IsDir(filepath.Join(users, name)) {
 				t.Errorf("%s is gone", name)
 			}
 		}
