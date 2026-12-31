@@ -38,6 +38,8 @@ var hives = []string{"system.reg", "user.reg", "userdef.reg"}
 
 type state struct {
 	Active string `json:"active"`
+	// Whether what earlier versions left of a shell's older files is out (stale).
+	Clean bool `json:"clean,omitempty"`
 }
 
 // pending is a prefix that sessions ran in so far, to be imported once.
@@ -114,14 +116,16 @@ type step struct {
 	In    string  `json:"in,omitempty"`   // where the next shell's comes from by renaming
 	From  string  `json:"from,omitempty"` // or by copying, from its template
 	Entry *Entry  `json:"entry,omitempty"`
-	Attr  *string `json:"attr,omitempty"` // the DOS attributes of a folder that stays
+	Stale string  `json:"stale,omitempty"` // the next shell's as it was before its template's update
+	Attr  *string `json:"attr,omitempty"`  // the DOS attributes of a folder that stays
 }
 
 type plan struct {
 	To      string   `json:"to"`
 	From    string   `json:"from"`
 	Steps   []step   `json:"steps"`
-	Deleted []string `json:"deleted"` // of the shell that is left: its files that the user deleted
+	Deleted []string `json:"deleted"`         // of the shell that is left: its files that the user deleted
+	Clean   bool     `json:"clean,omitempty"` // state's
 }
 
 func (e Entry) time() time.Time { return time.Unix(0, e.Mtime) }
@@ -366,13 +370,22 @@ func (p Prefix) change(active, shell, template string, next map[string]*Registry
 			return err
 		}
 	}
-	files, err := p.plan(active, shell, template, old, last, manifest, deleted)
+	var had state
+	if err := readJSON(p.in("state.json"), &had); err != nil {
+		return err
+	}
+	if !had.Clean {
+		if err := p.clean(active, old); err != nil {
+			return err
+		}
+	}
+	files, err := p.plan(active, shell, template, old, last, manifest, deleted, !had.Clean)
 	if err != nil {
 		return err
 	}
 	// The registry: everything new is written beside the old before the plan
 	// is, which is what makes the change happen.
-	changed := len(files.Steps) > 0 || !update
+	changed := len(files.Steps) > 0 || !update || !had.Clean
 	for _, name := range hives {
 		current, err := ReadRegistry(filepath.Join(p.Dir, name))
 		if err != nil {
@@ -478,9 +491,10 @@ func (p Prefix) sweep(shell string) error {
 }
 
 // plan is what to do with the files. OLD is the active shell's manifest as it
-// was applied, LAST the next shell's, NEXT the same now.
-func (p Prefix) plan(active, shell, template string, old, last, next Manifest, deleted []string) (*plan, error) {
-	result := &plan{To: shell, From: active, Deleted: []string{}}
+// was applied, LAST the next shell's, NEXT the same now. With REPAIR also the
+// tools (tool) that an earlier version took for changed by the user.
+func (p Prefix) plan(active, shell, template string, old, last, next Manifest, deleted []string, repair bool) (*plan, error) {
+	result := &plan{To: shell, From: active, Deleted: []string{}, Clean: true}
 	gone := map[string]bool{}
 	for _, rel := range deleted {
 		gone[rel] = true
@@ -513,7 +527,7 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 				result.Steps = append(result.Steps, step{Path: rel, Attr: &attr})
 			}
 		}
-		if oOK && nOK && o.ID == n.ID || oOK && !nOK && o.Mtime == sticky {
+		if oOK && nOK && o.ID == n.ID && !(repair && active == shell && len(n.ID) == 64) || oOK && !nOK && o.Mtime == sticky {
 			continue
 		}
 		path := n.Path
@@ -529,7 +543,7 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 		s := step{Path: rel}
 		if active == shell {
 			// The template was updated: what the user changed stays.
-			if oOK && c != o.ID || !oOK && c != "" && c != "dir" {
+			if oOK && c != o.ID && !(c != "" && tool(k, target)) || !oOK && c != "" && c != "dir" || nOK && c == n.ID {
 				continue
 			}
 			s.Drop = c != "" && (c != "dir" || n.ID != "dir")
@@ -545,6 +559,14 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 				s.Drop = true
 			default:
 				s.Out = p.stash(active, rel)
+				// What is there already is older: an earlier version left it.
+				if id, err := identify(s.Out); err != nil {
+					return nil, err
+				} else if id != "" && id != "dir" {
+					if err := os.Remove(s.Out); err != nil {
+						return nil, err
+					}
+				}
 			}
 		}
 		if nOK && !gone[k] {
@@ -554,8 +576,10 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 			if kept := find(p.stash(shell, ""), rel); active != shell {
 				if id, err := p.current(kept, last[k]); err != nil {
 					return nil, err
-				} else if id != "" && id != "dir" && (id == n.ID || id != last[k].ID) {
+				} else if id == n.ID && id != "dir" || id != "" && id != "dir" && id != last[k].ID && !tool(k, kept) {
 					s.In = kept
+				} else if id != "" && id != "dir" {
+					s.Stale = kept
 				}
 			}
 		}
@@ -567,11 +591,38 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 				return nil, err
 			}
 			if id != "" && id != "dir" {
-				s.In, s.From, s.Entry = kept, kept, &Entry{Path: rel, ID: id}
+				if id == last[k].ID || tool(k, kept) {
+					s.Stale = kept // the shell's, until its template's update
+				} else {
+					s.In, s.From, s.Entry = kept, kept, &Entry{Path: rel, ID: id}
+				}
 			}
 		}
-		if s.Out != "" || s.Drop || s.Entry != nil {
+		if s.Out != "" || s.Drop || s.Entry != nil || s.Stale != "" {
 			result.Steps = append(result.Steps, s)
+		}
+	}
+	// What stays aside of the next shell's as it was: both shells have the same
+	// file there now, or the update took it out.
+	if active != shell {
+		used := map[string]bool{}
+		for _, s := range result.Steps {
+			used[s.In], used[s.Stale] = true, true
+		}
+		err := p.stashed(shell, func(low, rel, kept string) error {
+			was, ok := last[low]
+			if !ok || used[kept] {
+				return nil
+			}
+			if id, err := p.current(kept, was); err != nil {
+				return err
+			} else if id == was.ID || tool(low, kept) {
+				result.Steps = append(result.Steps, step{Path: rel, Stale: kept})
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
 	}
 	// A Linux application's shortcut in a folder that goes: the next session
@@ -648,6 +699,115 @@ func (p Prefix) plan(active, shell, template string, old, last, next Manifest, d
 		return strings.ToLower(result.Steps[i].Path) < strings.ToLower(result.Steps[j].Path)
 	})
 	return result, nil
+}
+
+// clean takes out what earlier versions left when the template of a shell was
+// updated while another one was in the prefix: the shell's older files stayed
+// in the stash and came back later as if the user had changed them, and its
+// new ones stayed in the prefix, where the next shell took them for the
+// user's. ACTIVE is the shell in the prefix, whose files are OLD.
+func (p Prefix) clean(active string, old Manifest) error {
+	layers, err := os.ReadDir(p.in("layers"))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	manifests := map[string]Manifest{}
+	for _, l := range layers {
+		var files Manifest
+		if err := readJSON(p.layer(l.Name(), "files.json"), &files); err != nil {
+			return err
+		}
+		manifests[l.Name()] = files
+	}
+	for shell, files := range manifests {
+		err := p.stashed(shell, func(low, rel, kept string) error {
+			e, own := files[low]
+			if !own {
+				for _, others := range manifests {
+					if o, ok := others[low]; ok && len(o.ID) == 64 {
+						if id, err := p.current(kept, o); err != nil {
+							return err
+						} else if id == o.ID {
+							return os.Remove(kept) // another shell's, not the user's
+						}
+					}
+				}
+				return nil
+			}
+			if len(e.ID) != 64 {
+				return nil
+			}
+			if shell == active {
+				return os.Remove(kept) // the prefix has it
+			}
+			if id, err := p.current(kept, e); err != nil || id == e.ID {
+				return err
+			}
+			left := false
+			target := find(p.Dir, rel)
+			if _, both := old[low]; !both {
+				c, err := p.current(target, e)
+				if err != nil {
+					return err
+				}
+				left = c == e.ID
+			}
+			if left {
+				if err := os.Remove(target); err != nil {
+					return err
+				}
+			}
+			if left || tool(low, kept) {
+				return os.Remove(kept)
+			}
+			return nil
+		})
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// stashed calls F with each file that is put aside for SHELL: its name in the
+// prefix in lower case and as it is, and where it is.
+func (p Prefix) stashed(shell string, f func(low, rel, path string) error) error {
+	root := p.stash(shell, "")
+	return filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if os.IsNotExist(err) && path == root {
+			return filepath.SkipDir
+		}
+		if err != nil || !d.Type().IsRegular() {
+			return err
+		}
+		rel, _ := filepath.Rel(root, path)
+		return f(strings.ToLower(rel), rel, path)
+	})
+}
+
+// tool is whether the file PATH, with the name LOW in the prefix, is a program
+// or a table of Wine's or win4wine's own, or a note of w4w's. Only an update changes
+// these, never the user: one that is not the template's is an older one.
+func tool(low, path string) bool {
+	if !strings.Contains(low, "/") {
+		return true
+	}
+	switch strings.Join(strings.SplitN(low, "/", 3)[:2], "/") {
+	case "drive_c/xp", "drive_c/w7", "drive_c/win2k", "drive_c/ros", "drive_c/reactos":
+		return true
+	}
+	switch low {
+	case "drive_c/windows/syswow64/nusrmgr.cpl", "drive_c/windows/syswow64/systray.exe",
+		"drive_c/windows/syswow64/hnetwiz.dll", "drive_c/windows/syswow64/wzcdlg.dll":
+		return true
+	}
+	if strings.HasPrefix(low, "drive_c/windows/") {
+		switch filepath.Ext(low) {
+		case ".nls", ".winmd":
+			return true
+		}
+	}
+	return wineFile(path)
 }
 
 // current is what is in the file PATH, without reading it when it is still
@@ -740,6 +900,17 @@ func (p Prefix) finish() error {
 			return fmt.Errorf("%s: %w", s.Path, err)
 		}
 	}
+	for _, s := range todo.Steps {
+		if s.Stale == "" {
+			continue
+		}
+		if err := stop(); err != nil {
+			return err
+		}
+		if err := os.Remove(s.Stale); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
 	if err := syncDisk(p.Dir); err != nil {
 		return err
 	}
@@ -771,7 +942,7 @@ func (p Prefix) finish() error {
 			return err
 		}
 	}
-	if err := writeJSON(p.in("state.json"), state{todo.To}); err != nil {
+	if err := writeJSON(p.in("state.json"), state{todo.To, todo.Clean}); err != nil {
 		return err
 	}
 	if err := stop(); err != nil {
