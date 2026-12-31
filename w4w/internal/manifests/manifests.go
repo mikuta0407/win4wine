@@ -11,21 +11,21 @@
 package manifests
 
 import (
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"math/big"
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
-	"win4wine/w4w/internal/etree"
 	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/media"
+	"win4wine/w4w/internal/number"
 	"win4wine/w4w/internal/omap"
-	"win4wine/w4w/internal/pyint"
-	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/textenc"
+	"win4wine/w4w/internal/xmltree"
 )
 
 const usage = `Registry entries of Windows 7 component manifests, as a .reg file.
@@ -71,29 +71,24 @@ var Runtime = map[string]string{
 // user starts from (HKEY_CURRENT_USER).
 var Hives = []string{"HKEY_CLASSES_ROOT", "HKEY_LOCAL_MACHINE", "HKEY_CURRENT_USER"}
 
-// errValue is Python's ValueError in value_line.
-type errValue struct{}
-
-func (errValue) Error() string { return "ValueError" }
-
 // Number reads numbers as manifests write them: 0x..., decimal, true/false,
 // or plain hex digits of the value's width.
-func Number(raw string) (*big.Int, error) {
-	raw = pystr.Strip(raw)
-	lower := pystr.Lower(raw)
+func Number(raw string) (int64, error) {
+	raw = strings.TrimSpace(raw)
+	lower := strings.ToLower(raw)
 	switch {
 	case raw == "" || lower == "false":
-		return big.NewInt(0), nil
+		return 0, nil
 	case lower == "true":
-		return big.NewInt(1), nil
+		return 1, nil
 	case strings.HasPrefix(lower, "0x"):
-		return pyint.ParseBig(raw, 16)
+		return number.Parse(raw, 16)
 	case strings.HasPrefix(raw, "-"):
-		return pyint.ParseBig(raw, 10)
+		return number.Parse(raw, 10)
 	case len([]rune(raw)) >= 8:
-		return pyint.ParseBig(raw, 16)
+		return number.Parse(raw, 16)
 	}
-	return pyint.ParseBig(raw, 10)
+	return number.Parse(raw, 10)
 }
 
 func quote(text string) string {
@@ -124,8 +119,7 @@ var (
 	multi  = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
 )
 
-// ValueLine is the .reg line of a manifest value; an error (Python's
-// ValueError) for an unknown type or a number that does not parse.
+// ValueLine is the .reg line of a manifest value; an error for an unknown type or a number that does not parse.
 func ValueLine(name, kind, raw string) (string, error) {
 	label := "@"
 	if name != "" {
@@ -141,17 +135,13 @@ func ValueLine(name, kind, raw string) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprintf("%s=dword:%08x", label, pyint.Mask(n, 32)), nil
+		return fmt.Sprintf("%s=dword:%08x", label, uint32(n)), nil
 	case "REG_QWORD":
 		n, err := Number(raw)
 		if err != nil {
 			return "", err
 		}
-		v := pyint.Mask(n, 64)
-		b := make([]byte, 8)
-		for i := range b {
-			b[i] = byte(v >> (8 * i))
-		}
+		b := binary.LittleEndian.AppendUint64(nil, uint64(n))
 		return label + "=" + hexdata(11, hex.EncodeToString(b)), nil
 	case "REG_BINARY":
 		return label + "=" + hexdata(-1, strings.ToLower(nonHex.ReplaceAllString(raw, ""))), nil
@@ -171,7 +161,7 @@ func ValueLine(name, kind, raw string) (string, error) {
 	case "REG_NONE":
 		return label + "=hex(0):", nil
 	}
-	return "", errValue{}
+	return "", fmt.Errorf("unknown type %q", kind)
 }
 
 var iconRef = regexp.MustCompile(`(?i)^(.*?)([^\\]+\.dll),(\d+)\n?$`)
@@ -189,9 +179,9 @@ func IconReference(raw string, icons map[string][]int) string {
 	if m == nil {
 		return raw
 	}
-	ids := icons[pystr.Lower(m[2])]
-	index, err := pyint.Parse(m[3], 10)
-	if len(ids) == 0 || err != nil || index >= int64(len(ids)) || ids[index] == media.Named {
+	ids := icons[strings.ToLower(m[2])]
+	index, err := strconv.Atoi(m[3])
+	if len(ids) == 0 || err != nil || index >= len(ids) || ids[index] == media.Named {
 		return raw
 	}
 	return fmt.Sprintf("%s%s,-%d", m[1], m[2], ids[index])
@@ -213,19 +203,19 @@ var handler = regexp.MustCompile(`^regkey\('(.+)'\)\n?$`)
 // Entries are the (key, values) of a manifest: its registry keys, then its
 // settings' defaults; and its strings ("string.ID": value).
 func Entries(path string) ([]KeyValues, map[string]string, error) {
-	root, err := etree.Parse(path)
+	root, err := xmltree.Read(path)
 	if err != nil {
 		return nil, nil, err
 	}
 	strs := map[string]string{}
-	for _, s := range root.Iter(NS + "string") {
-		strs["string."+s.GetDefault("id", "")] = s.GetDefault("value", "")
+	for _, s := range root.All(NS + "string") {
+		strs["string."+s.Get("id")] = s.Get("value")
 	}
 	var keys []KeyValues
-	for _, key := range root.Iter(NS + "registryKey") {
-		kv := KeyValues{Key: key.GetDefault("keyName", "")}
-		for _, v := range key.FindAll(NS + "registryValue") {
-			kv.Values = append(kv.Values, RegValue{v.GetDefault("name", ""), v.GetDefault("valueType", ""), v.GetDefault("value", "")})
+	for _, key := range root.All(NS + "registryKey") {
+		kv := KeyValues{Key: key.Get("keyName")}
+		for _, v := range key.All(NS + "registryValue") {
+			kv.Values = append(kv.Values, RegValue{v.Get("name"), v.Get("valueType"), v.Get("value")})
 		}
 		keys = append(keys, kv)
 	}
@@ -234,20 +224,20 @@ func Entries(path string) ([]KeyValues, map[string]string, error) {
 	// its default attribute or, as the Start menu's options of the explorer
 	// component (StartPanel\...\DefaultValue), in wcm:default.
 	settings := omap.New[string, *[]RegValue]()
-	for _, element := range root.Iter(XSD + "element") {
-		m := handler.FindStringSubmatch(element.GetDefault(WCM+"handler", ""))
-		def, ok := element.Get("default")
+	for _, element := range root.All(XSD + "element") {
+		m := handler.FindStringSubmatch(element.Get(WCM + "handler"))
+		def, ok := element.Lookup("default")
 		if !ok {
-			def, ok = element.Get(WCM + "default")
+			def, ok = element.Lookup(WCM + "default")
 		}
-		legacyType := element.GetDefault(WCM+"legacyType", "")
+		legacyType := element.Get(WCM + "legacyType")
 		if m != nil && ok && legacyType != "" {
 			list, found := settings.Get(m[1])
 			if !found {
 				list = &[]RegValue{}
 				settings.Set(m[1], list)
 			}
-			*list = append(*list, RegValue{element.GetDefault(WCM+"legacyName", ""), legacyType, def})
+			*list = append(*list, RegValue{element.Get(WCM + "legacyName"), legacyType, def})
 		}
 	}
 	for k, v := range settings.All() {
@@ -271,7 +261,7 @@ func Convert(paths []string, icons map[string][]int, runtime map[string]string) 
 	if len(runtime) > 0 {
 		folders = map[string]string{}
 		for k, v := range runtime {
-			folders[pystr.Lower(k)] = v
+			folders[strings.ToLower(k)] = v
 		}
 	}
 	out := []string{"Windows Registry Editor Version 5.00", ""}
@@ -286,7 +276,7 @@ func Convert(paths []string, icons map[string][]int, runtime map[string]string) 
 			result := variable.ReplaceAllStringFunc(text, func(m string) string {
 				name := m[2 : len(m)-1]
 				if folders != nil {
-					if v, ok := folders[pystr.Lower(name)]; ok {
+					if v, ok := folders[strings.ToLower(name)]; ok {
 						return v
 					}
 				} else if v, ok := Runtime[name]; ok {
@@ -321,7 +311,7 @@ func Convert(paths []string, icons map[string][]int, runtime map[string]string) 
 			if rest != "" {
 				resolved, miss := resolve(rest)
 				if miss != nil {
-					missing["variable "+pystr.Repr(miss.name)] = true
+					missing["variable "+strconv.Quote(miss.name)] = true
 					continue
 				}
 				key += `\` + resolved
@@ -330,7 +320,7 @@ func Convert(paths []string, icons map[string][]int, runtime map[string]string) 
 			for _, v := range kv.Values {
 				value, miss := resolve(v.Value)
 				if miss != nil {
-					missing["variable "+pystr.Repr(miss.name)] = true
+					missing["variable "+strconv.Quote(miss.name)] = true
 					continue
 				}
 				if icons != nil && len(icons) > 0 && (v.Kind == "REG_SZ" || v.Kind == "REG_EXPAND_SZ") {

@@ -14,21 +14,12 @@ import (
 	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/extractwin2k"
 	"win4wine/w4w/internal/extractwin7"
-	"win4wine/w4w/internal/pyjson"
+	"win4wine/w4w/internal/jsonfile"
 	"win4wine/w4w/internal/xattr"
 )
 
 func usage(format string) *exit.Error {
 	return &exit.Error{Code: 2, Msg: "usage: " + format}
-}
-
-// show prints a JSON value as Python's print() does for strings and numbers.
-func show(v any) {
-	if s, ok := v.(string); ok {
-		fmt.Println(s)
-		return
-	}
-	fmt.Println(pyjson.Dumps(v))
 }
 
 // JSONGet is `w4w json-get FILE KEY [DEFAULT]`: the value of KEY in the JSON
@@ -38,12 +29,12 @@ func JSONGet(args []string) int {
 	if len(args) != 2 && len(args) != 3 {
 		panic(usage("w4w json-get FILE KEY [DEFAULT]"))
 	}
-	object, err := pyjson.LoadObject(args[0])
+	object, err := jsonfile.Load[jsonfile.Object](args[0])
 	if err != nil {
-		panic(exit.Fail("%s: %v", args[0], err))
+		panic(exit.Fail("%v", err))
 	}
-	if value, ok := object.Get(args[1]); ok {
-		show(value)
+	if value, ok := object[args[1]]; ok {
+		fmt.Println(jsonfile.Show(value))
 	} else if len(args) == 3 {
 		fmt.Println(args[2])
 	} else {
@@ -52,8 +43,8 @@ func JSONGet(args []string) int {
 	return 0
 }
 
-func writeConfig(path string, settings *pyjson.Object) {
-	if err := os.WriteFile(path, []byte(pyjson.DumpsIndent(settings, 2)+"\n"), 0o644); err != nil {
+func writeConfig(path string, settings jsonfile.Object) {
+	if err := os.WriteFile(path, []byte(jsonfile.Text(settings)), 0o644); err != nil {
 		panic(exit.Fail("%v", err))
 	}
 }
@@ -71,50 +62,50 @@ func SessionConfig(args []string) int {
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			panic(exit.Fail("%v", err))
 		}
-		settings := pyjson.NewObject("wine", wine, "prefix", prefix, "locale", locale)
+		settings := jsonfile.Object{"wine": wine, "prefix": prefix, "locale": locale}
 		if strings.HasPrefix(locale, "ja") {
-			settings.Set("input_method", "fcitx5")
+			settings["input_method"] = "fcitx5"
 		}
 		switch shell {
 		case "reactos", "win7", "win2k":
-			settings.Set("shell", shell)
-			settings.Set("cursor_theme", "win4wine-"+shell)
+			settings["shell"] = shell
+			settings["cursor_theme"] = "win4wine-" + shell
 		}
 		if len(args) == 7 {
-			settings.Set("template", args[5])
+			settings["template"] = args[5]
 		}
 		writeConfig(path, settings)
 		fmt.Printf("Wrote %s\n", path)
 		return 0
 	}
-	settings, err := pyjson.LoadObject(path)
+	settings, err := jsonfile.Load[jsonfile.Object](path)
 	if err != nil {
-		panic(exit.Fail("%s: %v", path, err))
+		panic(exit.Fail("%v", err))
 	}
 	var changes []string
-	if value, ok := settings.Get("wine"); !ok || value != wine {
-		settings.Set("wine", wine)
+	if value, ok := settings["wine"]; !ok || value != wine {
+		settings["wine"] = wine
 		changes = append(changes, "Wine "+wine)
 	}
 	// The shell's own prefix gives way to the one that all shells share; a
 	// prefix that the user chose stays.
-	if len(args) == 7 && settings.String("prefix") == args[6] {
-		settings.Set("prefix", prefix)
-		settings.Set("template", args[5])
+	if len(args) == 7 && settings["prefix"] == args[6] {
+		settings["prefix"] = prefix
+		settings["template"] = args[5]
 		changes = append(changes, "prefix "+prefix)
 	}
-	if value, ok := settings.Get("locale"); !ok || value != locale {
-		settings.Set("locale", locale)
+	if value, ok := settings["locale"]; !ok || value != locale {
+		settings["locale"] = locale
 		if strings.HasPrefix(locale, "ja") {
-			settings.Set("input_method", "fcitx5")
+			settings["input_method"] = "fcitx5"
 		} else {
-			settings.Delete("input_method")
+			delete(settings, "input_method")
 		}
 		changes = append(changes, "locale "+locale)
 	}
-	if value, ok := settings.Get("cursor_theme"); ok && value == "" && settings.String("shell") == "win7" {
+	if value, ok := settings["cursor_theme"]; ok && value == "" && settings["shell"] == "win7" {
 		// Made before the Windows 7 shell had its cursors
-		settings.Set("cursor_theme", "win4wine-win7")
+		settings["cursor_theme"] = "win4wine-win7"
 		changes = append(changes, "Windows 7 cursors")
 	}
 	if len(changes) > 0 {
@@ -137,10 +128,9 @@ func XPSessionConfig(args []string) int {
 	if args[4] == "ja" {
 		locale = "ja_JP.UTF-8"
 	}
-	settings := pyjson.NewObject("wine", args[1], "prefix", args[2], "state", args[3], "debug", args[5],
-		"locale", locale, "shutdown_command", []any{"true"}, "reboot_command", []any{"true"})
+	settings := jsonfile.Object{"wine": args[1], "prefix": args[2], "state": args[3], "debug": args[5], "locale": locale, "shutdown_command": []any{"true"}, "reboot_command": []any{"true"}}
 	if args[4] == "ja" {
-		settings.Set("input_method", "fcitx5")
+		settings["input_method"] = "fcitx5"
 	}
 	writeConfig(args[0], settings)
 	return 0
@@ -156,14 +146,12 @@ func GreeterDPI(args []string) int {
 	if err != nil {
 		panic(exit.Fail("not a DPI: %q", args[1]))
 	}
-	config, err := pyjson.LoadObject(args[0])
+	config, err := jsonfile.Load[jsonfile.Object](args[0])
 	if err != nil {
-		panic(exit.Fail("%s: %v", args[0], err))
-	}
-	config.Set("dpi", dpi)
-	if err := os.WriteFile(args[0], []byte(pyjson.Dumps(config)+"\n"), 0o644); err != nil {
 		panic(exit.Fail("%v", err))
 	}
+	config["dpi"] = dpi
+	writeConfig(args[0], config)
 	return 0
 }
 

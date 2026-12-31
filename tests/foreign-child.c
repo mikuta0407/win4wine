@@ -8,8 +8,8 @@
  * WM_PAINT; the parent is grey. The screen is read in the middle of the
  * child after the child painted, after the parent repainted
  * (InvalidateRect, RedrawWindow) and after the parent drew through GetDC.
- * Measured on the reference Windows 7: green each time. Run it in a
- * Windows 7 session (win32u-win7-other-process-children). PASS/FAIL.
+ * Measured on the reference Windows 7 and on real XP: green each time. Run it in
+ * a Windows 7 or XP session (win32u-win7-other-process-children). PASS/FAIL.
  */
 #include <windows.h>
 #include <stdio.h>

@@ -8,16 +8,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
-	"win4wine/w4w/internal/argparse"
+	"win4wine/w4w/internal/cli"
 	"win4wine/w4w/internal/exit"
-	"win4wine/w4w/internal/pyjson"
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/files"
+	"win4wine/w4w/internal/jsonfile"
 	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/winerun"
@@ -55,30 +55,26 @@ registrations that Windows 7's shell reads, such as the name of Computer.
 `
 
 func create(assets, dest, home, wine, theme string) {
-	var err error
-	assets, err = pypath.ResolveStrict(assets)
-	shellprefix.Must(err)
-	dest, err = pypath.Resolve(dest)
-	shellprefix.Must(err)
-	home, err = pypath.ResolveStrict(home)
-	shellprefix.Must(err)
-	if shellprefix.Exists(dest) {
+	assets = files.ResolveExisting(assets)
+	dest = files.Resolve(dest)
+	home = files.ResolveExisting(home)
+	if files.Exists(dest) {
 		panic(exit.Fail("Refusing existing prefix: %s", dest))
 	}
-	bridge := pypath.Join(winerun.Root(), ".local/bridge")
+	bridge := filepath.Join(winerun.Root(), ".local/bridge")
 	for _, tool := range []string{"theme-fonts.exe", "theme-settings.exe", "wallpaper-convert.exe", "user-profile.exe"} {
-		if !shellprefix.IsFile(filepath.Join(bridge, tool)) {
+		if !files.IsFile(filepath.Join(bridge, tool)) {
 			panic(exit.Fail("Run bridge-wm/build.sh first: missing %s", tool))
 		}
 	}
-	media := loadObject(filepath.Join(assets, "media.json"))
-	lang, ui := str(media, "lang"), str(media, "ui_language")
+	media := jsonfile.Read(filepath.Join(assets, "media.json"))
+	lang, ui := jsonfile.String(media, "lang"), jsonfile.String(media, "ui_language")
 	p := newPrefix(dest, wine, lang)
 	shellprefix.Must(os.MkdirAll(filepath.Dir(dest), 0o777))
 	p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second, Env: winerun.Env(p.Env, "WINEARCH=win64")})
 	// The update is Wine's own first one, which may go on after wineboot.
 	p.ServerRun("-w", 900*time.Second)
-	if !shellprefix.IsDir(filepath.Join(dest, "drive_c/windows/syswow64")) {
+	if !files.IsDir(filepath.Join(dest, "drive_c/windows/syswow64")) {
 		panic(exit.Fail("Expected a 64-bit prefix: use the WoW64 build of the patched Wine"))
 	}
 	c := filepath.Join(dest, "drive_c")
@@ -87,33 +83,33 @@ func create(assets, dest, home, wine, theme string) {
 	user := winerun.LoginName()
 	func() {
 		defer p.stop()
-		p.copy(filepath.Join(assets, "shell/explorer.exe"), pypath.Join(assets, "shell", ui, "explorer.exe.mui"),
+		p.copy(filepath.Join(assets, "shell/explorer.exe"), filepath.Join(assets, "shell", ui, "explorer.exe.mui"),
 			filepath.Join(c, "w7/w7-explorer.exe"))
 		for _, name := range native {
-			p.copy(filepath.Join(assets, "system32", name+".dll"), pypath.Join(assets, "system32", ui, name+".dll.mui"),
+			p.copy(filepath.Join(assets, "system32", name+".dll"), filepath.Join(assets, "system32", ui, name+".dll.mui"),
 				filepath.Join(nativeDir, name+".dll"))
 		}
-		p.copy(filepath.Join(assets, "system32", proxySource+".dll"), pypath.Join(assets, "system32", ui, proxySource+".dll.mui"),
+		p.copy(filepath.Join(assets, "system32", proxySource+".dll"), filepath.Join(assets, "system32", ui, proxySource+".dll.mui"),
 			filepath.Join(nativeDir, proxyName+".dll"))
 		for _, name := range resources {
-			p.copy(filepath.Join(assets, "system32", name+".dll"), pypath.Join(assets, "system32", ui, name+".dll.mui"),
+			p.copy(filepath.Join(assets, "system32", name+".dll"), filepath.Join(assets, "system32", ui, name+".dll.mui"),
 				filepath.Join(p.system(), name+".dll"))
 		}
 		wow64Files(p, assets, ui)
 		shellOnlyFiles(p, assets)
 		classicStyle(p, assets)
-		p.copy(filepath.Join(assets, "sxs/comctl32.dll"), pypath.Join(assets, "sxs", ui, "comctl32.dll.mui"),
+		p.copy(filepath.Join(assets, "sxs/comctl32.dll"), filepath.Join(assets, "sxs", ui, "comctl32.dll.mui"),
 			filepath.Join(c, "w7/comctl32.dll"))
 		systemIcons(dest, assets)
 		notepadStrings(dest, assets)
-		for _, font := range shellprefix.IterDir(filepath.Join(assets, "fonts")) {
-			shellprefix.CopyFile(font, filepath.Join(c, "windows/Fonts", filepath.Base(font)))
+		for _, font := range files.List(filepath.Join(assets, "fonts")) {
+			files.Copy(font, filepath.Join(c, "windows/Fonts", filepath.Base(font)))
 		}
 		themeFiles(p.Path, assets)
-		shellprefix.CopyTree(filepath.Join(assets, "pictures"), filepath.Join(c, "ProgramData/Microsoft/User Account Pictures"))
+		files.CopyTree(filepath.Join(assets, "pictures"), filepath.Join(c, "ProgramData/Microsoft/User Account Pictures"))
 		wallpaper := filepath.Join(c, "windows/Web/Wallpaper/Windows/img0.jpg")
 		shellprefix.Must(os.MkdirAll(filepath.Dir(wallpaper), 0o777))
-		shellprefix.CopyFile(filepath.Join(assets, "web/img0.jpg"), wallpaper)
+		files.Copy(filepath.Join(assets, "web/img0.jpg"), wallpaper)
 		themes := filepath.Join(c, "users", user, "AppData/Roaming/Microsoft/Windows/Themes")
 		shellprefix.Must(os.MkdirAll(themes, 0o777))
 		p.Run(filepath.Join(bridge, "wallpaper-convert.exe"), windowsPath(wallpaper),
@@ -136,12 +132,11 @@ func create(assets, dest, home, wine, theme string) {
 		profileFoldersINI(p, user)
 	}()
 	shellprefix.MarkFolders(dest)
-	update := pystr.Strip(shellprefix.ReadText(filepath.Join(dest, ".update-timestamp")))
+	update := strings.TrimSpace(shellprefix.ReadText(filepath.Join(dest, ".update-timestamp")))
 	shellprefix.WriteText(filepath.Join(dest, ".w7-registry-version"), fmt.Sprintf("%d %s\n", VERSION, update))
 	stageRegistrations(p)
-	config := pyjson.NewObject("assets", assets, "home", home, "wine", p.Wine, "lang", lang,
-		"edition", item(media, "edition"), "theme", theme)
-	shellprefix.WriteText(filepath.Join(dest, marker), pyjson.DumpsIndent(config, 2)+"\n")
+	config := jsonfile.Object{"assets": assets, "home": home, "wine": p.Wine, "lang": lang, "edition": media["edition"], "theme": theme}
+	shellprefix.WriteText(filepath.Join(dest, marker), jsonfile.Text(config))
 	fmt.Printf("Prefix ready: %s\n", dest)
 }
 
@@ -152,14 +147,14 @@ func stageRegistrations(p *prefix) {
 
 // setTheme switches an existing prefix to Windows 7 Basic or Windows Classic.
 func setTheme(path, theme, wine string) {
-	config := loadObject(filepath.Join(path, marker))
+	config := jsonfile.Read(filepath.Join(path, marker))
 	if wine == "" {
 		wine = sessionWine(path)
 	}
 	if wine == "" {
-		wine = str(config, "wine")
+		wine = jsonfile.String(config, "wine")
 	}
-	p := newPrefix(path, wine, getStr(config, "lang", "ja"))
+	p := newPrefix(path, wine, jsonfile.StringOr(config, "lang", "ja"))
 	p.theme = theme
 	if session := sessionEnviron(path); session != nil {
 		p.live = true
@@ -175,17 +170,17 @@ func setTheme(path, theme, wine string) {
 		p.wallpaper()
 		appearance(p)
 	}()
-	config.Set("theme", theme)
-	shellprefix.WriteText(filepath.Join(path, marker), pyjson.DumpsIndent(config, 2)+"\n")
+	config["theme"] = theme
+	shellprefix.WriteText(filepath.Join(path, marker), jsonfile.Text(config))
 }
 
 // sessionEnviron is the environment of this user's Windows 7 shell running
 // in the prefix at PATH, or nil.
 func sessionEnviron(path string) []string {
 	uid := uint32(os.Getuid())
-	for _, proc := range shellprefix.IterDir("/proc") {
+	for _, proc := range files.List("/proc") {
 		name := filepath.Base(proc)
-		if !isDigit(name) {
+		if _, err := strconv.Atoi(name); err != nil {
 			continue
 		}
 		info, err := os.Stat(proc)
@@ -196,7 +191,7 @@ func sessionEnviron(path string) []string {
 			continue
 		}
 		comm, err := os.ReadFile(filepath.Join(proc, "comm"))
-		if err != nil || pystr.Strip(string(comm)) != "w7-explorer.exe" {
+		if err != nil || strings.TrimSpace(string(comm)) != "w7-explorer.exe" {
 			continue
 		}
 		environ, err := os.ReadFile(filepath.Join(proc, "environ"))
@@ -225,24 +220,24 @@ func sessionEnviron(path string) []string {
 
 // windowsFonts tells whether the prefix has Windows 7's Tahoma.
 func windowsFonts(dest string) bool {
-	return shellprefix.IsFile(filepath.Join(dest, "drive_c/windows/Fonts/tahoma.ttf"))
+	return files.IsFile(filepath.Join(dest, "drive_c/windows/Fonts/tahoma.ttf"))
 }
 
 // copyFonts copies the extracted fonts that the prefix does not have yet.
 func copyFonts(dest, assets string) {
 	fonts := filepath.Join(dest, "drive_c/windows/Fonts")
-	for _, font := range shellprefix.Glob(pypath.Join(assets, "fonts"), "*") {
+	for _, font := range files.Glob(filepath.Join(assets, "fonts"), "*") {
 		name := filepath.Base(font)
-		if !shellprefix.Exists(filepath.Join(fonts, name)) && !shellprefix.Exists(filepath.Join(fonts, pystr.Lower(name))) {
-			shellprefix.CopyFile(font, filepath.Join(fonts, name))
+		if !files.Exists(filepath.Join(fonts, name)) && !files.Exists(filepath.Join(fonts, strings.ToLower(name))) {
+			files.Copy(font, filepath.Join(fonts, name))
 		}
 	}
 }
 
 // inputLanguages seeds the user's input languages from the Linux keyboard layouts, once.
 func inputLanguages(p *prefix, assets string) {
-	program := pypath.Join(winerun.Root(), ".local/bridge/keyboard")
-	if !shellprefix.IsFile(pypath.Join(assets, "settings/input.dll")) || !shellprefix.IsFile(program) {
+	program := filepath.Join(winerun.Root(), ".local/bridge/keyboard")
+	if !files.IsFile(filepath.Join(assets, "settings/input.dll")) || !files.IsFile(program) {
 		return
 	}
 	if _, ok := shellprefix.RegistryValues(filepath.Join(p.Path, "user.reg"), `Software\\Win4Wine\\Profile`)["KeyboardLayout"]; ok {
@@ -255,18 +250,17 @@ func inputLanguages(p *prefix, assets string) {
 
 // registerFonts lists Windows 7's fonts under their names in the registry's Fonts key.
 func registerFonts(p *prefix, assets string) {
-	namesPath := pypath.Join(assets, "fonts.json")
-	if !shellprefix.IsFile(namesPath) {
+	namesPath := filepath.Join(assets, "fonts.json")
+	if !files.IsFile(namesPath) {
 		return
 	}
 	fonts := filepath.Join(p.Path, "drive_c/windows/Fonts")
 	registered := shellprefix.RegistryValues(filepath.Join(p.Path, "system.reg"), fontsKey)
-	all := loadObject(namesPath)
+	all := jsonfile.Read(namesPath)
 	var missing [][2]string
-	for _, file := range all.Keys() {
-		v, _ := all.Get(file)
-		name := asString(v)
-		if _, ok := registered[name]; shellprefix.IsFile(pypath.Join(fonts, file)) && !ok {
+	for file := range all {
+		name := jsonfile.String(all, file)
+		if _, ok := registered[name]; files.IsFile(filepath.Join(fonts, file)) && !ok {
 			missing = append(missing, [2]string{file, name})
 		}
 	}
@@ -310,7 +304,7 @@ func fontsSettled(dest, lang string) bool {
 	return shellprefix.OtherLocale(locales[lang]) || fontsCurrent(dest, lang)
 }
 
-// mtime is str(int(path.stat().st_mtime)).
+// mtime is the time of the file's last change in whole seconds.
 func mtime(info os.FileInfo) string {
 	t := info.ModTime()
 	sec := t.Unix()
@@ -323,17 +317,17 @@ func mtime(info os.FileInfo) string {
 func stage(dest, wine string) {
 	samefile.Use(dest)
 	defer samefile.Save()
-	config := loadObject(filepath.Join(dest, marker))
+	config := jsonfile.Read(filepath.Join(dest, marker))
 	if wine == "" {
-		wine = str(config, "wine")
+		wine = jsonfile.String(config, "wine")
 	}
-	p := newPrefix(dest, wine, getStr(config, "lang", "ja"))
+	p := newPrefix(dest, wine, jsonfile.StringOr(config, "lang", "ja"))
 	inf := filepath.Join(p.WineRoot(), "share/wine/wine.inf")
 	timestamp := filepath.Join(dest, ".update-timestamp")
 	version := filepath.Join(dest, ".w7-registry-version")
 	current := ""
-	if shellprefix.IsFile(timestamp) {
-		current = pystr.Strip(shellprefix.ReadText(timestamp))
+	if files.IsFile(timestamp) {
+		current = strings.TrimSpace(shellprefix.ReadText(timestamp))
 	}
 	wineCurrent := false
 	if info, err := os.Stat(inf); err == nil && info.Mode().IsRegular() {
@@ -348,15 +342,14 @@ func stage(dest, wine string) {
 		}()
 	}
 	var applied []string
-	if shellprefix.IsFile(version) {
-		applied = pystr.Fields(shellprefix.ReadText(version))
+	if files.IsFile(version) {
+		applied = strings.Fields(shellprefix.ReadText(version))
 	}
-	assetsValue, _ := config.Get("assets")
-	haveAssets := truthy(assetsValue)
-	assets := ""
+	assets, _ := config["assets"].(string)
+	haveAssets := assets != ""
 	englishFolders(p)
 	if haveAssets {
-		assets = pypath.Clean(asString(assetsValue))
+		assets = filepath.Clean(assets)
 		systemIcons(dest, assets)
 		notepadStrings(dest, assets)
 		copyFonts(dest, assets)
@@ -377,7 +370,7 @@ func stage(dest, wine string) {
 		themeFiles(dest, assets)
 		taskbarPins(p)
 		countryTheme(p, assets)
-		if !shellprefix.Exists(filepath.Join(dest, ".w7-quick-launch")) && shellprefix.IsDir(pypath.Join(assets, "quicklaunch")) {
+		if !files.Exists(filepath.Join(dest, ".w7-quick-launch")) && files.IsDir(filepath.Join(assets, "quicklaunch")) {
 			func() {
 				defer p.stop()
 				quickLaunch(p, assets, winerun.LoginName())
@@ -400,7 +393,7 @@ func stage(dest, wine string) {
 	}
 	fmt.Println("Updating the Windows 7 shell prefix")
 	firstIsVersion := len(applied) > 0 && applied[0] == versionString
-	number, numbered := appliedNumber(applied)
+	number, numbered := shellprefix.AppliedVersion(applied)
 	func() {
 		defer p.stop()
 		if !firstIsVersion && haveAssets {
@@ -446,8 +439,8 @@ func stage(dest, wine string) {
 		}()
 	}
 	current = ""
-	if shellprefix.IsFile(timestamp) {
-		current = pystr.Strip(shellprefix.ReadText(timestamp))
+	if files.IsFile(timestamp) {
+		current = strings.TrimSpace(shellprefix.ReadText(timestamp))
 	}
 	temp := version + ".tmp"
 	shellprefix.WriteText(temp, fmt.Sprintf("%d %s\n", VERSION, current))
@@ -456,114 +449,70 @@ func stage(dest, wine string) {
 
 // sessionWine is the Wine of the session that uses the prefix at PATH (its session.json), or "".
 func sessionWine(path string) string {
-	for _, config := range shellprefix.Glob(filepath.Join(shellprefix.Home(), ".config/win4wine"), "*.json") {
-		data, err := os.ReadFile(config)
-		if err != nil {
-			continue
-		}
-		text, ok := utf8Text(data)
-		if !ok {
-			continue
-		}
-		v, err := pyjson.Loads([]byte(text))
-		if err != nil {
-			continue
-		}
-		o, ok := v.(*pyjson.Object)
-		if !ok {
-			continue
-		}
-		wine, _ := o.Get("wine")
-		if !truthy(wine) {
-			continue
-		}
-		prefixValue := ""
-		if pv, ok := o.Get("prefix"); ok {
-			s, ok := pv.(string)
-			if !ok {
-				panic(fmt.Errorf("TypeError: the prefix of %s is not a string", config))
-			}
-			prefixValue = s
-		}
-		resolved, err := pypath.Resolve(prefixValue)
-		shellprefix.Must(err)
-		if resolved == path {
-			return pyStr(wine)
+	for _, config := range files.Glob(filepath.Join(shellprefix.Home(), ".config/win4wine"), "*.json") {
+		session, _ := jsonfile.Load[struct{ Wine, Prefix string }](config)
+		if session.Wine != "" && files.Resolve(session.Prefix) == path {
+			return session.Wine
 		}
 	}
 	return ""
 }
 
-func utf8Text(data []byte) (text string, ok bool) {
-	defer func() {
-		if recover() != nil {
-			text, ok = "", false
-		}
-	}()
-	return shellprefix.StrictUTF8(data), true
-}
-
 // Main runs `w4w win7 create|theme|stage|builtin ...` and returns the exit status.
 func Main(args []string) int {
-	parser := argparse.New("w4w win7", description)
-	commands := parser.Subparsers("command", true)
-	p := commands.AddParser("create", "")
-	p.Positional("assets", argparse.Arg{})
-	p.Positional("prefix", argparse.Arg{})
-	p.Option(argparse.Arg{Default: shellprefix.Home()}, "--home")
-	wine, ok := os.LookupEnv("WINE")
-	if !ok {
-		wine = "wine"
-	}
-	p.Option(argparse.Arg{Default: wine}, "--wine")
-	p.Option(argparse.Arg{Choices: []string{"basic", "classic"}, Default: "basic"}, "--theme")
-	p = commands.AddParser("theme", "switch to Windows 7 Basic or Windows Classic")
-	p.Positional("prefix", argparse.Arg{})
-	p.Positional("theme", argparse.Arg{Choices: []string{"basic", "classic"}})
-	p.Option(argparse.Arg{}, "--wine")
-	p = commands.AddParser("stage", "")
-	p.Positional("prefix", argparse.Arg{})
-	p.Option(argparse.Arg{}, "--wine")
-	p = commands.AddParser("builtin", "give programs Wine's shell DLLs instead of Windows 7's")
-	p.Positional("prefix", argparse.Arg{})
-	p.Positional("programs", argparse.Arg{Nargs: "+", Metavar: "PROGRAM", Help: "an executable's name, such as app.exe"})
-	p.Option(argparse.Arg{Action: argparse.StoreTrue, Help: "give them Windows 7's again"}, "--undo")
-	p.Option(argparse.Arg{}, "--wine")
-	ns, failure := parser.Parse(args)
-	if failure != nil {
-		return failure.Code
-	}
-	if ns.String("command") == "create" {
-		create(ns.String("assets"), ns.String("prefix"), ns.String("home"), ns.String("wine"), ns.String("theme"))
+	command, args := cli.Command("w4w win7", description, args, "create", "theme", "stage", "builtin")
+	themes := []string{"basic", "classic"}
+	if command == "create" {
+		fs := cli.New("w4w win7 create", "ASSETS PREFIX", description)
+		home := fs.String("home", shellprefix.Home(), "the folder that H: shows")
+		wine := fs.String("wine", winerun.EnvOr("WINE", "wine"), "the patched Wine")
+		theme := cli.Choice(fs, "theme", "basic", "Windows 7 Basic or Windows Classic", themes...)
+		given := cli.Parse(fs, args, 2, 2)
+		create(given[0], given[1], *home, *wine, *theme)
 		return 0
 	}
-	path, err := pypath.ResolveStrict(ns.String("prefix"))
-	shellprefix.Must(err)
-	if !shellprefix.IsFile(filepath.Join(path, marker)) {
+	arguments, least, most := "PREFIX", 1, 1
+	switch command {
+	case "theme":
+		arguments, least, most = "PREFIX basic|classic", 2, 2
+	case "builtin":
+		arguments, least, most = "PREFIX PROGRAM.exe...", 2, -1
+	}
+	fs := cli.New("w4w win7 "+command, arguments, description)
+	wineOption := fs.String("wine", "", "the Wine to use (default: the prefix's)")
+	undo := new(bool)
+	if command == "builtin" {
+		undo = fs.Bool("undo", false, "give the programs Windows 7's DLLs again instead of Wine's")
+	}
+	given := cli.Parse(fs, args, least, most)
+	if command == "theme" && !slices.Contains(themes, given[1]) {
+		cli.Fail(fs, "no such theme: "+given[1])
+	}
+	path, wine := files.ResolveExisting(given[0]), *wineOption
+	if !files.IsFile(filepath.Join(path, marker)) {
 		return exit.Report("", exit.Fail("Not a Windows 7 shell prefix"))
 	}
-	switch ns.String("command") {
+	switch command {
 	case "theme":
-		setTheme(path, ns.String("theme"), ns.String("wine"))
-		return 0
+		setTheme(path, given[1], wine)
 	case "builtin":
-		config := loadObject(filepath.Join(path, marker))
-		wine := ns.String("wine")
+		config := jsonfile.Read(filepath.Join(path, marker))
 		if wine == "" {
 			wine = sessionWine(path)
 		}
 		if wine == "" {
-			wine = str(config, "wine")
+			wine = jsonfile.String(config, "wine")
 		}
-		pr := newPrefix(path, wine, getStr(config, "lang", "ja"))
-		for _, program := range ns.Strings("programs") {
-			if strings.ContainsAny(program, `\/`) || !strings.HasSuffix(pystr.Lower(program), ".exe") {
+		pr := newPrefix(path, wine, jsonfile.StringOr(config, "lang", "ja"))
+		for _, program := range given[1:] {
+			program = strings.ToLower(program)
+			if strings.ContainsAny(program, `\/`) || !strings.HasSuffix(program, ".exe") {
 				return exit.Report("", exit.Fail("Expected the name of an executable, such as app.exe: %s", program))
 			}
-			pr.builtin(pystr.Lower(program), ns.Bool("undo"))
+			pr.builtin(program, *undo)
 		}
-		return 0
+	case "stage":
+		stage(path, wine)
 	}
-	stage(path, ns.String("wine"))
 	return 0
 }

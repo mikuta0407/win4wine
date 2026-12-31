@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"win4wine/w4w/internal/files"
 )
 
 func TestDropVistaFolders(t *testing.T) {
@@ -87,7 +89,7 @@ func TestDropVistaFoldersEmptyTree(t *testing.T) {
 		}
 	}
 	dropVistaFolders(profiles, "me")
-	if names := listDir(filepath.Join(profiles, "me")); len(names) != 0 {
+	if names := files.List(filepath.Join(profiles, "me")); len(names) != 0 {
 		t.Errorf("left: %q", names)
 	}
 	dropVistaFolders(profiles, "nobody") // no such profile, no All Users
@@ -106,7 +108,7 @@ func TestDropVistaFoldersLinkedProfiles(t *testing.T) {
 	check := func() {
 		t.Helper()
 		for _, name := range []string{"Public/Music", "Public/Videos", "me/Contacts", "me/AppData/Local/Temp"} {
-			if !isDir(filepath.Join(users, name)) {
+			if !files.IsDir(filepath.Join(users, name)) {
 				t.Errorf("%s is gone", name)
 			}
 		}
@@ -165,5 +167,30 @@ func TestDropVistaFoldersTreeAndDesktop(t *testing.T) {
 		if _, err := os.Stat(stays); err != nil {
 			t.Errorf("%s went", stays)
 		}
+	}
+}
+
+// A file of C:\users that is the same as the profile's goes; one that cannot be read is kept beside it.
+func TestRetireUnreadable(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	source, dest := filepath.Join(t.TempDir(), "users"), t.TempDir()
+	if err := os.Mkdir(source, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"same", "unreadable"} {
+		for _, dir := range []string{source, dest} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.Chmod(filepath.Join(source, "unreadable"), 0); err != nil {
+		t.Fatal(err)
+	}
+	retire(source, dest)
+	if files.Exists(source) || files.Exists(filepath.Join(dest, "same.pre-win2k")) || !files.Exists(filepath.Join(dest, "unreadable.pre-win2k")) {
+		t.Error(files.List(dest))
 	}
 }

@@ -53,7 +53,7 @@ body:
     attributes:
       label: win4wine version / win4wine のバージョン
       description: "The output of `git describe --tags` in the win4wine directory. / win4wine のディレクトリでの `git describe --tags` の出力"
-      placeholder: v0.21.0
+      placeholder: v0.22.0
     validations:
       required: true
   - type: input

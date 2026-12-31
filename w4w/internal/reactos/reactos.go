@@ -11,16 +11,16 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
-	"win4wine/w4w/internal/argparse"
+	"win4wine/w4w/internal/cli"
 	"win4wine/w4w/internal/exit"
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/fontreg"
-	"win4wine/w4w/internal/pyjson"
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/jsonfile"
 	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
@@ -111,7 +111,7 @@ func themeOf(name string) theme {
 			return t
 		}
 	}
-	panic(fmt.Errorf("KeyError: %s", pystr.Repr(name)))
+	panic(fmt.Errorf("unknown: %q", name))
 }
 
 type color struct {
@@ -191,7 +191,7 @@ func newPrefix(path, wine, lang string) *prefix {
 	locale, ok := locales[lang]
 	resolved := shellprefix.ResolveWine(wine)
 	if !ok {
-		panic(fmt.Errorf("KeyError: %s", pystr.Repr(lang)))
+		panic(fmt.Errorf("unknown: %q", lang))
 	}
 	return &prefix{shellprefix.Prefix{Path: path, Wine: resolved, Lang: lang, Env: shellprefix.Env(path, locale)}}
 }
@@ -233,14 +233,14 @@ func (p *prefix) stop() {
 func (p *prefix) place(source, target string) { shellprefix.Place(source, target, tempPrefix) }
 
 func (p *prefix) placeSettings(assets string) {
-	settings := pypath.Join(assets, "settings")
-	if shellprefix.IsDir(settings) {
-		for _, source := range shellprefix.IterDir(settings) {
+	settings := filepath.Join(assets, "settings")
+	if files.IsDir(settings) {
+		for _, source := range files.List(settings) {
 			name := filepath.Base(source)
-			if pystr.Lower(name) == "w32time.dll" {
+			if strings.ToLower(name) == "w32time.dll" {
 				placed := filepath.Join(p.system(), name)
 				builtin := filepath.Join(p.WineRoot(), "lib/wine/i386-windows/w32time.dll")
-				if shellprefix.IsFile(placed) && shellprefix.SameFile(source, placed) && shellprefix.IsFile(builtin) {
+				if files.IsFile(placed) && samefile.Same(source, placed) && files.IsFile(builtin) {
 					p.place(builtin, placed)
 				}
 				continue
@@ -249,12 +249,12 @@ func (p *prefix) placeSettings(assets string) {
 		}
 	}
 	for _, name := range []string{"msmouse.inf", "keyboard.inf", "input.inf"} {
-		if shellprefix.IsFile(pypath.Join(assets, "inf", name)) {
-			p.place(pypath.Join(assets, "inf", name), filepath.Join(p.Path, "drive_c/windows/inf/win4wine", name))
+		if files.IsFile(filepath.Join(assets, "inf", name)) {
+			p.place(filepath.Join(assets, "inf", name), filepath.Join(p.Path, "drive_c/windows/inf/win4wine", name))
 		}
 	}
-	if shellprefix.IsFile(pypath.Join(assets, "resources/setupapi.dll")) {
-		p.place(pypath.Join(assets, "resources/setupapi.dll"), filepath.Join(p.Path, "drive_c/reactos/res/setupapi.dll"))
+	if files.IsFile(filepath.Join(assets, "resources/setupapi.dll")) {
+		p.place(filepath.Join(assets, "resources/setupapi.dll"), filepath.Join(p.Path, "drive_c/reactos/res/setupapi.dll"))
 	}
 }
 
@@ -325,7 +325,7 @@ func (s *infStrings) get(k, fallback string) string {
 func (s *infStrings) extra() map[string]string {
 	out := map[string]string{}
 	for _, k := range s.keys {
-		out[pystr.Lower(k)] = s.values[k]
+		out[strings.ToLower(k)] = s.values[k]
 	}
 	return out
 }
@@ -338,8 +338,8 @@ func language(lang string) int {
 }
 
 func (p *prefix) powerSchemes(assets string) {
-	inf := pypath.Join(assets, "inf/registry.inf")
-	if !shellprefix.IsFile(inf) {
+	inf := filepath.Join(assets, "inf/registry.inf")
+	if !files.IsFile(inf) {
 		return
 	}
 	texts := infTexts(inf)
@@ -350,7 +350,7 @@ func (p *prefix) powerSchemes(assets string) {
 		root, key, hive := item[0], item[1], item[2]
 		_, rest, _ := strings.Cut(key, `\`)
 		present := strings.ReplaceAll(rest, `\`, `\\`) + `\\GlobalPowerPolicy]`
-		if strings.Contains(pystr.Lower(shellprefix.ReadTextReplace(filepath.Join(p.Path, hive))), pystr.Lower(present)) {
+		if strings.Contains(strings.ToLower(shellprefix.ReadTextReplace(filepath.Join(p.Path, hive))), strings.ToLower(present)) {
 			continue
 		}
 		text, ok := firstContaining(texts, root+`,"`+key)
@@ -367,16 +367,16 @@ func (p *prefix) powerSchemes(assets string) {
 }
 
 func (p *prefix) pointerSchemes(assets string) {
-	inf := pypath.Join(assets, "inf/registry.inf")
+	inf := filepath.Join(assets, "inf/registry.inf")
 	key := `SOFTWARE\Microsoft\Windows\CurrentVersion\Control Panel\Cursors\Schemes`
-	if !shellprefix.IsFile(inf) {
+	if !files.IsFile(inf) {
 		return
 	}
 	_, rest, _ := strings.Cut(key, `\`)
-	section := `[software\\` + pystr.Lower(strings.ReplaceAll(rest, `\`, `\\`)) + "]"
-	lines := pystr.SplitLines(shellprefix.ReadTextReplace(filepath.Join(p.Path, "system.reg")))
+	section := `[software\\` + strings.ToLower(strings.ReplaceAll(rest, `\`, `\\`)) + "]"
+	lines := textenc.Lines(shellprefix.ReadTextReplace(filepath.Join(p.Path, "system.reg")))
 	for i, line := range lines {
-		if strings.HasPrefix(pystr.Lower(line), section) {
+		if strings.HasPrefix(strings.ToLower(line), section) {
 			for _, l := range lines[i+1:] {
 				if strings.HasPrefix(l, "[") {
 					break
@@ -399,8 +399,8 @@ func (p *prefix) pointerSchemes(assets string) {
 }
 
 func (p *prefix) folderOptions(assets string) {
-	inf := pypath.Join(assets, "inf/registry.inf")
-	if !shellprefix.IsFile(inf) {
+	inf := filepath.Join(assets, "inf/registry.inf")
+	if !files.IsFile(inf) {
 		return
 	}
 	key := `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\Advanced\Folder`
@@ -430,8 +430,8 @@ var fileTypes = []struct {
 // registerFileTypes registers fileTypes from ReactOS's own registry.inf. An
 // extension that the prefix has, of a program installed since, stays.
 func (p *prefix) registerFileTypes(assets string) {
-	inf := pypath.Join(assets, "inf/registry.inf")
-	if !shellprefix.IsFile(inf) {
+	inf := filepath.Join(assets, "inf/registry.inf")
+	if !files.IsFile(inf) {
 		return
 	}
 	text, ok := firstContaining(infTexts(inf), `HKCR,".txt"`)
@@ -440,7 +440,7 @@ func (p *prefix) registerFileTypes(assets string) {
 	}
 	present := ""
 	for _, hive := range []string{"system.reg", "user.reg"} {
-		present += pystr.Lower(shellprefix.ReadTextReplace(filepath.Join(p.Path, hive)))
+		present += strings.ToLower(shellprefix.ReadTextReplace(filepath.Join(p.Path, hive)))
 	}
 	var keys []string
 	for _, t := range fileTypes {
@@ -509,8 +509,8 @@ func typeNames(hivecls, types, present, lang string) string {
 }
 
 func (p *prefix) network(assets string) {
-	settings, inf := pypath.Join(assets, "settings"), pypath.Join(assets, "inf/nettcpip.inf")
-	if !shellprefix.IsFile(filepath.Join(settings, "netshell.dll")) || !shellprefix.IsFile(inf) {
+	settings, inf := filepath.Join(assets, "settings"), filepath.Join(assets, "inf/nettcpip.inf")
+	if !files.IsFile(filepath.Join(settings, "netshell.dll")) || !files.IsFile(inf) {
 		return
 	}
 	p.reg(`HKCU\Software\Wine\AppDefaults\ros-explorer.exe\DllOverrides`, "netcfgx", "native")
@@ -553,7 +553,7 @@ func (p *prefix) volumeLines() {
 
 // completionHelper is our DLL in front of ReactOS's list of file names.
 func completionHelper() string {
-	return pypath.Join(winerun.Root(), ".local/bridge/roscomplete.dll")
+	return filepath.Join(winerun.Root(), ".local/bridge/roscomplete.dll")
 }
 
 func (p *prefix) placeFiles() {
@@ -563,16 +563,16 @@ func (p *prefix) placeFiles() {
 		p.place(filepath.Join(native, name+".dll"), filepath.Join(p.system(), name+".dll"))
 	}
 	p.place(filepath.Join(native, "sxs/comctl32.dll"), filepath.Join(p.Path, "drive_c/ros/comctl32.dll"))
-	if helper := completionHelper(); shellprefix.IsFile(helper) {
+	if helper := completionHelper(); files.IsFile(helper) {
 		p.place(helper, filepath.Join(p.Path, "drive_c/ros/roscomplete.dll"))
 	}
 	rundll32 := filepath.Join(p.WineRoot(), "lib/wine/i386-windows/rundll32.exe")
-	if shellprefix.IsFile(rundll32) {
+	if files.IsFile(rundll32) {
 		p.place(rundll32, filepath.Join(p.Path, "drive_c/ros/ros-rundll32.exe"))
 	}
 	wineControls := filepath.Join(p.WineRoot(), "lib/wine/i386-windows/comctl32_v6.dll")
 	assembly := filepath.Join(p.Path, "drive_c/windows/winsxs", sxs, "comctl32.dll")
-	if shellprefix.IsFile(wineControls) && shellprefix.IsFile(assembly) {
+	if files.IsFile(wineControls) && files.IsFile(assembly) {
 		p.place(wineControls, assembly)
 	}
 }
@@ -601,13 +601,13 @@ func (p *prefix) registrations() {
 		for _, name := range []string{"shell32", "browseui", "shdocvw"} {
 			p.Run(`C:\windows\syswow64\regsvr32.exe`, "/s", `C:\windows\system32\`+name+".dll")
 		}
-		if shellprefix.IsFile(filepath.Join(p.system(), "stobject.dll")) {
+		if files.IsFile(filepath.Join(p.system(), "stobject.dll")) {
 			p.Run(`C:\windows\syswow64\regsvr32.exe`, "/s", `C:\windows\system32\stobject.dll`)
 		}
 	}()
 	// The file names offered while typing: ReactOS's list crashes when it is
 	// started again while a thread reads it (xp-explorer/helpers/roscomplete.c).
-	if shellprefix.IsFile(filepath.Join(p.Path, "drive_c/ros/roscomplete.dll")) {
+	if files.IsFile(filepath.Join(p.Path, "drive_c/ros/roscomplete.dll")) {
 		p.regDefault(`HKCR\CLSID\{03C036F1-A186-11D0-824A-00AA005B4383}\InprocServer32`, `C:\ros\roscomplete.dll`, 32)
 	}
 	p.regDefault(`HKCR\Folder\shell\open\command`, `C:\ros\ros-explorer.exe "%1"`, 0)
@@ -662,8 +662,8 @@ func (p *prefix) menuFolders() {
 		}
 		english, common, name := folder[0], folder[1], names[i]
 		for _, r := range roots {
-			programs := pypath.Join(p.Path, "drive_c", r.root, "Microsoft/Windows/Start Menu/Programs")
-			if shellprefix.IsDir(filepath.Join(programs, english)) && !shellprefix.Exists(filepath.Join(programs, name)) {
+			programs := filepath.Join(p.Path, "drive_c", r.root, "Microsoft/Windows/Start Menu/Programs")
+			if files.IsDir(filepath.Join(programs, english)) && !files.Exists(filepath.Join(programs, name)) {
 				shellprefix.Must(os.Rename(filepath.Join(programs, english), filepath.Join(programs, name)))
 			}
 			relative := `\Microsoft\Windows\Start Menu\Programs\` + name
@@ -681,17 +681,17 @@ func (p *prefix) menuFolders() {
 // apps places ReactOS's accessories and games and, once, their Start menu
 // items; true when it ran Wine.
 func (p *prefix) apps(assets string) bool {
-	source := pypath.Join(assets, "apps")
-	inf := pypath.Join(assets, "inf/shortcuts.inf")
-	if !shellprefix.IsDir(source) || !shellprefix.IsFile(inf) {
+	source := filepath.Join(assets, "apps")
+	inf := filepath.Join(assets, "inf/shortcuts.inf")
+	if !files.IsDir(source) || !files.IsFile(inf) {
 		return false
 	}
 	folder := filepath.Join(p.Path, appsFolder)
-	for _, path := range shellprefix.IterDir(source) {
+	for _, path := range files.List(source) {
 		p.place(path, filepath.Join(folder, filepath.Base(path)))
 	}
 	markerPath := filepath.Join(p.Path, ".ros-apps")
-	if shellprefix.IsFile(markerPath) {
+	if files.IsFile(markerPath) {
 		return false
 	}
 	data, err := os.ReadFile(inf)
@@ -705,8 +705,8 @@ func (p *prefix) apps(assets string) bool {
 		strs.set(kv[0], kv[1])
 	}
 	names := map[string]bool{}
-	for _, path := range shellprefix.IterDir(source) {
-		names[pystr.Lower(filepath.Base(path))] = true
+	for _, path := range files.List(source) {
+		names[strings.ToLower(filepath.Base(path))] = true
 	}
 	var lines []string
 	for _, s := range appSections {
@@ -714,7 +714,7 @@ func (p *prefix) apps(assets string) bool {
 		for _, part := range s.parts {
 			v, ok := strs.values[part]
 			if !ok {
-				panic(fmt.Errorf("KeyError: %s", pystr.Repr(part)))
+				panic(fmt.Errorf("unknown: %q", part))
 			}
 			menuParts = append(menuParts, v)
 		}
@@ -722,18 +722,18 @@ func (p *prefix) apps(assets string) bool {
 		for _, line := range infLines(text, s.section) {
 			var fields []string
 			for _, field := range strings.Split(line, ",") {
-				fields = append(fields, pystr.Strip(field))
+				fields = append(fields, strings.TrimSpace(field))
 			}
 			program := fields[0]
 			if i := strings.LastIndex(program, `\`); i >= 0 {
 				program = program[i+1:]
 			}
-			program = pystr.Lower(program)
+			program = strings.ToLower(program)
 			if !names[program] || len(fields) < 3 {
 				continue
 			}
-			title := strs.get(pystr.StripChars(fields[1], "%"), fields[1])
-			desc := strs.get(pystr.StripChars(fields[2], "%"), fields[2])
+			title := strs.get(strings.Trim(fields[1], "%"), fields[1])
+			desc := strs.get(strings.Trim(fields[2], "%"), fields[2])
 			target := `C:\reactos\apps\` + program
 			lines = append(lines, strings.Join([]string{`C:\ProgramData\Microsoft\Windows\Start Menu\Programs` + `\` + menu +
 				`\` + title + ".lnk", target, "", "", target + "|0", desc}, "\t"))
@@ -744,9 +744,9 @@ func (p *prefix) apps(assets string) bool {
 	var stderr bytes.Buffer
 	out, _, err := winerun.Output(winerun.Opts{Env: env, Timeout: 120 * time.Second, Stderr: &stderr,
 		Stdin: strings.NewReader(strings.Join(lines, "\n") + "\n")},
-		p.Wine, pypath.Join(winerun.Root(), ".local/bridge/linux-links.exe"))
+		p.Wine, filepath.Join(winerun.Root(), ".local/bridge/linux-links.exe"))
 	shellprefix.Must(err)
-	for _, line := range pystr.SplitLines(textenc.Universal(shellprefix.StrictUTF8(out))) {
+	for _, line := range textenc.Lines(textenc.Universal(shellprefix.StrictUTF8(out))) {
 		if strings.HasPrefix(line, "fail ") {
 			fmt.Println("* Start menu item not made:", line[5:])
 		}
@@ -757,8 +757,8 @@ func (p *prefix) apps(assets string) bool {
 
 // setTheme turns visual styles off (classic) or applies one of ReactOS's.
 func (p *prefix) setTheme(name string) {
-	helper := pypath.Join(winerun.Root(), ".local/bridge/theme-settings.exe")
-	if !shellprefix.IsFile(helper) {
+	helper := filepath.Join(winerun.Root(), ".local/bridge/theme-settings.exe")
+	if !files.IsFile(helper) {
 		panic(exit.Fail("Run bridge-wm/build.sh first: missing self-built theme settings helper"))
 	}
 	var args []string
@@ -766,9 +766,9 @@ func (p *prefix) setTheme(name string) {
 		args = []string{"classic"}
 	} else {
 		t := themeOf(name)
-		lower := pystr.Lower(t.directory)
+		lower := strings.ToLower(t.directory)
 		path := `C:\windows\Resources\Themes\` + t.directory + `\` + lower + ".msstyles"
-		if !shellprefix.IsFile(filepath.Join(p.Path, "drive_c/windows/Resources/Themes", t.directory, lower+".msstyles")) {
+		if !files.IsFile(filepath.Join(p.Path, "drive_c/windows/Resources/Themes", t.directory, lower+".msstyles")) {
 			panic(exit.Fail("Missing the %s theme: extract the ReactOS files again", t.directory))
 		}
 		args = []string{"msstyles", path, t.color, t.size}
@@ -816,14 +816,14 @@ func (p *prefix) appearance(themeName string) {
 func infSection(text, name string) *infStrings {
 	values := newStrings()
 	section, have := "", false
-	for _, raw := range pystr.SplitLines(text) {
-		line := pystr.Strip(raw)
+	for _, raw := range textenc.Lines(text) {
+		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "[") {
 			head, _, _ := strings.Cut(line[1:], "]")
-			section, have = pystr.Lower(pystr.Strip(head)), true
+			section, have = strings.ToLower(strings.TrimSpace(head)), true
 		} else if have && section == name && strings.Contains(line, "=") && !strings.HasPrefix(line, ";") {
 			key, value, _ := strings.Cut(line, "=")
-			values.set(pystr.Strip(key), pystr.StripChars(pystr.Strip(value), `"`))
+			values.set(strings.TrimSpace(key), strings.Trim(strings.TrimSpace(value), `"`))
 		}
 	}
 	return values
@@ -833,11 +833,11 @@ func infSection(text, name string) *infStrings {
 func infLines(text, name string) []string {
 	var lines []string
 	section, have := "", false
-	for _, raw := range pystr.SplitLines(text) {
-		line := pystr.Strip(raw)
+	for _, raw := range textenc.Lines(text) {
+		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "[") {
 			head, _, _ := strings.Cut(line[1:], "]")
-			section, have = pystr.Lower(pystr.Strip(head)), true
+			section, have = strings.ToLower(strings.TrimSpace(head)), true
 		} else if have && section == name && line != "" && !strings.HasPrefix(line, ";") {
 			lines = append(lines, line)
 		}
@@ -848,7 +848,7 @@ func infLines(text, name string) []string {
 // quickLaunch makes the Quick Launch folder, as ReactOS's setup does.
 func quickLaunch(dest string) {
 	folder := filepath.Join(dest, "drive_c/users", winerun.LoginName(), "AppData/Roaming/Microsoft/Internet Explorer/Quick Launch")
-	if !shellprefix.Exists(folder) && !shellprefix.IsSymlink(folder) {
+	if !files.Exists(folder) && !files.IsSymlink(folder) {
 		shellprefix.Must(os.MkdirAll(folder, 0o777))
 	}
 }
@@ -883,55 +883,50 @@ func fixDLLs(native string) {
 // copyThemes copies ReactOS's visual styles where Windows keeps themes.
 func copyThemes(assets, dest string) {
 	for _, t := range themes {
-		lower := pystr.Lower(t.directory)
-		source := pypath.Join(assets, "themes", t.directory, lower+".msstyles")
-		if shellprefix.IsFile(source) {
+		lower := strings.ToLower(t.directory)
+		source := filepath.Join(assets, "themes", t.directory, lower+".msstyles")
+		if files.IsFile(source) {
 			target := filepath.Join(dest, "drive_c/windows/Resources/Themes", t.directory)
 			shellprefix.Must(os.MkdirAll(target, 0o777))
-			shellprefix.CopyFile(source, filepath.Join(target, filepath.Base(source)))
+			files.Copy(source, filepath.Join(target, filepath.Base(source)))
 		}
 	}
 }
 
 func create(assets, dest, home, wine, lang, themeName string) {
-	var err error
-	assets, err = pypath.ResolveStrict(assets)
-	shellprefix.Must(err)
-	dest, err = pypath.Resolve(dest)
-	shellprefix.Must(err)
-	home, err = pypath.ResolveStrict(home)
-	shellprefix.Must(err)
-	if shellprefix.Exists(dest) {
+	assets = files.ResolveExisting(assets)
+	dest = files.Resolve(dest)
+	home = files.ResolveExisting(home)
+	if files.Exists(dest) {
 		panic(exit.Fail("Refusing existing prefix: %s", dest))
 	}
-	manifest, err := pyjson.Loads([]byte(shellprefix.ReadText(filepath.Join(assets, "manifest.json"))))
-	shellprefix.Must(err)
+	manifest := jsonfile.Read(filepath.Join(assets, "manifest.json"))
 	p := newPrefix(dest, wine, lang)
 	shellprefix.Must(os.MkdirAll(filepath.Dir(dest), 0o777))
 	p.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second, Env: winerun.Env(p.Env, "WINEARCH=win64")})
 	// The update is Wine's own first one, which may go on after wineboot.
 	p.ServerRun("-w", 900*time.Second)
-	if !shellprefix.IsDir(p.system()) {
+	if !files.IsDir(p.system()) {
 		panic(exit.Fail("Expected a 64-bit prefix: use the WoW64 build of the patched Wine"))
 	}
 	ros := filepath.Join(dest, "drive_c/ros")
 	native := filepath.Join(ros, "native")
 	shellprefix.Must(os.MkdirAll(filepath.Join(native, "sxs"), 0o777))
-	shellprefix.CopyFile(filepath.Join(assets, "shell/ros-explorer.exe"), filepath.Join(ros, "ros-explorer.exe"))
+	files.Copy(filepath.Join(assets, "shell/ros-explorer.exe"), filepath.Join(ros, "ros-explorer.exe"))
 	for _, name := range append(append([]string{}, shellDLLs...), extraDLLs...) {
-		shellprefix.CopyFile(filepath.Join(assets, "system32", name+".dll"), filepath.Join(native, name+".dll"))
+		files.Copy(filepath.Join(assets, "system32", name+".dll"), filepath.Join(native, name+".dll"))
 	}
-	shellprefix.CopyFile(filepath.Join(assets, "sxs/comctl32.dll"), filepath.Join(native, "sxs/comctl32.dll"))
+	files.Copy(filepath.Join(assets, "sxs/comctl32.dll"), filepath.Join(native, "sxs/comctl32.dll"))
 	fontsDir := filepath.Join(dest, "drive_c/windows/Fonts")
 	for _, name := range []string{"tahoma.ttf", "tahomabd.ttf", "DroidSansFallback.ttf"} {
-		shellprefix.CopyFile(filepath.Join(assets, "fonts", name), filepath.Join(fontsDir, name))
+		files.Copy(filepath.Join(assets, "fonts", name), filepath.Join(fontsDir, name))
 	}
-	shellprefix.CopyFile(filepath.Join(assets, "fonts/Marlett.ttf"), filepath.Join(fontsDir, "ros-marlett.ttf"))
+	files.Copy(filepath.Join(assets, "fonts/Marlett.ttf"), filepath.Join(fontsDir, "ros-marlett.ttf"))
 	copyThemes(assets, dest)
 	quickLaunch(dest)
 	wallpaper := filepath.Join(dest, "drive_c/windows/Web/Wallpaper")
 	shellprefix.Must(os.MkdirAll(wallpaper, 0o777))
-	shellprefix.CopyFile(filepath.Join(assets, "wallpaper/Nebula.bmp"), filepath.Join(wallpaper, "Nebula.bmp"))
+	files.Copy(filepath.Join(assets, "wallpaper/Nebula.bmp"), filepath.Join(wallpaper, "Nebula.bmp"))
 	shellprefix.Must(os.Symlink(home, filepath.Join(dest, "dosdevices/h:")))
 	func() {
 		defer p.stop()
@@ -955,14 +950,10 @@ func create(assets, dest, home, wine, lang, themeName string) {
 		p.appearance(themeName)
 	}()
 	shellprefix.MarkFolders(dest)
-	update := pystr.Strip(shellprefix.ReadText(filepath.Join(dest, ".update-timestamp")))
+	update := strings.TrimSpace(shellprefix.ReadText(filepath.Join(dest, ".update-timestamp")))
 	shellprefix.WriteText(filepath.Join(dest, ".ros-registry-version"), fmt.Sprintf("%d %s\n", VERSION, update))
-	reactosVersion, ok := manifest.(*pyjson.Object).Get("reactos")
-	if !ok {
-		panic(fmt.Errorf("KeyError: 'reactos'"))
-	}
-	config := pyjson.NewObject("assets", assets, "home", home, "wine", p.Wine, "lang", lang, "reactos", reactosVersion)
-	shellprefix.WriteText(filepath.Join(dest, marker), pyjson.DumpsIndent(config, 2)+"\n")
+	config := jsonfile.Object{"assets": assets, "home": home, "wine": p.Wine, "lang": lang, "reactos": manifest["reactos"]}
+	shellprefix.WriteText(filepath.Join(dest, marker), jsonfile.Text(config))
 	fmt.Printf("Prefix ready: %s\n", dest)
 }
 
@@ -971,7 +962,7 @@ func localeCurrent(dest, lang string) bool {
 	fontsKey := shellprefix.RegistryValues(filepath.Join(dest, "user.reg"), `Software\\Wine\\Fonts`)
 	cp, ok := codepages[lang]
 	if !ok {
-		panic(fmt.Errorf("KeyError: %s", pystr.Repr(lang)))
+		panic(fmt.Errorf("unknown: %q", lang))
 	}
 	if v, ok := fontsKey["Codepages"]; !ok || v != `"`+cp+`"` {
 		return false
@@ -988,7 +979,7 @@ func localeCurrent(dest, lang string) bool {
 	return true
 }
 
-// mtime is str(int(path.stat().st_mtime)).
+// mtime is the time of the file's last change in whole seconds.
 func mtime(info os.FileInfo) string {
 	t := info.ModTime()
 	sec := t.Unix()
@@ -998,70 +989,43 @@ func mtime(info os.FileInfo) string {
 	return strconv.FormatInt(sec, 10)
 }
 
-func loadConfig(dest string) *pyjson.Object {
-	v, err := pyjson.Loads([]byte(shellprefix.ReadText(filepath.Join(dest, marker))))
-	shellprefix.Must(err)
-	o, ok := v.(*pyjson.Object)
-	if !ok {
-		panic(fmt.Errorf("AttributeError: the configuration is not an object"))
-	}
-	return o
-}
+func loadConfig(dest string) jsonfile.Object { return jsonfile.Read(filepath.Join(dest, marker)) }
 
-func configString(config *pyjson.Object, key string) string {
-	v, ok := config.Get(key)
-	if !ok {
-		panic(fmt.Errorf("KeyError: %s", pystr.Repr(key)))
-	}
-	s, ok := v.(string)
-	if !ok {
-		panic(fmt.Errorf("TypeError: %s is not a string", key))
-	}
-	return s
-}
-
-func configGet(config *pyjson.Object, key, fallback string) string {
-	if _, ok := config.Get(key); !ok {
-		return fallback
-	}
-	return configString(config, key)
-}
-
-func wineOr(wine string, config *pyjson.Object) string {
+func wineOr(wine string, config jsonfile.Object) string {
 	if wine != "" {
 		return wine
 	}
-	return configString(config, "wine")
+	return jsonfile.String(config, "wine")
 }
 
 func stage(dest, wine string) {
 	samefile.Use(dest)
 	defer samefile.Save()
 	config := loadConfig(dest)
-	p := newPrefix(dest, wineOr(wine, config), configGet(config, "lang", "en"))
+	p := newPrefix(dest, wineOr(wine, config), jsonfile.StringOr(config, "lang", "en"))
 	inf := filepath.Join(p.WineRoot(), "share/wine/wine.inf")
 	timestamp := filepath.Join(dest, ".update-timestamp")
 	version := filepath.Join(dest, ".ros-registry-version")
 	current := ""
-	if shellprefix.IsFile(timestamp) {
-		current = pystr.Strip(shellprefix.ReadText(timestamp))
+	if files.IsFile(timestamp) {
+		current = strings.TrimSpace(shellprefix.ReadText(timestamp))
 	}
 	wineCurrent := false
 	if info, err := os.Stat(inf); err == nil && info.Mode().IsRegular() {
 		wineCurrent = current == mtime(info)
 	}
 	var applied []string
-	if shellprefix.IsFile(version) {
-		applied = pystr.Fields(shellprefix.ReadText(version))
+	if files.IsFile(version) {
+		applied = strings.Fields(shellprefix.ReadText(version))
 	}
-	lang := configGet(config, "lang", "en")
+	lang := jsonfile.StringOr(config, "lang", "en")
 	quickLaunch(dest)
 	shellprefix.MarkFolders(dest)
 	if wineCurrent && len(applied) == 2 && applied[0] == strconv.Itoa(VERSION) && applied[1] == current &&
 		(shellprefix.OtherLocale(locales[lang]) || localeCurrent(dest, lang)) {
 		p.placeFiles()
-		p.placeSettings(configString(config, "assets"))
-		if p.apps(configString(config, "assets")) {
+		p.placeSettings(jsonfile.String(config, "assets"))
+		if p.apps(jsonfile.String(config, "assets")) {
 			p.stop()
 		}
 		return
@@ -1073,18 +1037,18 @@ func stage(dest, wine string) {
 		p.Wait()
 	}
 	p.placeFiles()
-	p.placeSettings(configString(config, "assets"))
+	p.placeSettings(jsonfile.String(config, "assets"))
 	p.registrations()
-	p.powerSchemes(configString(config, "assets"))
-	p.pointerSchemes(configString(config, "assets"))
-	p.folderOptions(configString(config, "assets"))
-	p.registerFileTypes(configString(config, "assets"))
-	p.network(configString(config, "assets"))
+	p.powerSchemes(jsonfile.String(config, "assets"))
+	p.pointerSchemes(jsonfile.String(config, "assets"))
+	p.folderOptions(jsonfile.String(config, "assets"))
+	p.registerFileTypes(jsonfile.String(config, "assets"))
+	p.network(jsonfile.String(config, "assets"))
 	p.volumeLines()
-	p.apps(configString(config, "assets"))
+	p.apps(jsonfile.String(config, "assets"))
 	current = ""
-	if shellprefix.IsFile(timestamp) {
-		current = pystr.Strip(shellprefix.ReadText(timestamp))
+	if files.IsFile(timestamp) {
+		current = strings.TrimSpace(shellprefix.ReadText(timestamp))
 	}
 	temp := version + ".tmp"
 	shellprefix.WriteText(temp, fmt.Sprintf("%d %s\n", VERSION, current))
@@ -1097,53 +1061,44 @@ func Main(args []string) int {
 	for _, t := range themes {
 		themeChoices = append(themeChoices, t.name)
 	}
-	parser := argparse.New("w4w reactos", description)
-	commands := parser.Subparsers("command", true)
-	p := commands.AddParser("create", "")
-	p.Positional("assets", argparse.Arg{})
-	p.Positional("prefix", argparse.Arg{})
-	p.Option(argparse.Arg{Default: shellprefix.Home()}, "--home")
-	wine, ok := os.LookupEnv("WINE")
-	if !ok {
-		wine = "wine"
-	}
-	p.Option(argparse.Arg{Default: wine}, "--wine")
-	p.Option(argparse.Arg{Choices: pystr.Sorted([]string{"ja", "en"}), Default: "en"}, "--lang")
-	p.Option(argparse.Arg{Choices: themeChoices, Default: "classic"}, "--theme")
-	p = commands.AddParser("stage", "")
-	p.Positional("prefix", argparse.Arg{})
-	p.Option(argparse.Arg{}, "--wine")
-	p = commands.AddParser("theme", "")
-	p.Positional("prefix", argparse.Arg{})
-	p.Positional("name", argparse.Arg{Choices: themeChoices})
-	p.Option(argparse.Arg{}, "--wine")
-	ns, failure := parser.Parse(args)
-	if failure != nil {
-		return failure.Code
-	}
-	if ns.String("command") == "create" {
-		create(ns.String("assets"), ns.String("prefix"), ns.String("home"), ns.String("wine"), ns.String("lang"),
-			ns.String("theme"))
+	command, args := cli.Command("w4w reactos", description, args, "create", "stage", "theme")
+	if command == "create" {
+		fs := cli.New("w4w reactos create", "ASSETS PREFIX", description)
+		home := fs.String("home", shellprefix.Home(), "the folder that H: shows")
+		wine := fs.String("wine", winerun.EnvOr("WINE", "wine"), "the patched Wine")
+		lang := cli.Choice(fs, "lang", "en", "the prefix's language", "en", "ja")
+		theme := cli.Choice(fs, "theme", "classic", "the desktop's look", themeChoices...)
+		given := cli.Parse(fs, args, 2, 2)
+		create(given[0], given[1], *home, *wine, *lang, *theme)
 		return 0
 	}
-	path, err := pypath.ResolveStrict(ns.String("prefix"))
-	shellprefix.Must(err)
-	if !shellprefix.IsFile(filepath.Join(path, marker)) {
+	arguments, count := "PREFIX", 1
+	if command == "theme" {
+		arguments, count = "PREFIX "+strings.Join(themeChoices, "|"), 2
+	}
+	fs := cli.New("w4w reactos "+command, arguments, description)
+	wine := fs.String("wine", "", "the Wine to use (default: the prefix's)")
+	given := cli.Parse(fs, args, count, count)
+	if command == "theme" && !slices.Contains(themeChoices, given[1]) {
+		cli.Fail(fs, "no such theme: "+given[1])
+	}
+	path := files.ResolveExisting(given[0])
+	if !files.IsFile(filepath.Join(path, marker)) {
 		return exit.Report("", exit.Fail("Not a ReactOS shell prefix"))
 	}
-	if ns.String("command") == "stage" {
-		stage(path, ns.String("wine"))
+	if command == "stage" {
+		stage(path, *wine)
 		return 0
 	}
 	config := loadConfig(path)
-	copyThemes(configString(config, "assets"), path)
-	pr := newPrefix(path, wineOr(ns.String("wine"), config), configGet(config, "lang", "en"))
+	copyThemes(jsonfile.String(config, "assets"), path)
+	pr := newPrefix(path, wineOr(*wine, config), jsonfile.StringOr(config, "lang", "en"))
 	defer pr.stop()
 	// The first Wine program in a prefix of another Wine build has Wine
 	// update it (setup.sh sets the theme before the stage): once.
 	if shellprefix.WineOutdated(pr.Path, pr.Wine) {
 		pr.UpdateWine(shellprefix.Call{Timeout: 900 * time.Second})
 	}
-	pr.setTheme(ns.String("name"))
+	pr.setTheme(given[1])
 	return 0
 }

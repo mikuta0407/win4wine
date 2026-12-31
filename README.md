@@ -121,9 +121,12 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
 
 **Windows のアプリ**
 - Wine 11.0（WoW64）で 32bit と 64bit のアプリが動き、ショートカットはスタートメニューに入ります
+- XP と Windows 2000 の Windows Media Player で、音楽と動画（MP3、WMV、AVI、MPEG）を再生できます
+- Windows 7 の付箋、Snipping Tool、ペイントなどの標準アプリが使えます
 
 **そのほか**
 - Wayland のセッション（パッチを当てた labwc）。モニターごとの倍率が使えます（[docs/wayland.md](docs/wayland.md)）
+- ARM64 のマシンでも動きます（実験的。Box64 が必要）
 
 それぞれの詳しいことは [docs/](docs/README.md) にあります。
 
@@ -138,10 +141,10 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
 
 ログインして使うユーザーで、次の順に進めます。
 
-**1. 取得する**（`v0.21.0` は最新のリリースです）
+**1. 取得する**（`v0.22.0` は最新のリリースです）
 
 ```sh
-git clone --branch v0.21.0 https://github.com/win4wine/win4wine.git ~/win4wine
+git clone --branch v0.22.0 https://github.com/win4wine/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 

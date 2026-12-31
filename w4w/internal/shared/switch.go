@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"win4wine/w4w/internal/exit"
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/wineinstall"
 	"win4wine/w4w/internal/xattr"
@@ -75,7 +76,7 @@ func (p Prefix) Prepare(shell, template string) error {
 		if e.Done && e.Looks || wineinstall.PrefixInUse(e.Old) || wineinstall.PrefixInUse(p.Dir) {
 			continue
 		}
-		if !shellprefix.IsFile(filepath.Join(e.Old, "system.reg")) {
+		if !files.IsFile(filepath.Join(e.Old, "system.reg")) {
 			continue
 		}
 		take, what := p.Import, "programs"
@@ -801,7 +802,7 @@ func (p Prefix) ready(shell string, err error) error {
 	if err == nil {
 		return nil
 	}
-	if active, e := p.Active(); e != nil || active != shell || shellprefix.IsFile(p.in("plan.json")) {
+	if active, e := p.Active(); e != nil || active != shell || files.IsFile(p.in("plan.json")) {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "%s stays as it was: %v\n", p.Dir, err)
@@ -845,7 +846,7 @@ func Main(args []string) int {
 		bad()
 	}
 	shell, template := args[2], absolute(args[3])
-	if !shellprefix.IsFile(filepath.Join(template, "system.reg")) {
+	if !files.IsFile(filepath.Join(template, "system.reg")) {
 		panic(exit.Fail("%s is not a prefix", template))
 	}
 	forgetAssociations(dataHome(), filepath.Dir(p.Dir))

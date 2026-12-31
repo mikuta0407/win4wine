@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"strings"
 
-	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 )
@@ -73,7 +72,7 @@ func (q *regQueue) add(args []string) bool {
 		left = regQuote(name)
 	}
 	entry := "[" + key + "]\r\n"
-	lower := fmt.Sprintf(`%d\%s`, view, pystr.Lower(key))
+	lower := fmt.Sprintf(`%d\%s`, view, strings.ToLower(key))
 	switch {
 	case args[1] == "delete" && !hasValue:
 		entry = "[-" + key + "]\r\n"
@@ -107,7 +106,7 @@ func (q *regQueue) add(args []string) bool {
 }
 
 func (q *regQueue) queue(key string, view int, entry string) {
-	lower := pystr.Lower(key)
+	lower := strings.ToLower(key)
 	const software = `hkey_local_machine\software\`
 	shared := !strings.HasPrefix(lower, software) || strings.HasPrefix(lower, software+"classes")
 	if len(q.batches) == 0 {

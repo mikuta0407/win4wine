@@ -20,13 +20,13 @@ win4wine がどの部品でできていて、どうつながっているかの�
 
 | 部品 | 役割 |
 |---|---|
-| `w4w extract` | ISO（または XP の Windows ディレクトリ）から、必要なファイルだけを `.local/assets` に取り出します。ネットワークは使いません。XP の SP3 でないメディアは、explorer.exe と shell32.dll のファイルの版で見分けて、何も書かずに止まります（`w4w media --check` も同じ）。XP の言語（日本語か英語）は `w4w media` が shell32.dll のリソースの言語から判断し、英語版では英語版にだけある字体も取り出します。ほかの言語の XP は英語版として扱います（試していません）。 |
+| `w4w extract` | ISO（または XP の Windows ディレクトリ）から、必要なファイルだけを `.local/assets` に取り出します。ネットワークは使いません。`setup.sh` は、Windows 7 と 2000 のものも含めて、ISO をコピーせず、w4w だけに見えるマウント名前空間に読み取り専用でマウントして渡します（w4w が終わればマウントも消えます）。マウントできないとき（コンテナなど）と NixOS では、ISO を渡し、w4w が `.local/tmp` に展開します。XP の SP3 でないメディアは、explorer.exe と shell32.dll のファイルの版で見分けて、何も書かずに止まります（`w4w media --check` も同じ）。XP の言語（日本語か英語）は `w4w media` が shell32.dll のリソースの言語から判断し、英語版では英語版にだけある字体も取り出します。ほかの言語の XP は英語版として扱います（試していません）。 |
 | `wine/build.sh` | Wine 11.0 を取得し、`wine/patches/` を当ててビルドします（[patches.md](patches.md)）。 |
 | `w4w create`、`w4w stage` | XP 用の Wine の prefix を作り、XP の DLL と COM の登録、レジストリの設定（registry profile）を入れます。設定は XP の言語に合わせます（日本語版は MS UI Gothic の字体の profile とコンソールの MS ゴシック、英語版はクラシックの Tahoma、MS Shell Dlg の Microsoft Sans Serif、コンソールの Terminal）。言語は `xp-shell.json` の `language` に記録します。 |
 | `bridge-wm/build.sh` | ウィンドウマネージャー、supervisor などの Linux のプログラムと、proxy.exe などの Win32 の補助プログラムをビルドします（`.local/bridge`）。作ったときのソースの印を `win4wine-sources` に残し、`setup.sh` は同じなら作り直しません。リリースには `scripts/bridge-package.sh` がまとめたもの（Debian 13、amd64 と arm64）を付け、そのタグの `setup.sh` は、ライブラリがそろうことを `ldd` で確かめてそれを使います。 |
 | `w4w extras` | XP のセッションの prefix に、[AshesTom さんのフォーク](https://github.com/AshesTom/win4wine)の XP Explorer から入れた追加（通知領域の XP のアイコン、画面のプロパティ、サウンド、Internet Explorer 6、Windows Media Player 9 など）を、そのフォークの prefix の作り方のコード（`w4w/internal/xpprefix`）で入れます。画面のプロパティの配色（New Schemes）は、XP が最初のログオンで作るものを `w4w xp-schemes` が ISO の HIVEDEF.INF と themeui.dll から作ります。変わったときは `VERSION` を上げ、setup.sh がもう一度入れます。 |
 | `w4w shared` | 全シェルで共通の prefix（`.local/shared`）の、シェルの部分を入れ替えます。`use` は、前のシェルのひな形、次のシェルのひな形、今の中身の三つを比べ（レジストリは wineserver が動いていない間に .reg のファイルのまま）、ひな形どうしで違うところだけを変えます。利用者がシェルの部分で変えた値とファイルは `.win4wine/layers/<シェル>` に取っておき、そのシェルに戻ると戻します。途中で止まっても、`plan.json` から次の回が続きをします。要る空き容量は、変える前に確かめます。アプリが取った拡張子の関連付けは、そのアプリがある間、どのシェルにも引き継ぎます。利用者が `windows\Resources\Themes` に足したビジュアル スタイルは、足したシェルのものです（別のシェルの一覧にも出るため）。シェルを替えるときに `.win4wine/stash/<シェル>` へ移し、戻ると戻します。Windows 2000 のひな形の `Documents and Settings` は `users` に読み替えます。`later` と `prepare` は、前の版のシェルごとの prefix からアプリ、ファイル、設定を一度だけ取り込みます。足したビジュアル スタイルと壁紙（`windows\Resources`、`windows\Web`）も取り込みます。これらを除いていた版で取り込みの済んだ prefix からは、それだけを後から取り込みます。`.update-timestamp` は、シェルのファイルとしては扱わず、`use` のたびにひな形のものにします（共通の prefix の Wine の部分と、その上のシェルの登録は、ひな形から来るため。ここで `wineboot -u` はしません）。別の Wine や前のセッションが書いた時刻も替え、利用者の `disable` だけ残します。Wine がこの prefix を自分で更新したときに書いた登録（シェルの DLL のクラス、その名前、インターフェースの proxy）は、利用者の変更とはみなさず、ひな形のものに戻します（`registry.go` の `wineClass`）。supervisor は、ログインの初めに `.win4wine/session.lock` を取り、前のセッションが残した Wine を止めてから `use`、シェルの更新（`stage`）の後に `prepare` を呼びます。 |
-| `w4w wine-install` | `.local/wine-install` を、動いているセッションから取り上げずに入れ替えます。使用中（そこの wineserver が動いている）なら、新しい Wine は `.local/wine-install.next` で待ち、次のログインの最初（`session/supervisor.c`）か次の `setup.sh` が入れ替えます。XP の追加（`w4w extras`）はプレフィックスの Wine を止めるので、セッションが動いていれば `setup.sh` が `.additions-pending` を置き、次の XP のログインが `scripts/xp-additions.sh` で入れます（記録は `additions.log`）。 |
+| `w4w wine-install` | `.local/wine-install` を、動いているセッションから取り上げずに入れ替えます。使用中（そこの wineserver が動いている）なら、新しい Wine は `.local/wine-install.next` で待ち、次のログインの最初（`session/supervisor.c`）か次の `setup.sh` が入れ替えます。その間も `setup.sh` は、シェルごとのひな形（`.local/shells`。セッションはここでは動かない）を、待っている Wine で更新しておきます（ARM64 と `--wine-install` では次のログインが更新します）。ひな形の更新中は入れ替えません。XP の追加（`w4w extras`）はプレフィックスの Wine を止めるので、そのプレフィックスでセッションが動いているとき（ひな形が無いとき）は `setup.sh` が `.additions-pending` を置き、次の XP のログインが `scripts/xp-additions.sh` で入れます（記録は `additions.log`）。 |
 | `w4w wine-hold` | セッションが使う prefix の `.update-timestamp` が今の Wine の `wine.inf` の時刻でないとき、`disable:w4w-update` にして、Wine が自分で prefix を更新しないようにします。Wine がセッションの中で更新すると、Wine Mono の導入を頼み（XP では「プログラムの追加と削除」が開きます）、シェルの登録を Wine のもので上書きします（ReactOS ではデスクトップとタスクバーが出なくなります）。更新は `stage`（更新の後でシェルを登録し直す）と `w4w shared`（ひな形の分を入れる）の仕事で、これはその後にまだ古いときの備えです。supervisor は `stage` と `shared prepare` の後、セッションの最初の Wine プログラム（proxy とシェル）の前に、古いときだけ呼びます（判定は `session/prefix-update.c`、`win4wine-wine` と共通）。次のログインの `stage` か `w4w shared` が更新します。 セッションの外から起動する `win4wine-wine` も、prefix が古いときはこれを呼びます |
 
 ## XP のシェルの動かし方
@@ -122,7 +122,7 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 
 | ファイル | 書く側 → 読む側 | 中身 |
 |---|---|---|
-| `windows.tsv` | WM → proxy | Linux の窓の一覧。1 行に `XID(16進) TAB 最小化(0/1) TAB 有効(0/1) TAB 枠(0/1) TAB 題名`。枠が 0 の窓には XP の枠を付けません（下の「Linux の窓の XP の枠」）。Wayland の labwc はまだ枠の欄の無い 4 つの欄で書き、proxy は両方を受け付けます |
+| `windows.tsv` | WM → proxy | Linux の窓の一覧。1 行に `XID(16進) TAB 最小化(0/1) TAB 有効(0/1) TAB 枠(0/1) TAB 題名`。枠が 0 の窓には XP の枠を付けません（下の「Linux の窓の XP の枠」）。Wayland の labwc も同じ欄で書きます |
 | `hung.tsv` | WM → proxy | ping に 1 秒答えていない Wine の窓。`XID TAB HWND TAB 閉じる途中か TAB 有効か`（下の「応答しないプログラム」）。閉じるよう頼まれた Linux の窓も、ping に対応していて答えなければ HWND を 0 として載せます |
 | `ghosts.tsv` | proxy → WM | ゴーストの窓と、それが代わりをする窓。`ゴーストの HWND と窓の HWND`（16 進）。ゴーストを出す前に書きます |
 | `owners.tsv` | WM → proxy | `windows.tsv` の持ち主のある（transient の）Linux の窓の持ち主。`XID TAB 持ち主の XID`。`windows.tsv` より先に書きます |
@@ -151,8 +151,8 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
    その処理の中で、余白から求めた位置と大きさに Linux の窓も動かします（Linux の窓を先に動かすので、枠の中の空いた部分は
    見えません）。proxy はループの間は `geometry` コマンドを書かず、終わったときに 1 度だけ書きます。WM がまだ合わせられない
    とき（ドラッグの初めに最大化していた窓）の分です。WM が既に合わせた位置の、遅れて届いたコマンドは使いません。
-   Linux の窓が自分で動いたとき（GTK のヘッダーバーのドラッグなど）も、WM がその要求を受けた処理の中で枠を動かします。
-   自分では動かず、WM に頼むプログラム（Firefox の自前のタイトル バー。`_NET_WM_MOVERESIZE`）の窓は、ボタンを離すまで WM が動かすか、大きさを変えます。
+   Linux の窓が自分で動いたとき（タッチでの GTK のヘッダーバーのドラッグなど）も、WM がその要求を受けた処理の中で枠を動かします。
+   自分では動かず、WM に頼むプログラム（Firefox や、マウスでドラッグする GTK の自前のタイトル バー。`_NET_WM_MOVERESIZE`）の窓は、ボタンを離すまで WM が動かすか、大きさを変えます。
    Windows のプログラムの窓は、これを使いません（パッチ `winex11-external-own-move-loop`）。
    Wine は X の窓の新しい位置を、ほかの WM が動かしたときと同じく受け取ります。そのあと WM が `geometry.tsv` を書き、
    proxy が枠の位置を確かめます。
@@ -395,6 +395,18 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   「ポインタの精度を高める」、左右のボタンの入れ替え、キーのリピートの待ち時間と間隔を、Wine（パッチ `dlls-mouse-keyboard-to-linux`）が設定の補助に
   渡します。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
+  X で後からつないだデバイスには、セッション（`session/supervisor.c`、XInput 2 の HierarchyChanged）が、最後に当てた値
+  （`$XDG_RUNTIME_DIR/win4wine-input-UID.last`）を `settings input-again` で当て直します。Wayland では labwc が rc.xml から当てます。
+  「スクロール」タブ（スクロールの向きと、タップでのクリック）は win4wine が足したものです。`linuxscroll.dll`（`xp-explorer/helpers/linuxscroll.c`。Windows 7 は
+  64 ビットの `linuxscroll64.dll`）を `Controls Folder\Mouse\shellex\PropertySheetHandlers` に登録し、シェル自身の main.cpl が
+  ページを読み込みます（XP は `w4w extras`、ほかは `session/shell-verbs.c`。ReactOS はパッチ `shell32-reactos-applets-com` も要ります）。
+  値は `HKCU\Software\win4wine\Input` の `NaturalScrollTouchpad` と `NaturalScrollMouse`（DWORD）で、変えたものだけを書きます。
+  値の無い種類には触らないので、xorg.conf.d などの設定が残ります。`settings scroll` が、X では `libinput Natural Scrolling Enabled`、
+  Wayland では rc.xml の `touchpad` と `non-touch` のカテゴリに書きます。labwc は 1 つのデバイスに 1 つのカテゴリしか使わないので、
+  速さと左右の入れ替えも同じカテゴリに写します。タップのできるデバイスをタッチパッドとみなします。
+  「タップでクリックする」は同じキーの `TapToClick`（DWORD）で、X では `libinput Tapping Enabled`、Wayland では rc.xml の `touchpad` の `tap` に
+  書きます。値が無いときは有効です（labwc の既定は有効。libinput の既定は無効なので、X ではログオンのときと `input-again` で有効にします）。
+  X で synaptics ドライバーを使うタッチパッドは、libinput のプロパティが無いので対象外です。
   「ポインタ」タブのデザインは XP の ACCESSOR.INF の「マウス ポインタ」の部品（配色とカーソルのファイル）で、選ぶと
   起動中のプログラムのポインタもすぐ変わります（パッチ `user32-win7-pointer-scheme`。Windows 7 と Windows 2000 も同じ。ReactOS は ReactOS の
   ただ 1 つの配色「ReactOS Default」で、「参照」で選んだカーソルが同じく効きます）。
@@ -462,7 +474,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   Windows と同じく設定したときの DPI の twip で持つので、DPI を変えた後のタイトル バーやメニューの高さ、フォント、
   ストック フォントは、96 と 120 DPI で XP と Windows 2000 の実機と同じになります。
 - システムのプロパティ（XP の sysdm.cpl と、「コンピュータ名」タブの netid.dll。Windows 7 の同じタブも、windows7.md）: 「変更」で決めたコンピュータ名は、Wine（パッチ `dlls-computer-name-to-linux`）の `SetComputerNameExW` が設定の補助に渡し、systemd-hostnamed が Linux のホスト名にします（管理者のパスワードは polkit が聞きます）。XP と同じく、新しい名前は再起動（ログオフし直す）までタブに「変更は再起動後に有効」と出ます。Linux が受け付けない名前（`_` など）は「コンピューター名が正しくありません」になります。新しい名前を引けるよう、`scripts/setup.sh` は libnss-myhostname を入れます（無いと sudo が「unable to resolve host」と言います）。「コンピュータの説明」は Linux の pretty host name（`/etc/machine-info`）です。ワークグループは XP と同じく WORKGROUP から始まり、変えると prefix のレジストリに残ります。タブと「変更」が XP と同じく使えるよう、Wine は Workstation サービスを動かし、TCP/IP をアダプタに結び付けた形にします。
-- XP のネットワーク接続（XP の netshell.dll と netcfgx.dll。SP3 の 802.1X と無線の DLL も）: XP の本物の「ネットワーク接続」フォルダを開きます（「ファイル名を指定して実行」の `ncpa.cpl` からも）。接続の一覧は、セッションで Wine の setupapi（パッチ `setupapi-reactos-network-adapters`、`setupapi-win7-network-components`、`setupapi-xp-network-adapters`）が Linux の Ethernet と無線のインターフェイスから作るネットワーク アダプタのデバイスで、名前は XP と同じ「ローカル エリア接続」に番号です。接続を数えて状態を答えるのは、XP では「Network Connections」サービスにある Wine の netman.dll で、prefix はそのクラスをプロセスの中に登録します（パッチ 0326/0327/0334）。netman は XP のサービスと同じ知らせ（XP で測った順番）をフォルダと通知領域に送るので、ケーブルの抜き差し、アドレスの変化、名前の変更、「無効にする」「有効にする」がその場で映ります。「無効にする」「有効にする」は Linux のインターフェイスをNetworkManager で切断・接続します（設定の補助の `settings device`）。「状態」の画面は継続時間、速度、送受信のバイト数をndis.sys から読みます（パッチ 0335/0336）。「プロパティ」は XP のコンポーネント（`w4w xp-network` が XP のネットワークの INF から作ります）と XP の「インターネット プロトコル (TCP/IP) のプロパティ」で、TCP/IP の設定は Windows と同じく`Tcpip\Parameters\Interfaces\{GUID}` から NetworkManager のプロファイルに渡ります（IP アドレスの自動取得か手動のアドレス・サブネット マスク・デフォルト ゲートウェイ、DNS サーバー、この接続の DNS サフィックス、メトリック）。XP の TCP/IP は、TCP/IP のドライバ（Tcpip サービス）が動いていないときや DNS Client サービス（Dnscache）が無いときは、新しいアドレスを「再起動する必要があります」で済ませるので、Wine は何もしない TCP/IP のドライバ（パッチ `tcpip-driver`）と DNS Client サービス（パッチ `dnsrslvr-dns-client-service`）を、今ある winedevice と svchost の中で動かし、DHCP への知らせに成功を返します（パッチ `dhcpcsvc-notify-config-change`）。管理者のパスワードは、システムの決まりのとおり polkit が聞きます。「接続時に通知領域にインジケータを表示する」と「接続が限られているか利用不可能な場合に通知する」は接続のキーに残り、通知領域の接続のアイコンと「状態」の画面は XP の explorer が読む netshell.dll のもの（`ShellServiceObjectDelayLoad`）です。ファイルは `w4w extract` の tray と connections のまとまり（wzcsapi.dll は SP3.CAB の中）、登録は `w4w extras` です。「修復」は XP と同じ順で、DHCP のリースの取り直し（NetworkManager でデバイスを接続し直す。パッチ `dhcpcsvc-repair-renew`）、ARP キャッシュの消去（root の補助 `win4wine-network`（`session/network-root.c`）を polkit が管理者のパスワードの後に動かします。`account-setup`（`session/account-setup.c`）が入れます。パッチ `iphlpapi-flush-ip-net-table`）、NetBT の消去（Wine は NetBIOS の名前を持たないので、することはありません。パッチ `ndis-netbt-devices`）をします。「新しい接続を作成する」（ダイヤルアップ、VPN、PPPoE のリモート アクセスの接続）はLinux につながるものが無いので、XP 自身のポリシー（`NC_NewConnectionWizard`）で出しません。通知領域の補助の「ネットワーク接続を開く」とスタート メニューもこのフォルダを開きます（ファイルが無い古い取り出しでは、前のとおり補助の窓と `xp-explorer/helpers/netprops.c` のプロパティを出します）。
+- XP のネットワーク接続（XP の netshell.dll と netcfgx.dll。SP3 の 802.1X と無線の DLL も）: XP の本物の「ネットワーク接続」フォルダを開きます（「ファイル名を指定して実行」の `ncpa.cpl` からも）。接続の一覧は、セッションで Wine の setupapi（パッチ `setupapi-reactos-network-adapters`、`setupapi-win7-network-components`、`setupapi-xp-network-adapters`）が Linux の Ethernet と無線のインターフェイスから作るネットワーク アダプタのデバイスで、名前は XP と同じ「ローカル エリア接続」に番号です。接続を数えて状態を答えるのは、XP では「Network Connections」サービスにある Wine の netman.dll で、prefix はそのクラスをプロセスの中に登録します（パッチ `combase-local-server-in-process`、`netman-win7-connections`、`netman-xp-connections`）。netman は XP のサービスと同じ知らせ（XP で測った順番）をフォルダと通知領域に送るので、ケーブルの抜き差し、アドレスの変化、名前の変更、「無効にする」「有効にする」がその場で映ります。「無効にする」「有効にする」は Linux のインターフェイスをNetworkManager で切断・接続します（設定の補助の `settings device`）。「状態」の画面は継続時間、速度、送受信のバイト数をndis.sys から読みます（パッチ `ndis-xp-connection-statistics`、`nsiproxy-link-speed`）。「プロパティ」は XP のコンポーネント（`w4w xp-network` が XP のネットワークの INF から作ります）と XP の「インターネット プロトコル (TCP/IP) のプロパティ」で、TCP/IP の設定は Windows と同じく`Tcpip\Parameters\Interfaces\{GUID}` から NetworkManager のプロファイルに渡ります（IP アドレスの自動取得か手動のアドレス・サブネット マスク・デフォルト ゲートウェイ、DNS サーバー、この接続の DNS サフィックス、メトリック）。XP の TCP/IP は、TCP/IP のドライバ（Tcpip サービス）が動いていないときや DNS Client サービス（Dnscache）が無いときは、新しいアドレスを「再起動する必要があります」で済ませるので、Wine は何もしない TCP/IP のドライバ（パッチ `tcpip-driver`）と DNS Client サービス（パッチ `dnsrslvr-dns-client-service`）を、今ある winedevice と svchost の中で動かし、DHCP への知らせに成功を返します（パッチ `dhcpcsvc-notify-config-change`）。管理者のパスワードは、システムの決まりのとおり polkit が聞きます。「接続時に通知領域にインジケータを表示する」と「接続が限られているか利用不可能な場合に通知する」は接続のキーに残り、通知領域の接続のアイコンと「状態」の画面は XP の explorer が読む netshell.dll のもの（`ShellServiceObjectDelayLoad`）です。ファイルは `w4w extract` の tray と connections のまとまり（wzcsapi.dll は SP3.CAB の中）、登録は `w4w extras` です。「修復」は XP と同じ順で、DHCP のリースの取り直し（NetworkManager でデバイスを接続し直す。パッチ `dhcpcsvc-repair-renew`）、ARP キャッシュの消去（root の補助 `win4wine-network`（`session/network-root.c`）を polkit が管理者のパスワードの後に動かします。`account-setup`（`session/account-setup.c`）が入れます。パッチ `iphlpapi-flush-ip-net-table`）、NetBT の消去（Wine は NetBIOS の名前を持たないので、することはありません。パッチ `ndis-netbt-devices`）をします。「新しい接続を作成する」（ダイヤルアップ、VPN、PPPoE のリモート アクセスの接続）はLinux につながるものが無いので、XP 自身のポリシー（`NC_NewConnectionWizard`）で出しません。通知領域の補助の「ネットワーク接続を開く」とスタート メニューもこのフォルダを開きます（ファイルが無い古い取り出しでは、前のとおり補助の窓と `xp-explorer/helpers/netprops.c` のプロパティを出します）。
 - 日付と時刻の「インターネット時刻」（XP、ReactOS、Windows 7）: Wine（パッチ `w32time-linux-ntp-service`）の Windows Time サービス（W32Time。
   w32time.dll）が Linux の NTP クライアントの代わりをします。ログオンのたびに、設定の補助（`settings ntp-status`）で
   systemd-timedated が同期しているか、systemd-timesyncd のサーバー、前回の同期と同期の間隔を読み、レジストリ（`W32Time\Parameters`
@@ -674,7 +686,13 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - XP と Windows 2000 のシェルでは、「画面のプロパティ」で選んだ HKLM の `LogPixels` を先に使います（Windows と同じ。
   supervisor の `dpi_prefix` も同じ順で読みます）。
 - supervisor は同じ値を Linux のアプリに渡します（`session/dpi.c`）。`Xft.dpi`、fontconfig の dpi、`XCURSOR_SIZE`、
-  192 以上では GTK の `GDK_SCALE` も設定します。
+  Qt 5 の拡大（`QT_ENABLE_HIGHDPI_SCALING`。Qt 6 は自分で拡大します）です。192 以上では、GTK の部品の倍率を XSETTINGS
+  （`Gdk/WindowScalingFactor`）で渡します。環境変数の `GDK_SCALE` では、Chromium が `Xft.dpi` と掛け合わせて 4 倍の大きさになるためです
+  （ほかの XSETTINGS のマネージャがあるときだけ `GDK_SCALE` を使います）。X11 の GTK の倍率は整数だけなので、125% や 150% では文字だけが大きくなります。
+- Wayland では、`session.json` の `"outputs"` に `scale` の無い出力の倍率を、同じ DPI に合わせます（144 なら 1.5。`position` を書いた配置があれば、隙間ができないように変えません）。GTK や Chromium などの
+  Wayland のアプリは、出力の倍率で大きさを決めるためです。
+- 題名やメニューのフォントは、ログオンのときに XP と Windows 2000 の themeui.dll が、前の DPI（`WindowMetrics` の `AppliedDPI`）との比で直します。
+  この値が無いと直さないので、`w4w create` と `w4w stage` が 96 を入れます。
 - XP のようこそ画面のアカウントは、上下の帯の間に入らない数になるとスクロールします（Luna のスクロール バー、ホイール、
   矢印キー。800x600、15 人の実機で測りました）。入らない名前は「...」で切ります。
 - ログオン画面の休止状態は、logind ができると答えたときに出ます。XP は実機と同じく「コンピュータの電源を切る」で

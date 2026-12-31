@@ -11,6 +11,7 @@ This adds to the [installation instructions](INSTALL.en.md). You do not need it 
 - [Access rights of files (XP)](#access-rights-of-files-xp)
 - [Japanese and English XP](#japanese-and-english-xp)
 - [ntsync](#ntsync)
+- [Docker](#docker)
 - [ARM64 machines](#arm64-machines)
 
 ## Changes to the machine
@@ -25,7 +26,7 @@ Besides installing packages, `setup.sh` makes these changes.
 | Samba (XP) | `/etc/samba/smb.conf` is changed for shared folders (below) |
 | User accounts (XP, 7) | a helper is added with which Windows' windows change Linux accounts |
 | win4wine Settings | a helper is added that updates win4wine and adds shells |
-| Printers | CUPS is enabled. Without a printer, "PDF", which makes PDF files, is added |
+| Printers | CUPS is enabled. Without a printer, "PDF", which makes PDF files, is added (not on Solus, which has no cups-pdf) |
 | Virtual machines' screens | with some virtual graphics cards, the way X draws is changed (below) |
 | Language | the locale of the shell's language (`ja_JP.UTF-8` or `en_US.UTF-8`) is generated |
 
@@ -37,7 +38,7 @@ Besides installing packages, `setup.sh` makes these changes.
 - Your user joins the group that shares need (`sambashare` on Debian and Ubuntu, `usershares` on Fedora).
 - Your user may start and stop `smbd` and `nmbd` (`/etc/polkit-1/rules.d/50-win4wine-samba.rules`).
 - On Fedora, SELinux's `samba_enable_home_dirs` is turned on.
-- Arch Linux has no `smb.conf`, so sharing is not available there.
+- Arch Linux and Solus have no `/etc/samba/smb.conf`, so sharing is not available there.
 
 ### Administrators' helpers
 
@@ -53,7 +54,7 @@ Accounts made in User Accounts are for shared folders. They are not on the login
 
 ### Printers
 
-Your user joins the group that manages printers (`lpadmin` on Debian and Ubuntu, `sys` on Arch Linux and Fedora).
+Your user joins the group that manages printers (`lpadmin` on Debian, Ubuntu and Solus, `sys` on Arch Linux and Fedora).
 
 Add printers with Linux's Print Settings (`system-config-printer`). XP's Add Printer is hidden, because Windows drivers cannot print here.
 
@@ -213,7 +214,7 @@ These can be given instead of `true`.
 }
 ```
 
-- `outputs`: `scale`, `position` and `mode` (the resolution). `wlr-randr` lists the monitors' names.
+- `outputs`: `scale` (without it, the shell's DPI decides; give it together with `position`), `position` and `mode` (the resolution). `wlr-randr` lists the monitors' names.
 - `removable`: with `forget_autoplay`, AutoPlay's "Always do the selected action" is forgotten at each login.
 - `network_places`: `show` is the kinds to show (`web`, `printer`, `ssh`, `computer`), `limit` the most entries (30 by default), and `grace` the seconds for which a device that is gone stays (60 by default).
 
@@ -229,6 +230,21 @@ Windows 7's shortcuts work in every shell.
 | Win+Shift+Up | maximize the height only |
 | Win+Shift+Left / Win+Shift+Right | move to the next monitor |
 | Win+Home, shake a window | minimize the other windows |
+
+### Stretching small programs
+
+With a higher DPI, Windows programs that do not follow it are stretched. They have the size of the others, but their text is a little blurred.
+Games (programs that use DirectX or OpenGL) are not stretched, for that would break their full screen.
+You can turn that off for a program. It takes effect when the program starts again.
+
+```sh
+cd ~/win4wine
+export WINEPREFIX=$PWD/.local/shared WINE=$PWD/.local/wine-install/bin/wine
+.local/bin/w4w display --scaling off --program old.exe   # do not stretch old.exe
+.local/bin/w4w display --scaling on --program game.exe   # stretch a game too
+.local/bin/w4w display --scaling auto --program old.exe  # as before
+.local/bin/w4w display --scaling off                     # do not stretch any program
+```
 
 ### Starting win4wine Settings directly
 
@@ -296,6 +312,59 @@ echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf    # and at every start
 ```
 
 It is used from the next login. To stop using it, delete `/etc/modules-load.d/ntsync.conf` and restart.
+
+## Docker
+
+> [!NOTE]
+> This is experimental. In a container, only the ReactOS and XP shells have been tested.
+
+The [Dockerfile](../../Dockerfile) builds win4wine with nothing but Docker (23 or later) on the machine. The first build of Wine takes long (30 minutes on 4 cores); later ones compile only what changed.
+
+### A desktop in the browser
+
+```sh
+docker build --platform linux/amd64 -t win4wine .
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user win4wine
+```
+
+Wait for `Ready` and open <http://localhost:6080/vnc.html?autoconnect=1&resize=scale>. This is the ReactOS shell. For another, mount its ISO and name the shell (`xp`, `win2k` or `win7`). The ISO does not become part of the image.
+
+```sh
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
+    -v /path/to/xp.iso:/media.iso:ro win4wine xp
+```
+
+The first setup copies the ISO's contents (about 2.9 GB for Windows 7) into the volume for a while. On Linux, mount the ISO first and give the folder, and it does not.
+
+```sh
+sudo mount -o loop,ro /path/to/win7.iso /mnt
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
+    -v /mnt:/media.iso:ro win4wine win7
+```
+
+| `docker run` option | Meaning |
+|---|---|
+| `-v win4wine:/home/user` | the volume that keeps your programs and files, shared by all shells. Use it in one container at a time |
+| `-e GEOMETRY=1600x900` | the screen's size (1280x800 by default) |
+| `-e SHELL_LANG=ja` | ReactOS's language, when the shell is first set up (`en` by default). Later starts keep it |
+| `-e TZ=Asia/Tokyo` | the clock's time zone (UTC by default) |
+| `-e VNC_PASSWORD=...` | a password. Set one before you publish the port beyond `127.0.0.1`: whoever reaches it controls the session |
+| `-p 127.0.0.1:5900:5900` | for a VNC viewer |
+
+- Logging off ends the container.
+- To update, build the image again. win4wine Settings cannot update or add shells in a container. If a new version needs more files from the ISO, it says so: start it with the ISO mounted again.
+- There is no sound, printing, file sharing, lock screen or Wayland session.
+
+### Builds for another machine
+
+This writes `wine-install`, `bridge` and `bin/w4w` to `out`, laid out as in `.local/`.
+
+```sh
+docker build --target dist --output out .                          # for this machine's CPU
+docker build --target dist --output out --platform linux/arm64 .   # for ARM64
+```
+
+For ARM64, Wine is still the x86-64 one, for Box64 (next section). To build for another CPU than the machine's own, Docker needs QEMU. Docker Desktop has it; on Linux, run `docker run --privileged --rm tonistiigi/binfmt --install all`.
 
 ## ARM64 machines
 

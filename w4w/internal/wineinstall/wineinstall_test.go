@@ -42,6 +42,10 @@ func TestTake(t *testing.T) {
 	if InUse(dir) {
 		t.Error("in use without its wineserver")
 	}
+	// setup.sh works with the new one: it stays where it is.
+	if done, err := Take(dir); done || err != nil || read(wine) != "old" {
+		t.Fatalf("the new one in use: %v %v %q", done, err, read(wine))
+	}
 	write(t, maps, "7f00-7f01 rw-p 00000000 00:00 0 [heap]\n7f02-7f03 r-xp 00000000 08:02 99 "+wine+"server\n")
 	if done, err := Take(dir); done || err != nil || read(wine) != "old" {
 		t.Fatalf("in use: %v %v %q", done, err, read(wine))

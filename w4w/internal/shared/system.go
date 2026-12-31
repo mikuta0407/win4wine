@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"win4wine/w4w/internal/pyjson"
-	"win4wine/w4w/internal/shellprefix"
+	"win4wine/w4w/internal/files"
+	"win4wine/w4w/internal/jsonfile"
 	"win4wine/w4w/internal/wineinstall"
 	"win4wine/w4w/internal/winerun"
 )
@@ -41,7 +41,7 @@ var SharedDocuments = "/srv/shared-documents"
 
 func readSystem(template string) (*system, error) {
 	path := filepath.Join(template, systemFile)
-	if !shellprefix.IsFile(path) {
+	if !files.IsFile(path) {
 		return nil, nil
 	}
 	s := &system{}
@@ -274,7 +274,7 @@ func (s *system) homeDrive(dir string) error {
 // logs on from DEFAULTS, the one that scripts/system-install.sh wrote. A user
 // whose prefix was in a checkout goes on with a copy of it: the old one stays.
 func Personal(defaults, config string) error {
-	wanted, err := pyjson.LoadObject(defaults)
+	wanted, err := jsonfile.Load[jsonfile.Object](defaults)
 	if err != nil {
 		return fmt.Errorf("%s: %v", defaults, err)
 	}
@@ -288,33 +288,33 @@ func Personal(defaults, config string) error {
 	}
 	prefix := filepath.Join(data, "win4wine/prefix")
 	if _, err := os.Lstat(config); os.IsNotExist(err) {
-		settings := pyjson.NewObject("wine", wanted.String("wine"), "prefix", prefix,
-			"locale", wanted.String("locale"), "template", wanted.String("template"))
-		if strings.HasPrefix(wanted.String("locale"), "ja") {
-			settings.Set("input_method", "fcitx5")
+		settings := jsonfile.Object{"wine": wanted["wine"], "prefix": prefix,
+			"locale": wanted["locale"], "template": wanted["template"]}
+		if strings.HasPrefix(jsonfile.StringOr(wanted, "locale", ""), "ja") {
+			settings["input_method"] = "fcitx5"
 		}
 		return writeSettings(config, settings)
 	}
-	settings, err := pyjson.LoadObject(config)
+	settings, err := jsonfile.Load[jsonfile.Object](config)
 	if err != nil {
 		return fmt.Errorf("%s: %v", config, err)
 	}
-	old := settings.String("prefix")
-	if settings.String("template") == "" {
+	old := jsonfile.StringOr(settings, "prefix", "")
+	if jsonfile.StringOr(settings, "template", "") == "" {
 		return nil // a prefix of the user's choice
 	}
-	if old == prefix && settings.String("wine") == wanted.String("wine") &&
-		settings.String("template") == wanted.String("template") {
+	if old == prefix && jsonfile.StringOr(settings, "wine", "") == jsonfile.StringOr(wanted, "wine", "") &&
+		jsonfile.StringOr(settings, "template", "") == jsonfile.StringOr(wanted, "template", "") {
 		return nil
 	}
-	if old != prefix && !shellprefix.IsFile(filepath.Join(prefix, "system.reg")) &&
-		shellprefix.IsFile(filepath.Join(old, "system.reg")) {
+	if old != prefix && !files.IsFile(filepath.Join(prefix, "system.reg")) &&
+		files.IsFile(filepath.Join(old, "system.reg")) {
 		if err := copyPrefix(old, prefix); err != nil {
 			return err
 		}
 		fmt.Printf("Copied %s to %s; the old one is not used any more\n", old, prefix)
 	}
-	if kept := config + ".before-system"; !shellprefix.IsFile(kept) {
+	if kept := config + ".before-system"; !files.IsFile(kept) {
 		text, err := os.ReadFile(config)
 		if err != nil {
 			return err
@@ -323,17 +323,17 @@ func Personal(defaults, config string) error {
 			return err
 		}
 	}
-	settings.Set("wine", wanted.String("wine"))
-	settings.Set("template", wanted.String("template"))
-	settings.Set("prefix", prefix)
+	settings["wine"] = jsonfile.StringOr(wanted, "wine", "")
+	settings["template"] = jsonfile.StringOr(wanted, "template", "")
+	settings["prefix"] = prefix
 	return writeSettings(config, settings)
 }
 
-func writeSettings(path string, settings *pyjson.Object) error {
+func writeSettings(path string, settings jsonfile.Object) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := writeSynced(path+".new", []byte(pyjson.DumpsIndent(settings, 2)+"\n")); err != nil {
+	if err := writeSynced(path+".new", []byte(jsonfile.Text(settings))); err != nil {
 		return err
 	}
 	return os.Rename(path+".new", path)

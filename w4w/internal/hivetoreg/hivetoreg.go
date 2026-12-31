@@ -8,15 +8,13 @@ package hivetoreg
 import (
 	"encoding/binary"
 	"fmt"
-	"math/big"
 	"os"
-	"slices"
+	"path/filepath"
 	"strings"
 
-	"win4wine/w4w/internal/argparse"
+	"win4wine/w4w/internal/cli"
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/hive"
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/textenc"
 )
 
@@ -80,7 +78,7 @@ func readValue(h *hive.Hive, path, name string) (uint32, []byte, bool) {
 			return v.Kind, v.Data, true
 		}
 	}
-	panic(fmt.Errorf("RuntimeError: %s has no value %s (python3-hivex fails here too)", path, pystr.Repr(name)))
+	panic(fmt.Errorf("%s has no value %q", path, name))
 }
 
 func quote(text string) string {
@@ -89,10 +87,7 @@ func quote(text string) string {
 }
 
 func openHive(path string) *hive.Hive {
-	real, err := pypath.ResolveStrict(path)
-	if err != nil {
-		panic(err)
-	}
+	real := files.ResolveExisting(path)
 	h, err := hive.Open(real)
 	if err != nil {
 		panic(err)
@@ -102,20 +97,17 @@ func openHive(path string) *hive.Hive {
 
 // Main runs `w4w hive-to-reg [--software HIVE] [--system HIVE] --output FILE`.
 func Main(args []string) int {
-	parser := argparse.New("w4w hive-to-reg", "Read local XP hives without modifying them; export a bounded shell allowlist.")
-	parser.Option(argparse.Arg{}, "--software")
-	parser.Option(argparse.Arg{}, "--system")
-	parser.Option(argparse.Arg{Required: true}, "--output")
-	ns, failure := parser.Parse(args)
-	if failure != nil {
-		return failure.Code
+	fs := cli.New("w4w hive-to-reg", "", "Read local XP hives without modifying them; export a bounded shell allowlist.")
+	softwareOption := fs.String("software", "", "a local SOFTWARE hive")
+	systemOption := fs.String("system", "", "a local SYSTEM hive")
+	outputOption := fs.String("output", "", "the .reg file to write")
+	cli.Parse(fs, args, 0, 0)
+	software, system, output := *softwareOption, *systemOption, *outputOption
+	if output == "" || software == "" && system == "" {
+		cli.Fail(fs, "Supply --output and a local SOFTWARE and/or SYSTEM hive")
 	}
-	software, system, output := ns.String("software"), ns.String("system"), ns.String("output")
-	if software == "" && system == "" {
-		return parser.Error("Supply a local SOFTWARE and/or SYSTEM hive").Code
-	}
-	if _, err := os.Stat(output); err == nil {
-		return parser.Error("Refusing existing output").Code
+	if files.Exists(output) {
+		cli.Fail(fs, "Refusing existing output")
 	}
 	lines := []string{"Windows Registry Editor Version 5.00", ""}
 	emit := func(h *hive.Hive, src, dest string, names []string) {
@@ -132,9 +124,9 @@ func Main(args []string) int {
 			if kind == 1 {
 				text := strings.TrimRight(textenc.UTF16LE(data), "\x00")
 				// Keep shell COM registrations pointed at the prefix's local DLL.
-				if strings.HasSuffix(pystr.Lower(src), "inprocserver32") && name == "" {
+				if strings.HasSuffix(strings.ToLower(src), "inprocserver32") && name == "" {
 					parts := strings.Split(strings.ReplaceAll(text, "/", `\`), `\`)
-					dll := pystr.Lower(parts[len(parts)-1])
+					dll := strings.ToLower(parts[len(parts)-1])
 					if dll != "shell32.dll" {
 						continue
 					}
@@ -161,18 +153,11 @@ func Main(args []string) int {
 	}
 	if system != "" {
 		h := openHive(system)
-		// int.from_bytes(data, 'little'): any length.
-		number := big.NewInt(1)
-		if kind, data, ok := readValue(h, "Select", "Current"); ok && kind == 4 {
-			reversed := slices.Clone(data)
-			slices.Reverse(reversed)
-			number.SetBytes(reversed)
+		number := uint32(1)
+		if kind, data, ok := readValue(h, "Select", "Current"); ok && kind == 4 && len(data) == 4 {
+			number = binary.LittleEndian.Uint32(data)
 		}
-		digits := number.String()
-		for len(digits) < 3 {
-			digits = "0" + digits
-		}
-		base := `ControlSet` + digits + `\Control\Nls\`
+		base := fmt.Sprintf(`ControlSet%03d\Control\Nls\`, number)
 		for _, s := range []struct {
 			suffix string
 			names  []string
@@ -180,7 +165,7 @@ func Main(args []string) int {
 			emit(h, base+s.suffix, `HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\Nls\`+s.suffix, s.names)
 		}
 	}
-	if err := os.MkdirAll(pypath.Parent(output), 0o777); err != nil {
+	if err := os.MkdirAll(filepath.Dir(output), 0o777); err != nil {
 		panic(err)
 	}
 	f, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o666)
@@ -193,6 +178,6 @@ func Main(args []string) int {
 	if err := f.Close(); err != nil {
 		panic(err)
 	}
-	fmt.Printf("Wrote bounded shell settings to %s; review before wine reg import\n", pypath.Clean(output))
+	fmt.Printf("Wrote bounded shell settings to %s; review before wine reg import\n", filepath.Clean(output))
 	return 0
 }
