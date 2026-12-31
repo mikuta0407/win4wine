@@ -88,3 +88,27 @@ func TestFontSmoothingXPOnly(t *testing.T) {
 		}
 	}
 }
+
+// --scaling writes the AppCompatFlags layers that Wine reads by the file's name.
+func TestScaling(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want map[string]string
+	}{
+		{[]string{"--scaling", "off", "--program", `C:\Games\old.exe`}, map[string]string{"old.exe": "~ HIGHDPIAWARE"}},
+		{[]string{"--scaling", "on", "--program", "/a/b/old.exe"}, map[string]string{"old.exe": "~ DPIUNAWARE"}},
+		{[]string{"--scaling", "auto", "--program", "old.exe"}, map[string]string{"old.exe": ""}},
+		{[]string{"--scaling", "off"}, map[string]string{"": "~ HIGHDPIAWARE"}},
+	} {
+		for _, marker := range []string{"xp-shell.json", "reactos-shell.json", "win7-shell.json", "win2k-shell.json"} {
+			if status, values, _ := run(t, marker, c.args...); status != 0 || !reflect.DeepEqual(values, c.want) {
+				t.Errorf("%s %q: status %d, %v", marker, c.args, status, values)
+			}
+		}
+	}
+	for _, args := range [][]string{{"--scaling", "on"}, {"--program", "old.exe"}} {
+		if status, values, _ := run(t, "xp-shell.json", args...); status == 0 || len(values) != 0 {
+			t.Errorf("%q: status %d, %v", args, status, values)
+		}
+	}
+}

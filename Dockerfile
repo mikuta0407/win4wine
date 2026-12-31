@@ -78,7 +78,8 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
         libfreetype6 libfontconfig1 libgnutls30t64 libgl1 libgl1-mesa-dri libegl1 libasound2t64 libpulse0 \
         libdbus-1-3 libudev1 libcups2t64 libunwind8 \
         libgstreamer1.0-0 libgstreamer-plugins-base1.0-0 \
-        gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly gstreamer1.0-libav \
+        gstreamer1.0-plugins-base gstreamer1.0-plugins-good \
+        gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-libav \
         cabextract p7zip-full xvfb xauth x11-xserver-utils x11-xkb-utils xinput xterm \
         libxcb1 libxcb-composite0 libxcb-damage0 libxcb-shape0 libxcb-xtest0 libxcb-randr0 \
         libxcb-present0 libxcb-render0 libxcb-xfixes0 libwayland-client0 libxkbcommon0 \

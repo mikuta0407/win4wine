@@ -171,7 +171,7 @@ These can be given instead of `true`.
 }
 ```
 
-- `outputs`: `scale`, `position` and `mode` (the resolution). `wlr-randr` lists the monitors' names.
+- `outputs`: `scale` (without it, the shell's DPI decides; give it together with `position`), `position` and `mode` (the resolution). `wlr-randr` lists the monitors' names.
 - `removable`: with `forget_autoplay`, AutoPlay's "Always do the selected action" is forgotten at each login.
 - `network_places`: `show` is the kinds to show (`web`, `printer`, `ssh`, `computer`), `limit` the most entries (30 by default), and `grace` the seconds for which a device that is gone stays (60 by default).
 
@@ -187,6 +187,21 @@ Windows 7's shortcuts work in every shell.
 | Win+Shift+Up | maximize the height only |
 | Win+Shift+Left / Win+Shift+Right | move to the next monitor |
 | Win+Home, shake a window | minimize the other windows |
+
+### Stretching small programs
+
+With a higher DPI, Windows programs that do not follow it are stretched. They have the size of the others, but their text is a little blurred.
+Games (programs that use DirectX or OpenGL) are not stretched, for that would break their full screen.
+You can turn that off for a program. It takes effect when the program starts again.
+
+```sh
+cd ~/win4wine
+export WINEPREFIX=$PWD/.local/shared WINE=$PWD/.local/wine-install/bin/wine
+.local/bin/w4w display --scaling off --program old.exe   # do not stretch old.exe
+.local/bin/w4w display --scaling on --program game.exe   # stretch a game too
+.local/bin/w4w display --scaling auto --program old.exe  # as before
+.local/bin/w4w display --scaling off                     # do not stretch any program
+```
 
 ### Starting win4wine Settings directly
 
@@ -258,7 +273,7 @@ It is used from the next login. To stop using it, delete `/etc/modules-load.d/nt
 ## Docker
 
 > [!NOTE]
-> This is experimental. In a container, only the ReactOS shell has been tested.
+> This is experimental. In a container, only the ReactOS and XP shells have been tested.
 
 The [Dockerfile](../../Dockerfile) builds win4wine with nothing but Docker (23 or later) on the machine. The first build of Wine takes long (30 minutes on 4 cores); later ones compile only what changed.
 

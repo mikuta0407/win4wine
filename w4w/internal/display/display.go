@@ -58,7 +58,7 @@ func utf8Locale() bool {
 	return false
 }
 
-// Main runs `w4w display [--theme ...] [--menu ...] [--dpi N] [--font-rendering ...] [--font-smoothing ...]`.
+// Main runs `w4w display [--theme ...] [--menu ...] [--dpi N] [--scaling ... [--program FILE]] [--font-rendering ...] [--font-smoothing ...]`.
 func Main(args []string) int {
 	fs := cli.New("w4w display", "", description)
 	themeOption := cli.Choice(fs, "theme", "", "the desktop's look", "classic", "luna")
@@ -76,6 +76,9 @@ func Main(args []string) int {
 	renderingOption := cli.Choice(fs, "font-rendering", "", "prefix-wide Wine synthetic bold/italic antialiasing policy", "xp", "wine")
 	smoothingOption := cli.Choice(fs, "font-smoothing", "",
 		"XP's screen font smoothing (Display Properties, Effects): standard, the default, or ClearType", "standard", "cleartype")
+	scalingOption := cli.Choice(fs, "scaling", "",
+		"stretching of the programs that do not follow the DPI: auto (the default), off, or on (with --program)", "auto", "off", "on")
+	program := fs.String("program", "", "the program that --scaling is for, such as game.exe; without it, all")
 	cli.Parse(fs, args, 0, 0)
 	theme, menu, rendering, smoothing := *themeOption, *menuOption, *renderingOption, *smoothingOption
 
@@ -97,6 +100,13 @@ func Main(args []string) int {
 	}
 	if win2k && (theme != "" || menu != "" || smoothing != "" || rendering != "") {
 		return exit.Report("", exit.Fail("For a Windows 2000 prefix, give --dpi alone"))
+	}
+	scaling := *scalingOption
+	if *program != "" && scaling == "" {
+		return exit.Report("", exit.Fail("--program needs --scaling"))
+	}
+	if scaling == "on" && *program == "" {
+		return exit.Report("", exit.Fail("--scaling on needs --program: the shell itself would be blurred"))
 	}
 	if theme == "luna" && !files.IsFile(filepath.Join(prefix, "drive_c/windows/Resources/Themes/Luna/luna.msstyles")) {
 		return exit.Report("", exit.Fail("Luna must be extracted from your local XP media first"))
@@ -159,6 +169,25 @@ func Main(args []string) int {
 		// Where XP keeps it, and its Display Properties shows it (Settings, Advanced).
 		reg(`HKLM\System\CurrentControlSet\Hardware Profiles\Current\Software\Fonts`, "LogPixels", dpi, "REG_DWORD")
 		reg(`HKLM\Software\Microsoft\Windows NT\CurrentVersion\FontDPI`, "LogPixels", dpi, "REG_DWORD")
+	}
+	if scaling != "" {
+		// As Windows' "Disable display scaling on high DPI settings" does (Wine
+		// takes the file's name, and the default value for all programs).
+		const layers = `HKCU\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers`
+		value := []string{"/ve"}
+		if *program != "" {
+			value = []string{"/v", (*program)[strings.LastIndexAny(*program, `/\`)+1:]}
+		}
+		switch scaling {
+		case "auto": // reg fails where there is none
+			if _, err := winerun.Run(winerun.Opts{Env: env, Quiet: true}, append([]string{wine, "reg", "delete", layers, "/f"}, value...)...); err != nil {
+				panic(err)
+			}
+		case "off":
+			run(env, append([]string{wine, "reg", "add", layers, "/t", "REG_SZ", "/d", "~ HIGHDPIAWARE", "/f"}, value...)...)
+		case "on":
+			run(env, append([]string{wine, "reg", "add", layers, "/t", "REG_SZ", "/d", "~ DPIUNAWARE", "/f"}, value...)...)
+		}
 	}
 	if smoothing != "" {
 		// What XP's Display Properties write (SPI_SETFONTSMOOTHING and

@@ -162,6 +162,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `server-dump-deleted-keys` | server: SIGHUP で書き出すオブジェクトの一覧に、開いたまま削除されたレジストリのキーがあっても落ちない。セッションを強制終了したとき（`loginctl terminate-session` など）に wineserver が落ちていた | なし |
 | `comdlg32-documents-folder` | comdlg32: ファイルのダイアログは、作業フォルダーに選んだ種類のファイルが無ければ「マイ ドキュメント」で開く。前はどの種類でも（「すべてのファイル」でも）見ていたので、メモ帳の最初の「名前を付けて保存」がホームで開いた（LunaticOS L0052） | なし |
 | `ntdll-battery-energy-units` | ntdll: 容量を Wh で報告する電池（sysfs の `energy_full`、`energy_now`、`power_now`。ThinkPad やレッツノートなど）の残量を読む。前は `charge_*` だけを読み、こうした電池は `GetSystemPowerStatus` でいつも 100 % だった | すべて |
+| `kernelbase-GetOsSafeBootMode` | kernelbase: `GetOsSafeBootMode` を足す。通常の起動と同じく 0 を書いて TRUE を返す（Windows 8.1 で測った。`tests/safe-boot-mode.c`）。前は無く、Windows 8.1 の explorer が起動のときに呼んで止まっていた | すべて |
 | `urlmon-filter-mime-type` | urlmon: MIME フィルターが知らせる出力の種類（`BINDSTATUS_FILTERREPORTMIMETYPE`。記載あり）を、入力の種類の代わりにプログラムへ伝える。XP でデスクトップのアイコンを隠すと、デスクトップは Desktop.htt のページになり、shell32 のフィルターが text/webviewhtml を text/html に変える。前は text/webviewhtml のまま伝わり、ページがデスクトップでなく別のウィンドウに開いた（`tests/mime-filter.c`） | すべて（別の種類を知らせるフィルターだけ） |
 | `urlmon-filter-release` | urlmon: 読み込みが終わったら MIME フィルターを解放する。前はフィルターと読み込みのオブジェクトが互いを参照したまま残り、ファイルも開いたままだった。XP はアイコンを隠したデスクトップの壁紙を変えるとき、Desktop.htt を共有なしで開いて書き直すので、失敗して前の壁紙のままだった（`tests/mime-filter.c`） | すべて（MIME フィルターを通す読み込みだけ） |
 | `urlmon-read-reference` | urlmon: 読み込みの途中で別のスレッドが Terminate を呼んでも、参照の数を合わせる。前は Read が持っていない参照を 1 つ解放し、使用中のオブジェクトが消えた。XP の「画面のプロパティ」で JPEG の壁紙を選ぶと、ときどき落ちた（`tests/read-terminate.c`） | すべて |
@@ -296,6 +297,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-external-xp-bitmap-metrics` | win32u: XP と Windows 2000 のセッションで、埋め込みビットマップのある大きさ（MS UI Gothic 9pt など）の文字の黒い部分（ABC 幅）をビットマップの点から求める（送り幅はアウトラインのまま）。XP と同じ ABC 幅になり、エディットの余白も XP と同じになる（Windows 2000 も同じ測り方。yuyukkuri さんの PR #14 の 0178） | あり（XP と Windows 2000 のセッション） |
 | `win32u-external-xp-simulated-bold` | win32u: XP のセッションの擬似太字（太字の無いフォント）を XP と同じく右に 1 画素太くする（コントロール パネルの「作業する分野を選びます」、スタートメニューの利用者名、ようこそ画面）（AshesTom） | あり（XP のセッション） |
 | `gdi32-external-blank-controls` | gdi32: アウトライン フォントの CR・LF・TAB を、描かず、幅も 0 にする（TextOut、GetTextExtent など）。間隔（dx）を渡されたら、送りだけ残す。ビットマップ フォントと、ANSI 版の幅は元のまま（XP SP3 と Windows 7 SP1 で測定。`tests/control-chars.c`）。前は四角などのグリフを描いていた | 外部シェル |
+| `win32u-external-stretch-dpi-unaware` | win32u, user32: 後から入れたプログラムのうち、DPI 対応を宣言していないもの（マニフェストの dpiAware、SetProcessDPIAware）を、Windows（Vista 以降）と同じく 96 DPI で描かせて引き伸ばす。`win32u-external-xp-dpi` はすべてを system DPI aware にしていて、自分で大きく描かないアプリが小さいままだった。シェルとその Windows に付属のもの（`ShellPaths`。`ntdll-program-windows-version`）と、DirectDraw・Direct3D・DirectInput・OpenGL・SDL などを使うゲーム（引き伸ばすと、144 DPI で 800x600 にした画面が 533x400 に見える）は前と同じ。プログラムごとに AppCompatFlags の HIGHDPIAWARE / DPIUNAWARE で変えられる（`w4w display --scaling`）。`tests/dpi-stretch.c` | あり |
 
 ### `controls`: コントロール
 
