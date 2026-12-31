@@ -1034,7 +1034,7 @@ prepare_template() {
 template_outdated() {
     local time
     time=$(stat -c %Y "$(dirname "$(dirname "$2")")/share/wine/wine.inf" 2>/dev/null) || return 1
-    [[ $(cat "$1/.update-timestamp" 2>/dev/null) != "$time" ]]
+    [[ $(tr -d '\r' 2>/dev/null < "$1/.update-timestamp") != "$time" ]]
 }
 # leave_settings: the theme, the DPI and the font smoothing cannot change under
 # a running session (only Windows 7's theme can); a new template, in which none
