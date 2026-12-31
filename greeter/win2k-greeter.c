@@ -120,6 +120,7 @@ static void activate(guint32 id)
             s->focus = W2K_IDC_DIALUP;
         } else if (id == W2K_IDC_SHUTDOWN && s->expanded) {
             s->page = W2K_SHUTDOWN, s->focus = W2K_IDC_ACTION, s->action = 0;
+            w2k_place(s, W2K_SHUTDOWN);
             s->combo_open = FALSE;
         }
         /* Cancel is disabled in msgina's logon dialog. */
@@ -155,6 +156,8 @@ static void press(int x, int y)
         refresh();
         return;
     }
+    if (!(s->page == W2K_SHUTDOWN && s->combo_open) && w2k_drag_press(s, width, height, x, y))
+        return;
     if (waiting || s->page == W2K_WELCOME)
         return;
     if (s->page == W2K_SHUTDOWN) {
@@ -189,6 +192,8 @@ static void press(int x, int y)
 static void release(int x, int y)
 {
     W2kScreen *s = screen;
+    if (w2k_drag_release(s))
+        return;
     if (s->message) {
         gboolean held = s->message_pressed;
         s->message_pressed = FALSE;
@@ -209,6 +214,8 @@ static void release(int x, int y)
 static gboolean motion(int x, int y)
 {
     W2kScreen *s = screen;
+    if (w2k_drag_motion(s, x, y))
+        refresh();
     if (s->page == W2K_SHUTDOWN && s->combo_open) {
         int target = w2k_combo_target(s, width, height, x, y);
         if (target >= 0 && target != s->combo_highlight) {

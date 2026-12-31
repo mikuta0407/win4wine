@@ -100,6 +100,8 @@ static void leave(void)
 static void go(W2kPage page, guint32 focus)
 {
     screen->page = page;
+    if (page != W2K_SECURITY)
+        w2k_place(screen, page);
     screen->focus = focus;
     screen->pressed = 0;
     screen->combo_open = FALSE;
@@ -206,6 +208,8 @@ static void press(int x, int y)
             return;
         }
     }
+    if (w2k_drag_press(s, width, height, x, y))
+        return;
     guint32 target = w2k_hit(s, width, height, x, y);
     if (target)
         s->focus = s->pressed = target;
@@ -215,6 +219,8 @@ static void release(int x, int y)
 {
     guint32 pressed = screen->pressed;
     screen->pressed = 0;
+    if (w2k_drag_release(screen))
+        return;
     if (pressed && w2k_hit(screen, width, height, x, y) == pressed)
         activate(pressed);
 }
@@ -257,6 +263,8 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
                 screen->combo_highlight = target;
                 changed = TRUE;
             }
+        } else if (e.type == MotionNotify) {
+            changed |= w2k_drag_motion(screen, e.xmotion.x, e.xmotion.y);
         } else if (e.type == MapNotify && e.xmap.window != window) {
             /* Stay above what the session maps meanwhile, as winlogon's desktop does. */
             XRaiseWindow(d, window);
