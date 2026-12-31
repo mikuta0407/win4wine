@@ -1,17 +1,19 @@
 /* The Scrolling page of the shell's own Mouse Properties: whether touchpads and
- * mice scroll the other way ("natural scrolling").
+ * mice scroll the other way ("natural scrolling"), and whether a touchpad's taps
+ * click.
  *
  * Windows has no such setting; touchpad drivers add a page of their own to
  * Mouse Properties, and this is one: an IShellPropSheetExt that main.cpl takes
  * from Controls Folder\Mouse\shellex\PropertySheetHandlers. XP's, Windows
  * 2000's, Windows 7's (64-bit) and ReactOS's all do.
  *
- * Each kind of device has a value in HKCU\Software\win4wine\Input,
- * NaturalScrollTouchpad and NaturalScrollMouse (REG_DWORD, 0 or 1), written
- * only when its check box was changed: without one the Linux system's own
- * setting stays, and the box shows it. OK and Apply give the changes to the
- * session's settings helper (session/settings.c, scroll), which also applies
- * the values at logon and says what the devices do now (scroll-status).
+ * Each check box has a value in HKCU\Software\win4wine\Input,
+ * NaturalScrollTouchpad, NaturalScrollMouse and TapToClick (REG_DWORD, 0 or 1),
+ * written only when the box was changed: without one the Linux system's own
+ * scrolling direction stays and taps click, and the box shows what is set now.
+ * OK and Apply give the changes to the session's settings helper
+ * (session/settings.c, scroll), which also applies the values at logon and says
+ * what the devices do now (scroll-status).
  *
  * w4w extras registers it for the XP shell and session/shell-verbs.c for the
  * others. The texts are in linuxscroll.rc. Public Win32 APIs only. */
@@ -44,6 +46,7 @@ static const struct
 } kinds[] = {
     {IDC_TOUCHPAD, IDC_TOUCHPAD_HINT, L"NaturalScrollTouchpad", "touchpad"},
     {IDC_MOUSE, IDC_MOUSE_HINT, L"NaturalScrollMouse", "mouse"},
+    {IDC_TAP, IDC_TOUCHPAD_HINT, L"TapToClick", "tap"},
 };
 
 static HINSTANCE module;
@@ -66,7 +69,7 @@ static BOOL run_settings(const WCHAR *arguments)
     return TRUE;
 }
 
-/* What the devices do now, "touchpad=0\nmouse=1\n" (none: there is no such
+/* What the devices do now, "touchpad=0\nmouse=1\ntap=1\n" (none: there is no such
  * device); empty when the helper does not say. */
 static void read_status(char *text, DWORD size)
 {
@@ -123,12 +126,13 @@ static void fill(HWND page)
         HKEY key;
 
         /* A mouse may be plugged in later; without an answer nothing is known. */
-        if (now < 0 && *status && kinds[i].check == IDC_TOUCHPAD)
+        if (now < 0 && *status && kinds[i].check != IDC_MOUSE)
         {
             EnableWindow(GetDlgItem(page, kinds[i].check), FALSE);
             ShowWindow(GetDlgItem(page, kinds[i].hint), SW_HIDE);
             ShowWindow(GetDlgItem(page, IDC_NO_TOUCHPAD), SW_SHOW);
         }
+        if (!*status && kinds[i].check == IDC_TAP) now = 1; /* the session's default */
         if (!RegOpenKeyExW(HKEY_CURRENT_USER, KEY, 0, KEY_QUERY_VALUE, &key))
         {
             if (!RegQueryValueExW(key, kinds[i].value, NULL, &type, (BYTE *)&stored, &size) && type == REG_DWORD)
@@ -197,7 +201,8 @@ static INT_PTR CALLBACK page_proc(HWND page, UINT message, WPARAM wparam, LPARAM
         EnumChildWindows(page, stretch, LOWORD(lparam));
         break;
     case WM_COMMAND:
-        if (HIWORD(wparam) == BN_CLICKED && (LOWORD(wparam) == IDC_TOUCHPAD || LOWORD(wparam) == IDC_MOUSE))
+        if (HIWORD(wparam) == BN_CLICKED && (LOWORD(wparam) == IDC_TOUCHPAD || LOWORD(wparam) == IDC_MOUSE
+                                             || LOWORD(wparam) == IDC_TAP))
             SendMessageW(GetParent(page), PSM_CHANGED, (WPARAM)page, 0);
         break;
     case WM_NOTIFY:

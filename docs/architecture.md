@@ -396,13 +396,15 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
   X で後からつないだデバイスには、セッション（`session/supervisor.c`、XInput 2 の HierarchyChanged）が、最後に当てた値
   （`$XDG_RUNTIME_DIR/win4wine-input-UID.last`）を `settings input-again` で当て直します。Wayland では labwc が rc.xml から当てます。
-  「スクロール」タブ（スクロールの向き）は win4wine が足したものです。`linuxscroll.dll`（`xp-explorer/helpers/linuxscroll.c`。Windows 7 は
+  「スクロール」タブ（スクロールの向きと、タップでのクリック）は win4wine が足したものです。`linuxscroll.dll`（`xp-explorer/helpers/linuxscroll.c`。Windows 7 は
   64 ビットの `linuxscroll64.dll`）を `Controls Folder\Mouse\shellex\PropertySheetHandlers` に登録し、シェル自身の main.cpl が
   ページを読み込みます（XP は `w4w extras`、ほかは `session/shell-verbs.c`。ReactOS はパッチ `shell32-reactos-applets-com` も要ります）。
   値は `HKCU\Software\win4wine\Input` の `NaturalScrollTouchpad` と `NaturalScrollMouse`（DWORD）で、変えたものだけを書きます。
   値の無い種類には触らないので、xorg.conf.d などの設定が残ります。`settings scroll` が、X では `libinput Natural Scrolling Enabled`、
   Wayland では rc.xml の `touchpad` と `non-touch` のカテゴリに書きます。labwc は 1 つのデバイスに 1 つのカテゴリしか使わないので、
   速さと左右の入れ替えも同じカテゴリに写します。タップのできるデバイスをタッチパッドとみなします。
+  「タップでクリックする」は同じキーの `TapToClick`（DWORD）で、X では `libinput Tapping Enabled`、Wayland では rc.xml の `touchpad` の `tap` に
+  書きます。値が無いときは有効です（labwc の既定は有効。libinput の既定は無効なので、X ではログオンのときと `input-again` で有効にします）。
   X で synaptics ドライバーを使うタッチパッドは、libinput のプロパティが無いので対象外です。
   「ポインタ」タブのデザインは XP の ACCESSOR.INF の「マウス ポインタ」の部品（配色とカーソルのファイル）で、選ぶと
   起動中のプログラムのポインタもすぐ変わります（パッチ `user32-win7-pointer-scheme`。Windows 7 と Windows 2000 も同じ。ReactOS は ReactOS の
