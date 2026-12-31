@@ -11,7 +11,7 @@
 
 | Item | Details |
 |---|---|
-| OS | Debian 13 (recommended) or 12, Ubuntu 24.04 or 26.04, Fedora 45, Arch Linux (NixOS is [experimental](nixos.en.md) and installed differently) |
+| OS | Debian 13 (recommended) or 12, Ubuntu 24.04 or 26.04, Fedora 45, Arch Linux (Solus is experimental; NixOS is [experimental](nixos.en.md) and installed differently) |
 | CPU | x86_64 (ARM64 is [experimental](setup.en.md#arm64-machines)) |
 | Free disk space | A release: 10 GB or more<br>Building from source (master, Debian 12): 40 GB or more |
 | User | a normal user who can use `sudo` |
@@ -36,11 +36,11 @@ Run everything as the user who will log in, not as root.
 ### 1. Download
 
 ```sh
-git clone --branch v0.21.0 https://github.com/win4wine/win4wine.git ~/win4wine
+git clone --branch v0.22.0 https://github.com/win4wine/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 
-`v0.21.0` is the latest release; the others are on the [Releases](https://github.com/win4wine/win4wine/releases) page. The path must not contain spaces.
+`v0.22.0` is the latest release; the others are on the [Releases](https://github.com/win4wine/win4wine/releases) page. The path must not contain spaces.
 
 ### 2. Set up
 
@@ -97,7 +97,7 @@ Start → All Programs → Settings → "win4wine Settings" → "Update"
 
 - It updates all installed shells.
 - **Keep the Windows ISO where it was.** A new version may use more files from it. If the ISO is not there, the update changes nothing and says where to put it.
-- You can go on working. The new version is used from the next login.
+- You can go on working. The new version is used from the next login. The computer may be a little slower until the update has finished.
 - If your version has no win4wine Settings, update from a terminal as below.
 
 ### From a terminal
@@ -105,7 +105,7 @@ Start → All Programs → Settings → "win4wine Settings" → "Update"
 ```sh
 cd ~/win4wine
 git fetch --tags
-git checkout v0.21.0   # the version to update to
+git checkout v0.22.0   # the version to update to
 scripts/setup.sh --shell xp --greeter   # the options you used the first time; --media can be left out if the ISO is where it was
 ```
 
@@ -114,7 +114,7 @@ scripts/setup.sh --shell xp --greeter   # the options you used the first time; -
 - git reports a "detached HEAD". That is fine.
 
 > [!IMPORTANT]
-> The first login after an update can take several minutes. Please do not turn the computer off.
+> The first login after an update can take longer than usual. Please do not turn the computer off.
 
 ### From a version with separate environments
 
@@ -220,7 +220,7 @@ For KDE's SDDM, use `sddm` for `gdm3` and `sddm.service` for `gdm.service`.
 
 | About | Document |
 |---|---|
-| Changes to the machine, the configuration file, English XP, ARM64, ntsync | [setup.en.md](setup.en.md) |
+| Changes to the machine, the configuration file, English XP, Docker, ARM64, ntsync | [setup.en.md](setup.en.md) |
 | Each shell's features and limits (in Japanese) | [Windows 2000](../../docs/win2k.md), [Windows 7](../../docs/windows7.md), [ReactOS](../../docs/reactos.md) |
 | Wayland sessions (in Japanese) | [wayland.md](../../docs/wayland.md) |
 | Building from source and development (in Japanese) | [development.md](../../docs/development.md) |

@@ -1,8 +1,6 @@
 // Package xputil has what the XP prefix commands (create, stage, extras,
-// migrate, pins) share beyond the phase 1 packages: Python's
-// read_text/write_text, running programs as their subprocess.run calls
-// did (raising on failure), and regedit imports from a named temporary
-// file as their tempfile.TemporaryDirectory() blocks wrote them.
+// migrate, pins) share: text files, running programs, and regedit imports
+// from a named temporary file.
 package xputil
 
 import (
@@ -13,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"win4wine/w4w/internal/pypath"
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 )
@@ -117,7 +115,6 @@ func Which(name string) string {
 			path = found
 		}
 	}
-	resolved, err := pypath.Resolve(path)
-	Must(err)
+	resolved := files.Resolve(path)
 	return resolved
 }

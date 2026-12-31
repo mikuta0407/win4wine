@@ -4270,6 +4270,25 @@ static DWORD WINAPI keyboard_watch(void *script)
     return 1;
 }
 
+/* Windows broadcasts a change of the power source or the battery's charge
+ * (WM_POWERBROADCAST); Wine does not. Windows 7's battery icon reads them only
+ * then. In a thread: some machines take long to read their battery. */
+static DWORD WINAPI power_watch(void *arg)
+{
+    SYSTEM_POWER_STATUS last, now;
+    (void)arg;
+    if (!GetSystemPowerStatus(&last)) return 1;
+    for (;;)
+    {
+        Sleep(last.BatteryFlag & BATTERY_FLAG_NO_BATTERY ? 30000 : 2000);
+        if (!GetSystemPowerStatus(&now)) continue;
+        if (now.ACLineStatus != last.ACLineStatus || now.BatteryFlag != last.BatteryFlag ||
+            now.BatteryLifePercent != last.BatteryLifePercent)
+            PostMessageW(HWND_BROADCAST, WM_POWERBROADCAST, PBT_APMPOWERSTATUSCHANGE, 0);
+        last = now;
+    }
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     WNDCLASSW cls = {0};
@@ -4347,6 +4366,11 @@ int wmain(int argc, WCHAR **argv)
         HANDLE thread = CreateThread(NULL, 0, keyboard_watch, argv[2], 0, NULL);
         if (thread) CloseHandle(thread);
         else fprintf(stderr, "keyboard layouts are not followed: %lu\n", GetLastError());
+    }
+    {
+        HANDLE thread = CreateThread(NULL, 0, power_watch, NULL, 0, NULL);
+        if (thread) CloseHandle(thread);
+        else fprintf(stderr, "the battery is not followed: %lu\n", GetLastError());
     }
     for (;;)
     {

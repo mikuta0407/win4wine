@@ -6,16 +6,34 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"win4wine/w4w/internal/files"
 )
 
 // sorted() of Paths compares their parts: "a/b" before "a-b", which a
 // string comparison would order the other way.
 func TestSortPaths(t *testing.T) {
 	paths := []string{"/m/a-b", "/m/a/b", "/m/A", "/m/a/a/z", "/m/a"}
-	SortPaths(paths)
+	files.Sort(paths)
 	want := []string{"/m/A", "/m/a", "/m/a/a/z", "/m/a/b", "/m/a-b"}
 	if !reflect.DeepEqual(paths, want) {
 		t.Errorf("got %q, want %q", paths, want)
+	}
+}
+
+// A mounted CD's names, in lower case, come in the order of those that 7z extracts.
+func TestFilesOrderOfMountedCD(t *testing.T) {
+	for _, names := range [][]string{{"I386/A.EXE", "I386/A.EX_", "I386/A_B/C.DLL"}, {"i386/a.exe", "i386/a.ex_", "i386/a_b/c.dll"}} {
+		top := t.TempDir()
+		for _, name := range names {
+			MkdirAll(filepath.Dir(filepath.Join(top, name)))
+			WriteText(filepath.Join(top, name), "")
+		}
+		for i, p := range Files(top) {
+			if Rel(p, top) != names[i] {
+				t.Errorf("%d: %s, want %s", i, p, names[i])
+			}
+		}
 	}
 }
 
@@ -83,7 +101,7 @@ func TestExtractISOFromUDF(t *testing.T) {
 	log := fake7z(t, "", "sources/install.wim")
 	dest := filepath.Join(t.TempDir(), "media")
 	ExtractISO(dest, "disc.iso", "sources/install.wim", "sources/install.wim")
-	if !IsFile(filepath.Join(dest, "sources/install.wim")) {
+	if !files.IsFile(filepath.Join(dest, "sources/install.wim")) {
 		t.Error("install.wim not extracted from UDF")
 	}
 	if got := calls(t, log); len(got) != 2 || !strings.HasPrefix(got[1], "x -tudf -y -ssc- -o") ||
@@ -114,7 +132,7 @@ func TestExtractISOWithoutWanted(t *testing.T) {
 		fake7z(t, "", udf)
 		dest := filepath.Join(t.TempDir(), "media")
 		ExtractISO(dest, "other.iso", "i386")
-		if !IsFile(filepath.Join(dest, "README.TXT")) || HasPath(dest, "i386") || HasPath(dest, "other") {
+		if !files.IsFile(filepath.Join(dest, "README.TXT")) || HasPath(dest, "i386") || HasPath(dest, "other") {
 			t.Errorf("udf %q: not the first extraction", udf)
 		}
 		if entries, _ := os.ReadDir(filepath.Dir(dest)); len(entries) != 1 {
@@ -129,7 +147,7 @@ func TestExtractISOFromUDFUpperCase(t *testing.T) {
 	dest := filepath.Join(t.TempDir(), "media")
 	ExtractISO(dest, "disc.iso", "sources/install.wim", "sources/install.wim")
 	got := FindPath(dest, "sources/install.wim")
-	if got != filepath.Join(dest, "SOURCES/INSTALL.WIM") || !IsFile(got) {
+	if got != filepath.Join(dest, "SOURCES/INSTALL.WIM") || !files.IsFile(got) {
 		t.Errorf("FindPath %q", got)
 	}
 	if FindPath(dest, "sources/boot.wim") != "" {

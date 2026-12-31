@@ -11,7 +11,6 @@ import (
 	"strings"
 
 	"win4wine/w4w/internal/pe"
-	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/textenc"
 )
 
@@ -188,9 +187,9 @@ func (h *Hive) Open(path string) *Key {
 			continue
 		}
 		var found *Key
-		lower := pystr.Lower(part)
+		lower := strings.ToLower(part)
 		for _, s := range h.Subkeys(key) {
-			if pystr.Lower(s.Name) == lower {
+			if strings.ToLower(s.Name) == lower {
 				found = s.Key
 				break
 			}
@@ -248,7 +247,7 @@ func Export(h *Hive, source, target string, lines *[]string, skipKeys, skipValue
 	}
 	*lines = append(*lines, "["+target+"]")
 	for _, v := range h.Values(key) {
-		if skipValues[pystr.Lower(v.Name)] {
+		if skipValues[strings.ToLower(v.Name)] {
 			continue
 		}
 		kind, data := v.Kind, v.Data
@@ -260,7 +259,7 @@ func Export(h *Hive, source, target string, lines *[]string, skipKeys, skipValue
 	*lines = append(*lines, "")
 	if recurse {
 		for _, s := range h.Subkeys(key) {
-			if !skipKeys[pystr.Lower(s.Name)] {
+			if !skipKeys[strings.ToLower(s.Name)] {
 				Export(h, source+`\`+s.Name, target+`\`+s.Name, lines, nil, nil, true, value)
 			}
 		}

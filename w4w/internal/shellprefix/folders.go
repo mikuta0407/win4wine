@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/xattr"
 )
 
@@ -29,7 +30,7 @@ func MarkFolders(prefix string) {
 func markBelow(dir string, depth int) {
 	for _, folder := range subfolders(dir) {
 		value, err := xattr.Get(folder, dosAttributes, false)
-		if err == nil && strings.TrimRight(string(value), "\x00") == "0x0" && IsFile(filepath.Join(folder, "desktop.ini")) {
+		if err == nil && strings.TrimRight(string(value), "\x00") == "0x0" && files.IsFile(filepath.Join(folder, "desktop.ini")) {
 			_ = xattr.Set(folder, dosAttributes, []byte("0x4"), false)
 		}
 		if depth > 1 {

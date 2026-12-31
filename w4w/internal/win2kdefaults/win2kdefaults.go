@@ -11,9 +11,7 @@ import (
 	"regexp"
 	"strings"
 
-	"win4wine/w4w/internal/pyint"
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/number"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 )
@@ -61,7 +59,7 @@ var fold = strings.NewReplacer("ß", "ss", "ẞ", "ss", "ſ", "s", "ς", "σ", "
 	"ﬀ", "ff", "ﬁ", "fi", "ﬂ", "fl", "ﬃ", "ffi", "ﬄ", "ffl", "ﬅ", "st", "ﬆ", "st")
 
 // Casefold is str.casefold().
-func Casefold(s string) string { return fold.Replace(pystr.Lower(s)) }
+func Casefold(s string) string { return fold.Replace(strings.ToLower(s)) }
 
 // Matches is matches(KEY, ROOTS): KEY is one of ROOTS or below one.
 func Matches(key string, roots []string) bool {
@@ -96,8 +94,8 @@ func BuildINF(source string, user bool, language string, machineRoots []string) 
 	contents = continuation.ReplaceAllString(contents, "")
 	var entries, strs []string
 	inStrings := false
-	for _, line := range pystr.SplitLines(contents) {
-		line = pystr.Strip(line)
+	for _, line := range textenc.Lines(contents) {
+		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "[") {
 			folded := Casefold(line)
 			inStrings = strings.HasPrefix(folded, "[strings]") || strings.HasPrefix(folded, "[strings.")
@@ -146,7 +144,7 @@ func BuildINF(source string, user bool, language string, machineRoots []string) 
 		}
 	}
 	if len(entries) == 0 {
-		return "", fmt.Errorf("No setup defaults in %s", pypath.Name(source))
+		return "", fmt.Errorf("No setup defaults in %s", filepath.Base(source))
 	}
 	lines := []string{"[Version]", `Signature="$Windows NT$"`, "", "[Win4WineDefaults]", "AddReg=Defaults", "", "[Defaults]"}
 	lines = append(lines, entries...)
@@ -160,7 +158,7 @@ func parseFlags(flag string) int64 {
 	if flag == "" {
 		flag = "0"
 	}
-	return pyint.Must(flag, 0)
+	return number.Must(flag, 0)
 }
 
 // hex10 is f'{n:#010x}'.
@@ -175,8 +173,8 @@ func hex10(n int64) string {
 // (language LANG) with RUN (the prefix's `wine ARGS...`, check=True), from
 // the locally extracted INFs only.
 func Install(prefix, lang, assets string, run func(args ...string)) {
-	player := pypath.Join(winerun.Root(), ".local/bridge/win2k-defaults.exe")
-	directory := pypath.Join(assets, "setup")
+	player := filepath.Join(winerun.Root(), ".local/bridge/win2k-defaults.exe")
+	directory := filepath.Join(assets, "setup")
 	for _, job := range []struct {
 		file  string
 		user  bool
@@ -185,7 +183,7 @@ func Install(prefix, lang, assets string, run func(args ...string)) {
 		{"hivedef.inf", true, nil}, {"hivesft.inf", false, MachineRoots},
 		{"hivesys.inf", false, SystemRoots}, {"optional.inf", false, CursorSchemes},
 	} {
-		source := pypath.Join(directory, job.file)
+		source := filepath.Join(directory, job.file)
 		if info, err := os.Stat(source); err != nil || !info.Mode().IsRegular() {
 			continue
 		}

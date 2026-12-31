@@ -23,9 +23,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
-	"win4wine/w4w/internal/pyint"
-	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 )
@@ -129,7 +128,7 @@ func (s *status) line(text string) {
 	} else if s.total != 0 && strings.Contains(text, " -c -o ") {
 		s.done++
 	}
-	if t := pystr.Strip(text); t != "" {
+	if t := strings.TrimSpace(text); t != "" {
 		s.tail = append(s.tail, short(t))
 		if len(s.tail) > tail {
 			s.tail = s.tail[len(s.tail)-tail:]
@@ -203,9 +202,9 @@ func (s *status) update(force bool) {
 		}
 	}
 	head += "  (" + clock(now.Sub(s.start).Seconds()) + ")"
-	lines := []string{pystr.Slice(head, width-1)}
+	lines := []string{cut(head, width-1)}
 	for _, t := range s.tail {
-		lines = append(lines, "  "+pystr.Slice(t, width-3))
+		lines = append(lines, "  "+cut(t, width-3))
 	}
 	var b strings.Builder
 	if s.drawn > 0 {
@@ -255,13 +254,8 @@ func stty(args ...string) (string, bool) {
 // terminalColumns is shutil.get_terminal_size((80, 24)).columns: COLUMNS,
 // else the terminal's width, else 80.
 func terminalColumns() int {
-	// int(os.environ['COLUMNS']), as Python reads it; a width past what an
-	// int holds on 386 cuts nothing either.
-	if n, err := pyint.ParseBig(os.Getenv("COLUMNS"), 10); err == nil && n.Sign() > 0 {
-		if !n.IsInt64() || n.Int64() > 1<<30 {
-			return 1 << 30
-		}
-		return int(n.Int64())
+	if n, err := strconv.Atoi(os.Getenv("COLUMNS")); err == nil && n > 0 {
+		return n
 	}
 	if out, ok := stty("size"); ok {
 		if f := strings.Fields(out); len(f) == 2 {
@@ -364,4 +358,9 @@ func Main(args []string) int {
 		return 128 - code
 	}
 	return code
+}
+
+// cut is the first N characters of TEXT.
+func cut(text string, n int) string {
+	return string([]rune(text)[:max(0, min(n, utf8.RuneCountInString(text)))])
 }

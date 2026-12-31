@@ -42,6 +42,7 @@
 #include <unistd.h>
 #include <xcb/randr.h>
 #include <xcb/xcb.h>
+#include <xcb/xcbext.h>
 
 #ifndef PR_SET_THP_DISABLE
 #define PR_SET_THP_DISABLE 41
@@ -117,6 +118,8 @@ static struct {
     GHashTable *monitors;     /* the outputs that are connected (their ids) */
     GPtrArray *plugged;       /* the names of those connected since hotplug() last ran */
     double hotplug_at;        /* when it runs; 0: not now */
+    uint8_t xinput;           /* the X Input extension's opcode; 0: input devices are not watched */
+    double input_at;          /* when input_again() runs; 0: not now */
     xcb_window_t root_window;
     int screen_number;
     xcb_atom_t class_atom;
@@ -1516,6 +1519,88 @@ static void hotplug(void)
     g_free(helper);
 }
 
+/* Mice, touchpads and keyboards connected on X (session/settings.c,
+ * "input-again"): a new device has the X server's defaults. */
+
+/* The two requests of the X Input extension 2 and the event that this needs
+ * (X Input Extension 2, XI2proto.txt). Written out here: libxcb-xinput is a
+ * library of its own, which an installed session may not have. */
+static xcb_extension_t xinput_extension = { "XInputExtension", 0 };
+enum { XI_SELECT_EVENTS = 46, XI_QUERY_VERSION = 47 };       /* requests */
+enum { XI_HIERARCHY_CHANGED = 11 };                          /* event */
+enum { XI_SLAVE_ADDED = 1 << 2, XI_DEVICE_ENABLED = 1 << 6 }; /* its flags */
+
+typedef struct {
+    uint8_t major, minor;
+    uint16_t length;
+    uint16_t major_version, minor_version;
+} XIQueryVersion;
+
+typedef struct {
+    uint8_t major, minor;
+    uint16_t length;
+    xcb_window_t window;
+    uint16_t count, pad;
+    uint16_t device, mask_length; /* device 0: all */
+    uint32_t mask;
+} XISelectEvents;
+
+typedef struct {
+    uint8_t type, extension;
+    uint16_t sequence;
+    uint32_t length;
+    uint16_t event, device;
+    xcb_timestamp_t time;
+    uint32_t flags;
+} XIHierarchyEvent;
+
+/* Send REQUEST (its first four bytes are filled in by libxcb). */
+static unsigned xinput_request(void *request, size_t size, uint8_t opcode, bool is_void, int flags)
+{
+    struct iovec parts[4] = { [2] = { request, size }, [3] = { NULL, -size & 3 } };
+    const xcb_protocol_request_t protocol = { 2, &xinput_extension, opcode, is_void };
+    return xcb_send_request(S.x, flags, parts + 2, &protocol);
+}
+
+static void watch_input(void)
+{
+    const xcb_query_extension_reply_t *extension = xcb_get_extension_data(S.x, &xinput_extension);
+    if (!extension || !extension->present)
+        return;
+    /* (The server sends XI2's events to clients that said their version.) */
+    XIQueryVersion version = { .major_version = 2, .minor_version = 0 };
+    xcb_generic_error_t *error = NULL;
+    void *reply = xcb_wait_for_reply(S.x, xinput_request(&version, sizeof(version), XI_QUERY_VERSION, false,
+                                                         XCB_REQUEST_CHECKED), &error);
+    free(error);
+    if (!reply)
+        return;
+    free(reply);
+    XISelectEvents select = { .window = S.root_window, .count = 1, .mask_length = 1,
+                              .mask = 1 << XI_HIERARCHY_CHANGED };
+    xinput_request(&select, sizeof(select), XI_SELECT_EVENTS, true, 0);
+    S.xinput = extension->major_opcode;
+}
+
+/* A new device's settings wait for its properties, and for the others of a docking station. */
+static void input_event(const xcb_generic_event_t *e)
+{
+    const XIHierarchyEvent *event = (const void *)e;
+    if (S.xinput && (e->response_type & 0x7f) == XCB_GE_GENERIC && event->extension == S.xinput &&
+        event->event == XI_HIERARCHY_CHANGED && event->flags & (XI_SLAVE_ADDED | XI_DEVICE_ENABLED))
+        S.input_at = monotonic() + 0.5;
+}
+
+static void input_again(void)
+{
+    S.input_at = 0;
+    char *helper = bridge("settings");
+    char **command = strv_new(helper, "input-again", NULL);
+    spawn(command, "settings");
+    g_strfreev(command);
+    g_free(helper);
+}
+
 static void check_x(void)
 {
     if (xcb_connection_has_error(S.x)) {
@@ -1564,10 +1649,12 @@ static void wait_for(Proc **procs, int count, double timeout)
             for (guint i = 0; i < fds->len; i++)
                 pfds[i].revents = 0;
             double sleep = timeout;
-            if (S.hotplug_at) {
-                double left = fmax(0, S.hotplug_at - monotonic());
-                sleep = timeout < 0 ? left : fmin(timeout, left);
-            }
+            const double due[] = { S.hotplug_at, S.input_at };
+            for (size_t i = 0; i < G_N_ELEMENTS(due); i++)
+                if (due[i]) {
+                    double left = fmax(0, due[i] - monotonic());
+                    sleep = sleep < 0 ? left : fmin(sleep, left);
+                }
             int r = poll(pfds, fds->len, sleep < 0 ? -1 : (int)ceil(sleep * 1000));
             if (r > 0)
                 for (guint i = 1; i < fds->len; i++)
@@ -1580,11 +1667,14 @@ static void wait_for(Proc **procs, int count, double timeout)
         for (xcb_generic_event_t *e = queued ? queued : xcb_poll_for_event(S.x); e; e = xcb_poll_for_event(S.x)) {
             moves = (e->response_type & 0x7f) == XCB_CONFIGURE_NOTIFY && moves;
             monitor_event(e);
+            input_event(e);
             free(e);
         }
         check_x();
         if (S.hotplug_at && monotonic() >= S.hotplug_at && !S.stopping)
             hotplug();
+        if (S.input_at && monotonic() >= S.input_at && !S.stopping)
+            input_again();
         /* Without a timeout the taskbar is up: windows that only move or
          * change size (each step of a drag) need no check. */
         if (timeout >= 0 || !moves || S.stopping || other) {
@@ -1748,11 +1838,58 @@ static void add_additions(void)
     g_free(pending);
 }
 
+typedef struct {
+    char *name;
+    int x, width, height; /* the place now, the mode's size */
+    bool turned;
+} Output;
+
+static void output_free(gpointer p)
+{
+    g_free(((Output *)p)->name);
+    g_free(p);
+}
+
+static int json_whole(const Json *object, const char *key)
+{
+    Json *v = json_get(object, key);
+    return v && v->type == J_NUMBER ? (int)v->number : 0;
+}
+
+static gint by_x(gconstpointer a, gconstpointer b)
+{
+    return (*(Output *const *)a)->x - (*(Output *const *)b)->x;
+}
+
+/* The width that OUTPUT has in the layout with SCALE and its SETTINGS. */
+static int output_width(const Output *output, const Json *settings, double scale)
+{
+    int width = output->width, height = output->height, w, h;
+    const char *mode = json_str(settings, "custom_mode", json_str(settings, "mode", ""));
+    if (sscanf(mode, "%dx%d", &w, &h) == 2)
+        width = w, height = h;
+    bool turned = output->turned;
+    Json *transform = json_get(settings, "transform");
+    if (transform) {
+        char *text = transform->type == J_STRING ? g_strdup(transform->string) : json_dump(transform);
+        turned = g_str_has_suffix(text, "90") || g_str_has_suffix(text, "270");
+        g_free(text);
+    }
+    return (int)((turned ? height : width) / scale);
+}
+
 /* Wayland: the outputs' scale and place (wlr-randr), and Win32's primary monitor.
  *
  * The compositor puts the primary output first for Xwayland and makes it
  * RandR's primary; Wine puts Win32's 0,0 at its top-left. Without "primary"
- * in the configuration it is the leftmost output. */
+ * in the configuration it is the leftmost output.
+ *
+ * The shell and Windows programs draw at LogPixels themselves, whatever the
+ * scale; Linux applications take it from the output. An output without a
+ * "scale" of its own gets the shell's, so that both have the same size, unless
+ * the configuration places outputs: the places are for the scales written there.
+ * The compositor leaves an output where it is when the scale of the one beside
+ * it changes, so they are put in a row again (wlr-randr 0.4 has no --right-of). */
 static void configure_outputs(void)
 {
     if (S.primary) {
@@ -1763,7 +1900,7 @@ static void configure_outputs(void)
         g_free(target);
         g_free(tmp);
     }
-    GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray *names = g_ptr_array_new_with_free_func(output_free);
     char **list = strv_new("wlr-randr", "--json", NULL);
     char *listing = run_output(list, S.env, 10);
     g_strfreev(list);
@@ -1776,23 +1913,40 @@ static void configure_outputs(void)
             valid = false;
             break;
         }
-        if (!enabled || json_is_true(enabled))
-            g_ptr_array_add(names, g_strdup(name->string));
+        if (enabled && !json_is_true(enabled))
+            continue;
+        Output *output = g_new0(Output, 1);
+        output->name = g_strdup(name->string);
+        output->x = json_whole(json_get(o, "position"), "x");
+        const char *transform = json_str(o, "transform", "");
+        output->turned = g_str_has_suffix(transform, "90") || g_str_has_suffix(transform, "270");
+        Json *modes = json_get(o, "modes");
+        for (guint k = 0; modes && modes->type == J_ARRAY && k < modes->items->len; k++) {
+            Json *mode = modes->items->pdata[k], *current = json_get(mode, "current");
+            if (current && json_is_true(current)) {
+                output->width = json_whole(mode, "width");
+                output->height = json_whole(mode, "height");
+            }
+        }
+        g_ptr_array_add(names, output);
     }
+    g_ptr_array_sort(names, by_x);
     if (!valid) {
         g_ptr_array_set_size(names, 0);
         say("wlr-randr is not available: outputs keep their settings");
     }
     json_free(outputs);
     g_free(listing);
+    bool follow = S.dpi > DPI_DEFAULT;
+    for (guint i = 0; i < names->len; i++)
+        follow = follow && !json_get(json_get(S.outputs, ((Output *)names->pdata[i])->name), "position");
+    int x = 0;
     char **command = strv_new("wlr-randr", NULL);
-    for (guint i = 0; S.outputs && S.outputs->type == J_OBJECT && i < S.outputs->keys->len; i++) {
-        const char *name = S.outputs->keys->pdata[i];
-        Json *settings = S.outputs->items->pdata[i];
-        bool known = false;
-        for (guint k = 0; k < names->len; k++)
-            known = known || !strcmp(names->pdata[k], name);
-        if (!known)
+    for (guint i = 0; i < names->len; i++) {
+        Output *output = names->pdata[i];
+        const char *name = output->name;
+        Json *settings = json_get(S.outputs, name);
+        if (!settings && !follow)
             continue;
         /* One call for all outputs: one at a time, the compositor would move
          * the others out of the way in between. */
@@ -1811,6 +1965,25 @@ static void configure_outputs(void)
             strv_append(&command, options[k][1]);
             strv_append(&command, text);
             g_free(text);
+        }
+        if (!follow)
+            continue;
+        double scale = dpi_output_scale(S.dpi);
+        char text[G_ASCII_DTOSTR_BUF_SIZE];
+        Json *own = json_get(settings, "scale");
+        if (own) {
+            char *number = own->type == J_STRING ? g_strdup(own->string) : json_dump(own);
+            scale = g_ascii_strtod(number, NULL);
+            g_free(number);
+        } else {
+            strv_append(&command, "--scale");
+            strv_append(&command, g_ascii_formatd(text, sizeof(text), "%.6f", scale));
+        }
+        if (names->len > 1 && scale > 0) {
+            snprintf(text, sizeof(text), "%d,0", x);
+            strv_append(&command, "--pos");
+            strv_append(&command, text);
+            x += output_width(output, settings, scale);
         }
     }
     if (g_strv_length(command) > 1)
@@ -2063,9 +2236,12 @@ static void run(void)
         g_strfreev(command);
         g_free(helper);
         watch_monitors();
+        watch_input();
     }
-    Proc *frames = start_frames();
     show_welcome("logon");
+    if (S.tear_free)
+        wait_welcome(1); /* until then the logon screen's picture may move on the root window */
+    Proc *frames = start_frames();
     if (!S.compositor) {
         start_wm();
         wait_wm(3);
@@ -2106,8 +2282,8 @@ static void run(void)
     GArray *im_restarts = g_array_new(FALSE, FALSE, sizeof(double));
     /* The keyboard layout is set meanwhile; Wine reads it when it starts. */
     Proc *layout = keyboard();
-    /* The mouse and keyboard settings of Mouse and Keyboard Properties, which
-     * Wine passes on as they change (session/settings.c). */
+    /* The mouse and keyboard settings of Mouse and Keyboard Properties, which Wine
+     * and the Scrolling page pass on as they change (session/settings.c). */
     char *settings = bridge("settings");
     char **input = strv_new(settings, "input-prefix", S.prefix, NULL);
     spawn(input, "input");
@@ -2122,6 +2298,9 @@ static void run(void)
     strv_append(&command, "--wine");
     strv_append(&command, S.wine);
     add_additions();
+    /* The template is ready for the Wine that still waits (scripts/setup.sh):
+     * the present one would take it back to its own version. */
+    bool ahead = S.wine_waits && S.template && prefix_update(S.wine, S.template) == PREFIX_OUTDATED;
     /* The locale the shell will run in, which need not be the prefix's. */
     const char *locale = json_str(S.config, "locale", NULL);
     if (!locale || !*locale)
@@ -2129,7 +2308,9 @@ static void run(void)
     if (!locale || !*locale)
         locale = getenv("LANG");
     char **stage_env = g_environ_setenv(g_get_environ(), "WIN4WINE_LOCALE", locale ? locale : "", TRUE);
-    int staged = run_command(command, stage_env, NULL, false, -1);
+    int staged = ahead ? 0 : run_command(command, stage_env, NULL, false, -1);
+    if (ahead)
+        say("%s is for the new Wine already: left as it is", S.template);
     g_strfreev(stage_env);
     g_strfreev(command);
     g_free(w4w);
@@ -2459,7 +2640,7 @@ static void setup(const char *config_path)
     /* Linux applications take the XP shell's DPI (LogPixels) and ClearType too. */
     S.dpi = dpi_prefix(S.prefix, !strcmp(S.shell->key, "xp") || !strcmp(S.shell->key, "win2k"));
     S.cleartype = dpi_prefix_cleartype(S.prefix);
-    S.env = dpi_environment(S.env, S.dpi, S.compositor);
+    S.env = dpi_environment(S.env, S.dpi);
     /* Wayland: each output's scale, and the one Win32 takes as its primary monitor. */
     S.outputs = json_get(S.config, "outputs");
     Json *primary = json_get(S.config, "primary");
@@ -2568,13 +2749,17 @@ static void setup(const char *config_path)
         xcb_screen_next(&it);
     S.root_window = it.data->root;
     dpi_set_resources(S.x, S.root_window, S.dpi, S.cleartype);
-    /* GTK would take a cursor theme of the user's settings.ini over XCURSOR_THEME. */
-    if (S.cursor_theme) {
+    /* GTK would take a cursor theme of the user's settings.ini over XCURSOR_THEME.
+     * From 192 DPI on it learns its scale here too. */
+    if (S.cursor_theme || dpi_gtk_scale(S.dpi) > 1) {
         const char *size_text = g_environ_getenv(S.env, "XCURSOR_SIZE");
         bool digits = size_text && *size_text;
         for (const char *p = size_text; digits && *p; p++)
             digits = g_ascii_isdigit(*p);
-        S.xsettings = xsettings_serve(S.x, S.screen_number, S.cursor_theme, digits ? atoi(size_text) : -1);
+        S.xsettings = xsettings_serve(S.x, S.screen_number, S.cursor_theme, digits ? atoi(size_text) : -1,
+                                      dpi_gtk_scale(S.dpi), S.dpi);
+        if (!S.xsettings && !S.compositor)
+            S.env = dpi_gtk_environment(S.env, S.dpi);
     }
     S.class_atom = atom("_WIN4WINE_CLASS");
     /* The supervisor sleeps until a top-level window changes, a child exits

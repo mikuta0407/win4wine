@@ -31,11 +31,11 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"unicode"
 
+	"win4wine/w4w/internal/number"
 	"win4wine/w4w/internal/omap"
 	"win4wine/w4w/internal/pe"
-	"win4wine/w4w/internal/pyint"
-	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/xpreg"
 )
@@ -119,19 +119,19 @@ type Legacy struct {
 func LegacySchemes(infText string) []Legacy {
 	names := map[string]string{}
 	section := ""
-	for _, raw := range pystr.SplitLines(infText) {
-		line := pystr.Strip(raw)
+	for _, raw := range textenc.Lines(infText) {
+		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "[") {
-			section = pystr.Lower(pystr.StripChars(line, "[]"))
+			section = strings.ToLower(strings.Trim(line, "[]"))
 		} else if section == "strings" && strings.Contains(line, "=") && !strings.HasPrefix(line, ";") {
 			key, value, _ := strings.Cut(line, "=")
-			names[pystr.Lower(pystr.Strip(key))] = pystr.StripChars(pystr.Strip(value), `"`)
+			names[strings.ToLower(strings.TrimSpace(key))] = strings.Trim(strings.TrimSpace(value), `"`)
 		}
 	}
 	var logical []string
 	current := ""
-	for _, raw := range pystr.SplitLines(infText) {
-		line := pystr.RStrip(raw)
+	for _, raw := range textenc.Lines(infText) {
+		line := strings.TrimRightFunc(raw, unicode.IsSpace)
 		if strings.HasSuffix(line, `\`) {
 			current += line[:len(line)-1]
 			continue
@@ -145,22 +145,15 @@ func LegacySchemes(infText string) []Legacy {
 		if len(fields) < 5 || strings.ToUpper(fields[0]) != "HKCU" || strings.ReplaceAll(fields[1], `\\`, `\`) != Schemes {
 			continue
 		}
-		token := pystr.StripChars(fields[2], "%")
+		token := strings.Trim(fields[2], "%")
 		var data []byte
 		for _, value := range fields[4:] {
 			if value == "" {
 				continue
 			}
-			n, err := pyint.Parse(value, 16)
-			if err != nil {
-				panic(err)
-			}
-			if n < 0 || n > 255 {
-				panic(fmt.Errorf("bytes must be in range(0, 256)"))
-			}
-			data = append(data, byte(n))
+			data = append(data, number.Byte(value))
 		}
-		name, ok := names[pystr.Lower(token)]
+		name, ok := names[strings.ToLower(token)]
 		if !ok {
 			name = token
 		}
@@ -314,10 +307,10 @@ func Registry(infText, themeui string) (string, error) {
 func xpregValues(infText, key, name string) [][2]string {
 	text := xpreg.HiveEntries(infText, "HKCU", []string{key}, xpreg.Options{})
 	var found [][2]string
-	for _, line := range pystr.SplitLines(text) {
+	for _, line := range textenc.Lines(text) {
 		if strings.HasPrefix(line, quote(name)+"=") {
 			_, value, _ := strings.Cut(line, "=")
-			found = append(found, [2]string{key, pystr.StripChars(value, `"`)})
+			found = append(found, [2]string{key, strings.Trim(value, `"`)})
 		}
 	}
 	if len(found) > 1 {

@@ -17,6 +17,7 @@ import io
 import os
 from pathlib import Path
 import shlex
+import signal
 import struct
 import subprocess
 import sys
@@ -181,6 +182,17 @@ try:
     a.set_wm_protocols([atom('WM_DELETE_WINDOW')])
     a.map()
     dump('native a')
+    # One icon only, larger than what the proxy gets, as Electron applications have. In
+    # parts, as python-xlib sends no large requests; the WM sees it whole.
+    large = net_icon([(1024, 0xff305070)])
+    d.grab_server()
+    for at in range(0, len(large), 60000):
+        a.change_property(atom('_NET_WM_ICON'), Xatom.CARDINAL, 32, large[at:at + 60000],
+                          X.PropModeAppend if at else X.PropModeReplace)
+    d.ungrab_server()
+    dump('native a with a large icon only')
+    a.change_property(atom('_NET_WM_ICON'), Xatom.CARDINAL, 32, net_icon([(16, 0xff102030), (48, 0x80405060)]))
+    settle()
 
     b = make('native-b', 100, 100, 300, 200, mapped=False)
     b.set_wm_name('Latin \xe9 name')
@@ -283,6 +295,16 @@ try:
 
     popup = make('popup', 200, 200, 100, 100, 'DV2ControlHost', hwnd=0x40)
     dump('popup')
+    # The Start menu closes while the WM has yet to read that it is to be active: it stays
+    # closed, and the WM manages it when it opens again.
+    os.kill(wm.pid, signal.SIGSTOP)
+    message(popup, '_NET_ACTIVE_WINDOW', [1])
+    popup.unmap()
+    d.sync()
+    os.kill(wm.pid, signal.SIGCONT)
+    dump('popup closed as it is activated')
+    popup.map()
+    dump('popup opened again')
     overlay = make('start-button', 0, g.height - 30, 50, 30, 'Win4WineStartButton', override=True)
     dump('overlay')
     menu = make('menu', 10, 300, 100, 200, override=True)

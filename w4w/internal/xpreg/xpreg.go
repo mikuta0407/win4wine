@@ -12,17 +12,16 @@ package xpreg
 
 import (
 	"fmt"
-	"math/big"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode"
 
 	"win4wine/w4w/internal/exit"
+	"win4wine/w4w/internal/number"
 	"win4wine/w4w/internal/omap"
 	"win4wine/w4w/internal/pe"
-	"win4wine/w4w/internal/pyint"
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
 	"win4wine/w4w/internal/textenc"
 )
 
@@ -122,16 +121,16 @@ func Fields(line string) []string {
 		case c == '"':
 			quoted = !quoted
 		case c == ';' && !quoted:
-			out = append(out, pystr.Strip(current.String()))
+			out = append(out, strings.TrimSpace(current.String()))
 			return out
 		case c == ',' && !quoted:
-			out = append(out, pystr.Strip(current.String()))
+			out = append(out, strings.TrimSpace(current.String()))
 			current.Reset()
 		default:
 			current.WriteRune(c)
 		}
 	}
-	return append(out, pystr.Strip(current.String()))
+	return append(out, strings.TrimSpace(current.String()))
 }
 
 // Rename is one of HiveEntries' renames: OLD (any case) becomes NEW.
@@ -163,10 +162,6 @@ func addKey(keys *Keys, key string) *[]string {
 	return v
 }
 
-func formatInt(n *big.Int, width int) string {
-	return fmt.Sprintf("%0*x", width, n)
-}
-
 func hexUTF16(s string) string {
 	data := textenc.UTF16LEBytes(s)
 	parts := make([]string, len(data))
@@ -176,43 +171,35 @@ func hexUTF16(s string) string {
 	return strings.Join(parts, ",")
 }
 
-func mustInt(text string, base int) *big.Int {
-	n, err := pyint.ParseBig(text, base)
-	if err != nil {
-		panic(err)
-	}
-	return n
-}
-
 // Convert is convert(text, module, classes, renames): the keys of CLASSES
 // in a REGINST's TEXT, MODULE being the DLL's file name.
 func Convert(text, module string, classes []string, renames []Rename) *Keys {
 	strs := map[string]string{}
 	section := ""
-	for _, raw := range pystr.SplitLines(text) {
+	for _, raw := range textenc.Lines(text) {
 		var line string
-		if !strings.HasPrefix(pystr.LStrip(raw), `"`) {
-			line = pystr.Strip(strings.SplitN(raw, ";", 2)[0])
+		if !strings.HasPrefix(strings.TrimSpace(raw), `"`) {
+			line = strings.TrimSpace(strings.SplitN(raw, ";", 2)[0])
 		} else {
-			line = pystr.Strip(raw)
+			line = strings.TrimSpace(raw)
 		}
 		if line == "" {
 			continue
 		}
 		if strings.HasPrefix(line, "[") {
-			section = pystr.Lower(pystr.StripChars(line, "[]"))
+			section = strings.ToLower(strings.Trim(line, "[]"))
 			continue
 		}
 		if section == "strings" && strings.Contains(line, "=") {
 			key, value, _ := strings.Cut(line, "=")
-			strs[pystr.Lower(pystr.Strip(key))] = strings.Join(Fields(value), ",")
+			strs[strings.ToLower(strings.TrimSpace(key))] = strings.Join(Fields(value), ",")
 		}
 	}
 	builtin := map[string]string{"11": `C:\windows\system32`, "25": `C:\windows`, "10": `C:\windows`,
 		"_sys_mod_path": `C:\windows\system32\` + module, "_mod_path": `C:\windows\system32\` + module}
 	expand := func(value string) string {
 		return percent.ReplaceAllStringFunc(value, func(m string) string {
-			name := pystr.Lower(m[1 : len(m)-1])
+			name := strings.ToLower(m[1 : len(m)-1])
 			if v, ok := builtin[name]; ok {
 				return v
 			}
@@ -224,11 +211,11 @@ func Convert(text, module string, classes []string, renames []Rename) *Keys {
 	}
 	wanted := map[string]bool{}
 	for _, c := range classes {
-		wanted[pystr.Lower(c)] = true
+		wanted[strings.ToLower(c)] = true
 	}
 	clsidKey := regexp.MustCompile(`^CLSID\\(\{[0-9a-fA-F-]+\})`)
 	keys := omap.New[string, *[]string]()
-	for _, raw := range pystr.SplitLines(text) {
+	for _, raw := range textenc.Lines(text) {
 		upper := strings.ToUpper(raw)
 		if !strings.HasPrefix(upper, "HKCR,") && !strings.HasPrefix(upper, "HKLM,") {
 			continue
@@ -236,12 +223,12 @@ func Convert(text, module string, classes []string, renames []Rename) *Keys {
 		f := append(Fields(raw), "", "", "", "", "")
 		root, key, name, flags, value := f[0], f[1], f[2], f[3], f[4]
 		key = expand(key)
-		approved := strings.ToUpper(root) == "HKLM" && strings.Contains(pystr.Lower(key), `shell extensions\approved`)
+		approved := strings.ToUpper(root) == "HKLM" && strings.Contains(strings.ToLower(key), `shell extensions\approved`)
 		clsid, has := "", false
 		if m := clsidKey.FindStringSubmatch(key); m != nil {
-			clsid, has = pystr.Lower(m[1]), true
+			clsid, has = strings.ToLower(m[1]), true
 		} else if approved {
-			clsid, has = pystr.Lower(expand(name)), true
+			clsid, has = strings.ToLower(expand(name)), true
 		}
 		if !has || !wanted[clsid] {
 			continue
@@ -250,7 +237,7 @@ func Convert(text, module string, classes []string, renames []Rename) *Keys {
 		value = applyRenames(value, renames)
 		var flag int64
 		if flags != "" {
-			flag = mustInt(flags, 0).Int64()
+			flag = number.Must(flags, 0)
 		}
 		hive := "HKEY_LOCAL_MACHINE"
 		if strings.ToUpper(root) == "HKCR" {
@@ -266,7 +253,7 @@ func Convert(text, module string, classes []string, renames []Rename) *Keys {
 		}
 		switch {
 		case flag&0x00010001 == 0x00010001:
-			*values = append(*values, left+"=dword:"+formatInt(mustInt(value, 0), 8))
+			*values = append(*values, fmt.Sprintf("%s=dword:%08x", left, uint32(number.Must(value, 0))))
 		case flag&0x00020000 != 0:
 			*values = append(*values, left+"=hex(2):"+hexUTF16(value+"\x00"))
 		default:
@@ -289,7 +276,7 @@ type Options struct {
 
 func underPrefix(lower string, prefixes []string, emptyMatches bool) bool {
 	for _, p := range prefixes {
-		pl := pystr.Lower(p)
+		pl := strings.ToLower(p)
 		if (emptyMatches && p == "") || lower == pl || strings.HasPrefix(lower, pl+`\`) {
 			return true
 		}
@@ -306,23 +293,23 @@ func underPrefix(lower string, prefixes []string, emptyMatches bool) bool {
 func HiveEntries(text, root string, prefixes []string, o Options) string {
 	strs := map[string]string{}
 	section := ""
-	for _, raw := range pystr.SplitLines(text) {
-		line := pystr.Strip(raw)
+	for _, raw := range textenc.Lines(text) {
+		line := strings.TrimSpace(raw)
 		if strings.HasPrefix(line, "[") {
-			section = pystr.Lower(pystr.StripChars(line, "[]"))
+			section = strings.ToLower(strings.Trim(line, "[]"))
 		} else if section == "strings" && strings.Contains(line, "=") && !strings.HasPrefix(line, ";") {
 			key, value, _ := strings.Cut(line, "=")
-			strs[pystr.Lower(pystr.Strip(key))] = strings.Join(Fields(value), ",")
+			strs[strings.ToLower(strings.TrimSpace(key))] = strings.Join(Fields(value), ",")
 		}
 	}
 	for k, v := range o.Extra {
-		strs[pystr.Lower(k)] = v
+		strs[strings.ToLower(k)] = v
 	}
 	expand := func(value string) string {
 		// Renames first: they may name an INF string (%MSIEXPLORE%).
 		value = applyRenames(value, o.Renames)
 		value = percent.ReplaceAllStringFunc(value, func(m string) string {
-			if v, ok := strs[pystr.Lower(m[1:len(m)-1])]; ok {
+			if v, ok := strs[strings.ToLower(m[1:len(m)-1])]; ok {
 				return v
 			}
 			return m
@@ -333,8 +320,8 @@ func HiveEntries(text, root string, prefixes []string, o Options) string {
 	// Join continuation lines (ending in a backslash).
 	var logical []string
 	current := ""
-	for _, raw := range pystr.SplitLines(text) {
-		line := pystr.RStrip(raw)
+	for _, raw := range textenc.Lines(text) {
+		line := strings.TrimRightFunc(raw, unicode.IsSpace)
 		if strings.HasSuffix(line, `\`) {
 			current += line[:len(line)-1]
 			continue
@@ -343,15 +330,15 @@ func HiveEntries(text, root string, prefixes []string, o Options) string {
 		current = ""
 	}
 	sectionName := func(line string) string {
-		s := pystr.Strip(line)
+		s := strings.TrimSpace(line)
 		r := []rune(s)
-		return pystr.Lower(strings.SplitN(string(r[1:]), "]", 2)[0])
+		return strings.ToLower(strings.SplitN(string(r[1:]), "]", 2)[0])
 	}
 	// As XP's setup: [AddReg] adds and [DelReg...] deletes in a hive INF; in
 	// a REGINST, the sections its install section names (AddReg=, DelReg=).
 	sections := map[string]bool{}
 	for _, l := range logical {
-		if strings.HasPrefix(pystr.Strip(l), "[") {
+		if strings.HasPrefix(strings.TrimSpace(l), "[") {
 			sections[sectionName(l)] = true
 		}
 	}
@@ -369,7 +356,7 @@ func HiveEntries(text, root string, prefixes []string, o Options) string {
 		if len(o.Install) > 0 {
 			wanted = nil
 			for _, w := range o.Install {
-				wanted = append(wanted, pystr.Lower(w))
+				wanted = append(wanted, strings.ToLower(w))
 			}
 		}
 		sectionOK := func() bool {
@@ -384,13 +371,13 @@ func HiveEntries(text, root string, prefixes []string, o Options) string {
 			return false
 		}
 		for _, raw := range logical {
-			line := pystr.Strip(raw)
+			line := strings.TrimSpace(raw)
 			if strings.HasPrefix(line, "[") {
 				installName, hasName = sectionName(line), true
 			} else if sectionOK() && strings.Contains(line, "=") {
 				d, names, _ := strings.Cut(line, "=")
-				directive := pystr.Lower(pystr.Strip(d))
-				names = pystr.Strip(names)
+				directive := strings.ToLower(strings.TrimSpace(d))
+				names = strings.TrimSpace(names)
 				var target map[string]bool
 				if directive == "addreg" {
 					target = add
@@ -399,7 +386,7 @@ func HiveEntries(text, root string, prefixes []string, o Options) string {
 				}
 				if target != nil {
 					for _, n := range strings.Split(names, ",") {
-						target[pystr.Lower(pystr.Strip(n))] = true
+						target[strings.ToLower(strings.TrimSpace(n))] = true
 					}
 				}
 			}
@@ -415,7 +402,7 @@ func HiveEntries(text, root string, prefixes []string, o Options) string {
 		// A REGINST may use advpack's names for them without defining them.
 		"%REGSZ%": 0, "%REGEXSZ%": 0x20000, "%REGDW%": 0x10001, "%REGMULTISZ%": 0x10000, "%REGBIN%": 0x1}
 	for _, line := range logical {
-		if strings.HasPrefix(pystr.Strip(line), "[") {
+		if strings.HasPrefix(strings.TrimSpace(line), "[") {
 			section, inSection = sectionName(line), true
 			continue
 		}
@@ -425,7 +412,7 @@ func HiveEntries(text, root string, prefixes []string, o Options) string {
 		if del[section] {
 			parts := append(Fields(line), "", "")
 			key := strings.TrimRight(strings.ReplaceAll(expand(parts[1]), `\\`, `\`), `\`)
-			lower := pystr.Lower(key)
+			lower := strings.ToLower(key)
 			if underPrefix(lower, prefixes, true) && !underPrefix(lower, o.Exclude, false) {
 				full := hive + `\` + key
 				name := expand(parts[2])
@@ -443,7 +430,7 @@ func HiveEntries(text, root string, prefixes []string, o Options) string {
 		}
 		key, name, flags, data := parts[1], parts[2], parts[3], parts[4:]
 		key = strings.TrimRight(strings.ReplaceAll(expand(key), `\\`, `\`), `\`)
-		lower := pystr.Lower(key)
+		lower := strings.ToLower(key)
 		if !underPrefix(lower, prefixes, true) || underPrefix(lower, o.Exclude, false) {
 			continue
 		}
@@ -456,7 +443,7 @@ func HiveEntries(text, root string, prefixes []string, o Options) string {
 			if v, ok := named[strings.ToUpper(token)]; ok {
 				flag |= v
 			} else {
-				flag |= mustInt(token, 0).Int64()
+				flag |= number.Must(token, 0)
 			}
 		}
 		name = expand(name)
@@ -482,16 +469,16 @@ func HiveEntries(text, root string, prefixes []string, o Options) string {
 		}
 		switch {
 		case flag&0x00010001 == 0x00010001 && (flag>>16)&^1 == 0:
-			number := "0"
+			text := "0"
 			if len(data) > 0 {
-				number = data[0]
+				text = data[0]
 			}
-			*values = append(*values, fmt.Sprintf("%s=dword:%08x", left, pyint.Mask(mustInt(number, 0), 32)))
+			*values = append(*values, fmt.Sprintf("%s=dword:%08x", left, uint32(number.Must(text, 0))))
 		case flag&0x1 != 0:
 			kind := flag >> 16
 			hexes := make([]string, len(data))
 			for i, b := range data {
-				hexes[i] = formatInt(mustInt(b, 16), 2)
+				hexes[i] = fmt.Sprintf("%02x", number.Must(b, 16))
 			}
 			kindText := ""
 			if kind != 0 && kind != 3 {
@@ -543,7 +530,7 @@ func Main(args []string) int {
 		if err != nil {
 			return exit.Report("w4w xpreg", err)
 		}
-		converted := Convert(text, pypath.Name(path), strings.Split(classes, ","), nil)
+		converted := Convert(text, filepath.Base(path), strings.Split(classes, ","), nil)
 		for k, v := range converted.All() {
 			values := addKey(keys, k)
 			*values = append(*values, *v...)

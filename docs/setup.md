@@ -11,6 +11,7 @@
 - [ファイルのアクセス権（XP）](#ファイルのアクセス権xp)
 - [XP の日本語版と英語版](#xp-の日本語版と英語版)
 - [ntsync](#ntsync)
+- [Docker](#docker)
 - [ARM64 のマシン](#arm64-のマシン)
 
 ## マシンに加える変更
@@ -25,7 +26,7 @@
 | Samba（XP） | 共有用に `/etc/samba/smb.conf` を変更します（下記） |
 | ユーザーアカウント（XP、7） | Windows の画面から Linux のアカウントを変更するための補助プログラムを追加します |
 | win4wine の設定 | アップデートとシェルの追加を行う補助プログラムを追加します |
-| プリンタ | CUPS を有効にします。プリンタが無い場合は、PDF を作成するプリンタ「PDF」を追加します |
+| プリンタ | CUPS を有効にします。プリンタが無い場合は、PDF を作成するプリンタ「PDF」を追加します（cups-pdf が無い Solus を除く） |
 | 仮想マシンの画面 | 一部の仮想グラフィックカードで、X の描画方法を変更します（下記） |
 | 言語 | シェルの言語のロケール（`ja_JP.UTF-8` または `en_US.UTF-8`）を生成します |
 
@@ -37,7 +38,7 @@
 - 自分のユーザーを、共有に必要なグループ（Debian 系は `sambashare`、Fedora は `usershares`）に追加します。
 - `smbd` と `nmbd` を自分のユーザーで起動・停止できるようにします（`/etc/polkit-1/rules.d/50-win4wine-samba.rules`）。
 - Fedora では、SELinux の `samba_enable_home_dirs` を有効にします。
-- Arch Linux には `smb.conf` が無いため、共有は使えません。
+- Arch Linux と Solus には `/etc/samba/smb.conf` が無いため、共有は使えません。
 
 ### 管理者用の補助プログラム
 
@@ -53,7 +54,7 @@
 
 ### プリンタ
 
-自分のユーザーを、プリンタを管理するグループ（Debian 系は `lpadmin`、Arch Linux と Fedora は `sys`）に追加します。
+自分のユーザーを、プリンタを管理するグループ（Debian 系と Solus は `lpadmin`、Arch Linux と Fedora は `sys`）に追加します。
 
 プリンタの追加には、Linux の「プリンタの設定」（`system-config-printer`）を使ってください。Windows のドライバーでは印刷できないため、XP の「プリンタの追加」は表示されません。
 
@@ -172,7 +173,7 @@ XP の設定ファイルは `~/.config/win4wine/session.json` です。ほかの
 }
 ```
 
-- `outputs`: `scale`（倍率）、`position`（位置）、`mode`（解像度）。モニターの名前は `wlr-randr` で確認できます。
+- `outputs`: `scale`（倍率。無ければシェルの DPI に合わせます。`position` を使うときは一緒に書いてください）、`position`（位置）、`mode`（解像度）。モニターの名前は `wlr-randr` で確認できます。
 - `removable`: `forget_autoplay` を `true` にすると、自動再生の「常に選択した動作を実行する」をログインのたびにリセットします。
 - `network_places`: `show` は表示する種類（`web`、`printer`、`ssh`、`computer`）、`limit` は最大数（既定は 30）、`grace` は見つからなくなった機器を残す秒数（既定は 60）です。
 
@@ -188,6 +189,21 @@ Windows 7 と同じ操作を、すべてのシェルで使えます。
 | Win+Shift+↑ | 縦方向だけ最大化 |
 | Win+Shift+← / Win+Shift+→ | 隣のモニターへ移動 |
 | Win+Home、ウィンドウを振る | ほかのウィンドウを最小化 |
+
+### 小さいアプリの引き伸ばし
+
+画面の拡大率（DPI）を上げると、DPI に対応していない Windows アプリは引き伸ばして表示します。大きさはそろいますが、文字が少しぼけます。
+ゲーム（DirectX や OpenGL を使うもの）は、全画面の表示が崩れないように引き伸ばしません。
+ぼけるのが気になるアプリは、引き伸ばしを切れます。アプリを起動し直すと反映されます。
+
+```sh
+cd ~/win4wine
+export WINEPREFIX=$PWD/.local/shared WINE=$PWD/.local/wine-install/bin/wine
+.local/bin/w4w display --scaling off --program old.exe   # old.exe だけ引き伸ばさない
+.local/bin/w4w display --scaling on --program game.exe   # ゲームなども引き伸ばす
+.local/bin/w4w display --scaling auto --program old.exe  # 元に戻す
+.local/bin/w4w display --scaling off                     # どのアプリも引き伸ばさない
+```
 
 ### 「win4wine の設定」を直接起動する
 
@@ -255,6 +271,59 @@ echo ntsync | sudo tee /etc/modules-load.d/ntsync.conf    # 次回起動時か�
 ```
 
 実行後、ログインし直すと有効になります。やめる場合は `/etc/modules-load.d/ntsync.conf` を削除して再起動します。
+
+## Docker
+
+> [!NOTE]
+> 実験的な機能です。コンテナで動作を確認したのは ReactOS と XP のシェルだけです。
+
+[Dockerfile](../Dockerfile) を使うと、Docker（23 以降）だけで win4wine をビルドできます。Wine の最初のビルドには時間がかかります（4 コアで 30 分）。2 回目からは、変わった部分だけをコンパイルします。
+
+### ブラウザーで試す
+
+```sh
+docker build --platform linux/amd64 -t win4wine .
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user -e SHELL_LANG=ja win4wine
+```
+
+`Ready` と表示されたら <http://localhost:6080/vnc.html?autoconnect=1&resize=scale> を開きます。ReactOS のシェルが使えます。ほかのシェルは、ISO をマウントしてシェルの名前（`xp`、`win2k`、`win7`）を指定します。ISO はイメージに入りません。
+
+```sh
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
+    -v /path/to/xp.iso:/media.iso:ro win4wine xp
+```
+
+最初のセットアップでは、ISO の中身（Windows 7 では約 2.9 GB）をボリュームに一時的にコピーします。Linux では、ISO を先にマウントしてフォルダを渡すと、コピーしません。
+
+```sh
+sudo mount -o loop,ro /path/to/win7.iso /mnt
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
+    -v /mnt:/media.iso:ro win4wine win7
+```
+
+| `docker run` のオプション | 説明 |
+|---|---|
+| `-v win4wine:/home/user` | アプリとファイルを保存するボリューム。すべてのシェルで共通です。同時に使えるコンテナは 1 つです |
+| `-e GEOMETRY=1600x900` | 画面の大きさ（既定は 1280x800） |
+| `-e SHELL_LANG=ja` | ReactOS の言語。最初のセットアップ時だけ有効で、2 回目からは同じ言語で起動します（既定は `en`） |
+| `-e TZ=Asia/Tokyo` | 時計のタイムゾーン（既定は UTC） |
+| `-e VNC_PASSWORD=...` | パスワード。ポートに接続できる人は誰でも操作できるため、`127.0.0.1` の外に公開する前に設定してください |
+| `-p 127.0.0.1:5900:5900` | VNC ビューアーを使う場合 |
+
+- ログオフするとコンテナが終了します。
+- アップデートするときは、イメージをビルドし直します。コンテナの中では、「win4wine の設定」によるアップデートやシェルの追加はできません。新しいバージョンが ISO のファイルをさらに必要とするときは、メッセージが出るので、もう一度 ISO をマウントして起動します。
+- 音、印刷、ファイル共有、画面のロック、Wayland セッションは使えません。
+
+### 別のマシン用にビルドする
+
+`out` に、`.local/` と同じ構成で `wine-install`、`bridge`、`bin/w4w` ができます。
+
+```sh
+docker build --target dist --output out .                          # このマシンの CPU 用
+docker build --target dist --output out --platform linux/arm64 .   # ARM64 用
+```
+
+ARM64 用でも、Wine は Box64 で動かす x86-64 用のものです（次の節）。このマシンと違う CPU 用にビルドするには、Docker に QEMU が必要です。Docker Desktop には入っています。Linux では `docker run --privileged --rm tonistiigi/binfmt --install all` を実行してください。
 
 ## ARM64 のマシン
 

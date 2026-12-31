@@ -1,6 +1,6 @@
 From: Claude <noreply@anthropic.com>
 Subject: [PATCH] win32u, winex11: Show what a child of another process's
- window paints in the Windows 7 session
+ window paints in the shells' sessions
 
 Purpose: Windows 7's Screen Saver Settings show the selected screen saver
 in the monitor picture: the dialog starts it with "/p HWND" and the saver
@@ -28,16 +28,20 @@ after the dialog opens and after the dialog is moved; Ribbons and Photos
 still animate; selecting None shows the desktop picture again.
 Windows 2000: its Display Properties preview the screen saver the same
 way; tests/foreign-child.c failed in its session too and passes with it.
-Scope: only in the Windows 7 and Windows 2000 sessions.
+XP: opening the Screen Saver tab of its Display Properties showed what the
+tab before had left in the monitor picture, until another screen saver was
+chosen. tests/foreign-child.c passes on real XP, failed in the XP session and
+passes with it.
+Scope: only in the Windows 7, XP and Windows 2000 sessions.
 ---
  dlls/win32u/dce.c            | 16 +++++++++-
  dlls/win32u/message.c        |  3 ++
  dlls/win32u/ntuser_private.h |  1 +
  dlls/win32u/win32u_private.h |  1 +
- dlls/win32u/window.c         | 76 ++++++++++++++++++++++++++++++++++++++++++++
- dlls/winex11.drv/window.c    |  3 ++
+ dlls/win32u/window.c         | 77 ++++++++++++++++++++++++++++++++++++++++++++
+ dlls/winex11.drv/window.c    |  4 +++
  include/ntuser.h             |  1 +
- 7 files changed, 100 insertions(+), 1 deletion(-)
+ 7 files changed, 102 insertions(+), 1 deletion(-)
 
 diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
 index 02bf2e3..9818c11 100644
@@ -56,7 +60,7 @@ index 02bf2e3..9818c11 100644
              dce->count = 0;
              set_dc_pixel_format_internal( hdc, 0, &drawables );
              set_dce_flags( dce->hdc, DCHF_DISABLEDC );
-+            foreign = (win4wine_shell() == WIN4WINE_SHELL_WIN7 ||
++            foreign = (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_XP ||
 +                       win4wine_shell() == WIN4WINE_SHELL_WIN2K) && dce->hwnd == hwnd;
          }
          ret = TRUE;
@@ -207,14 +211,15 @@ index 9085483..cbef7f7 100644
  
  static RECT get_visible_rect( HWND hwnd, BOOL shaped, UINT style, UINT ex_style, const struct window_rects *rects )
  {
-@@ -2496,6 +2562,16 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
+@@ -2496,6 +2562,17 @@ static BOOL apply_window_pos( HWND hwnd, HWND insert_after, UINT swp_flags, stru
  
      release_win_ptr( win );
  
 +    /* win4wine: a child of this process in another process's window; the
 +     * USER lock is released now, as sending needs */
 +    if (ret && is_child && surface_win &&
-+        (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_WIN2K))
++        (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_XP ||
++         win4wine_shell() == WIN4WINE_SHELL_WIN2K))
 +    {
 +        DWORD process;
 +        if (get_window_thread( surface_win, &process ) && process != GetCurrentProcessId())
@@ -228,12 +233,13 @@ diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
 index 1e21d1f..9d9ac61 100644
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
-@@ -3478,6 +3478,9 @@ void X11DRV_ReleaseDC( HWND hwnd, HDC hdc )
+@@ -3478,6 +3478,10 @@ void X11DRV_ReleaseDC( HWND hwnd, HDC hdc )
      escape.dc_rect = NtUserGetVirtualScreenRect( MDT_DEFAULT );
      OffsetRect( &escape.dc_rect, -2 * escape.dc_rect.left, -2 * escape.dc_rect.top );
      NtGdiExtEscape( hdc, NULL, 0, X11DRV_ESCAPE, sizeof(escape), (LPSTR)&escape, 0, NULL );
 +    /* win4wine: see release_dc (win32u) */
-+    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_WIN2K)
++    if (win4wine_shell() == WIN4WINE_SHELL_WIN7 || win4wine_shell() == WIN4WINE_SHELL_XP ||
++        win4wine_shell() == WIN4WINE_SHELL_WIN2K)
 +        XFlush( gdi_display );
  }
  
