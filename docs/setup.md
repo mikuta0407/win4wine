@@ -171,7 +171,7 @@ XP の設定ファイルは `~/.config/win4wine/session.json` です。ほかの
 }
 ```
 
-- `outputs`: `scale`（倍率）、`position`（位置）、`mode`（解像度）。モニターの名前は `wlr-randr` で確認できます。
+- `outputs`: `scale`（倍率。無ければシェルの DPI に合わせます。`position` を使うときは一緒に書いてください）、`position`（位置）、`mode`（解像度）。モニターの名前は `wlr-randr` で確認できます。
 - `removable`: `forget_autoplay` を `true` にすると、自動再生の「常に選択した動作を実行する」をログインのたびにリセットします。
 - `network_places`: `show` は表示する種類（`web`、`printer`、`ssh`、`computer`）、`limit` は最大数（既定は 30）、`grace` は見つからなくなった機器を残す秒数（既定は 60）です。
 

@@ -171,7 +171,7 @@ These can be given instead of `true`.
 }
 ```
 
-- `outputs`: `scale`, `position` and `mode` (the resolution). `wlr-randr` lists the monitors' names.
+- `outputs`: `scale` (without it, the shell's DPI decides; give it together with `position`), `position` and `mode` (the resolution). `wlr-randr` lists the monitors' names.
 - `removable`: with `forget_autoplay`, AutoPlay's "Always do the selected action" is forgotten at each login.
 - `network_places`: `show` is the kinds to show (`web`, `printer`, `ssh`, `computer`), `limit` the most entries (30 by default), and `grace` the seconds for which a device that is gone stays (60 by default).
 

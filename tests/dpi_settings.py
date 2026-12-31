@@ -19,8 +19,13 @@ if isinstance(lib, str):
 lib.dpi_prefix.argtypes = [ctypes.c_char_p, ctypes.c_bool]
 lib.dpi_prefix_cleartype.argtypes = [ctypes.c_char_p]
 lib.dpi_prefix_cleartype.restype = ctypes.c_bool
-lib.dpi_environment.restype = ctypes.POINTER(ctypes.c_char_p)
-lib.dpi_environment.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_bool]
+for function in (lib.dpi_environment, lib.dpi_gtk_environment):
+    function.restype = ctypes.POINTER(ctypes.c_char_p)
+    function.argtypes = [ctypes.c_void_p, ctypes.c_int]
+lib.dpi_output_scale.restype = ctypes.c_double
+glib = ctypes.CDLL('libglib-2.0.so.0')
+glib.g_environ_setenv.restype = ctypes.c_void_p
+glib.g_environ_setenv.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
 lib.dpi_set_resources.argtypes = [ctypes.c_void_p, ctypes.c_uint32, ctypes.c_int, ctypes.c_bool]
 
 
@@ -40,8 +45,11 @@ class dpi:
         return lib.dpi_cursor_size(value)
 
     @staticmethod
-    def environment(value, wayland=False):
-        env = lib.dpi_environment(None, value, wayland)
+    def environment(value, function=lib.dpi_environment, **own):
+        env = None
+        for name, text in own.items():
+            env = glib.g_environ_setenv(env, name.encode(), text.encode(), True)
+        env = function(env, value)
         result, i = {}, 0
         while env[i] is not None:
             name, _, text = env[i].decode().partition('=')
@@ -138,14 +146,27 @@ class Environment(unittest.TestCase):
             self.assertEqual(dpi.cursor_size(value), size, value)
 
     def test_gtk_whole_factors(self):
-        self.assertNotIn('GDK_SCALE', dpi.environment(144))
-        self.assertEqual(dpi.environment(192)['GDK_SCALE'], '2')
-        self.assertEqual(dpi.environment(192)['GDK_DPI_SCALE'], '0.5')
-        self.assertEqual(dpi.environment(288)['GDK_SCALE'], '3')
+        # XSETTINGS has GTK's factor: with GDK_SCALE, Chromium was four times as large at 192 DPI.
+        self.assertNotIn('GDK_SCALE', dpi.environment(192))
+        for value, scale in ((96, 1), (144, 1), (191, 1), (192, 2), (288, 3)):
+            self.assertEqual(lib.dpi_gtk_scale(value), scale, value)
+        gtk = lib.dpi_gtk_environment  # another XSETTINGS manager runs
+        self.assertNotIn('GDK_SCALE', dpi.environment(144, gtk, A='b'))
+        self.assertEqual(dpi.environment(192, gtk), {'GDK_SCALE': '2', 'GDK_DPI_SCALE': '0.5'})
 
-    def test_wayland_leaves_scale_to_outputs(self):
-        self.assertNotIn('GDK_SCALE', dpi.environment(192, wayland=True))
-        self.assertEqual(dpi.environment(192, wayland=True)['XCURSOR_SIZE'], '64')
+    def test_qt5(self):
+        self.assertNotIn('QT_ENABLE_HIGHDPI_SCALING', dpi.environment(96))
+        env = dpi.environment(120)
+        self.assertEqual(env['QT_ENABLE_HIGHDPI_SCALING'], '1')
+        self.assertEqual(env['QT_SCALE_FACTOR_ROUNDING_POLICY'], 'PassThrough')
+        # The user's own scaling stays.
+        self.assertNotIn('QT_ENABLE_HIGHDPI_SCALING', dpi.environment(120, QT_SCALE_FACTOR='1.5'))
+        self.assertEqual(dpi.environment(120, QT_ENABLE_HIGHDPI_SCALING='0')['QT_ENABLE_HIGHDPI_SCALING'], '0')
+
+    def test_wayland_output_scale(self):
+        for value, scale in ((72, 1), (96, 1), (120, 1.25), (144, 1.5), (168, 1.75), (192, 2)):
+            self.assertEqual(lib.dpi_output_scale(value), scale, value)
+        self.assertAlmostEqual(lib.dpi_output_scale(110) * 120, 138)  # in 120ths
 
 
 KEYS = ('*VT100.translations:\t#override\\n Ctrl Shift <Key>C: copy-selection(CLIPBOARD)'
