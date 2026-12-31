@@ -116,6 +116,9 @@ typedef struct {
 } TextBox;
 
 void text_box(cairo_t *cr, const char *string, Rect rect, const TextBox *box);
+/* The classic looks' OK and Cancel (permission-classic.c), their text drawn by the look's LABEL. */
+void permission_buttons(Dialog *dialog, cairo_t *cr, const Prompt *prompt, const Rect rects[PR_COUNT],
+                        void (*label)(Dialog *, cairo_t *, const char *, Rect, TextBox));
 /* A dot for each character of the password, and the caret behind them. */
 void password_dots(cairo_t *cr, const Prompt *prompt, Rect rect, int dpi);
 /* The padlock of shell32.dll (ASSETS/FILE): the icon at index 47, in SIZE pixels, or NULL. */

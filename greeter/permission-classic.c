@@ -52,9 +52,46 @@ static void text(ClassicDialog *c, cairo_t *cr, const char *string, Rect rect, T
     cairo_restore(cr);
 }
 
+static void label(Dialog *dialog, cairo_t *cr, const char *string, Rect rect, TextBox box)
+{
+    text((ClassicDialog *)dialog, cr, string, rect, box);
+}
+
 static void edge(cairo_t *cr, Rect r, const ClassicEdge *e)
 {
     classic_edge(cr, r.x, r.y, r.w, r.h, e);
+}
+
+void permission_buttons(Dialog *dialog, cairo_t *cr, const Prompt *prompt, const Rect rects[PR_COUNT],
+                        void (*label)(Dialog *, cairo_t *, const char *, Rect, TextBox))
+{
+    static const struct {
+        int rect;
+        Target target;
+        const char *label;
+    } buttons[] = {{PR_OK, T_OK, "OK"}, {PR_CANCEL, T_CANCEL, "Cancel"}};
+    for (int i = 0; i < 2; i++) {
+        gboolean ok = buttons[i].target == T_OK;
+        Rect b = rects[buttons[i].rect], inner = b;
+        int pushed = prompt->hover == buttons[i].target && prompt->pressed == buttons[i].target &&
+                     !(ok && prompt->checking);
+        classic_fill(cr, CLASSIC_FACE, b.x, b.y, b.w, b.h);
+        if (ok) {
+            /* The default button's black line around its edges. */
+            classic_rgb(cr, CLASSIC_TEXT);
+            cairo_rectangle(cr, b.x + .5, b.y + .5, b.w - 1, b.h - 1);
+            cairo_set_line_width(cr, 1);
+            cairo_stroke(cr);
+            inner = (Rect){b.x + 1, b.y + 1, b.w - 2, b.h - 2};
+        }
+        edge(cr, inner, pushed ? &CLASSIC_PUSHED : &CLASSIC_RAISED);
+        TextBox box = {.center = TRUE};
+        if (ok && prompt->checking)
+            for (int k = 0; k < 3; k++)
+                box.color[k] = CLASSIC_GRAY[k] / 255.0;
+        label(dialog, cr, ok ? buttons[i].label : word(buttons[i].label), (Rect){b.x + pushed, b.y + pushed, b.w, b.h},
+              box);
+    }
 }
 
 static void draw(Dialog *dialog, cairo_t *cr, const Prompt *prompt)
@@ -119,31 +156,7 @@ static void draw(Dialog *dialog, cairo_t *cr, const Prompt *prompt)
     if (prompt->error && *prompt->error)
         text(c, cr, prompt->error, r[PR_ERROR], (TextBox){.color = {.65, 0, 0}});
 
-    static const struct {
-        int rect;
-        Target target;
-        const char *label;
-    } buttons[] = {{PR_OK, T_OK, "OK"}, {PR_CANCEL, T_CANCEL, "Cancel"}};
-    for (int i = 0; i < 2; i++) {
-        gboolean ok = buttons[i].target == T_OK;
-        Rect b = r[buttons[i].rect], inner = b;
-        pushed = prompt->hover == buttons[i].target && prompt->pressed == buttons[i].target && !(ok && busy);
-        classic_fill(cr, CLASSIC_FACE, b.x, b.y, b.w, b.h);
-        if (ok) {
-            /* The default button's black line around its edges. */
-            classic_rgb(cr, CLASSIC_TEXT);
-            cairo_rectangle(cr, b.x + .5, b.y + .5, b.w - 1, b.h - 1);
-            cairo_set_line_width(cr, 1);
-            cairo_stroke(cr);
-            inner = (Rect){b.x + 1, b.y + 1, b.w - 2, b.h - 2};
-        }
-        edge(cr, inner, pushed ? &CLASSIC_PUSHED : &CLASSIC_RAISED);
-        TextBox label = {.center = TRUE};
-        if (ok && busy)
-            for (int k = 0; k < 3; k++)
-                label.color[k] = CLASSIC_GRAY[k] / 255.0;
-        text(c, cr, ok ? buttons[i].label : word(buttons[i].label), (Rect){b.x + pushed, b.y + pushed, b.w, b.h}, label);
-    }
+    permission_buttons(dialog, cr, prompt, r, label);
 }
 
 static void fade(Dialog *dialog, guint8 *data, int width, int height)

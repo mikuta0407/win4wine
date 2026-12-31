@@ -1,6 +1,8 @@
 /* ReactOS's classic look for cairo (classic.h). */
 #include "classic.h"
 
+#include <string.h>
+
 const guint8 CLASSIC_FACE[3] = {212, 208, 200}, CLASSIC_HIGHLIGHT[3] = {255, 255, 255},
              CLASSIC_SHADOW[3] = {128, 128, 128}, CLASSIC_DARK[3] = {64, 64, 64}, CLASSIC_WINDOW[3] = {255, 255, 255},
              CLASSIC_TEXT[3] = {0, 0, 0}, CLASSIC_GRAY[3] = {128, 128, 128}, CLASSIC_CAPTION[3] = {10, 36, 106},
@@ -46,4 +48,50 @@ void classic_focus_rect(cairo_t *cr, int x, int y, int w, int h)
         cairo_rectangle(cr, x + w - 1, y + j, 1, 1);
     }
     cairo_fill(cr);
+}
+
+PangoLayout *classic_layout(cairo_t *cr, const char *text, gboolean bold, const char *family, int px)
+{
+    PangoLayout *layout = pango_cairo_create_layout(cr);
+    cairo_font_options_t *options = cairo_font_options_create();
+    cairo_font_options_set_antialias(options, CAIRO_ANTIALIAS_NONE);
+    cairo_font_options_set_hint_style(options, CAIRO_HINT_STYLE_FULL);
+    pango_cairo_context_set_font_options(pango_layout_get_context(layout), options);
+    cairo_font_options_destroy(options);
+    PangoFontDescription *font = pango_font_description_from_string(family);
+    pango_font_description_set_absolute_size(font, px * PANGO_SCALE);
+    if (bold)
+        pango_font_description_set_weight(font, PANGO_WEIGHT_BOLD);
+    pango_layout_set_font_description(layout, font);
+    pango_font_description_free(font);
+
+    int mnemonic = -1;
+    GString *plain = NULL;
+    if (strchr(text, '&')) {
+        plain = g_string_new(NULL);
+        for (const char *p = text; *p;) {
+            if (*p == '&' && p[1]) {
+                if (p[1] != '&' && mnemonic < 0)
+                    mnemonic = (int)plain->len;
+                p++;
+            }
+            const char *next = g_utf8_next_char(p);
+            g_string_append_len(plain, p, next - p);
+            p = next;
+        }
+        text = plain->str;
+    }
+    pango_layout_set_text(layout, text, -1);
+    if (mnemonic >= 0) {
+        PangoAttrList *attributes = pango_attr_list_new();
+        PangoAttribute *underline = pango_attr_underline_new(PANGO_UNDERLINE_SINGLE);
+        underline->start_index = (guint)mnemonic;
+        underline->end_index = (guint)(g_utf8_next_char(text + mnemonic) - text);
+        pango_attr_list_insert(attributes, underline);
+        pango_layout_set_attributes(layout, attributes);
+        pango_attr_list_unref(attributes);
+    }
+    if (plain)
+        g_string_free(plain, TRUE);
+    return layout;
 }

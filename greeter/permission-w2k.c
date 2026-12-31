@@ -60,6 +60,11 @@ static void text(W2kDialog *w, cairo_t *cr, const char *string, Rect rect, TextB
     text_box(cr, string, rect, &box);
 }
 
+static void label(Dialog *dialog, cairo_t *cr, const char *string, Rect rect, TextBox box)
+{
+    text((W2kDialog *)dialog, cr, string, rect, box);
+}
+
 static void edge(cairo_t *cr, Rect r, const ClassicEdge *e)
 {
     classic_edge(cr, r.x, r.y, r.w, r.h, e);
@@ -161,32 +166,7 @@ static void draw(Dialog *dialog, cairo_t *cr, const Prompt *prompt)
     if (prompt->error && *prompt->error)
         text(w, cr, prompt->error, r[PR_ERROR], (TextBox){.color = {.65, 0, 0}});
 
-    static const struct {
-        int rect;
-        Target target;
-        const char *label;
-    } buttons[] = {{PR_OK, T_OK, "OK"}, {PR_CANCEL, T_CANCEL, "Cancel"}};
-    for (int i = 0; i < 2; i++) {
-        gboolean ok = buttons[i].target == T_OK;
-        Rect b = r[buttons[i].rect], inner = b;
-        pushed = prompt->hover == buttons[i].target && prompt->pressed == buttons[i].target && !(ok && busy);
-        classic_fill(cr, CLASSIC_FACE, b.x, b.y, b.w, b.h);
-        if (ok) {
-            /* The default button's black line around its edges. */
-            classic_rgb(cr, CLASSIC_TEXT);
-            cairo_rectangle(cr, b.x + .5, b.y + .5, b.w - 1, b.h - 1);
-            cairo_set_line_width(cr, 1);
-            cairo_stroke(cr);
-            inner = (Rect){b.x + 1, b.y + 1, b.w - 2, b.h - 2};
-        }
-        edge(cr, inner, pushed ? &CLASSIC_PUSHED : &CLASSIC_RAISED);
-        TextBox label = {.center = TRUE};
-        if (ok && busy)
-            for (int k = 0; k < 3; k++)
-                label.color[k] = CLASSIC_GRAY[k] / 255.0;
-        text(w, cr, ok ? buttons[i].label : word(buttons[i].label), (Rect){b.x + pushed, b.y + pushed, b.w, b.h},
-             label);
-    }
+    permission_buttons(dialog, cr, prompt, r, label);
 }
 
 /* Windows 2000 has no faded screen behind its dialogs: the screen as it is. */

@@ -82,85 +82,17 @@ RosAssets *ros_assets_open(const char *root, const char *lang, const char *cache
     return a;
 }
 
-static char *string_of(const Resources *resources, guint32 number, guint32 language)
-{
-    gsize size, position = 0;
-    const guint8 *block = resources ? res_find_in(resources, RES_NUMBER(RT_STRING), RES_NUMBER(number / 16 + 1),
-                                                  language, &size) : NULL;
-    if (!block)
-        return g_strdup("");
-    for (guint32 i = 0; i < number % 16; i++) {
-        if (position + 2 > size)
-            return g_strdup("");
-        position += 2 + 2 * (gsize)(block[position] | block[position + 1] << 8);
-    }
-    if (position + 2 > size)
-        return g_strdup("");
-    gsize length = 2 * (gsize)(block[position] | block[position + 1] << 8);
-    if (position + 2 + length > size)
-        return g_strdup("");
-    char *text = g_convert((const char *)block + position + 2, length, "UTF-8", "UTF-16LE", NULL, NULL, NULL);
-    return text ? text : g_strdup("");
-}
-
 char *ros_string(const RosAssets *a, guint32 number)
 {
-    return string_of(a->msgina, number, a->language);
+    return res_string_in(a->msgina, number, a->language);
 }
 
 char *ros_winlogon_string(const RosAssets *a, guint32 number)
 {
-    return string_of(a->winlogon, number, a->language);
+    return res_string_in(a->winlogon, number, a->language);
 }
 
 /* ---- text ---------------------------------------------------------------------------------- */
-
-/* TEXT in the dialog font, with the letter after its first "&" underlined. */
-static PangoLayout *layout_of(RosScreen *s, cairo_t *cr, const char *text, gboolean bold)
-{
-    PangoLayout *layout = pango_cairo_create_layout(cr);
-    cairo_font_options_t *options = cairo_font_options_create();
-    cairo_font_options_set_antialias(options, CAIRO_ANTIALIAS_NONE);
-    cairo_font_options_set_hint_style(options, CAIRO_HINT_STYLE_FULL);
-    pango_cairo_context_set_font_options(pango_layout_get_context(layout), options);
-    cairo_font_options_destroy(options);
-    PangoFontDescription *font = pango_font_description_from_string(s->family);
-    pango_font_description_set_absolute_size(font, s->px * PANGO_SCALE);
-    if (bold)
-        pango_font_description_set_weight(font, PANGO_WEIGHT_BOLD);
-    pango_layout_set_font_description(layout, font);
-    pango_font_description_free(font);
-
-    int mnemonic = -1;
-    GString *plain = NULL;
-    if (strchr(text, '&')) {
-        plain = g_string_new(NULL);
-        for (const char *p = text; *p;) {
-            if (*p == '&' && p[1]) {
-                if (p[1] != '&' && mnemonic < 0)
-                    mnemonic = (int)plain->len;
-                p++;
-            }
-            const char *next = g_utf8_next_char(p);
-            g_string_append_len(plain, p, next - p);
-            p = next;
-        }
-        text = plain->str;
-    }
-    pango_layout_set_text(layout, text, -1);
-    if (mnemonic >= 0) {
-        PangoAttrList *attributes = pango_attr_list_new();
-        PangoAttribute *underline = pango_attr_underline_new(PANGO_UNDERLINE_SINGLE);
-        underline->start_index = (guint)mnemonic;
-        underline->end_index = (guint)(g_utf8_next_char(text + mnemonic) - text);
-        pango_attr_list_insert(attributes, underline);
-        pango_layout_set_attributes(layout, attributes);
-        pango_attr_list_unref(attributes);
-    }
-    if (plain)
-        g_string_free(plain, TRUE);
-    return layout;
-}
 
 /* tmHeight of the dialog font: Tahoma's usWinAscent + usWinDescent at its pixel size. */
 static int text_height(RosScreen *s)
@@ -203,7 +135,7 @@ typedef struct {
 /* Draw TEXT; its width. */
 static int text_at(RosScreen *s, cairo_t *cr, const char *text, int x, int y, Style style)
 {
-    PangoLayout *layout = layout_of(s, cr, text, style.bold);
+    PangoLayout *layout = classic_layout(cr, text, style.bold, s->family, s->px);
     PangoRectangle extent;
     if (style.wrap && style.width > 0) {
         pango_layout_set_width(layout, style.width * PANGO_SCALE);
@@ -298,7 +230,7 @@ RosScreen *ros_screen_new(RosAssets *assets, const char *user, const char *domai
     /* GdiGetCharDimensions of the dialog font: the dialog units' base in pixels. */
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 8, 8);
     cairo_t *cr = cairo_create(surface);
-    PangoLayout *layout = layout_of(s, cr, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", FALSE);
+    PangoLayout *layout = classic_layout(cr, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz", FALSE, s->family, s->px);
     PangoRectangle extent;
     pango_layout_get_pixel_extents(layout, NULL, &extent);
     s->base_x = floor_div(floor_div(extent.width, 26) + 1, 2);
@@ -531,7 +463,7 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
             const char *value = user ? s->user->str : stars;
             /* A single-line edit's text starts below its 2-pixel border and 1-pixel margin,
              * and scrolls so that the caret at its end shows (ES_AUTOHSCROLL). */
-            PangoLayout *probe = layout_of(s, cr, value, FALSE);
+            PangoLayout *probe = classic_layout(cr, value, FALSE, s->family, s->px);
             PangoRectangle extent;
             pango_layout_get_pixel_extents(probe, NULL, &extent);
             g_object_unref(probe);
@@ -596,7 +528,7 @@ static void draw_dialog(RosScreen *s, cairo_t *cr, int width, int height)
 static void draw_message(RosScreen *s, cairo_t *cr, int width, int height)
 {
     int w = 70 * s->base_x;
-    PangoLayout *probe = layout_of(s, cr, s->message, FALSE);
+    PangoLayout *probe = classic_layout(cr, s->message, FALSE, s->family, s->px);
     PangoRectangle extent;
     pango_layout_set_width(probe, (w - 24) * PANGO_SCALE);
     pango_layout_set_wrap(probe, PANGO_WRAP_WORD_CHAR);
