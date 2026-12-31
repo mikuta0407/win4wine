@@ -7,7 +7,8 @@
  * them with Shell_NotifyIcon and writes the user's clicks back as *.tray
  * files. Wakes only for D-Bus, X and directory events.
  *
- * Files (all atomically renamed in the IPC directory):
+ * Files (all atomically renamed in the IPC directory; why files:
+ * docs/ipc-design.md):
  * - tray.tsv: "ID TAB status TAB tooltip" per shown item, status A (active)
  *   or N (needs attention); passive items are left out.
  *   XEmbed icons share the IDs; their menus are the applications' own.

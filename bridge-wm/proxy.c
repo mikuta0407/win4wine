@@ -1,6 +1,7 @@
 /* Win32 identities and genuine nonclient frames for native X11 clients.
  * Uses public Win32 APIs only; X11 clients remain root children, paired below
- * their frame by the WM. No Microsoft image/code is copied into this helper. */
+ * their frame by the WM. No Microsoft image/code is copied into this helper.
+ * Why it talks to the WM through files: docs/ipc-design.md. */
 #ifndef UNICODE
 #define UNICODE
 #endif
