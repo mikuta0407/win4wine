@@ -11,15 +11,15 @@ Change: Interpolate the preset colors along the existing normalized path
 distance. Position 0 is the boundary and position 1 is the center.
 
 Evidence: The graphics regression test samples an off-screen bitmap near
-three stops. Stop direction follows the documented GDI+ API:
+three stops and halfway between them. Stop direction follows:
 https://learn.microsoft.com/en-us/windows/win32/api/gdipluspath/nf-gdipluspath-pathgradientbrush-setinterpolationcolors
 
 Scope: GDI+ path-gradient fills with preset interpolation colors.
 
 ---
- dlls/gdiplus/graphics.c       | 29 +++++++++++++++++++++--------
- dlls/gdiplus/tests/graphics.c | 40 ++++++++++++++++++++++++++++++++++++++++
- 2 files changed, 61 insertions(+), 8 deletions(-)
+ dlls/gdiplus/graphics.c       | 29 ++++++++++++++++++-------
+ dlls/gdiplus/tests/graphics.c | 49 +++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 70 insertions(+), 8 deletions(-)
 
 diff --git a/dlls/gdiplus/graphics.c b/dlls/gdiplus/graphics.c
 index f849f7f..f148552 100644
@@ -76,10 +76,10 @@ index f849f7f..f148552 100644
                  }
              }
 diff --git a/dlls/gdiplus/tests/graphics.c b/dlls/gdiplus/tests/graphics.c
-index 96ef52c..7e9c1a9 100644
+index 96ef52c..7d2ccaf 100644
 --- a/dlls/gdiplus/tests/graphics.c
 +++ b/dlls/gdiplus/tests/graphics.c
-@@ -1645,6 +1645,45 @@ static void test_GdipFillPath(void)
+@@ -1645,6 +1645,54 @@ static void test_GdipFillPath(void)
      ReleaseDC(hwnd, hdc);
  }
  
@@ -88,7 +88,10 @@ index 96ef52c..7e9c1a9 100644
 +    static const GpPointF corners[] = {{0, 0}, {64, 0}, {64, 64}, {0, 64}};
 +    static const REAL positions[] = {0.0f, 0.5f, 1.0f};
 +    static const ARGB colors[] = {0xffff0000, 0xff00ff00, 0xff0000ff};
-+    static const INT x[] = {1, 16, 31};
++    static const struct { INT x; ARGB expected; } samples[] =
++    {
++        {1, 0xffff0000}, {8, 0xff808000}, {16, 0xff00ff00}, {24, 0xff008080}, {31, 0xff0000ff}
++    };
 +    GpPathGradient *gradient;
 +    GpGraphics *graphics;
 +    GpBitmap *bitmap;
@@ -107,14 +110,20 @@ index 96ef52c..7e9c1a9 100644
 +    status = GdipFillRectangleI(graphics, (GpBrush *)gradient, 0, 0, 64, 64);
 +    expect(Ok, status);
 +
-+    for (i = 0; i < ARRAY_SIZE(x); ++i)
++    for (i = 0; i < ARRAY_SIZE(samples); ++i)
 +    {
-+        status = GdipBitmapGetPixel(bitmap, x[i], 32, &color);
++        ARGB expected = samples[i].expected;
++
++        status = GdipBitmapGetPixel(bitmap, samples[i].x, 32, &color);
 +        expect(Ok, status);
-+        /* Allow for pixel-center and interpolation rounding near each stop. */
-+        ok((color >> 24) == 255 && ((color >> (16 - 8 * i)) & 0xff) >= 224 &&
-+                !(color & (~colors[i] & 0x00e0e0e0)),
-+                "Pixel at x=%d was %#lx, expected near %#lx.\n", x[i], color, colors[i]);
++        if (status != Ok) continue;
++
++        /* Allow for sampling near the end stops and pixel-center rounding. */
++        ok((color >> 24) == 255 &&
++                abs((int)((color >> 16) & 255) - (int)((expected >> 16) & 255)) <= 31 &&
++                abs((int)((color >> 8) & 255) - (int)((expected >> 8) & 255)) <= 31 &&
++                abs((int)(color & 255) - (int)(expected & 255)) <= 31,
++                "Pixel at x=%d was %#lx, expected near %#lx.\n", samples[i].x, color, expected);
 +    }
 +
 +    GdipDeleteBrush((GpBrush *)gradient);
@@ -125,7 +134,7 @@ index 96ef52c..7e9c1a9 100644
  static void test_Get_Release_DC(void)
  {
      GpStatus status;
-@@ -7590,6 +7629,7 @@ START_TEST(graphics)
+@@ -7590,6 +7638,7 @@ START_TEST(graphics)
      test_GdipFillClosedCurve();
      test_GdipFillClosedCurveI();
      test_GdipFillPath();
