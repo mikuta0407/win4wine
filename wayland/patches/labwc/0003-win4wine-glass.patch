@@ -23,7 +23,7 @@ index ba09727..5f0dd9d 100644
 +void xwayland_glass_set(uint32_t window, const struct wlr_glass *glass);
  #endif
 diff --git a/src/win4wine.c b/src/win4wine.c
-index 94ecb7f..48ba0fc 100644
+index 1a3a9c1..7203ffe 100644
 --- a/src/win4wine.c
 +++ b/src/win4wine.c
 @@ -88,6 +88,7 @@ struct win4wine_view {
@@ -40,10 +40,10 @@ index 94ecb7f..48ba0fc 100644
  	xcb_window_t root;
 -	xcb_atom_t atom_hwnd, atom_class, atom_net_wm_icon, atom_gtk_workareas,
 +	xcb_atom_t atom_hwnd, atom_class, atom_glass, atom_net_wm_icon, atom_gtk_workareas,
- 		atom_net_active_window, atom_user_time, atom_motif, atom_ping;
- 	struct wl_list requests;    /* struct request, in sequence order */
- 	int origin_x, origin_y;     /* the primary output in X space: Win32's 0,0 */
-@@ -406,8 +407,11 @@ classify(struct view *view, struct win4wine_view *data)
+ 		atom_net_active_window, atom_user_time, atom_motif, atom_ping, atom_fcitx, atom_wake;
+ 	/* wake_input_method(): its timer, when it is due, and the question for the owner */
+ 	struct wl_event_source *wake_source;
+@@ -410,8 +411,11 @@ classify(struct view *view, struct win4wine_view *data)
  	/*
  	 * A top-level WorkerW is not the desktop: Show Desktop moves the
  	 * desktop's icons into one and raises it over the minimized windows.
@@ -55,7 +55,7 @@ index 94ecb7f..48ba0fc 100644
  			|| view_contains_window_type(view, NET_WM_WINDOW_TYPE_DESKTOP)) {
  		return WIN4WINE_DESKTOP;
  	}
-@@ -503,7 +507,7 @@ request_property(xcb_window_t window, xcb_atom_t atom, uint32_t length)
+@@ -507,7 +511,7 @@ request_property(xcb_window_t window, xcb_atom_t atom, uint32_t length)
  	request->atom = atom;
  	wl_list_insert(w.requests.prev, &request->link);
  	struct view *view = view_for_id(window);
@@ -64,7 +64,7 @@ index 94ecb7f..48ba0fc 100644
  		data_of(view)->pending++;
  	}
  }
-@@ -542,6 +546,10 @@ win4wine_watch_shape(uint32_t window)
+@@ -546,6 +550,10 @@ win4wine_watch_shape(uint32_t window)
  	}
  	xcb_shape_select_input(w.x, window, 1);
  	request_shape(window, false);
@@ -75,7 +75,7 @@ index 94ecb7f..48ba0fc 100644
  	xcb_flush(w.x);
  }
  
-@@ -590,6 +598,7 @@ watch_window(struct view *view)
+@@ -594,6 +602,7 @@ watch_window(struct view *view)
  	request_property(data->id, w.atom_hwnd, 1);
  	request_property(data->id, w.atom_user_time, 1);
  	request_property(data->id, w.atom_motif, 5);
@@ -83,7 +83,7 @@ index 94ecb7f..48ba0fc 100644
  	xcb_flush(w.x);
  }
  
-@@ -686,6 +695,34 @@ win4wine_view_app_id(struct view *view)
+@@ -690,6 +699,34 @@ win4wine_view_app_id(struct view *view)
  static void
  handle_reply(struct request *request, xcb_get_property_reply_t *reply)
  {
@@ -118,7 +118,7 @@ index 94ecb7f..48ba0fc 100644
  	struct view *view = view_for_id(request->window);
  	struct win4wine_view *data = data_of(view);
  	if (!data) {
-@@ -828,6 +865,8 @@ handle_x_events(int fd, uint32_t mask, void *unused)
+@@ -832,6 +869,8 @@ handle_x_events(int fd, uint32_t mask, void *unused)
  				request_property(ev->window, ev->atom, 262144);
  			} else if (ev->atom == w.atom_motif) {
  				request_property(ev->window, ev->atom, 5);
@@ -127,7 +127,7 @@ index 94ecb7f..48ba0fc 100644
  			} else if (ev->atom == w.atom_class || ev->atom == w.atom_hwnd
  					|| ev->atom == w.atom_user_time) {
  				request_property(ev->window, ev->atom, ev->atom == w.atom_class ? 8 : 32);
-@@ -924,6 +963,7 @@ win4wine_xwayland_ready(struct server *server)
+@@ -928,6 +967,7 @@ win4wine_xwayland_ready(struct server *server)
  	w.root = xcb_setup_roots_iterator(xcb_get_setup(w.x)).data->root;
  	w.atom_hwnd = intern("_WIN4WINE_HWND");
  	w.atom_class = intern("_WIN4WINE_CLASS");
@@ -135,7 +135,7 @@ index 94ecb7f..48ba0fc 100644
  	w.atom_net_wm_icon = intern("_NET_WM_ICON");
  	w.atom_gtk_workareas = intern("_GTK_WORKAREAS_D0");
  	w.atom_net_active_window = intern("_NET_ACTIVE_WINDOW");
-@@ -1299,6 +1339,14 @@ restack(void)
+@@ -1306,6 +1346,14 @@ restack(void)
  			break;
  		}
  	}
