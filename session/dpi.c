@@ -2,9 +2,10 @@
  * for Linux applications.
  *
  * XP scales text and metrics with LogPixels and keeps 32x32 icons; Linux
- * toolkits follow Xft.dpi for their text the same way. GTK 3 scales its
- * widgets only by whole factors (GDK_SCALE), so from 192 DPI on it doubles
- * them and keeps the text at Xft.dpi. With XP's ClearType, Linux applications
+ * toolkits follow Xft.dpi for their text the same way. GTK on X11 scales its
+ * widgets only by whole factors, so from 192 DPI on it doubles them and keeps
+ * the text at Xft.dpi; it learns the factor from XSETTINGS (session/xsettings.c).
+ * Qt 6 scales everything by Xft.dpi, Qt 5 when it is asked to. With XP's ClearType, Linux applications
  * get subpixel rendering in XP's RGB order too (Xft.rgba and fontconfig).
  *
  * The X resources written here also give xterm the clipboard's keys. */
@@ -70,19 +71,47 @@ int dpi_cursor_size(int dpi)
     return dpi > 144 ? 64 : 32;
 }
 
-char **dpi_environment(char **env, int dpi, bool wayland)
+int dpi_gtk_scale(int dpi)
+{
+    return dpi >= 2 * DPI_DEFAULT ? dpi / DPI_DEFAULT : 1;
+}
+
+char **dpi_environment(char **env, int dpi)
 {
     char text[32];
     snprintf(text, sizeof(text), "%d", dpi_cursor_size(dpi));
     env = g_environ_setenv(env, "XCURSOR_SIZE", text, TRUE);
-    int scale = dpi / DPI_DEFAULT;
-    if (scale >= 2 && !wayland) {
+    /* Qt 5.14 and later: the whole window by Xft.dpi, as Qt 6 does by itself,
+     * not the text alone. A user's own scaling stays. */
+    static const char *const qt[] = { "QT_ENABLE_HIGHDPI_SCALING", "QT_AUTO_SCREEN_SCALE_FACTOR", "QT_SCALE_FACTOR",
+                                      "QT_SCREEN_SCALE_FACTORS", "QT_FONT_DPI" };
+    bool own = false;
+    for (size_t i = 0; i < G_N_ELEMENTS(qt); i++)
+        own = own || g_environ_getenv(env, qt[i]);
+    if (dpi > DPI_DEFAULT && !own) {
+        env = g_environ_setenv(env, "QT_ENABLE_HIGHDPI_SCALING", "1", TRUE);
+        env = g_environ_setenv(env, "QT_SCALE_FACTOR_ROUNDING_POLICY", "PassThrough", FALSE);
+    }
+    return env;
+}
+
+char **dpi_gtk_environment(char **env, int dpi)
+{
+    char text[32];
+    int scale = dpi_gtk_scale(dpi);
+    if (scale > 1) {
         snprintf(text, sizeof(text), "%d", scale);
         env = g_environ_setenv(env, "GDK_SCALE", text, TRUE);
         snprintf(text, sizeof(text), "%g", 1.0 / scale);
         env = g_environ_setenv(env, "GDK_DPI_SCALE", text, TRUE);
     }
     return env;
+}
+
+double dpi_output_scale(int dpi)
+{
+    /* wp_fractional_scale_v1 counts in 120ths. */
+    return dpi > DPI_DEFAULT ? (dpi * 120 + DPI_DEFAULT / 2) / DPI_DEFAULT / 120.0 : 1;
 }
 
 /* The resources set for ClearType; the marker lets a later session with

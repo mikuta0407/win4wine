@@ -18,7 +18,6 @@ import (
 	"strings"
 	"syscall"
 
-	"win4wine/w4w/internal/exit"
 	"win4wine/w4w/internal/posixacl"
 	"win4wine/w4w/internal/winedacl"
 	"win4wine/w4w/internal/xattr"
@@ -45,7 +44,7 @@ func permText(perm int) string {
 func userName(uid uint32) string {
 	u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
 	if err != nil {
-		panic(fmt.Errorf("KeyError: 'getpwuid(): uid not found: %d'", uid))
+		panic(fmt.Errorf("no name for uid %d", uid))
 	}
 	return u.Username
 }
@@ -53,7 +52,7 @@ func userName(uid uint32) string {
 func groupName(gid uint32) string {
 	g, err := user.LookupGroupId(strconv.FormatUint(uint64(gid), 10))
 	if err != nil {
-		panic(fmt.Errorf("KeyError: 'getgrgid(): gid not found: %d'", gid))
+		panic(fmt.Errorf("no name for gid %d", gid))
 	}
 	return g.Name
 }
@@ -143,7 +142,7 @@ func Main(paths []string) int {
 	status := 0
 	for _, path := range paths {
 		if err := show(path); err != nil {
-			fmt.Fprintf(os.Stderr, "%s: %s\n", path, exit.OSError(err))
+			fmt.Fprintf(os.Stderr, "%s: %s\n", path, err)
 			status = 1
 		}
 	}

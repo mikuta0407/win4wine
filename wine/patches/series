@@ -557,3 +557,8 @@ printing/winspool-changed-queues-at-start.patch
 wine-fixes/comdlg32-documents-folder.patch
 display/winex11-win32u-flush-direct-drawing.patch
 window/winex11-external-own-move-loop.patch
+wine-fixes/ntdll-battery-energy-units.patch
+controls/comctl32-external-xp-static-face-colour.patch
+xp-reactos/shell32-reactos-applets-com.patch
+wine-fixes/kernelbase-GetOsSafeBootMode.patch
+text-gdi/win32u-external-stretch-dpi-unaware.patch

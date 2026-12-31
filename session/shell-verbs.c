@@ -26,7 +26,9 @@
  *
  * And the hook through which the Run dialog starts Linux commands
  * (xp-explorer/helpers/linuxrun.c), in the registry view of the shell's explorer:
- * the 64-bit one for Windows 7's, the 32-bit one for the others.
+ * the 64-bit one for Windows 7's, the 32-bit one for the others. In the same
+ * view, which is main.cpl's too, the Scrolling page of Mouse Properties
+ * (xp-explorer/helpers/linuxscroll.c).
  *
  * The session (session/supervisor.c) runs it once the shell is up. VERSION in
  * C:\xp\linux-apps\shell-verbs.json says what was registered; nothing is done
@@ -45,13 +47,15 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define VERSION 7
+#define VERSION 8
 #define STATE "drive_c/xp/linux-apps"
 #define WINDOWS_STATE "C:\\xp\\linux-apps"
 #define ISO_CLASS "Win4Wine.DiscImage"
 #define DESKTOP_CLASS "Win4Wine.DesktopEntry"
 #define LINUX_TERMINAL "{8524E83F-A4B4-4B25-8120-520029CC6172}"
 #define LINUX_RUN "{3BD1F6A4-52C7-4E0B-8D5E-961A7C40E2B8}"
+#define LINUX_SCROLL "{7C2E5B90-1D4A-4F63-B807-5AE931C64D72}"
+#define MOUSE_PAGES "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Controls Folder\\Mouse\\shellex\\PropertySheetHandlers\\Win4WineScroll"
 #define EXPLORER "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\"
 #define APPROVED "HKEY_LOCAL_MACHINE\\Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved"
 
@@ -63,6 +67,8 @@ static const char *const FILES[] = { "iso-mount", "iso-disc.ico" };
 static const char *const HANDLER_FILES[] = { "linuxcols.dll" };
 /* The Run dialog's hook, for the 32-bit shells and for Windows 7's. */
 static const char *const RUN_FILES[] = { "linuxrun.dll", "linuxrun64.dll" };
+/* Mouse Properties' Scrolling page, for the same. */
+static const char *const SCROLL_FILES[] = { "linuxscroll.dll", "linuxscroll64.dll" };
 /* What earlier versions put there. */
 static const char *const OLD_FILES[] = { "iso_mount.py" };
 static const char *const HANDLER_CLASSES[] = { "Directory", "Drive", "Directory\\Background" };
@@ -256,7 +262,8 @@ static char *registry(bool iso_class_free, bool desktop_class_free, const char *
     return g_string_free(out, FALSE);
 }
 
-/* The .reg text of the Run dialog's hook. Windows calls such hooks from Vista on
+/* The .reg text of what is for the shell's own view only: the Run dialog's hook
+ * and Mouse Properties' Scrolling page. Windows calls such hooks from Vista on
  * only with the policy EnableShellExecuteHooks. */
 static char *run_registry(bool win7)
 {
@@ -278,6 +285,19 @@ static char *run_registry(bool win7)
         line(out, "\"EnableShellExecuteHooks\"=dword:00000001");
         line(out, "");
     }
+    line(out, "[HKEY_CLASSES_ROOT\\CLSID\\" LINUX_SCROLL "]");
+    line(out, "@=\"Mouse scrolling page\"");
+    line(out, "");
+    line(out, "[HKEY_CLASSES_ROOT\\CLSID\\" LINUX_SCROLL "\\InprocServer32]");
+    value_line(out, "@", win7 ? WINDOWS_STATE "\\linuxscroll64.dll" : WINDOWS_STATE "\\linuxscroll.dll");
+    line(out, "\"ThreadingModel\"=\"Apartment\"");
+    line(out, "");
+    line(out, "[" MOUSE_PAGES "]");
+    line(out, "@=\"" LINUX_SCROLL "\"");
+    line(out, "");
+    line(out, "[" APPROVED "]");
+    line(out, "\"" LINUX_SCROLL "\"=\"Mouse scrolling page\"");
+    line(out, "");
     return g_string_free(out, FALSE);
 }
 
@@ -290,6 +310,11 @@ static char *removal(void)
     line(out, "[-HKEY_CLASSES_ROOT\\" ISO_CLASS "]");
     line(out, "[-HKEY_CLASSES_ROOT\\" DESKTOP_CLASS "]");
     line(out, "[-HKEY_CLASSES_ROOT\\CLSID\\" LINUX_RUN "]");
+    line(out, "[-HKEY_CLASSES_ROOT\\CLSID\\" LINUX_SCROLL "]");
+    line(out, "[-" MOUSE_PAGES "]");
+    line(out, "");
+    line(out, "[" APPROVED "]");
+    line(out, "\"" LINUX_SCROLL "\"=-");
     line(out, "");
     line(out, "[" EXPLORER "Explorer\\ShellExecuteHooks]");
     line(out, "\"" LINUX_RUN "\"=-");
@@ -408,6 +433,7 @@ static GPtrArray *files(const char *prefix)
         for (size_t i = 0; i < G_N_ELEMENTS(HANDLER_FILES); i++)
             g_ptr_array_add(names, (char *)HANDLER_FILES[i]);
     g_ptr_array_add(names, (char *)RUN_FILES[win7_shell(prefix)]);
+    g_ptr_array_add(names, (char *)SCROLL_FILES[win7_shell(prefix)]);
     return names;
 }
 
@@ -545,6 +571,8 @@ static bool remove_verbs(const char *prefix, const char *wine)
         g_ptr_array_add(names, (char *)HANDLER_FILES[i]);
     for (size_t i = 0; i < G_N_ELEMENTS(RUN_FILES); i++)
         g_ptr_array_add(names, (char *)RUN_FILES[i]);
+    for (size_t i = 0; i < G_N_ELEMENTS(SCROLL_FILES); i++)
+        g_ptr_array_add(names, (char *)SCROLL_FILES[i]);
     for (size_t i = 0; i < G_N_ELEMENTS(OLD_FILES); i++)
         g_ptr_array_add(names, (char *)OLD_FILES[i]);
     for (guint i = 0; i < names->len; i++) {

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """session/settings.c with stand-ins for busctl, xinput and xset: what it asks
 timedated for the clock and the time zone, the Windows zone names it knows,
-the mouse and keyboard settings for X and for labwc's rc.xml, standby
+the mouse, scrolling and keyboard settings for X and for labwc's rc.xml, standby
 and hibernation, the outputs' modes it records and sets again (xrandr), the
 host name and the description it asks hostnamed for, a connection's TCP/IP
 settings it reads from and gives NetworkManager (nmcli), network time
@@ -19,6 +19,7 @@ import sys
 import tempfile
 import time
 import unittest
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = Path(sys.argv.pop(1) if len(sys.argv) > 1 else ROOT / '.local/bridge/settings')
@@ -37,17 +38,25 @@ exit 0
 '''
 
 
-# xinput: two devices, a mouse (8) and a tablet (9) without a speed; notes set-prop.
+# xinput: a mouse (8), a tablet (9) without a speed or a wheel, a touchpad (10), whose
+# directions are in "natural-N" (0 without the file) and its taps in "tap", and a keyboard (11); notes set-prop.
 XINPUT = '''#!/bin/sh
 d=$(dirname "$0")
+natural() {
+    printf '\\tlibinput Natural Scrolling Enabled (280):\\t%s\\n' "$(cat "$d/natural-$1" 2>/dev/null || echo 0)"
+    printf '\\tlibinput Natural Scrolling Enabled Default (281):\\t0\\n'
+}
 case "$1" in
-list) printf '8\\n9\\n' ;;
+list) cat "$d/devices" 2>/dev/null || printf '8\\n9\\n10\\n11\\n' ;;
 list-props)
-    if [ "$2" = 8 ]; then
+    case "$2" in
+    8|10)
         printf '\\tlibinput Accel Speed (259):\\t0.000000\\n'
         printf '\\tlibinput Accel Profile Enabled (262):\\t1, 0, 0\\n'
-    fi
-    printf '\\tlibinput Left Handed Enabled (270):\\t0\\n' ;;
+        natural "$2" ;;
+    esac
+    [ "$2" = 10 ] && printf '\\tlibinput Tapping Enabled (290):\\t%s\\n' "$(cat "$d/tap" 2>/dev/null || echo 0)"
+    [ "$2" = 11 ] || printf '\\tlibinput Left Handed Enabled (270):\\t0\\n' ;;
 set-prop) shift; echo "xinput $*" >> "$d/calls" ;;
 esac
 '''
@@ -361,10 +370,12 @@ HDMI-1 connected 1280x800+0+0 (normal left inverted right x axis y axis) 520mm x
     def test_input_x(self):
         done = self.run_settings('input', 'speed=16', 'accel=0', 'swap=1', 'delay=3', 'rate=0', 'seq=5')
         self.assertEqual(done.returncode, 0, done.stderr)
+        # The scrolling direction is not touched.
         self.assertEqual(self.calls(), [
             'xinput 8 libinput Accel Speed 0.60', 'xinput 8 libinput Accel Profile Enabled 0 1 0',
             'xinput 8 libinput Left Handed Enabled 1', 'xinput 9 libinput Left Handed Enabled 1',
-            'xset r rate 1000 2'])
+            'xinput 10 libinput Accel Speed 0.60', 'xinput 10 libinput Accel Profile Enabled 0 1 0',
+            'xinput 10 libinput Left Handed Enabled 1', 'xset r rate 1000 2'])
 
     def test_input_order(self):
         """An older change that comes late is left out."""
@@ -404,7 +415,176 @@ HDMI-1 connected 1280x800+0+0 (normal left inverted right x axis y axis) 520mm x
         self.assertEqual(self.calls(), [
             'xinput 8 libinput Accel Speed 1.00', 'xinput 8 libinput Accel Profile Enabled 0 1 0',
             'xinput 8 libinput Left Handed Enabled 1', 'xinput 9 libinput Left Handed Enabled 1',
-            'xset r rate 750 16'])
+            'xinput 10 libinput Accel Speed 1.00', 'xinput 10 libinput Accel Profile Enabled 0 1 0',
+            'xinput 10 libinput Left Handed Enabled 1', 'xinput 10 libinput Tapping Enabled 1', 'xset r rate 750 16'])
+
+    NATURAL = 'libinput Natural Scrolling Enabled'
+
+    def test_scroll_x(self):
+        """Each kind of device alone; nothing else changes."""
+        self.assertEqual(self.run_settings('scroll', 'touchpad=1').returncode, 0)
+        self.assertEqual(self.calls(), [f'xinput 10 {self.NATURAL} 1'])
+        (self.dir / 'calls').unlink()
+        self.assertEqual(self.run_settings('scroll', 'touchpad=0', 'mouse=1').returncode, 0)
+        self.assertEqual(self.calls(), [f'xinput 8 {self.NATURAL} 1', f'xinput 10 {self.NATURAL} 0'])
+
+    def test_scroll_wrong(self):
+        for arguments in ((), ('touchpad=2',), ('touchpad=',), ('tap=2',), ('wheel=1',), ('mouse=1', 'x')):
+            self.assertEqual(self.run_settings('scroll', *arguments).returncode, 2, arguments)
+        self.assertEqual(self.calls(), [])
+
+    def status(self, **extra):
+        answer = self.dir / 'answer'
+        self.assertEqual(self.run_settings('scroll-status', str(answer), **extra).returncode, 0)
+        return answer.read_text()
+
+    def test_scroll_status_x(self):
+        self.assertEqual(self.status(), 'touchpad=0\nmouse=0\ntap=0\n')
+        (self.dir / 'natural-10').write_text('1')
+        self.assertEqual(self.status(), 'touchpad=1\nmouse=0\ntap=0\n')
+        (self.dir / 'tap').write_text('1')
+        self.assertEqual(self.status(), 'touchpad=1\nmouse=0\ntap=1\n')
+        (self.dir / 'devices').write_text('8\n9\n')
+        self.assertEqual(self.status(), 'touchpad=none\nmouse=0\ntap=none\n')
+
+    TAPPING = 'libinput Tapping Enabled'
+
+    def taps(self):
+        return [call for call in self.calls() if self.TAPPING in call]
+
+    def test_tap_x(self):
+        """Taps alone; a change of the direction leaves them."""
+        for value in '01':
+            self.assertEqual(self.run_settings('scroll', f'tap={value}').returncode, 0)
+            self.assertEqual(self.calls(), [f'xinput 10 {self.TAPPING} {value}'])
+            (self.dir / 'calls').unlink()
+        self.run_settings('scroll', 'touchpad=1')
+        self.assertEqual(self.taps(), [])
+
+    def test_tap_prefix(self):
+        """At logon taps click unless the page turned them off, and so for a device connected later."""
+        for values, wanted in (('', 1), ('"TapToClick"=dword:00000001\n', 1), ('"TapToClick"=dword:00000000\n', 0)):
+            for command in (('input-prefix', self.registry(values)), ('input-again',)):
+                self.assertEqual(self.run_settings(*command).returncode, 0)
+                self.assertEqual(self.taps(), [f'xinput 10 {self.TAPPING} {wanted}'])
+                (self.dir / 'calls').unlink()
+        # Turned on in the session; then a change of the pointer keeps it.
+        self.run_settings('scroll', 'tap=1')
+        self.run_settings('input', 'speed=16')
+        (self.dir / 'calls').unlink()
+        self.run_settings('input-again')
+        self.assertEqual(self.taps(), [f'xinput 10 {self.TAPPING} 1'])
+
+    def test_tap_labwc(self):
+        rc = self.dir / 'rc.xml'
+        rc.write_text('<labwc_config />')
+        wayland = {'WIN4WINE_LABWC_RC': str(rc)}
+        # labwc has taps on by itself.
+        self.run_settings('input-prefix', self.registry(''), **wayland)
+        self.assertEqual(set(self.devices(rc)), {'default'})
+        self.run_settings('scroll', 'tap=0', **wayland)
+        devices = self.devices(rc)
+        self.assertEqual(devices, {'default': devices['default'], 'touchpad': {**devices['default'], 'tap': 'no'}})
+        self.run_settings('scroll', 'tap=1', **wayland)
+        self.assertEqual(self.devices(rc)['touchpad']['tap'], 'yes')
+        self.run_settings('input-prefix', self.registry('"TapToClick"=dword:00000000\n'), **wayland)
+        self.assertEqual(self.devices(rc)['touchpad']['tap'], 'no')
+
+    def registry(self, scroll):
+        prefix = self.dir / 'prefix'
+        prefix.mkdir(exist_ok=True)
+        (prefix / 'user.reg').write_text('WINE REGISTRY Version 2\n\n'
+                                         '[Control Panel\\\\Mouse] 1\n"MouseSensitivity"="10"\n"MouseSpeed"="1"\n\n'
+                                         f'[Software\\\\win4wine\\\\Input] 1\n{scroll}')
+        return str(prefix)
+
+    def naturals(self):
+        return [call for call in self.calls() if self.NATURAL in call]
+
+    def test_scroll_prefix(self):
+        """At logon a kind with a value gets it, the other is left alone."""
+        self.assertEqual(self.run_settings('input-prefix', self.registry('"NaturalScrollTouchpad"=dword:00000001\n'))
+                         .returncode, 0)
+        self.assertEqual(self.naturals(), [f'xinput 10 {self.NATURAL} 1'])
+        (self.dir / 'calls').unlink()
+        self.run_settings('input-prefix', self.registry('"NaturalScrollMouse"=dword:00000000\n'))
+        self.assertEqual(self.naturals(), [f'xinput 8 {self.NATURAL} 0'])
+        (self.dir / 'calls').unlink()
+        self.run_settings('input-prefix', self.registry(''))
+        self.assertEqual(self.naturals(), [])
+
+    def test_input_again(self):
+        """What was applied last, for a device connected later."""
+        self.assertEqual(self.run_settings('input-again').returncode, 0)
+        self.assertEqual(self.calls(), [])
+        self.run_settings('input-prefix', self.registry('"NaturalScrollTouchpad"=dword:00000001\n'))
+        self.run_settings('input', 'speed=16', 'accel=1', 'swap=1', 'delay=0', 'rate=31', 'seq=7')
+        self.run_settings('scroll', 'mouse=1')
+        (self.dir / 'calls').unlink()
+        self.assertEqual(self.run_settings('input-again').returncode, 0)
+        self.assertEqual(self.calls(), [
+            'xinput 8 libinput Accel Speed 0.60', 'xinput 8 libinput Accel Profile Enabled 1 0 0',
+            'xinput 8 libinput Left Handed Enabled 1', f'xinput 8 {self.NATURAL} 1',
+            'xinput 9 libinput Left Handed Enabled 1',
+            'xinput 10 libinput Accel Speed 0.60', 'xinput 10 libinput Accel Profile Enabled 1 0 0',
+            'xinput 10 libinput Left Handed Enabled 1', f'xinput 10 {self.NATURAL} 1',
+            'xinput 10 libinput Tapping Enabled 1', 'xset r rate 250 30'])
+        # Wine's order (seq) stays as it was.
+        (self.dir / 'calls').unlink()
+        self.run_settings('input', 'swap=0', 'seq=6')
+        self.assertEqual(self.calls(), [])
+        # The next logon forgets the session before it.
+        self.run_settings('input-prefix', self.registry(''))
+        (self.dir / 'calls').unlink()
+        self.run_settings('input-again')
+        self.assertEqual(self.naturals(), [])
+
+    def devices(self, rc):
+        """rc.xml's <device> elements: category -> {setting: text}."""
+        found = ElementTree.parse(rc).getroot().findall('libinput/device')
+        self.assertEqual(len(found), len({d.get('category') for d in found}))
+        return {d.get('category'): {e.tag: e.text for e in d} for d in found}
+
+    def test_scroll_labwc(self):
+        """labwc uses one category for a device: each has the pointer's settings too."""
+        rc = self.dir / 'rc.xml'
+        rc.write_text('<labwc_config><core /></labwc_config>')
+        wayland = {'WIN4WINE_LABWC_RC': str(rc)}
+        self.run_settings('input', 'speed=1', 'accel=0', 'swap=1', **wayland)
+        pointer = {'pointerSpeed': '-0.90', 'accelProfile': 'flat', 'leftHanded': 'yes'}
+        self.assertEqual(self.devices(rc), {'default': pointer})
+        self.assertEqual(self.run_settings('scroll', 'touchpad=1', **wayland).returncode, 0)
+        self.assertEqual(self.devices(rc), {'default': pointer, 'touchpad': {**pointer, 'naturalScroll': 'yes'}})
+        # Off is written: labwc leaves what is missing as it was.
+        self.run_settings('scroll', 'touchpad=0', 'mouse=1', **wayland)
+        self.run_settings('input', 'speed=16', 'accel=1', 'swap=0', **wayland)
+        pointer = {'pointerSpeed': '0.60', 'accelProfile': 'adaptive', 'leftHanded': 'no'}
+        self.assertEqual(self.devices(rc), {'default': pointer, 'touchpad': {**pointer, 'naturalScroll': 'no'},
+                                            'non-touch': {**pointer, 'naturalScroll': 'yes'}})
+        self.assertEqual(self.calls(), [])
+
+    def test_scroll_labwc_logon(self):
+        rc = self.dir / 'rc.xml'
+        rc.write_text('<labwc_config />')
+        self.assertEqual(self.run_settings('input-prefix', self.registry('"NaturalScrollMouse"=dword:00000001\n'),
+                                           WIN4WINE_LABWC_RC=str(rc)).returncode, 0)
+        devices = self.devices(rc)
+        self.assertEqual(set(devices), {'default', 'non-touch'})
+        self.assertEqual(devices['non-touch'], {**devices['default'], 'naturalScroll': 'yes'})
+
+    def test_scroll_status_labwc(self):
+        rc, udev = self.dir / 'rc.xml', self.dir / 'udev'
+        rc.write_text('<labwc_config />')
+        udev.mkdir()
+        (udev / 'c13:64').write_text('N:input/event0\nE:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\n')
+        (udev / 'b8:0').write_text('I:1\nE:ID_INPUT_TOUCHPAD=1\n')
+        wayland = {'WIN4WINE_LABWC_RC': str(rc), 'WIN4WINE_UDEV_DATA': str(udev)}
+        self.assertEqual(self.status(**wayland), 'touchpad=none\nmouse=0\ntap=none\n')
+        (udev / 'c13:65').write_text('I:1\nE:ID_INPUT_TOUCHPAD=1\n')
+        self.run_settings('scroll', 'touchpad=1', **wayland)
+        self.assertEqual(self.status(**wayland), 'touchpad=1\nmouse=0\ntap=1\n')
+        self.run_settings('scroll', 'tap=0', **wayland)
+        self.assertEqual(self.status(**wayland), 'touchpad=1\nmouse=0\ntap=0\n')
 
     def test_sleep(self):
         self.assertEqual(self.run_settings('sleep', 'suspend').returncode, 0)

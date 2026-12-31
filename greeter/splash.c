@@ -321,6 +321,10 @@ int splash_run(const Splash *given, int argc, char **argv)
     show();
     /* The supervisor waits for this name before it goes on to end the session. */
     XStoreName(d, window, "win4wine-splash");
+    /* bridge-wm/frames.c draws it above all others: what is raised over it would show until this program knows. */
+    long yes = 1;
+    XChangeProperty(d, window, XInternAtom(d, "_WIN4WINE_COVER", False), XA_CARDINAL, 32, PropModeReplace,
+                    (unsigned char *)&yes, 1);
     XMapWindow(d, window);
     XFlush(d);
 

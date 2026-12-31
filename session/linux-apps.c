@@ -1867,6 +1867,35 @@ static bool is_login_shell(const char *program)
     return found;
 }
 
+/* The name of the program that the shell script PATH ends in: its last line that
+ * begins with "exec", as in Debian's /usr/bin/firefox, which starts firefox-esr.
+ * NULL if there is none, or a variable names it. */
+static char *script_runs(const char *path)
+{
+    GMappedFile *file = g_mapped_file_new(path, FALSE, NULL);
+    const char *data = file ? g_mapped_file_get_contents(file) : NULL;
+    gsize length = data ? g_mapped_file_get_length(file) : 0;
+    char *name = NULL;
+    if (length > 2 && length < 65536 && !memcmp(data, "#!", 2)) {
+        char *text = g_strndup(data, length), **lines = g_strsplit(text, "\n", -1);
+        for (int i = g_strv_length(lines) - 1; i > 0 && !name; i--)
+            if (g_str_has_prefix(g_strstrip(lines[i]), "exec ")) {
+                char *word = g_strchug(lines[i] + strlen("exec "));
+                word[strcspn(word, " \t;")] = 0;
+                name = g_path_get_basename(word);
+            }
+        g_strfreev(lines);
+        g_free(text);
+    }
+    if (file)
+        g_mapped_file_unref(file);
+    if (name && (!g_ascii_isalnum(*name) || strpbrk(name, "$`\"'\\"))) {
+        g_free(name);
+        name = NULL;
+    }
+    return name;
+}
+
 /* The arguments that start the command NAME: its program, in a terminal if it
  * opens no window. NULL: there is none. HOLD: the terminal waits for a key at
  * the end, to let the output be read. An application's entry says what the
@@ -1882,16 +1911,19 @@ static char **typed_command(const char *name, bool *terminal, bool *hold)
     GPtrArray *ids = sorted_keys(apps);
     if (program) {
         bool window = false, text = false;
-        char *base = g_path_get_basename(program);
+        char *base = g_path_get_basename(program), *inner = script_runs(program);
+        char *inner_program = inner ? g_find_program_in_path(inner) : NULL;
         for (guint i = 0; i < ids->len; i++) {
             Found *f = g_hash_table_lookup(apps, ids->pdata[i]);
-            if (entry_runs(f->entry, base))
+            if (entry_runs(f->entry, base) || (inner && entry_runs(f->entry, inner)))
                 *(boolean(f->entry, "Terminal") ? &text : &window) = true;
         }
-        *terminal = !window && (text || !opens_windows(program));
+        *terminal = !window && (text || !(opens_windows(program) || (inner_program && opens_windows(inner_program))));
         *hold = *terminal && !text && !is_login_shell(program);
         args = strv_new(program, NULL);
         g_free(base);
+        g_free(inner);
+        g_free(inner_program);
     } else
         /* An application whose program is not in PATH (Flatpak). */
         for (guint i = 0; i < ids->len && !args; i++) {

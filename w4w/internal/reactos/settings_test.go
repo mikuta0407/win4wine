@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"win4wine/w4w/internal/exit"
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/testkit"
 	"win4wine/w4w/internal/textenc"
@@ -25,7 +26,7 @@ func reactosAssets(t *testing.T, file string) string {
 	if assets == "" {
 		assets = filepath.Join("..", "..", "..", ".local/assets-reactos")
 	}
-	if !shellprefix.IsFile(filepath.Join(assets, file)) {
+	if !files.IsFile(filepath.Join(assets, file)) {
 		t.Skipf("no %s (set W4W_REACTOS_ASSETS to `w4w extract-reactos`'s output)", filepath.Join(assets, file))
 	}
 	return assets
@@ -148,7 +149,7 @@ func TestPlaceSettingsNewPrefix(t *testing.T) {
 	if got := readString(t, filepath.Join(p.system(), "timedate.cpl")); got != "ReactOS timedate" {
 		t.Errorf("timedate.cpl %q", got)
 	}
-	if shellprefix.Exists(filepath.Join(p.system(), "w32time.dll")) {
+	if files.Exists(filepath.Join(p.system(), "w32time.dll")) {
 		t.Error("ReactOS's w32time.dll is placed")
 	}
 }

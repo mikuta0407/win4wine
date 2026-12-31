@@ -11,10 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 
-	"win4wine/w4w/internal/argparse"
-	"win4wine/w4w/internal/exit"
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/cli"
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 )
@@ -29,11 +27,8 @@ func gitApply(source, patch string, check bool, options ...string) (bool, error)
 	// A source without its own .git (an unpacked tarball) must not be taken
 	// for a subdirectory of an enclosing repository: git apply would then
 	// skip every path outside it and still succeed.
-	resolved, err := pypath.Resolve(source)
-	if err != nil {
-		return false, err
-	}
-	env := winerun.Env(nil, "GIT_CEILING_DIRECTORIES="+pypath.Parent(resolved))
+	resolved := files.Resolve(source)
+	env := winerun.Env(nil, "GIT_CEILING_DIRECTORIES="+filepath.Dir(resolved))
 	cmd := append([]string{"git", "-C", source, "apply"}, options...)
 	cmd = append(cmd, patch)
 	var stderr strings.Builder
@@ -42,7 +37,7 @@ func gitApply(source, patch string, check bool, options ...string) (bool, error)
 		return false, err
 	}
 	if status != 0 && !check {
-		return false, &runtimeError{pypath.Name(patch) + ": " + pystr.Strip(stderr.String())}
+		return false, &runtimeError{filepath.Base(patch) + ": " + strings.TrimSpace(stderr.String())}
 	}
 	return status == 0, nil
 }
@@ -65,7 +60,7 @@ func patchPaths(patches []string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		for _, line := range pystr.SplitLines(text) {
+		for _, line := range textenc.Lines(text) {
 			var names []string
 			if strings.HasPrefix(line, "+++ b/") || strings.HasPrefix(line, "--- a/") {
 				names = []string{strings.SplitN(line[6:], "\t", 2)[0]}
@@ -78,7 +73,7 @@ func patchPaths(patches []string) ([]string, error) {
 			}
 			for _, name := range names {
 				unsafe := strings.HasPrefix(name, "/")
-				for _, part := range pypath.Parts(name) {
+				for _, part := range strings.Split(name, "/") {
 					if part == ".." {
 						unsafe = true
 					}
@@ -86,7 +81,7 @@ func patchPaths(patches []string) ([]string, error) {
 				if unsafe {
 					return nil, &runtimeError{"Unsafe patch path: " + name}
 				}
-				p := pypath.Clean(name)
+				p := filepath.Clean(name)
 				if !seen[p] {
 					seen[p] = true
 					paths = append(paths, p)
@@ -97,38 +92,6 @@ func patchPaths(patches []string) ([]string, error) {
 	return paths, nil
 }
 
-func copy2(source, target string) error {
-	info, err := os.Stat(source)
-	if err != nil {
-		return err
-	}
-	in, err := os.Open(source)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o666)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(out, in); err != nil {
-		out.Close()
-		return err
-	}
-	if err := out.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(target, info.Mode().Perm()); err != nil {
-		return err
-	}
-	return os.Chtimes(target, info.ModTime(), info.ModTime())
-}
-
-func isFile(path string) bool {
-	info, err := os.Stat(path)
-	return err == nil && info.Mode().IsRegular()
-}
-
 // seriesPatches are the patches the series file of DIRECTORY names.
 func seriesPatches(directory string) ([]string, error) {
 	text, err := readText(filepath.Join(directory, "series"))
@@ -136,9 +99,9 @@ func seriesPatches(directory string) ([]string, error) {
 		return nil, err
 	}
 	var patches []string
-	for _, line := range pystr.SplitLines(text) {
-		if pystr.Strip(line) != "" && !strings.HasPrefix(pystr.LStrip(line), "#") {
-			patches = append(patches, pypath.Join(directory, pystr.Strip(line)))
+	for _, line := range textenc.Lines(text) {
+		if strings.TrimSpace(line) != "" && !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			patches = append(patches, filepath.Join(directory, strings.TrimSpace(line)))
 		}
 	}
 	return patches, nil
@@ -147,14 +110,8 @@ func seriesPatches(directory string) ([]string, error) {
 // EnsureSeries is the names of the patches of DIRECTORY's series missing
 // from SOURCE; with APPLY they are applied.
 func EnsureSeries(source, directory string, apply bool) ([]string, error) {
-	source, err := pypath.Resolve(source)
-	if err != nil {
-		return nil, err
-	}
-	directory, err = pypath.Resolve(directory)
-	if err != nil {
-		return nil, err
-	}
+	source = files.Resolve(source)
+	directory = files.Resolve(directory)
 	patches, err := seriesPatches(directory)
 	if err != nil {
 		return nil, err
@@ -174,14 +131,12 @@ func EnsureSeries(source, directory string, apply bool) ([]string, error) {
 			return err
 		}
 		for _, relative := range paths {
-			original, copied := pypath.Join(source, relative), pypath.Join(temp, relative)
-			if isFile(original) {
+			original, copied := filepath.Join(source, relative), filepath.Join(temp, relative)
+			if files.IsFile(original) {
 				if err := os.MkdirAll(filepath.Dir(copied), 0o777); err != nil {
 					return err
 				}
-				if err := copy2(original, copied); err != nil {
-					return err
-				}
+				files.Clone(original, copied)
 			}
 		}
 		// Later patches can modify earlier hunks. Undo them on the copy first.
@@ -227,7 +182,7 @@ func EnsureSeries(source, directory string, apply bool) ([]string, error) {
 	}
 	names := make([]string, len(missing))
 	for i, p := range missing {
-		names[i] = pypath.Name(p)
+		names[i] = filepath.Base(p)
 	}
 	return names, nil
 }
@@ -237,18 +192,18 @@ func EnsureSeries(source, directory string, apply bool) ([]string, error) {
 func Digest(directories []string) (string, error) {
 	h := sha256.New()
 	for _, directory := range directories {
-		series, err := readText(pypath.Join(directory, "series"))
+		series, err := readText(filepath.Join(directory, "series"))
 		if err != nil {
 			return "", err
 		}
 		h.Write([]byte(series))
-		for _, line := range pystr.SplitLines(series) {
-			if pystr.Strip(line) != "" && !strings.HasPrefix(pystr.LStrip(line), "#") {
-				data, err := os.ReadFile(pypath.Join(directory, pystr.Strip(line)))
+		for _, line := range textenc.Lines(series) {
+			if strings.TrimSpace(line) != "" && !strings.HasPrefix(strings.TrimSpace(line), "#") {
+				data, err := os.ReadFile(filepath.Join(directory, strings.TrimSpace(line)))
 				if err != nil {
 					return "", err
 				}
-				h.Write([]byte(pystr.Strip(line)))
+				h.Write([]byte(strings.TrimSpace(line)))
 				h.Write([]byte{0})
 				h.Write(data)
 			}
@@ -259,34 +214,28 @@ func Digest(directories []string) (string, error) {
 
 // Main runs `w4w patch-state [SOURCE PATCHES] [--apply] [--digest PATCHES...]`.
 func Main(args []string) int {
-	parser := argparse.New("w4w patch-state", "Detect an ordered, overlapping patch series without changing local edits.")
-	parser.Positional("source", argparse.Arg{Nargs: "?"})
-	parser.Positional("patches", argparse.Arg{Nargs: "?"})
-	parser.Option(argparse.Arg{Action: argparse.StoreTrue}, "--apply")
-	parser.Option(argparse.Arg{Nargs: "+", Metavar: "PATCHES",
-		Help: "print a digest of these patch directories and exit"}, "--digest")
-	ns, failure := parser.Parse(args)
-	if failure != nil {
-		return failure.Code
-	}
-	if dirs := ns.Strings("digest"); len(dirs) > 0 {
-		d, err := Digest(dirs)
+	fs := cli.New("w4w patch-state", "SOURCE PATCHES", "Detect an ordered, overlapping patch series without changing local edits.")
+	apply := fs.Bool("apply", false, "apply the missing patches")
+	digest := fs.Bool("digest", false, "print a digest of the patch directories given, any number of them")
+	given := cli.Parse(fs, args, 1, -1)
+	if *digest {
+		d, err := Digest(given)
 		if err != nil {
 			panic(err)
 		}
 		fmt.Println(d)
 		return 0
 	}
-	if ns.String("source") == "" || ns.String("patches") == "" {
-		return parser.Error("give the source and the patch directory").Code
+	if len(given) != 2 {
+		cli.Fail(fs, "give the source and the patch directory")
 	}
-	missing, err := EnsureSeries(ns.String("source"), ns.String("patches"), ns.Bool("apply"))
+	missing, err := EnsureSeries(given[0], given[1], *apply)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Patch series validation failed: %s\n", exit.OSError(err))
+		fmt.Fprintf(os.Stderr, "Patch series validation failed: %s\n", err)
 		return 1
 	}
 	for _, name := range missing {
-		if ns.Bool("apply") {
+		if *apply {
 			fmt.Println("Applied " + name)
 		} else {
 			fmt.Println("Missing " + name)

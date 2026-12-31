@@ -1,7 +1,7 @@
 #!/bin/bash
 # Set up the XP shell session on this Debian 13 machine, from a fresh install
 # (Arch Linux and its derivatives such as CachyOS: the packages come from pacman;
-# Fedora: from dnf).
+# Fedora: from dnf; Solus, experimental: from eopkg).
 #
 #   scripts/setup.sh --shell xp --media PATH [--greeter | --no-greeter] [--theme luna|classic]
 #                    [--dpi N] [--font-smoothing standard|cleartype] [--wayland]
@@ -313,6 +313,12 @@ if [[ -f $root/.win4wine-nix ]]; then
 elif [[ -e /etc/NIXOS ]]; then
     printf 'On NixOS win4wine is a module, and win4wine-setup sets up a shell: see docs/nixos.md\n' >&2
     exit 2
+elif command -v eopkg >/dev/null && [[ $(. /etc/os-release; echo "${ID:-}") == solus ]]; then
+    # Before pacman: Solus's package "pacman" is the Pac-Man game.
+    distro=solus
+    printf 'Warning: Solus is experimental\n' >&2
+    [[ $greeter == no ]] || { printf -- '--greeter is not available on Solus yet\n' >&2; exit 2; }
+    [[ $wayland == no ]] || { printf -- '--wayland is not available on Solus yet\n' >&2; exit 2; }
 elif command -v pacman >/dev/null && ! command -v apt-get >/dev/null; then
     distro=arch
 elif command -v dnf >/dev/null && ! command -v apt-get >/dev/null; then
@@ -361,6 +367,8 @@ install_input_method() {
     elif [[ $distro == fedora ]]; then
         fedora_install fcitx5 fcitx5-mozc fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6 fcitx5-configtool \
             google-noto-sans-cjk-fonts
+    elif [[ $distro == solus ]]; then
+        printf 'Japanese input is not set up on Solus yet: install fcitx5 and a Japanese font yourself\n'
     else
         missing=()
         for package in fcitx5 fcitx5-mozc fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 \
@@ -532,6 +540,49 @@ fedora_packages() {
     [[ $(systemctl get-default) == graphical.target ]] || sudo systemctl set-default graphical.target
 }
 
+# The same packages on Solus (eopkg).
+solus_install() {
+    local package installed missing=()
+    installed=$(eopkg list-installed -N | awk '{ print $1 }')
+    for package in "$@"; do
+        grep -qxF -- "$package" <<< "$installed" || missing+=("$package")
+    done
+    if ((${#missing[@]})); then
+        sudo eopkg install -y "${missing[@]}"
+    else
+        printf 'All installed\n'
+    fi
+}
+solus_packages() {
+    packages=(
+        git ca-certs curl xz
+        # Wine's libraries (pulseaudio has libpulse; the sound server is PipeWire)
+        libx11 libxext libxrender libxrandr libxi libxcursor libxinerama libxcomposite libxfixes
+        freetype2 fontconfig libgnutls libglvnd alsa-lib pulseaudio dbus systemd libunwind
+        # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
+        gstreamer gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-bad
+        gstreamer-plugins-ugly gstreamer-plugin-libav
+        # extraction, prefix creation
+        cabextract 7zip xorg-server-xvfb xauth
+        # the session: X, root cursor, keyboard layout, Mouse Properties' settings
+        # (xinput). Solus has no xterm.
+        xorg-server xorg-driver-input-libinput xsetroot setxkbmap xinput
+        # the programs in C (bridge-wm/*.c, session/*.c, greeter/*.c)
+        libxcb glib2 gdk-pixbuf librsvg pango libcairo wayland libxkbcommon
+        # My Network Places, "Mount" and USB sticks, network drives (samba has smbclient)
+        avahi nss-mdns udisks polkit gvfs samba
+        # Printers. Solus has no cups-pdf.
+        cups system-config-printer
+        pipewire wireplumber
+    )
+    solus_install "${packages[@]}"
+    command -v xterm >/dev/null ||
+        printf 'Warning: Solus has no xterm: the recovery terminal and the messages of the session do not show\n' >&2
+    # Solus's display manager is the target of display-manager.service in /usr/lib.
+    systemctl cat display-manager.service >/dev/null 2>&1 ||
+        printf 'Warning: there is no display manager; install one to log in to the session\n' >&2
+}
+
 # debian_install NAME...: those that are missing, where NAME may be a library
 # that the 64-bit time_t transition (Debian 13, Ubuntu 24.04) renamed to NAMEt64
 debian_install() {
@@ -576,6 +627,19 @@ build_packages() {
             freetype-devel fontconfig-devel gnutls-devel libglvnd-devel alsa-lib-devel pulseaudio-libs-devel \
             dbus-devel systemd-devel cups-devel gstreamer1-devel gstreamer1-plugins-base-devel \
             libxcb-devel glib2-devel gdk-pixbuf2-devel pango-devel cairo-devel
+    elif [[ $distro == solus ]]; then
+        # The component system.devel: Solus's basic development tools (gcc, make, flex, gettext, ...)
+        if [[ $(eopkg list-available -N -U -c system.devel) == *' - '* ]]; then
+            sudo eopkg install -y -c system.devel
+        fi
+        solus_install mingw-w64 mingw-w64-gcc mingw-w64-binutils mingw-w64-32bit \
+            libx11-devel libxext-devel libxrender-devel libxrandr-devel libxi-devel libxcursor-devel \
+            libxinerama-devel libxcomposite-devel libxfixes-devel \
+            freetype2-devel fontconfig-devel libgnutls-devel libglvnd-devel alsa-lib-devel pulseaudio-devel \
+            cups-devel gstreamer-devel gstreamer-plugins-base-devel \
+            libxcb-devel glib2-devel gdk-pixbuf-devel pango-devel libcairo-devel wayland-devel
+        # mingw-w64-binutils adds this folder to PATH, but only from the next login on.
+        [[ :$PATH: == *:/usr/share/mingw-w64/bin:* ]] || export PATH=$PATH:/usr/share/mingw-w64/bin
     else
         # (gettext: msgfmt, for Wine's own programs and dialogs in the session's
         # language; libxcomposite-dev: Direct3D and OpenGL drawn into child windows,
@@ -596,6 +660,8 @@ if [[ $distro == arch ]]; then
     arch_packages
 elif [[ $distro == fedora ]]; then
     fedora_packages
+elif [[ $distro == solus ]]; then
+    solus_packages
 elif [[ $distro == nixos ]]; then
     printf 'NixOS: from the configuration of the system\n'
 else
@@ -696,7 +762,7 @@ fi
 if [[ $distro != nixos ]]; then  # (to the end of the printers)
 # Sharing a folder is a Samba usershare, which needs the group of their
 # folder (from the next logon): Debian's sambashare, Fedora's usershares
-# (samba-usershares). On Arch Linux usershares are not set up, and the
+# (samba-usershares). On Arch Linux and Solus usershares are not set up, and the
 # Sharing tab says that sharing is unavailable. Sharing is the XP and
 # Windows 2000 shells' (w4w extras and w4w win2k register its provider): the
 # other shells leave Samba's configuration alone.
@@ -711,10 +777,10 @@ if [[ ( $shell == xp || $shell == win2k ) && -f /etc/samba/smb.conf ]] && comman
     printf 'SELinux: letting Samba share folders in home folders (samba_enable_home_dirs)\n'
     sudo setsebool -P samba_enable_home_dirs on
 fi
-# Managing printers needs this group (Debian's lpadmin, Arch Linux's sys), and
+# Managing printers needs this group (Debian's and Solus's lpadmin, Arch Linux's sys), and
 # then no password (from the next logon).
 printers=lpadmin
-[[ $distro == debian ]] || printers=sys
+[[ $distro == debian || $distro == solus ]] || printers=sys
 if getent group $printers >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx $printers; then
     sudo usermod -aG $printers "$(id -un)"
 fi
@@ -729,7 +795,11 @@ fi
 # program gave (TitlePref 1): cups-pdf's default takes the PostScript title,
 # which Wine writes in the Windows code page, and a Japanese one became
 # "203e_203X_..." (octal escapes).
-if ! { sudo systemctl enable --now cups.socket cups.path cups.service &&
+if [[ $distro == solus ]]; then
+    sudo systemctl enable --now cups.socket cups.path cups.service ||
+        printf 'Warning: CUPS could not be started (see journalctl -u cups)\n' >&2
+    printf 'No PDF printer: Solus has no cups-pdf\n'
+elif ! { sudo systemctl enable --now cups.socket cups.path cups.service &&
        { LC_ALL=C lpstat -v 2>/dev/null | grep -q 'cups-pdf:/' ||
          sudo lpadmin -p PDF -E -v cups-pdf:/ "${pdf_model[@]}" -o printer-is-shared=no -o TitlePref-default=1; } &&
        { LC_ALL=C lpstat -d 2>/dev/null | grep -q '^system default destination:' || sudo lpadmin -d PDF; }; }; then
@@ -827,6 +897,8 @@ if [[ $distro != nixos ]] && ! w4w_release; then
             sudo pacman -S --needed --noconfirm go
         elif [[ $distro == fedora ]]; then
             sudo dnf install -y golang
+        elif [[ $distro == solus ]]; then
+            solus_install golang
         else
             # Where golang-go is older (Ubuntu 24.04: 1.22; Debian 12: 1.19), the
             # versioned package if the system has one (Ubuntu 24.04's updates)
@@ -856,6 +928,38 @@ if ! "$w4w" xattr-probe "$HOME"; then
     printf '         the ea_inode feature for the long access lists of shared folders: see INSTALL.md.\n' >&2
 fi
 
+# extract_media WANT OUTPUT COMMAND [OPTIONS...]: `w4w COMMAND` takes the files from $media.
+# An ISO that has the path WANT is read in place, mounted in a mount namespace that only
+# this w4w is in: the mount goes with it, however it ends. Where that does not work
+# (containers), w4w copies from the ISO to TMPDIR, kept out of a small /tmp.
+# (On NixOS nothing here uses sudo.)
+extract_media() {
+    local want=$1 output=$2
+    shift 2
+    mkdir -p "$local/tmp"
+    # sudo keeps little of the environment; 7z needs the locale for the names.
+    set -- env PATH="$PATH" LC_ALL="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" TMPDIR="$local/tmp" "$w4w" "$@"
+    if [[ ! -f $media || $distro == nixos ]] || ! sudo unshare -m true 2>/dev/null; then
+        "$@" "$media" "$output"
+        return
+    fi
+    mkdir -p "$local/tmp/iso"
+    # ISO 9660 before UDF, as w4w (ExtractISO). The files' own permissions may keep the user out.
+    sudo unshare -m bash -c '
+        media=$1 mount=$2 want=$3 uid=$4 gid=$5 output=$6
+        shift 6
+        for type in "iso9660 -o overriderockperm" udf; do
+            mount -t $type -o loop,ro,nosuid,nodev,mode=0444,dmode=0555 "$media" "$mount" 2>/dev/null || continue
+            if [[ -n $(cd "$mount" && find . -maxdepth 2 -ipath "./$want") ]]; then
+                media=$mount
+                break
+            fi
+            umount "$mount"
+        done
+        exec setpriv --reuid "$uid" --regid "$gid" --init-groups "$@" "$media" "$output"
+    ' bash "$media" "$local/tmp/iso" "$want" "$(id -u)" "$(id -g)" "$output" "$@"
+}
+
 # Before Wine, whose build can take hours: a medium that is not XP with SP3 ends the setup here.
 if [[ $shell == xp ]]; then
     step 'XP files'
@@ -873,9 +977,7 @@ if [[ $shell == xp ]]; then
         printf 'Extracted already: %s\n' "$assets"
     else
         need_media
-        # 7z needs room for the whole medium; keep it out of a small /tmp.
-        mkdir -p "$local/tmp"
-        TMPDIR=$local/tmp "$w4w" extract "$media" "$assets"
+        extract_media i386 "$assets" extract
     fi
     # Files that XP Explorer's additions brought, for an extraction made before them.
     read -r -a added <<< "$("$w4w" extract --missing "$assets")"
@@ -885,13 +987,12 @@ if [[ $shell == xp ]]; then
             [[ ${added[i]} != boot ]] || unset "added[i]"
         done
     fi
-    if [[ -z $media && ${added[*]} == help ]]; then
-        printf 'The help of the dialogs ("What'"'"'s This?") needs the ISO: give it with --media to add it\n'
+    if [[ -z $media && ${added[*]} =~ ^(web/wallpaper|help|web/wallpaper help)$ ]]; then
+        printf 'XP'"'"'s other wallpapers or the help of the dialogs ("What'"'"'s This?") need the ISO: give it with --media to add them\n'
     elif ((${#added[@]})); then
         need_media
         printf 'Adding %s to the extraction\n' "${added[*]}"
-        mkdir -p "$local/tmp"
-        TMPDIR=$local/tmp "$w4w" extract "${added[@]/#/--only=}" "$media" "$assets"
+        extract_media i386 "$assets" extract "${added[@]/#/--only=}"
     fi
     lang=$("$w4w" media --warn "$assets")
     case $lang in
@@ -968,14 +1069,35 @@ in_use() {
         sleep 1
     done
 }
-# prepare_template COMMAND...: what the login does to a shell's prefix after an
-# update, now, where a new Wine does not wait for the login
+# choose_template_wine: the Wine for what is done to $prefix from here on. A new
+# one that waits for the session to end already works on the template, in which
+# no session runs, from the place where it waits. The present one would take the
+# template back to its own version. template_ready=no: all of it is the login's.
+choose_template_wine() {
+    template_wine=$wine template_ready=yes gently=()
+    [[ -n $template ]] || template_ready=no
+    [[ $wine_waits == yes ]] || return 0
+    # On ARM64 Box64's Wine names .local/wine-install; --wine-install gives a Wine of its own.
+    if [[ -z $template || $arm64 == yes || -n $prebuilt ]] || in_use "$template"; then
+        template_ready=no
+        return 0
+    fi
+    template_wine=$wine_next/bin/wine
+    gently=(nice -n 10)  # the user goes on working
+}
+# prepare_template COMMAND...: what the login does to a shell's prefix after an update, now
 prepare_template() {
-    [[ -n $template && $wine_waits == no ]] || return 0
+    [[ $template_ready == yes ]] || return 0
     printf 'Preparing the shell (log: %s)\n' "$prefix_log"
-    WIN4WINE_LOCALE=$locale xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" "$@" "$prefix" --wine "$wine" >> "$prefix_log" 2>&1 ||
+    WIN4WINE_LOCALE=$locale "${gently[@]}" xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" "$@" "$prefix" --wine "$template_wine" >> "$prefix_log" 2>&1 ||
         { tail -20 "$prefix_log" >&2; printf 'Preparing the shell failed; see %s\n' "$prefix_log" >&2; exit 1; }
-    WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+    WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
+}
+# template_outdated PREFIX WINE: the login still has to update PREFIX for WINE
+template_outdated() {
+    local time
+    time=$(stat -c %Y "$(dirname "$(dirname "$2")")/share/wine/wine.inf" 2>/dev/null) || return 1
+    [[ $(tr -d '\r' 2>/dev/null < "$1/.update-timestamp") != "$time" ]]
 }
 # leave_settings: the theme, the DPI and the font smoothing cannot change under
 # a running session (only Windows 7's theme can); a new template, in which none
@@ -1162,7 +1284,7 @@ fi
 if [[ $distro != nixos ]]; then  # (to the end of polkit's helper)
 # Only folders shared from XP (and Windows 2000), visitors acting as an account of their own, and
 # the session may start and stop Samba (session/samba-setup.c; "--undo" takes
-# it back). Arch Linux's samba comes without an smb.conf: sharing stays off there.
+# it back). Arch Linux's and Solus's samba come without /etc/samba/smb.conf: sharing stays off there.
 if [[ ( $shell == xp || $shell == win2k ) && -f /etc/samba/smb.conf ]] && ! sudo "$local/bridge/samba-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/samba-setup" --user "$(id -un)"
 fi
@@ -1222,26 +1344,27 @@ if [[ $shell == xp ]]; then
     fi
     [[ ! -f $prefix/.theme-pending ]] || theme_given=yes
     leave_settings
+    choose_template_wine
     if [[ $theme_given == yes ]]; then
-        WINEPREFIX=$prefix WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' \
+        WINEPREFIX=$prefix WINE=$template_wine xvfb-run -a -s '-screen 0 1280x800x24' \
             "$w4w" display --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)" \
             >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'Setting the theme failed; see .local/prefix.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         rm -f "$prefix/.theme-pending"
         printf 'Theme: %s\n' "$theme"
     fi
     if [[ -n $dpi ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix.log" 2>&1 ||
+        WINEPREFIX=$prefix WINE=$template_wine "$w4w" display --dpi "$dpi" >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'Setting the DPI failed; see .local/prefix.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
     if [[ -n $smoothing ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --font-smoothing "$smoothing" \
+        WINEPREFIX=$prefix WINE=$template_wine "$w4w" display --font-smoothing "$smoothing" \
             >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'Setting the font smoothing failed; see .local/prefix.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         printf 'Font smoothing: %s\n' "$smoothing"
     fi
     # XP Explorer's additions (w4w extras): the notification area's
@@ -1250,15 +1373,16 @@ if [[ $shell == xp ]]; then
     # left column and Regional and Language Options, whose input languages
     # start as the system's keyboard layout. Again when they change or after
     # a Wine build.
-    # They need the prefix to themselves: under a running session, the next
+    # They need the prefix to themselves: where a session runs in it, the next
     # login adds them (additions_wait, below).
-    if [[ $wine_waits == no ]] && "$w4w" extras "$prefix" --check "$wine"; then
+    if [[ $wine_waits == no || $template_ready == yes ]] && "$w4w" extras "$prefix" --check "$template_wine"; then
         printf 'XP Explorer additions: up to date\n'
-    elif [[ $wine_waits == yes ]] || in_use "$prefix"; then
+    elif [[ $wine_waits == yes && $template_ready == no ]] || in_use "$prefix"; then
         printf 'XP Explorer additions: the next login adds them\n'
     else
         printf 'Adding the XP Explorer additions (log: .local/prefix.log)\n'
-        "$root/scripts/xp-additions.sh" "$prefix" "$wine" >> "$local/prefix.log" 2>&1 ||
+        touch "$prefix/.additions-pending"  # should this be cut off
+        "${gently[@]}" "$root/scripts/xp-additions.sh" "$prefix" "$template_wine" >> "$local/prefix.log" 2>&1 ||
             { tail -20 "$local/prefix.log" >&2; printf 'The XP Explorer additions failed; see .local/prefix.log\n' >&2; exit 1; }
         printf 'Added\n'
     fi
@@ -1272,10 +1396,8 @@ elif [[ $shell == win7 ]]; then
         printf 'Extracted already: %s\n' "$assets"
     else
         need_media
-        # 7z needs room for install.wim; keep it out of a small /tmp.
-        mkdir -p "$local/tmp"
         rm -rf "$assets.new"
-        TMPDIR=$local/tmp "$w4w" extract-win7 "$media" "$assets.new"
+        extract_media sources/install.wim "$assets.new" extract-win7
         # An earlier extraction: replaced; the prefix's stage takes the new files.
         rm -rf "$assets"
         mv "$assets.new" "$assets"
@@ -1288,8 +1410,9 @@ elif [[ $shell == win7 ]]; then
     choose_prefix win7 "$local/prefix-win7" win7-shell.json
     prefix_log=$local/prefix-win7.log
     leave_settings
+    choose_template_wine
     if [[ -f $prefix/win7-shell.json && $theme_given == yes ]]; then
-        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" win7 theme "$prefix" "$theme" --wine "$wine" \
+        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" win7 theme "$prefix" "$theme" --wine "$template_wine" \
             >> "$local/prefix-win7.log" 2>&1 ||
             { tail -20 "$local/prefix-win7.log" >&2; printf 'Setting the theme failed; see .local/prefix-win7.log\n' >&2; exit 1; }
         printf 'Theme: %s\n' "$theme"
@@ -1303,9 +1426,9 @@ elif [[ $shell == win7 ]]; then
         printf 'Created %s\n' "$prefix"
     fi
     if [[ -n $dpi ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix-win7.log" 2>&1 ||
+        WINEPREFIX=$prefix WINE=$template_wine "$w4w" display --dpi "$dpi" >> "$local/prefix-win7.log" 2>&1 ||
             { tail -20 "$local/prefix-win7.log" >&2; printf 'Setting the DPI failed; see .local/prefix-win7.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
     prepare_template win7 stage
@@ -1321,9 +1444,8 @@ elif [[ $shell == win2k ]]; then
         printf 'The help of the dialogs ("What'"'"'s This?") needs the ISO: give it with --media to add it\n'
     else
         need_media
-        mkdir -p "$local/tmp"
         rm -rf "$assets.new"
-        TMPDIR=$local/tmp "$w4w" extract-win2k "$media" "$assets.new"
+        extract_media i386 "$assets.new" extract-win2k
         rm -rf "$assets"
         mv "$assets.new" "$assets"
     fi
@@ -1335,6 +1457,7 @@ elif [[ $shell == win2k ]]; then
     choose_prefix win2k "$local/prefix-win2k" win2k-shell.json
     prefix_log=$local/prefix-win2k.log
     leave_settings
+    choose_template_wine
     if [[ -f $prefix/win2k-shell.json ]]; then
         printf 'Created already: %s\n' "$prefix"
     else
@@ -1345,9 +1468,9 @@ elif [[ $shell == win2k ]]; then
         printf 'Created %s\n' "$prefix"
     fi
     if [[ -n $dpi ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix-win2k.log" 2>&1 ||
+        WINEPREFIX=$prefix WINE=$template_wine "$w4w" display --dpi "$dpi" >> "$local/prefix-win2k.log" 2>&1 ||
             { tail -20 "$local/prefix-win2k.log" >&2; printf 'Setting the DPI failed; see .local/prefix-win2k.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
     prepare_template win2k stage
@@ -1372,6 +1495,7 @@ else
     choose_prefix reactos "$local/prefix-reactos" reactos-shell.json
     prefix_log=$local/prefix-reactos.log
     leave_settings
+    choose_template_wine
     if [[ ! -f $prefix/reactos-shell.json ]]; then
         [[ ! -e $prefix ]] || { printf '%s exists but is incomplete; move it away and run again\n' "$prefix" >&2; exit 1; }
         xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" reactos create "$assets" "$prefix" \
@@ -1379,7 +1503,7 @@ else
             { tail -20 "$local/prefix-reactos.log" >&2; printf 'Prefix creation failed; see .local/prefix-reactos.log\n' >&2; exit 1; }
         printf 'Created %s\n' "$prefix"
     elif [[ $theme_given == yes ]]; then
-        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" reactos theme "$prefix" "$theme" --wine "$wine" \
+        xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" reactos theme "$prefix" "$theme" --wine "$template_wine" \
             >> "$local/prefix-reactos.log" 2>&1 ||
             { tail -20 "$local/prefix-reactos.log" >&2; printf 'Setting the theme failed; see .local/prefix-reactos.log\n' >&2; exit 1; }
         printf 'Theme: %s\n' "$theme"
@@ -1387,9 +1511,9 @@ else
         printf 'Created already: %s\n' "$prefix"
     fi
     if [[ -n $dpi ]]; then
-        WINEPREFIX=$prefix WINE=$wine "$w4w" display --dpi "$dpi" >> "$local/prefix-reactos.log" 2>&1 ||
+        WINEPREFIX=$prefix WINE=$template_wine "$w4w" display --dpi "$dpi" >> "$local/prefix-reactos.log" 2>&1 ||
             { tail -20 "$local/prefix-reactos.log" >&2; printf 'Setting the DPI failed; see .local/prefix-reactos.log\n' >&2; exit 1; }
-        WINEPREFIX=$prefix "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+        WINEPREFIX=$prefix "$(dirname "$template_wine")/wineserver" -w 2>/dev/null || true
         printf 'DPI: %s\n' "$dpi"
     fi
     prepare_template reactos stage
@@ -1650,10 +1774,23 @@ fi
 printf 'Logs of the session: ~/.local/state/win4wine/\n'
 [[ $boot_failed == no ]] ||
     printf '*** Changing the startup and shutdown screens failed: see "Startup and shutdown screens" above ***\n' >&2
+# The shells whose next login updates their prefix: those that this run was not
+# for, and the ones it had to leave
+waiting=()
+new=$wine
+[[ $wine_waits == no || -n $prebuilt ]] || new=$wine_next/bin/wine
+for name in xp win7 win2k reactos; do
+    [[ -f $local/shells/$name/$name-shell.json ]] || continue
+    case $name in xp) title=XP ;; win7) title='Windows 7' ;; win2k) title='Windows 2000' ;; reactos) title=ReactOS ;; esac
+    if template_outdated "$local/shells/$name" "$new" || [[ $name == xp && $additions_wait == yes ]]; then
+        waiting+=("$title")
+    fi
+done
+[[ $wine_waits == no ]] || printf 'The running session keeps its present Wine until you log out.\n'
 # Last, so that it is not missed
-if [[ $wine_waits == yes || $additions_wait == yes || $import_waits == yes ]]; then
-    printf '\n*** The next login%s takes longer than usual ***\n' "$([[ $wine_waits == yes || $import_waits == yes ]] || echo ' to the XP shell')"
-    [[ $wine_waits == no ]] || printf 'The running session keeps its present Wine until you log out; the update finishes at the next login.\n'
+if [[ ${#waiting[@]} -gt 0 || $import_waits == yes || ( -z $template && ( $wine_waits == yes || $additions_wait == yes ) ) ]]; then
+    printf '\n*** The next login%s takes longer than usual ***\n' \
+        "$([[ ${#waiting[@]} -eq 0 || $import_waits == yes || -z $template ]] || { printf ' to the shell of '; printf '%s\n' "${waiting[@]}" | paste -sd, | sed 's/,/, /g'; })"
     printf 'That login shows its welcome screen for a minute or more, several minutes on a slow machine.\n'
     printf 'Please wait, and do not turn the computer off. Later logins are as fast as before.\n'
 fi

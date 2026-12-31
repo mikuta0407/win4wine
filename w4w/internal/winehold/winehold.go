@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 
 	"win4wine/w4w/internal/exit"
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/shellprefix"
 )
 
@@ -27,7 +28,7 @@ const usage = `usage: w4w wine-hold PREFIX --wine WINE   keep Wine from updating
 // Hold tells whether PREFIX was outdated for WINE, and if so has left it
 // held (shellprefix.HoldWineUpdate).
 func Hold(prefix, wine string) (bool, error) {
-	if !shellprefix.IsFile(filepath.Join(prefix, "system.reg")) {
+	if !files.IsFile(filepath.Join(prefix, "system.reg")) {
 		return false, exit.Fail("%s is not a prefix", prefix)
 	}
 	if !shellprefix.WineOutdated(prefix, wine) {

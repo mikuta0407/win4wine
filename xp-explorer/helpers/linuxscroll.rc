@@ -1,0 +1,40 @@
+/* The Scrolling page of Mouse Properties (linuxscroll.c), in the user's language. */
+#include <windows.h>
+#include "linuxscroll.h"
+
+#pragma code_page(65001)
+
+LANGUAGE LANG_ENGLISH, SUBLANG_DEFAULT
+IDD_SCROLL DIALOGEX 0, 0, 246, 200
+STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "Scrolling"
+FONT 8, "MS Shell Dlg"
+BEGIN
+    GROUPBOX "Touchpad", -1, 7, 7, 232, 76
+    AUTOCHECKBOX "&Tap to click", IDC_TAP, 16, 21, 214, 10, WS_TABSTOP
+    AUTOCHECKBOX "Reverse the scrolling &direction", IDC_TOUCHPAD, 16, 35, 214, 10, WS_TABSTOP
+    LTEXT "With this on, the content moves the way your fingers move.", IDC_TOUCHPAD_HINT, 16, 50, 214, 26
+    LTEXT "No touchpad was found.", IDC_NO_TOUCHPAD, 16, 50, 214, 26, NOT WS_VISIBLE
+    GROUPBOX "Mouse", -1, 7, 91, 232, 62
+    AUTOCHECKBOX "&Reverse the scrolling direction", IDC_MOUSE, 16, 105, 214, 10, WS_TABSTOP
+    LTEXT "With this on, turning the wheel toward you scrolls up.", IDC_MOUSE_HINT, 16, 120, 214, 26
+    LTEXT "These settings apply to Linux applications too.", -1, 7, 162, 232, 18
+END
+
+/* The font of the other pages of Mouse Properties in Japanese XP, 2000 and 7. */
+LANGUAGE LANG_JAPANESE, SUBLANG_DEFAULT
+IDD_SCROLL DIALOGEX 0, 0, 246, 200
+STYLE DS_SHELLFONT | WS_CHILD | WS_DISABLED | WS_CAPTION
+CAPTION "スクロール"
+FONT 9, "MS UI Gothic"
+BEGIN
+    GROUPBOX "タッチパッド", -1, 7, 7, 232, 76
+    AUTOCHECKBOX "タップでクリックする(&C)", IDC_TAP, 16, 21, 214, 10, WS_TABSTOP
+    AUTOCHECKBOX "スクロールの向きを逆にする(&T)", IDC_TOUCHPAD, 16, 35, 214, 10, WS_TABSTOP
+    LTEXT "オンにすると、指を動かした向きに画面の内容が動きます。", IDC_TOUCHPAD_HINT, 16, 50, 214, 26
+    LTEXT "タッチパッドが見つかりません。", IDC_NO_TOUCHPAD, 16, 50, 214, 26, NOT WS_VISIBLE
+    GROUPBOX "マウス", -1, 7, 91, 232, 62
+    AUTOCHECKBOX "スクロールの向きを逆にする(&M)", IDC_MOUSE, 16, 105, 214, 10, WS_TABSTOP
+    LTEXT "オンにすると、ホイールを手前に回したときに上へスクロールします。", IDC_MOUSE_HINT, 16, 120, 214, 26
+    LTEXT "この設定は Linux のアプリにも効きます。", -1, 7, 162, 232, 18
+END

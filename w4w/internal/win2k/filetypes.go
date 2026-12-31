@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xpreg"
 )
@@ -139,7 +139,7 @@ func typesText(hivecls, mshtml, presentText, lang string) string {
 	var b strings.Builder
 	b.WriteString(regHeader)
 	for class, name := range xpreg.WineNames {
-		if key, ok := present.Get(pystr.Lower(root + class)); ok && key.Values[xpreg.NoneName] == quoted(name) {
+		if key, ok := present.Get(strings.ToLower(root + class)); ok && key.Values[xpreg.NoneName] == quoted(name) {
 			delete(key.Values, xpreg.NoneName)
 		}
 	}
@@ -245,11 +245,11 @@ func (p *prefix) fileTypes(assets string) {
 	hivecls, mshtml := "", ""
 	var err error
 	// (An extract before version 47 has no HIVECLS.INF.)
-	if inf := filepath.Join(assets, "setup/hivecls.inf"); isFile(inf) {
+	if inf := filepath.Join(assets, "setup/hivecls.inf"); files.IsFile(inf) {
 		hivecls, err = xpreg.ReadINF(inf)
 		must(err)
 	}
-	if dll := filepath.Join(assets, "resources/mshtml.dll"); isFile(dll) {
+	if dll := filepath.Join(assets, "resources/mshtml.dll"); files.IsFile(dll) {
 		mshtml, err = xpreg.Reginst(dll, codepage(p.lang))
 		must(err)
 	}

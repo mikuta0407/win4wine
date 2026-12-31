@@ -16,7 +16,7 @@ import (
 )
 
 // Version is the profile's version: a prefix that has another is updated.
-const Version = 30
+const Version = 31
 
 // FontProfile is the key of our opt-in Japanese XP Luna font profile.
 const FontProfile = `HKCU\Software\Win4Wine\ThemeProfiles\JapaneseXPLuna`
@@ -127,7 +127,7 @@ func InstallClassicFonts(run RunFunc, exists ExistsFunc, language string) error 
 	}
 	font, ok := ClassicFonts[language]
 	if !ok {
-		panic("KeyError: " + language)
+		panic("unknown language: " + language)
 	}
 	for _, f := range []struct {
 		name   string
@@ -254,6 +254,13 @@ func Install(run RunFunc, exists ExistsFunc, language string) (err error) {
 		r("reg", "add", `HKCU\Control Panel\Desktop\WindowMetrics`, "/v", "IconSpacing",
 			"/t", "REG_SZ", "/d", "-1170", "/f")
 		r("reg", "add", marker, "/v", "IconSpacing", "/t", "REG_DWORD", "/d", "1", "/f")
+	}
+	// The DPI that the fonts of WindowMetrics are for. XP's themeui.dll scales
+	// them at logon when the screen's DPI is another, and leaves them alone
+	// without the value: after `w4w display --dpi` the captions and menus kept
+	// their size at 96 DPI. themeui.dll writes it itself from then on.
+	if metrics := `HKCU\Control Panel\Desktop\WindowMetrics`; !exists(metrics, "AppliedDPI") {
+		r("reg", "add", metrics, "/v", "AppliedDPI", "/t", "REG_DWORD", "/d", "96", "/f")
 	}
 	// XP's default user desktop: Bliss stretched over the screen. `w4w stage`
 	// copies the user's extracted Bliss.jpg and converts it to Wallpaper1.bmp
