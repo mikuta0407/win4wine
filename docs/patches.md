@@ -164,6 +164,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `ntdll-battery-energy-units` | ntdll: 容量を Wh で報告する電池（sysfs の `energy_full`、`energy_now`、`power_now`。ThinkPad やレッツノートなど）の残量を読む。前は `charge_*` だけを読み、こうした電池は `GetSystemPowerStatus` でいつも 100 % だった | すべて |
 | `urlmon-filter-mime-type` | urlmon: MIME フィルターが知らせる出力の種類（`BINDSTATUS_FILTERREPORTMIMETYPE`。記載あり）を、入力の種類の代わりにプログラムへ伝える。XP でデスクトップのアイコンを隠すと、デスクトップは Desktop.htt のページになり、shell32 のフィルターが text/webviewhtml を text/html に変える。前は text/webviewhtml のまま伝わり、ページがデスクトップでなく別のウィンドウに開いた（`tests/mime-filter.c`） | すべて（別の種類を知らせるフィルターだけ） |
 | `urlmon-filter-release` | urlmon: 読み込みが終わったら MIME フィルターを解放する。前はフィルターと読み込みのオブジェクトが互いを参照したまま残り、ファイルも開いたままだった。XP はアイコンを隠したデスクトップの壁紙を変えるとき、Desktop.htt を共有なしで開いて書き直すので、失敗して前の壁紙のままだった（`tests/mime-filter.c`） | すべて（MIME フィルターを通す読み込みだけ） |
+| `urlmon-read-reference` | urlmon: 読み込みの途中で別のスレッドが Terminate を呼んでも、参照の数を合わせる。前は Read が持っていない参照を 1 つ解放し、使用中のオブジェクトが消えた。XP の「画面のプロパティ」で JPEG の壁紙を選ぶと、ときどき落ちた（`tests/read-terminate.c`） | すべて |
 | `ole32-drag-scroll-effect` | ole32: ドラッグ中にドロップ先が返す `DROPEFFECT_SCROLL` を、許されない効果と一緒に消さない。実 XP SP3 で測った挙動と同じ。XP のデスクトップは「移動＋スクロール」を返し、ごみ箱は「リンク」だけを許すので、前はごみ箱だけデスクトップの上で動かせなかった（`tests/drop-effects.c`） | すべて（ドロップ先がスクロールを返すドラッグだけ） |
 
 ### `shell-base`: 外部シェルの基盤
