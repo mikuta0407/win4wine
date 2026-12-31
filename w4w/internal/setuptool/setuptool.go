@@ -36,7 +36,20 @@ type Tool struct {
 	Config string // ~/.config/win4wine
 	Home   string
 	env    []string
+	inAll  bool           // started from an installation for all users: XP runs
+	owner  *systemInstall // whose installation for all users this is, for the other users
 }
+
+// systemInstall is .local/session.json of an installation for all users
+// (scripts/system-install.sh): the checkout that it was copied from.
+type systemInstall struct {
+	Checkout string `json:"checkout"`
+	User     string `json:"user"`
+	Version  string `json:"version"`
+	Locale   string `json:"locale"`
+}
+
+const systemRoot = "/opt/win4wine"
 
 type shell struct {
 	key, name, session, config, assets, prefix string
@@ -82,7 +95,43 @@ func open() (*Tool, error) {
 	if config == "" {
 		config = filepath.Join(home, ".config")
 	}
-	return &Tool{Root: root, System: os.Getenv("WIN4WINE_TEST_ROOT"), Config: filepath.Join(config, "win4wine"), Home: home, env: environment(home)}, nil
+	t := &Tool{Root: root, System: os.Getenv("WIN4WINE_TEST_ROOT"), Config: filepath.Join(config, "win4wine"), Home: home, env: environment(home)}
+	var system systemInstall
+	if load(filepath.Join(root, ".local/session.json"), &system) {
+		t.inAll = true
+		// Its files are root's. Who made it updates their checkout, and it with that.
+		if owns(filepath.Join(system.Checkout, ".local/bin/w4w")) {
+			t.Root = system.Checkout
+		} else {
+			t.owner = &system
+		}
+	}
+	return t, nil
+}
+
+func owns(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == os.Getuid()
+}
+
+// forAll is the installation for all users that was made from this checkout, or nil.
+func (t *Tool) forAll() *systemInstall {
+	var system systemInstall
+	if t.owner == nil && load(filepath.Join(t.System+systemRoot, ".local/session.json"), &system) && system.Checkout == t.Root {
+		return &system
+	}
+	return nil
+}
+
+func (t *Tool) ownerText(w words) string {
+	if t.owner.User == "" {
+		return w.say("更新は、win4wine をインストールした人が行います", "Whoever installed win4wine updates it")
+	}
+	return fmt.Sprintf(w.say("更新は、インストールした %s が行います", "%s, who installed win4wine, updates it"), t.owner.User)
 }
 
 // environment is what the programs started here get: the login's variables
@@ -139,7 +188,16 @@ func (t *Tool) nixText(w words) string {
 		"On NixOS, the configuration of the system (nixos-rebuild) updates win4wine, and win4wine-setup in a terminal adds a shell.")
 }
 
-func (t *Tool) state(name string) string { return filepath.Join(t.Root, ".local/setup-tool", name) }
+func (t *Tool) state(name string) string {
+	if t.owner != nil {
+		dir := os.Getenv("XDG_STATE_HOME")
+		if dir == "" {
+			dir = filepath.Join(t.Home, ".local/state")
+		}
+		return filepath.Join(dir, "win4wine/setup-tool", name)
+	}
+	return filepath.Join(t.Root, ".local/setup-tool", name)
+}
 
 func (t *Tool) command(name string, args ...string) *exec.Cmd {
 	c := exec.Command(name, args...)
@@ -223,7 +281,9 @@ func flag(b bool) int {
 // installed says whether the shell can be logged in to.
 func (t *Tool) installed(s *shell) bool {
 	_, err := os.Stat(filepath.Join(t.Config, s.config))
-	return err == nil && (t.nix() || t.exists("/usr/share/xsessions/"+s.session+".desktop"))
+	// One for all users has no settings of this user before their first login.
+	there := err == nil || s.key == "xp" && t.forAll() != nil
+	return there && (t.nix() || t.exists("/usr/share/xsessions/"+s.session+".desktop"))
 }
 
 // language is "ja" or "en" (or the media's own), "" for a shell that is not there.
@@ -232,7 +292,11 @@ func (t *Tool) language(s *shell) string {
 		Locale string `json:"locale"`
 	}
 	if !load(filepath.Join(t.Config, s.config), &config) {
-		return ""
+		system := t.forAll()
+		if s.key != "xp" || system == nil {
+			return ""
+		}
+		config.Locale = system.Locale
 	}
 	language, _, _ := strings.Cut(config.Locale, "_")
 	return language
@@ -242,6 +306,9 @@ func (t *Tool) language(s *shell) string {
 func (t *Tool) current() string {
 	if name := os.Getenv("WIN4WINE_SHELL"); find(name) != nil {
 		return name
+	}
+	if t.inAll {
+		return "xp"
 	}
 	var state struct {
 		Active string `json:"active"`
@@ -288,6 +355,9 @@ func onWayland() bool { return os.Getenv("XDG_SESSION_TYPE") == "wayland" }
 
 // hasWayland tells whether SH has a Wayland session beside its X11 one.
 func (t *Tool) hasWayland(sh *shell) bool {
+	if t.owner != nil {
+		return false // it runs from the checkout, which is not this user's
+	}
 	file := "wayland-sessions/" + sh.session + "-wayland.desktop"
 	if t.nix() { // a folder of the display manager's, which the session has in its data folders
 		for _, dir := range filepath.SplitList(os.Getenv("XDG_DATA_DIRS")) {
@@ -311,6 +381,9 @@ func (t *Tool) status(w words, a *answer) {
 	a.add("version", t.inUse())
 	a.add("daily", flag(s.Daily))
 	a.add("master", flag(s.Master))
+	if t.owner != nil {
+		a.add("managed", t.ownerText(w))
+	}
 	current := t.current()
 	next, wayland := t.next()
 	a.add("current", current)
@@ -552,7 +625,7 @@ func (t *Tool) serveFile(path string) int {
 // daily looks for a newer version once a day and has the window tell of it,
 // each version once a day at most.
 func (t *Tool) daily() int {
-	if t.nix() || !t.settings().Daily || t.busy() {
+	if t.nix() || t.owner != nil || !t.settings().Daily || t.busy() {
 		return 0
 	}
 	var last struct {

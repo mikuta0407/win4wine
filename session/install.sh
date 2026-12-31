@@ -38,7 +38,9 @@ wrapper=$(mktemp)
 trap 'rm -f "$wrapper"' EXIT
 # /usr/local/bin/NAME-session: the X11 session of a shell, with CONFIG, if not session.json
 x11_session() {
-    local name=$1 config=${2:-}
+    local name=$1 config=${2:-} root=$root
+    # The XP shell of all users (scripts/system-install.sh); the others run from the checkout.
+    [[ $name != xp-shell || -z ${WIN4WINE_SYSTEM_ROOT:-} ]] || root=$WIN4WINE_SYSTEM_ROOT
     if [[ -n $config ]]; then
         printf '#!/bin/bash\nexec %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/%s" "$@"\n' \
             "$root/.local/bridge/supervisor" "$config" > "$wrapper"

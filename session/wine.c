@@ -10,10 +10,12 @@
  * The shell is the one set up with setup.sh (~/.config/win4wine); with more
  * than one, the one used last, or --shell's (not another's while a session
  * runs). In a terminal of the session, plain "wine" has all
- * this already; this runs it unchanged there.
+ * this already; this runs it unchanged there. A shell of another install (XP's
+ * for all users in /opt/win4wine, the others' in a checkout) is left to that
+ * install's win4wine-wine.
  *
  * Built as .local/bridge/win4wine-wine; session/install.sh puts a wrapper
- * into ~/.local/bin. */
+ * into ~/.local/bin, and scripts/system-install.sh one into /usr/local/bin. */
 #define _GNU_SOURCE
 #include "prefix-update.h"
 #include "shells.h"
@@ -24,6 +26,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static const char HELP[] =
@@ -98,26 +101,57 @@ static const Shell *active_in(const char *prefix)
     return shell;
 }
 
-/* The last session's shell, where all sessions run in one prefix (w4w
- * shared): its part is there now. */
+/* The last session's shell, where the sessions run in prefixes that shells share
+ * (w4w shared): its part is there now. With XP installed for all users, XP has a
+ * prefix beside that of the other shells; the one whose registry Wine wrote last
+ * counts. */
 static const Shell *active_shell(const char *directory, const Shell **found, size_t count)
 {
-    char *shared = NULL;
+    const Shell *last = NULL;
+    struct timespec newest = { 0 };
     for (size_t i = 0; i < count; i++) {
         char *file = g_build_filename(directory, found[i]->config, NULL), *problem = NULL;
         Json *config = json_read_file(file, &problem);
         const char *prefix = config && json_str(config, "template", NULL) ? json_str(config, "prefix", NULL) : NULL;
-        if (!prefix || (shared && strcmp(shared, prefix)))
+        if (!prefix)
             return NULL;
-        if (!shared)
-            shared = g_strdup(prefix);
+        char *registry = g_build_filename(prefix, "user.reg", NULL);
+        struct stat st;
+        if (active_in(prefix) == found[i] && !stat(registry, &st) &&
+            (!last || st.st_mtim.tv_sec > newest.tv_sec ||
+             (st.st_mtim.tv_sec == newest.tv_sec && st.st_mtim.tv_nsec > newest.tv_nsec))) {
+            last = found[i];
+            newest = st.st_mtim;
+        }
+        g_free(registry);
         json_free(config);
         g_free(problem);
         g_free(file);
     }
-    const Shell *shell = active_in(shared);
-    g_free(shared);
-    return shell;
+    return last;
+}
+
+/* Where the configured WINE is of another install than this program (.local of
+ * a checkout or of /opt/win4wine), runs that install's win4wine-wine: its
+ * programs fit its Wine and templates. Returns when this is the one. */
+static void run_its_own(const char *wine, const Shell *shell, char **args, int count)
+{
+    const char *local = wine ? g_strrstr(wine, "/.local/") : NULL;
+    if (!local)
+        return;
+    char *root = g_strndup(wine, local - wine);
+    char *program = g_build_filename(root, ".local/bridge/win4wine-wine", NULL);
+    char *theirs = resolve(program), *ours = resolve("/proc/self/exe");
+    if (theirs && ours && strcmp(theirs, ours) && !access(theirs, X_OK)) {
+        char **command = strv_new(theirs, "--shell", shell->key, NULL);
+        for (int i = 0; i < count; i++)
+            strv_append(&command, args[i]);
+        execv(theirs, command);
+    }
+    g_free(ours);
+    g_free(theirs);
+    g_free(program);
+    g_free(root);
 }
 
 /* The part of SHELL in the prefix of all shells (w4w shared): 0, or w4w's status. */
@@ -222,6 +256,7 @@ int main(int argc, char **argv)
     const char *configured = json_str(config, "shell", "xp");
     if (strcmp(configured, shell->key))
         return fail("%s is for the %s shell", file, configured);
+    run_its_own(json_str(config, "wine", NULL), shell, args, count);
     /* Another shell's session (--shell from its terminal) leaves none of its own opt-ins. */
     char **env = g_get_environ();
     char **base = g_new0(char *, g_strv_length(env) + 1);

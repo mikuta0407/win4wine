@@ -139,6 +139,11 @@ class Accounts(unittest.TestCase):
             done = self.run_setup(user=name)
             self.assertEqual(done.returncode, 1, name)
             self.assertFalse(self.system.exists(), name)
+        # Capitals, dots and a digit first are names (Fedora allows them); what needs quoting is not
+        for name in ('No-Such-User', 'no.such.user', '0-no-such-user'):
+            self.assertIn('No user', self.run_setup(user=name).stderr, name)
+        for name in ('-x', '.', '..', 'a"b', "a'b", 'a\\b', 'a\nb', 'a/b', 'a$'):
+            self.assertIn('Not a user name', self.run_setup(user=name).stderr, name)
         self.assertEqual(self.run_setup(user=None).returncode, 2)
         self.assertEqual(self.run_setup('--check', '--undo').returncode, 2)
 

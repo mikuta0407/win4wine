@@ -916,6 +916,21 @@ const char *checkout_root(void)
     return root;
 }
 
+char *settings_root(void)
+{
+    char *file = g_build_filename(checkout_root(), SYSTEM_CONFIG, NULL), *problem = NULL;
+    Json *config = is_file(file) ? json_read_file(file, &problem) : NULL;
+    const char *checkout = config ? json_str(config, "checkout", NULL) : NULL;
+    char *w4w = checkout ? g_build_filename(checkout, ".local/bin/w4w", NULL) : NULL;
+    struct stat st;
+    char *root = g_strdup(w4w && !stat(w4w, &st) && st.st_uid == getuid() ? checkout : checkout_root());
+    g_free(w4w);
+    json_free(config);
+    g_free(problem);
+    g_free(file);
+    return root;
+}
+
 char **strv_new(const char *first, ...)
 {
     GPtrArray *a = g_ptr_array_new();

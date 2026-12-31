@@ -772,7 +772,7 @@ static void show_status(const struct reply *reply)
 
         SendMessageW(list, LVM_SETITEMSTATE, current, (LPARAM)&item);
     }
-    EnableWindow(GetDlgItem(pages[1], ID_ADD), missing && !updating);
+    EnableWindow(GetDlgItem(pages[1], ID_ADD), missing && !updating && !value(reply, "managed", text, ARRAYSIZE(text)));
     selection_changed();
 }
 
@@ -791,12 +791,13 @@ static void show_check(const struct reply *reply)
     WCHAR latest[128], text[512];
     BOOL found = !reply->error && !value(reply, "error", text, ARRAYSIZE(text)), newer = number(reply, "available");
 
-    if (number(reply, "nixos"))
+    if (number(reply, "nixos") || value(reply, "managed", latest, ARRAYSIZE(latest)))
     {
         static const int unused[] = { ID_UPDATE, ID_CHECK, ID_DAILY, ID_MASTER };
         int i;
 
-        SetDlgItemTextW(pages[0], ID_HEAD, T("更新は NixOS の構成から行います", "NixOS's configuration updates it"));
+        SetDlgItemTextW(pages[0], ID_HEAD, number(reply, "nixos") ?
+                        T("更新は NixOS の構成から行います", "NixOS's configuration updates it") : latest);
         for (i = 0; i < (int)ARRAYSIZE(unused); i++) EnableWindow(GetDlgItem(pages[0], unused[i]), FALSE);
         return;
     }
@@ -837,7 +838,7 @@ static void log_off(void)
 
 static void job_changed(const struct reply *reply)
 {
-    WCHAR kind[16], status[16], target[64], text[256];
+    WCHAR kind[16], status[16], target[64], text[256], told[512];
     BOOL was = updating, done;
 
     value(reply, "job", kind, ARRAYSIZE(kind));
@@ -870,6 +871,8 @@ static void job_changed(const struct reply *reply)
     ask(window, OP_SEEN, L"seen", NULL);
     ask(window, OP_STATUS, L"status", NULL);
     look();
+    if (done && value(reply, "notice", told, ARRAYSIZE(told)))
+        MessageBoxW(progress ? progress : window, told, T("win4wine の設定", "win4wine Settings"), MB_OK | MB_ICONINFORMATION);
     if (done && number(reply, "jobswitch"))
     {
         value(reply, "target", target, ARRAYSIZE(target));

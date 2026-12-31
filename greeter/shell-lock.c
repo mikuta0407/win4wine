@@ -440,6 +440,8 @@ static void w2k_wrong(void)
 static void w2k_reset(void)
 {
     w2k->page = W2K_LOCKED;
+    w2k_place(w2k, W2K_LOCKED);
+    w2k_place(w2k, W2K_UNLOCK);
     g_string_truncate(w2k->password, 0);
     w2k_set_message(w2k, NULL, NULL);
     w2k->pressed = 0;
@@ -453,6 +455,8 @@ static void w2k_press(int width, int height, int x, int y)
         w2k->message_pressed = w2k_message_ok_hit(w2k, width, height, x, y);
         return;
     }
+    if (w2k_drag_press(w2k, width, height, x, y))
+        return;
     if (w2k->page != W2K_UNLOCK)
         return;
     guint32 target = w2k_hit(w2k, width, height, x, y);
@@ -510,6 +514,8 @@ static Action w2k_activate(guint32 id)
 
 static Action w2k_release(int width, int height, int x, int y)
 {
+    if (w2k_drag_release(w2k))
+        return NOTHING;
     if (w2k->message) {
         gboolean held = w2k->message_pressed;
         w2k->message_pressed = FALSE;
@@ -524,8 +530,8 @@ static Action w2k_release(int width, int height, int x, int y)
 
 static gboolean w2k_motion(int width, int height, int x, int y)
 {
-    (void)width, (void)height, (void)x, (void)y;
-    return FALSE;
+    (void)width, (void)height;
+    return w2k_drag_motion(w2k, x, y);
 }
 
 static Action w2k_key(const char *name, gunichar character, gboolean ctrl, gboolean alt, gboolean shift)
@@ -788,6 +794,10 @@ static int run(gboolean start_behind)
                     action = shell->release(width, height, e.xbutton.x_root, e.xbutton.y_root);
                 draw();
             } else if (e.type == MotionNotify) {
+                /* Only the last of the motions that wait, up to another event. */
+                XEvent next;
+                while (XPending(d) && (XPeekEvent(d, &next), next.type == MotionNotify))
+                    XNextEvent(d, &e);
                 if (shell->motion(width, height, e.xmotion.x_root, e.xmotion.y_root))
                     draw();
             } else if (e.type == VisibilityNotify && e.xvisibility.state != VisibilityUnobscured) {
