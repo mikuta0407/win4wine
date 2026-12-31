@@ -95,6 +95,10 @@ class Layout(unittest.TestCase):
             hits = render(Path(directory) / 'a.png', page='logon', expanded=True, points=points)['hits']
             # Cancel is disabled in msgina's logon dialog.
             self.assertEqual(set(hits), {0, USERNAME, PASSWORD, DIALUP, OK, SHUTDOWN, OPTIONS})
+            # Nothing sticks out of the dialog, whatever the media's language.
+            x, y, w, h = info['outer']
+            beside = [[x + w + 2, row] for row in range(y, y + h)]
+            self.assertEqual(set(render(Path(directory) / 'a.png', page='logon', points=beside)['hits']), {0})
             self.assertEqual(set(render(Path(directory) / 'a.png', page='welcome', points=points)['hits']), {0})
             self.assertEqual(set(render(Path(directory) / 'a.png', page='none', points=points)['hits']), {0})
 

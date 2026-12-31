@@ -100,6 +100,7 @@ Windows 2000 Professional SP4（SP4 を統合したもの）の ISO か、イン
 文字列を実行時に読んで、C で描きます（`greeter/w2kdialog.c`）。並べ方とフォントは、yuyukkuri さんが PR #14 で本物の
 Windows 2000 で測った規則（`greeter/w2kdialog.py`）を移したもので、ログオン、シャットダウン、お待ちください、
 Windows のセキュリティ、ログオフの各ダイアログは PR の Python の絵と 1 ピクセルまで同じです。
+部品の位置はメディアの言語のテンプレートから決めます。英語版のログオンのダイアログは、GUIdebook の本物の画面写真と比べて合わせました。
 
 - **ログオン画面**（`greeter/win2k-greeter.c`、`greeter/install.sh --win2k`）: 「Windows へログオン」のダイアログが
   最初から出て、この画面から前回ログオンしたユーザーの名前が入り、パスワードの欄に入力できます。「オプション」で広がり、「シャットダウン」で
