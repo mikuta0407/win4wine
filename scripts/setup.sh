@@ -1,7 +1,7 @@
 #!/bin/bash
 # Set up the XP shell session on this Debian 13 machine, from a fresh install
 # (Arch Linux and its derivatives such as CachyOS: the packages come from pacman;
-# Fedora: from dnf).
+# Fedora: from dnf; Solus, experimental: from eopkg).
 #
 #   scripts/setup.sh --shell xp --media PATH [--greeter | --no-greeter] [--theme luna|classic]
 #                    [--dpi N] [--font-smoothing standard|cleartype] [--wayland]
@@ -259,6 +259,12 @@ if [[ -f $root/.win4wine-nix ]]; then
 elif [[ -e /etc/NIXOS ]]; then
     printf 'On NixOS win4wine is a module, and win4wine-setup sets up a shell: see docs/nixos.md\n' >&2
     exit 2
+elif command -v eopkg >/dev/null && [[ $(. /etc/os-release; echo "${ID:-}") == solus ]]; then
+    # Before pacman: Solus's package "pacman" is the Pac-Man game.
+    distro=solus
+    printf 'Warning: Solus is experimental\n' >&2
+    [[ $greeter == no ]] || { printf -- '--greeter is not available on Solus yet\n' >&2; exit 2; }
+    [[ $wayland == no ]] || { printf -- '--wayland is not available on Solus yet\n' >&2; exit 2; }
 elif command -v pacman >/dev/null && ! command -v apt-get >/dev/null; then
     distro=arch
 elif command -v dnf >/dev/null && ! command -v apt-get >/dev/null; then
@@ -307,6 +313,8 @@ install_input_method() {
     elif [[ $distro == fedora ]]; then
         fedora_install fcitx5 fcitx5-mozc fcitx5-gtk3 fcitx5-gtk4 fcitx5-qt5 fcitx5-qt6 fcitx5-configtool \
             google-noto-sans-cjk-fonts
+    elif [[ $distro == solus ]]; then
+        printf 'Japanese input is not set up on Solus yet: install fcitx5 and a Japanese font yourself\n'
     else
         missing=()
         for package in fcitx5 fcitx5-mozc fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 \
@@ -476,6 +484,49 @@ fedora_packages() {
     [[ $(systemctl get-default) == graphical.target ]] || sudo systemctl set-default graphical.target
 }
 
+# The same packages on Solus (eopkg).
+solus_install() {
+    local package installed missing=()
+    installed=$(eopkg list-installed -N | awk '{ print $1 }')
+    for package in "$@"; do
+        grep -qxF -- "$package" <<< "$installed" || missing+=("$package")
+    done
+    if ((${#missing[@]})); then
+        sudo eopkg install -y "${missing[@]}"
+    else
+        printf 'All installed\n'
+    fi
+}
+solus_packages() {
+    packages=(
+        git ca-certs curl xz
+        # Wine's libraries (pulseaudio has libpulse; the sound server is PipeWire)
+        libx11 libxext libxrender libxrandr libxi libxcursor libxinerama libxcomposite libxfixes
+        freetype2 fontconfig libgnutls libglvnd alsa-lib pulseaudio dbus systemd libunwind
+        # (GStreamer: Windows Media decoding, e.g. the sounds of Windows 7's games)
+        gstreamer gstreamer-plugins-base gstreamer-plugins-good gstreamer-plugins-bad
+        gstreamer-plugins-ugly gstreamer-plugin-libav
+        # extraction, prefix creation
+        cabextract 7zip xorg-server-xvfb xauth
+        # the session: X, root cursor, keyboard layout, Mouse Properties' settings
+        # (xinput). Solus has no xterm.
+        xorg-server xorg-driver-input-libinput xsetroot setxkbmap xinput
+        # the programs in C (bridge-wm/*.c, session/*.c, greeter/*.c)
+        libxcb glib2 gdk-pixbuf librsvg pango libcairo wayland libxkbcommon
+        # My Network Places, "Mount" and USB sticks, network drives (samba has smbclient)
+        avahi nss-mdns udisks polkit gvfs samba
+        # Printers. Solus has no cups-pdf.
+        cups system-config-printer
+        pipewire wireplumber
+    )
+    solus_install "${packages[@]}"
+    command -v xterm >/dev/null ||
+        printf 'Warning: Solus has no xterm: the recovery terminal and the messages of the session do not show\n' >&2
+    # Solus's display manager is the target of display-manager.service in /usr/lib.
+    systemctl cat display-manager.service >/dev/null 2>&1 ||
+        printf 'Warning: there is no display manager; install one to log in to the session\n' >&2
+}
+
 # debian_install NAME...: those that are missing, where NAME may be a library
 # that the 64-bit time_t transition (Debian 13, Ubuntu 24.04) renamed to NAMEt64
 debian_install() {
@@ -520,6 +571,19 @@ build_packages() {
             freetype-devel fontconfig-devel gnutls-devel libglvnd-devel alsa-lib-devel pulseaudio-libs-devel \
             dbus-devel systemd-devel cups-devel gstreamer1-devel gstreamer1-plugins-base-devel \
             libxcb-devel glib2-devel gdk-pixbuf2-devel pango-devel cairo-devel
+    elif [[ $distro == solus ]]; then
+        # The component system.devel: Solus's basic development tools (gcc, make, flex, gettext, ...)
+        if [[ $(eopkg list-available -N -U -c system.devel) == *' - '* ]]; then
+            sudo eopkg install -y -c system.devel
+        fi
+        solus_install mingw-w64 mingw-w64-gcc mingw-w64-binutils mingw-w64-32bit \
+            libx11-devel libxext-devel libxrender-devel libxrandr-devel libxi-devel libxcursor-devel \
+            libxinerama-devel libxcomposite-devel libxfixes-devel \
+            freetype2-devel fontconfig-devel libgnutls-devel libglvnd-devel alsa-lib-devel pulseaudio-devel \
+            cups-devel gstreamer-devel gstreamer-plugins-base-devel \
+            libxcb-devel glib2-devel gdk-pixbuf-devel pango-devel libcairo-devel wayland-devel
+        # mingw-w64-binutils adds this folder to PATH, but only from the next login on.
+        [[ :$PATH: == *:/usr/share/mingw-w64/bin:* ]] || export PATH=$PATH:/usr/share/mingw-w64/bin
     else
         # (gettext: msgfmt, for Wine's own programs and dialogs in the session's
         # language; libxcomposite-dev: Direct3D and OpenGL drawn into child windows,
@@ -540,6 +604,8 @@ if [[ $distro == arch ]]; then
     arch_packages
 elif [[ $distro == fedora ]]; then
     fedora_packages
+elif [[ $distro == solus ]]; then
+    solus_packages
 elif [[ $distro == nixos ]]; then
     printf 'NixOS: from the configuration of the system\n'
 else
@@ -639,7 +705,7 @@ fi
 if [[ $distro != nixos ]]; then  # (to the end of the printers)
 # Sharing a folder is a Samba usershare, which needs the group of their
 # folder (from the next logon): Debian's sambashare, Fedora's usershares
-# (samba-usershares). On Arch Linux usershares are not set up, and the
+# (samba-usershares). On Arch Linux and Solus usershares are not set up, and the
 # Sharing tab says that sharing is unavailable. Sharing is the XP and
 # Windows 2000 shells' (w4w extras and w4w win2k register its provider): the
 # other shells leave Samba's configuration alone.
@@ -654,10 +720,10 @@ if [[ ( $shell == xp || $shell == win2k ) && -f /etc/samba/smb.conf ]] && comman
     printf 'SELinux: letting Samba share folders in home folders (samba_enable_home_dirs)\n'
     sudo setsebool -P samba_enable_home_dirs on
 fi
-# Managing printers needs this group (Debian's lpadmin, Arch Linux's sys), and
+# Managing printers needs this group (Debian's and Solus's lpadmin, Arch Linux's sys), and
 # then no password (from the next logon).
 printers=lpadmin
-[[ $distro == debian ]] || printers=sys
+[[ $distro == debian || $distro == solus ]] || printers=sys
 if getent group $printers >/dev/null && ! id -nG "$(id -un)" | tr ' ' '\n' | grep -qx $printers; then
     sudo usermod -aG $printers "$(id -un)"
 fi
@@ -672,7 +738,11 @@ fi
 # program gave (TitlePref 1): cups-pdf's default takes the PostScript title,
 # which Wine writes in the Windows code page, and a Japanese one became
 # "203e_203X_..." (octal escapes).
-if ! { sudo systemctl enable --now cups.socket cups.path cups.service &&
+if [[ $distro == solus ]]; then
+    sudo systemctl enable --now cups.socket cups.path cups.service ||
+        printf 'Warning: CUPS could not be started (see journalctl -u cups)\n' >&2
+    printf 'No PDF printer: Solus has no cups-pdf\n'
+elif ! { sudo systemctl enable --now cups.socket cups.path cups.service &&
        { LC_ALL=C lpstat -v 2>/dev/null | grep -q 'cups-pdf:/' ||
          sudo lpadmin -p PDF -E -v cups-pdf:/ "${pdf_model[@]}" -o printer-is-shared=no -o TitlePref-default=1; } &&
        { LC_ALL=C lpstat -d 2>/dev/null | grep -q '^system default destination:' || sudo lpadmin -d PDF; }; }; then
@@ -770,6 +840,8 @@ if [[ $distro != nixos ]] && ! w4w_release; then
             sudo pacman -S --needed --noconfirm go
         elif [[ $distro == fedora ]]; then
             sudo dnf install -y golang
+        elif [[ $distro == solus ]]; then
+            solus_install golang
         else
             # Where golang-go is older (Ubuntu 24.04: 1.22; Debian 12: 1.19), the
             # versioned package if the system has one (Ubuntu 24.04's updates)
@@ -799,6 +871,38 @@ if ! "$w4w" xattr-probe "$HOME"; then
     printf '         the ea_inode feature for the long access lists of shared folders: see INSTALL.md.\n' >&2
 fi
 
+# extract_media WANT OUTPUT COMMAND [OPTIONS...]: `w4w COMMAND` takes the files from $media.
+# An ISO that has the path WANT is read in place, mounted in a mount namespace that only
+# this w4w is in: the mount goes with it, however it ends. Where that does not work
+# (containers), w4w copies from the ISO to TMPDIR, kept out of a small /tmp.
+# (On NixOS nothing here uses sudo.)
+extract_media() {
+    local want=$1 output=$2
+    shift 2
+    mkdir -p "$local/tmp"
+    # sudo keeps little of the environment; 7z needs the locale for the names.
+    set -- env PATH="$PATH" LC_ALL="${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" TMPDIR="$local/tmp" "$w4w" "$@"
+    if [[ ! -f $media || $distro == nixos ]] || ! sudo unshare -m true 2>/dev/null; then
+        "$@" "$media" "$output"
+        return
+    fi
+    mkdir -p "$local/tmp/iso"
+    # ISO 9660 before UDF, as w4w (ExtractISO). The files' own permissions may keep the user out.
+    sudo unshare -m bash -c '
+        media=$1 mount=$2 want=$3 uid=$4 gid=$5 output=$6
+        shift 6
+        for type in "iso9660 -o overriderockperm" udf; do
+            mount -t $type -o loop,ro,nosuid,nodev,mode=0444,dmode=0555 "$media" "$mount" 2>/dev/null || continue
+            if [[ -n $(cd "$mount" && find . -maxdepth 2 -ipath "./$want") ]]; then
+                media=$mount
+                break
+            fi
+            umount "$mount"
+        done
+        exec setpriv --reuid "$uid" --regid "$gid" --init-groups "$@" "$media" "$output"
+    ' bash "$media" "$local/tmp/iso" "$want" "$(id -u)" "$(id -g)" "$output" "$@"
+}
+
 # Before Wine, whose build can take hours: a medium that is not XP with SP3 ends the setup here.
 if [[ $shell == xp ]]; then
     step 'XP files'
@@ -816,9 +920,7 @@ if [[ $shell == xp ]]; then
         printf 'Extracted already: %s\n' "$assets"
     else
         need_media
-        # 7z needs room for the whole medium; keep it out of a small /tmp.
-        mkdir -p "$local/tmp"
-        TMPDIR=$local/tmp "$w4w" extract "$media" "$assets"
+        extract_media i386 "$assets" extract
     fi
     # Files that XP Explorer's additions brought, for an extraction made before them.
     read -r -a added <<< "$("$w4w" extract --missing "$assets")"
@@ -827,8 +929,7 @@ if [[ $shell == xp ]]; then
     elif ((${#added[@]})); then
         need_media
         printf 'Adding %s to the extraction\n' "${added[*]}"
-        mkdir -p "$local/tmp"
-        TMPDIR=$local/tmp "$w4w" extract "${added[@]/#/--only=}" "$media" "$assets"
+        extract_media i386 "$assets" extract "${added[@]/#/--only=}"
     fi
     lang=$("$w4w" media --warn "$assets")
     case $lang in
@@ -1120,7 +1221,7 @@ fi
 if [[ $distro != nixos ]]; then  # (to the end of polkit's helper)
 # Only folders shared from XP (and Windows 2000), visitors acting as an account of their own, and
 # the session may start and stop Samba (session/samba-setup.c; "--undo" takes
-# it back). Arch Linux's samba comes without an smb.conf: sharing stays off there.
+# it back). Arch Linux's and Solus's samba come without /etc/samba/smb.conf: sharing stays off there.
 if [[ ( $shell == xp || $shell == win2k ) && -f /etc/samba/smb.conf ]] && ! sudo "$local/bridge/samba-setup" --user "$(id -un)" --check; then
     sudo "$local/bridge/samba-setup" --user "$(id -un)"
 fi
@@ -1232,10 +1333,8 @@ elif [[ $shell == win7 ]]; then
         printf 'Extracted already: %s\n' "$assets"
     else
         need_media
-        # 7z needs room for install.wim; keep it out of a small /tmp.
-        mkdir -p "$local/tmp"
         rm -rf "$assets.new"
-        TMPDIR=$local/tmp "$w4w" extract-win7 "$media" "$assets.new"
+        extract_media sources/install.wim "$assets.new" extract-win7
         # An earlier extraction: replaced; the prefix's stage takes the new files.
         rm -rf "$assets"
         mv "$assets.new" "$assets"
@@ -1282,9 +1381,8 @@ elif [[ $shell == win2k ]]; then
         printf 'The help of the dialogs ("What'"'"'s This?") needs the ISO: give it with --media to add it\n'
     else
         need_media
-        mkdir -p "$local/tmp"
         rm -rf "$assets.new"
-        TMPDIR=$local/tmp "$w4w" extract-win2k "$media" "$assets.new"
+        extract_media i386 "$assets.new" extract-win2k
         rm -rf "$assets"
         mv "$assets.new" "$assets"
     fi

@@ -25,7 +25,7 @@
 | Samba（XP） | 共有用に `/etc/samba/smb.conf` を変更します（下記） |
 | ユーザーアカウント（XP、7） | Windows の画面から Linux のアカウントを変更するための補助プログラムを追加します |
 | win4wine の設定 | アップデートとシェルの追加を行う補助プログラムを追加します |
-| プリンタ | CUPS を有効にします。プリンタが無い場合は、PDF を作成するプリンタ「PDF」を追加します |
+| プリンタ | CUPS を有効にします。プリンタが無い場合は、PDF を作成するプリンタ「PDF」を追加します（cups-pdf が無い Solus を除く） |
 | 仮想マシンの画面 | 一部の仮想グラフィックカードで、X の描画方法を変更します（下記） |
 | 言語 | シェルの言語のロケール（`ja_JP.UTF-8` または `en_US.UTF-8`）を生成します |
 
@@ -37,7 +37,7 @@
 - 自分のユーザーを、共有に必要なグループ（Debian 系は `sambashare`、Fedora は `usershares`）に追加します。
 - `smbd` と `nmbd` を自分のユーザーで起動・停止できるようにします（`/etc/polkit-1/rules.d/50-win4wine-samba.rules`）。
 - Fedora では、SELinux の `samba_enable_home_dirs` を有効にします。
-- Arch Linux には `smb.conf` が無いため、共有は使えません。
+- Arch Linux と Solus には `/etc/samba/smb.conf` が無いため、共有は使えません。
 
 ### 管理者用の補助プログラム
 
@@ -53,7 +53,7 @@
 
 ### プリンタ
 
-自分のユーザーを、プリンタを管理するグループ（Debian 系は `lpadmin`、Arch Linux と Fedora は `sys`）に追加します。
+自分のユーザーを、プリンタを管理するグループ（Debian 系と Solus は `lpadmin`、Arch Linux と Fedora は `sys`）に追加します。
 
 プリンタの追加には、Linux の「プリンタの設定」（`system-config-printer`）を使ってください。Windows のドライバーでは印刷できないため、XP の「プリンタの追加」は表示されません。
 
@@ -274,6 +274,14 @@ docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user -e SHELL_LANG=
 ```sh
 docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
     -v /path/to/xp.iso:/media.iso:ro win4wine xp
+```
+
+最初のセットアップでは、ISO の中身（Windows 7 では約 2.9 GB）をボリュームに一時的にコピーします。Linux では、ISO を先にマウントしてフォルダを渡すと、コピーしません。
+
+```sh
+sudo mount -o loop,ro /path/to/win7.iso /mnt
+docker run --rm -it -p 127.0.0.1:6080:6080 -v win4wine:/home/user \
+    -v /mnt:/media.iso:ro win4wine win7
 ```
 
 | `docker run` のオプション | 説明 |
