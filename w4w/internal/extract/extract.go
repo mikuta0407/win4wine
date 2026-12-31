@@ -540,7 +540,7 @@ func (x *extractor) copyAccessories() {
 func wallpapers(inf *xpcomponents.Inf) *omap.Map[string, string] {
 	out := omap.New[string, string]()
 	for _, c := range inf.Copies("DefaultInstall") {
-		if c.Directory == "10" && pystr.Lower(c.Subfolder) == `web\wallpaper` && c.Source != "bliss.jpg" {
+		if c.Directory == "10" && strings.ToLower(c.Subfolder) == `web\wallpaper` && c.Source != "bliss.jpg" {
 			out.Set(c.Source, c.Target)
 		}
 	}
@@ -549,7 +549,7 @@ func wallpapers(inf *xpcomponents.Inf) *omap.Map[string, string] {
 
 func (x *extractor) copyWallpapers() {
 	p := filepath.Join(x.output, wallpaperGroup, "shl_img.inf")
-	if !IsFile(p) {
+	if !files.IsFile(p) {
 		return
 	}
 	inf, err := xpcomponents.Read(p)
