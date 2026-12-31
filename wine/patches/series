@@ -564,3 +564,4 @@ wine-fixes/kernelbase-GetOsSafeBootMode.patch
 text-gdi/win32u-external-stretch-dpi-unaware.patch
 shell-base/user32-wineboot-external-ask-before-session-end.patch
 wine-fixes/win32u-track-mouse-leave-transparent-child.patch
+win7-control-panel/setupapi-win7-system-devices.patch
