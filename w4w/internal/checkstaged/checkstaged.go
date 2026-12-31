@@ -10,12 +10,10 @@ import (
 	"bytes"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"unicode/utf8"
 
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
-	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
 )
 
@@ -34,20 +32,16 @@ func Main(args []string) int {
 		if len(raw) == 0 {
 			continue
 		}
-		// raw.decode(): a name that is not UTF-8 stops the script.
 		if !utf8.Valid(raw) {
-			panic(fmt.Errorf("'utf-8' codec can't decode %s", pystr.Repr(textenc.Latin1(raw))))
+			panic(fmt.Errorf("a name that is not UTF-8: %q", raw))
 		}
 		name := string(raw)
 		content := output("git", "show", ":"+name)
-		parent := pypath.Parent(name)
+		parent := filepath.Dir(name)
 		image := (parent == "docs/images" && bytes.HasPrefix(content, []byte("\x89PNG\r\n\x1a\n"))) ||
-			(parent == "resources" && pypath.Suffix(name) == ".ico" && bytes.HasPrefix(content, []byte{0, 0, 1, 0}))
-		first := ""
-		if parts := pypath.Parts(name); len(parts) > 0 {
-			first = parts[0]
-		}
-		suffix := strings.ToLower(pypath.Suffix(name))
+			(parent == "resources" && filepath.Ext(name) == ".ico" && bytes.HasPrefix(content, []byte{0, 0, 1, 0}))
+		first, _, _ := strings.Cut(name, "/")
+		suffix := strings.ToLower(filepath.Ext(name))
 		refused := false
 		switch first {
 		case "localres", ".local", "runtime", "build", "vendor":

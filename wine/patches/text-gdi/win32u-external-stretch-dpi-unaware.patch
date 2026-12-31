@@ -1,0 +1,110 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, user32: stretch the DPI unaware programs of the user in the external shells
+
+Purpose: a program that does not follow the DPI has the size of the others.
+Windows behavior: since Vista, a program that does not say that it is DPI
+aware is laid out at 96 DPI and its windows are stretched (documented, "High
+DPI Desktop Application Development on Windows"); a user can turn that off
+for one program, which writes the layer HIGHDPIAWARE to AppCompatFlags.
+Wine before: win32u-external-xp-dpi made every program of the session system
+DPI aware, as XP has no DPI virtualization. The shell and the programs of its
+Windows draw at any DPI, but many installed ones stayed as small as at 96 DPI.
+Change: only the programs in ShellPaths (see ntdll-program-windows-version)
+are made DPI aware, all without that value. The others are as in Wine: their
+manifest or SetProcessDPIAware decides. Without a manifest's word, a program
+that links to DirectDraw, Direct3D, DirectInput, OpenGL, Glide or SDL stays DPI
+aware too: a stretched game that sets an 800x600 mode at 144 DPI finds a screen
+of 533x400, and draws beyond it. The layers HIGHDPIAWARE and
+DPIUNAWARE go first as before (w4w display --scaling).
+Evidence: tests/dpi-stretch.c, built with a dpiAware manifest, with DirectDraw and
+with neither, at 144 DPI in the XP, 2000, 7 and ReactOS shells.
+Scope: the external shells with a shared prefix; at 96 DPI nothing changes.
+---
+ dlls/user32/sysparams.c | 16 ++++++++++++++++
+ dlls/win32u/sysparams.c | 32 ++++++++++++++++++++++++++++++--
+ 2 files changed, 46 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
+index 2942d75d298..ce0c16b3322 100644
+--- a/dlls/user32/sysparams.c
++++ b/dlls/user32/sysparams.c
+@@ -157,6 +157,20 @@ void release_display_dc( HDC hdc )
+     LeaveCriticalSection( &display_dc_section );
+ }
+ 
++/* win4wine: whether the program is a game, by the libraries that it and its
++ * DLLs link to, all of which are mapped by now. Stretched, a game that sets an
++ * 800x600 mode at 144 DPI finds a screen of 533x400. */
++static BOOL is_game(void)
++{
++    static const WCHAR * const names[] = { L"ddraw.dll", L"d3dim.dll", L"d3drm.dll", L"d3d8.dll", L"d3d9.dll",
++                                           L"d3d10.dll", L"d3d11.dll", L"dinput.dll", L"dinput8.dll",
++                                           L"opengl32.dll", L"glide2x.dll", L"glide3x.dll", L"sdl.dll", L"sdl2.dll" };
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(names); i++) if (GetModuleHandleW( names[i] )) return TRUE;
++    return FALSE;
++}
++
+ /***********************************************************************
+  *           SYSPARAMS_Init
+  */
+@@ -211,6 +225,8 @@ void SYSPARAMS_Init(void)
+         else
+             SetProcessDpiAwarenessContext( DPI_AWARENESS_CONTEXT_UNAWARE );
+     }
++    else if (win4wine_external_shell() && is_game())
++        SetProcessDpiAwarenessContext( DPI_AWARENESS_CONTEXT_SYSTEM_AWARE );
+ }
+ 
+ static BOOL update_desktop_wallpaper(void)
+diff --git a/dlls/win32u/sysparams.c b/dlls/win32u/sysparams.c
+index 4bc1d8e06c1..921b009a665 100644
+--- a/dlls/win32u/sysparams.c
++++ b/dlls/win32u/sysparams.c
+@@ -6203,6 +6203,31 @@ static char *get_app_compat_flags( const WCHAR *appname )
+     return compat_flags;
+ }
+ 
++/* win4wine: whether the program is the shell's or came with its Windows:
++ * HKCU\Software\Wine, ShellPaths has the folders of those, each with a
++ * semicolon after it (see parse_win_version in ntdll). Without the value the
++ * prefix is one shell's own, and all programs count as such. */
++static BOOL is_shell_program(void)
++{
++    const WCHAR *image = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer, *p, *end;
++    char buffer[4096 + sizeof(KEY_VALUE_PARTIAL_INFORMATION)];
++    KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
++    unsigned int len = lstrlenW( image );
++    BOOL ret = TRUE;
++    HKEY hkey;
++
++    if (!(hkey = reg_open_hkcu_key( "Software\\Wine" ))) return TRUE;
++    if (query_reg_ascii_value( hkey, "ShellPaths", info, sizeof(buffer) - sizeof(WCHAR) ))
++    {
++        ((WCHAR *)info->Data)[info->DataLength / sizeof(WCHAR)] = 0;
++        ret = FALSE;
++        for (p = (const WCHAR *)info->Data; !ret && (end = wcschr( p, ';' )); p = end + 1)
++            ret = end > p && len > end - p && !wcsnicmp( image, p, end - p ) && image[end - p] == '\\';
++    }
++    NtClose( hkey );
++    return ret;
++}
++
+ void sysparams_init(void)
+ {
+     WCHAR buffer[MAX_PATH+16], *p, *appname;
+@@ -6331,8 +6356,11 @@ void sysparams_init(void)
+     free( app_compat_flags );
+ 
+     /* XP has no DPI virtualization: every program draws at the system DPI
+-     * itself. Keep an explicit AppCompatFlags layer, ignore manifests. */
+-    if (win4wine_external_shell()) NtUserSetProcessDpiAwarenessContext( NTUSER_DPI_SYSTEM_AWARE, 0 );
++     * itself. The shell and the programs of its Windows do so well; keep an
++     * explicit AppCompatFlags layer, ignore manifests. A program installed
++     * later is stretched unless it says that it is DPI aware, as on Windows
++     * since Vista: it would stay as small as at 96 DPI. */
++    if (win4wine_external_shell() && is_shell_program()) NtUserSetProcessDpiAwarenessContext( NTUSER_DPI_SYSTEM_AWARE, 0 );
+ }
+ 
+ /* win4wine: raised whenever this process learns of a new wallpaper, so that

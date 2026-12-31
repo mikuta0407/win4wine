@@ -5,14 +5,15 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
-	"win4wine/w4w/internal/pyint"
-	"win4wine/w4w/internal/pyjson"
-	"win4wine/w4w/internal/pypath"
-	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/files"
+	"win4wine/w4w/internal/jsonfile"
+	"win4wine/w4w/internal/number"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
@@ -85,15 +86,6 @@ var x11Driver = [][2]string{{"Managed", "Y"}, {"Decorated", "N"}}
 var hiddenDesktopItems = []string{"{450D8FBA-AD25-11D0-98A8-0800361B1103}", "{9D20AAE8-0625-44B0-9CA7-71889C2254D9}",
 	"{871C5380-42A0-1069-A2EA-08002B30309D}"}
 
-func contains(list []string, s string) bool {
-	for _, x := range list {
-		if x == s {
-			return true
-		}
-	}
-	return false
-}
-
 type prefix struct {
 	shellprefix.Prefix
 	theme string
@@ -104,21 +96,12 @@ type prefix struct {
 func newPrefix(path, wine, lang string) *prefix {
 	resolved := shellprefix.ResolveWine(wine)
 	theme := "basic"
-	if data, err := os.ReadFile(filepath.Join(path, marker)); err == nil && utf8.Valid(data) {
-		if v, err := pyjson.Loads([]byte(textenc.Universal(string(data)))); err == nil {
-			o, ok := v.(*pyjson.Object)
-			if !ok {
-				panic(fmt.Errorf("AttributeError: the configuration has no 'get'"))
-			}
-			if t, ok := o.Get("theme"); ok {
-				s, _ := t.(string)
-				theme = s
-			}
-		}
+	if config, err := jsonfile.Load[jsonfile.Object](filepath.Join(path, marker)); err == nil {
+		theme = jsonfile.StringOr(config, "theme", theme)
 	}
 	locale, ok := locales[lang]
 	if !ok {
-		panic(fmt.Errorf("KeyError: %s", pystr.Repr(lang)))
+		panic(fmt.Errorf("unknown: %q", lang))
 	}
 	return &prefix{Prefix: shellprefix.Prefix{Path: path, Wine: resolved, Lang: lang, Env: shellprefix.Env(path, locale)},
 		theme: theme}
@@ -162,13 +145,13 @@ func (p *prefix) place(source, target string) { shellprefix.Place(source, target
 // copy copies DLL to TARGET, and its MUI file (MUI, if any) to the language's folder beside it.
 func (p *prefix) copy(dll, mui, target string) {
 	shellprefix.Must(os.MkdirAll(filepath.Dir(target), 0o777))
-	shellprefix.CopyFile(dll, target)
-	if shellprefix.IsFile(mui) {
+	files.Copy(dll, target)
+	if files.IsFile(mui) {
 		folder := filepath.Join(filepath.Dir(target), filepath.Base(filepath.Dir(mui)))
-		if err := os.Mkdir(folder, 0o777); err != nil && !shellprefix.IsDir(folder) {
+		if err := os.Mkdir(folder, 0o777); err != nil && !files.IsDir(folder) {
 			panic(err)
 		}
-		shellprefix.CopyFile(mui, filepath.Join(folder, filepath.Base(target)+".mui"))
+		files.Copy(mui, filepath.Join(folder, filepath.Base(target)+".mui"))
 	}
 }
 
@@ -176,13 +159,13 @@ func (p *prefix) placeFiles() {
 	for _, fs := range [][2]string{{"native", p.system()}, {"wow64", filepath.Join(p.Path, "drive_c/windows/syswow64")}} {
 		folder, system := fs[0], fs[1]
 		nativeDir := filepath.Join(p.Path, "drive_c/w7", folder)
-		for _, source := range shellprefix.Glob(nativeDir, "*.dll") {
-			if pystr.Lower(filepath.Base(source)) == "comctl32.dll" {
+		for _, source := range files.Glob(nativeDir, "*.dll") {
+			if strings.ToLower(filepath.Base(source)) == "comctl32.dll" {
 				continue
 			}
 			p.place(source, filepath.Join(system, filepath.Base(source)))
 		}
-		for _, source := range shellprefix.Glob(nativeDir, "*/*.mui") {
+		for _, source := range files.Glob(nativeDir, "*/*.mui") {
 			p.place(source, filepath.Join(system, filepath.Base(filepath.Dir(source)), filepath.Base(source)))
 		}
 	}
@@ -190,10 +173,10 @@ func (p *prefix) placeFiles() {
 	// Start menu lists frequently used programs only in explorer.exe. A
 	// folder of its own, so that no program finds it instead of Wine's.
 	shell := filepath.Join(p.Path, "drive_c/w7/w7-explorer.exe")
-	if shellprefix.IsFile(shell) {
+	if files.IsFile(shell) {
 		alias := filepath.Join(p.Path, "drive_c/w7/explorer")
 		p.place(shell, filepath.Join(alias, "explorer.exe"))
-		for _, mui := range shellprefix.Glob(filepath.Join(p.Path, "drive_c/w7"), "*/w7-explorer.exe.mui") {
+		for _, mui := range files.Glob(filepath.Join(p.Path, "drive_c/w7"), "*/w7-explorer.exe.mui") {
 			p.place(mui, filepath.Join(alias, filepath.Base(filepath.Dir(mui)), "explorer.exe.mui"))
 		}
 	}
@@ -202,13 +185,13 @@ func (p *prefix) placeFiles() {
 	// Control Panel pages that Wine's shell32 cannot open (a .theme file's).
 	for _, program := range []string{"rundll32", "control"} {
 		source := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows", program+".exe")
-		if shellprefix.IsFile(source) {
+		if files.IsFile(source) {
 			p.place(source, filepath.Join(p.Path, "drive_c/w7/w7-"+program+".exe"))
 		}
 	}
 	wineControls := filepath.Join(p.WineRoot(), "lib/wine/x86_64-windows/comctl32_v6.dll")
 	assembly := filepath.Join(p.Path, "drive_c/windows/winsxs", sxs, "comctl32.dll")
-	if shellprefix.IsFile(wineControls) && shellprefix.IsFile(assembly) {
+	if files.IsFile(wineControls) && files.IsFile(assembly) {
 		p.place(wineControls, assembly)
 	}
 }
@@ -219,7 +202,7 @@ func (p *prefix) overrides() {
 		p.reg(`HKCU\Software\Wine\DllOverrides`, name, "native,builtin")
 		p.reg(`HKCU\Software\Wine\AppDefaults\w7-explorer.exe\DllOverrides`, name, "native")
 		for _, program := range winePrograms {
-			if contains(noBuiltin, name) {
+			if slices.Contains(noBuiltin, name) {
 				p.Try("reg", "delete", `HKCU\Software\Wine\AppDefaults\`+program+`\DllOverrides`, "/v", name, "/f")
 			} else {
 				p.reg(`HKCU\Software\Wine\AppDefaults\`+program+`\DllOverrides`, name, "builtin")
@@ -251,8 +234,8 @@ func (p *prefix) builtin(program string, undo bool) {
 
 // wow64Registry imports the 32-bit view of the components' registrations.
 func (p *prefix) wow64Registry(assets string) {
-	reg := pypath.Join(assets, "registry-wow64.reg")
-	if shellprefix.IsFile(reg) {
+	reg := filepath.Join(assets, "registry-wow64.reg")
+	if files.IsFile(reg) {
 		p.timed(600, `C:\windows\syswow64\regedit.exe`, "/s", windowsPath(reg))
 		p.wait()
 	}
@@ -274,8 +257,8 @@ func decodeReg(data []byte) string {
 func (p *prefix) proxies(assets string) {
 	dlls := map[string]bool{}
 	for _, folder := range []string{"system32", "syswow64", "devices"} {
-		for _, path := range shellprefix.Glob(pypath.Join(assets, folder), "*.dll") {
-			dlls[pystr.Lower(filepath.Base(path))] = true
+		for _, path := range files.Glob(filepath.Join(assets, folder), "*.dll") {
+			dlls[strings.ToLower(filepath.Base(path))] = true
 		}
 	}
 	for _, set := range []struct {
@@ -285,8 +268,8 @@ func (p *prefix) proxies(assets string) {
 		{[]string{"registry-wow64.reg"}, `C:\windows\syswow64\regedit.exe`}} {
 		lines := []string{"Windows Registry Editor Version 5.00", ""}
 		for _, name := range set.names {
-			source := pypath.Join(assets, name)
-			if !shellprefix.IsFile(source) {
+			source := filepath.Join(assets, name)
+			if !files.IsFile(source) {
 				continue
 			}
 			data, err := os.ReadFile(source)
@@ -364,7 +347,7 @@ func (p *prefix) registrations() {
 		p.Run("reg", "add", `HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer`, "/v", "FileOpenDialog",
 			"/t", "REG_SZ", "/d", "{DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7}", "/f", view)
 	}
-	if shellprefix.IsFile(filepath.Join(p.Path, "drive_c/w7/res/notepad.exe.mui")) {
+	if files.IsFile(filepath.Join(p.Path, "drive_c/w7/res/notepad.exe.mui")) {
 		for _, view := range []string{"/reg:64", "/reg:32"} {
 			p.Run("reg", "add", `HKCR\txtfile`, "/v", "FriendlyTypeName", "/t", "REG_EXPAND_SZ",
 				"/d", `@C:\w7\res\notepad.exe.mui,-469`, "/f", view)
@@ -403,29 +386,28 @@ func (p *prefix) registrations() {
 // wallpaper sets Windows 7's wallpaper; none in Windows Classic.
 func (p *prefix) wallpaper() {
 	wallpaper := "users/" + winerun.LoginName() + "/AppData/Roaming/Microsoft/Windows/Themes/TranscodedWallpaper.bmp"
-	wallpaper = pypath.Clean(wallpaper)
-	if shellprefix.IsFile(pypath.Join(p.Path, "drive_c", wallpaper)) && p.theme != "classic" {
+	wallpaper = filepath.Clean(wallpaper)
+	if files.IsFile(filepath.Join(p.Path, "drive_c", wallpaper)) && p.theme != "classic" {
 		desktop := `HKCU\Control Panel\Desktop`
 		path := `C:\` + strings.ReplaceAll(wallpaper, "/", `\`)
 		p.reg(desktop, "Wallpaper", path)
 		p.reg(desktop, "WallpaperStyle", "10")
 		p.reg(desktop, "TileWallpaper", "0")
 		if p.live {
-			p.Run(pypath.Join(winerun.Root(), ".local/bridge/theme-settings.exe"), "wallpaper", path)
+			p.Run(filepath.Join(winerun.Root(), ".local/bridge/theme-settings.exe"), "wallpaper", path)
 		}
 	}
 }
 
-// windowsPath is 'Z:' + str(Path(path).resolve()).replace('/', '\\').
+// windowsPath is PATH, its links followed, as Wine's Z: drive has it.
 func windowsPath(path string) string {
-	resolved, err := pypath.Resolve(path)
-	shellprefix.Must(err)
+	resolved := files.Resolve(path)
 	return winerun.WindowsPath(resolved)
 }
 
 // regString is the string of a .reg value: "text" or hex(2) (REG_EXPAND_SZ).
 func regString(raw string) string {
-	raw = pystr.Strip(raw)
+	raw = strings.TrimSpace(raw)
 	if strings.HasPrefix(raw, `"`) {
 		inner := raw[1:]
 		if inner == "" {
@@ -435,17 +417,13 @@ func regString(raw string) string {
 		inner = inner[:len(inner)-size]
 		return strings.ReplaceAll(strings.ReplaceAll(inner, `\\`, `\`), `\"`, `"`)
 	}
-	if strings.HasPrefix(pystr.Lower(raw), "hex(2):") {
+	if strings.HasPrefix(strings.ToLower(raw), "hex(2):") {
 		var data []byte
 		for _, b := range strings.Split(strings.ReplaceAll(string([]rune(raw)[7:]), `\`, ""), ",") {
-			if pystr.Strip(b) == "" {
+			if strings.TrimSpace(b) == "" {
 				continue
 			}
-			n := pyint.Must(b, 16)
-			if n < 0 || n > 255 {
-				panic(fmt.Errorf("ValueError: bytes must be in range(0, 256)"))
-			}
-			data = append(data, byte(n))
+			data = append(data, number.Byte(b))
 		}
 		s := textenc.UTF16LEReplace(data)
 		head, _, _ := strings.Cut(s, "\x00")
@@ -480,7 +458,7 @@ func classServers(text string, dlls map[string]bool, skip []string) []string {
 	for _, section := range splitSections(text, true) {
 		head, body, _ := strings.Cut(section, "\n")
 		m := serverHead.FindStringSubmatchIndex(head)
-		if m == nil || strings.TrimFunc(head[m[1]:], pystr.IsSpace) != "" {
+		if m == nil || strings.TrimFunc(head[m[1]:], unicode.IsSpace) != "" {
 			continue
 		}
 		clsid := head[m[2]:m[3]]
@@ -495,7 +473,7 @@ func classServers(text string, dlls map[string]bool, skip []string) []string {
 		}
 		var values []string
 		for _, line := range strings.Split(body, "\n") {
-			if pystr.Strip(line) != "" {
+			if strings.TrimSpace(line) != "" {
 				values = append(values, strings.TrimRight(line, "\r"))
 			}
 		}
@@ -510,7 +488,7 @@ func classServers(text string, dlls map[string]bool, skip []string) []string {
 		if i := strings.LastIndex(name, `\`); i >= 0 {
 			name = name[i+1:]
 		}
-		if !dlls[pystr.Lower(name)] {
+		if !dlls[strings.ToLower(name)] {
 			continue
 		}
 		lines = append(lines, `[HKEY_CLASSES_ROOT\CLSID\`+clsid+`\InProcServer32]`)

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"win4wine/w4w/internal/pyshutil"
+	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/xpprefix"
 )
 
@@ -43,7 +43,7 @@ var (
 // with the Internet Explorer that it needs.
 func hasUserAccounts(assets string) bool {
 	for _, path := range []string{"useraccounts/" + accountsApplet, "ie/" + htmlHost, "ie/mshtml.dll"} {
-		if !pyshutil.IsFile(filepath.Join(assets, path)) {
+		if !files.IsFile(filepath.Join(assets, path)) {
 			return false
 		}
 	}
@@ -53,16 +53,16 @@ func hasUserAccounts(assets string) bool {
 func copyUserAccounts(assets, prefix string) {
 	native := filepath.Join(prefix, "drive_c/xp/native", accountsApplet)
 	if !hasUserAccounts(assets) {
-		must(pyshutil.Unlink(native))
+		files.Remove(native)
 		return
 	}
-	must(pyshutil.CopyFile(filepath.Join(assets, "useraccounts", accountsApplet), native))
+	files.Copy(filepath.Join(assets, "useraccounts", accountsApplet), native)
 	must(os.WriteFile(filepath.Join(prefix, "drive_c/xp/useraccounts.css"), []byte(accountsStyleSheet()), 0o666))
 	folder := filepath.Join(prefix, "drive_c/windows/help")
 	for _, name := range accountsHelp {
-		if help := filepath.Join(assets, "useraccounts", name); pyshutil.IsFile(help) {
+		if help := filepath.Join(assets, "useraccounts", name); files.IsFile(help) {
 			must(os.MkdirAll(folder, 0o777))
-			must(pyshutil.CopyFile(help, filepath.Join(folder, name)))
+			files.Copy(help, filepath.Join(folder, name))
 		}
 	}
 }

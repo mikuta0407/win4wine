@@ -73,7 +73,7 @@ func modeEntries(path string) ([]Entry, error) {
 	return []Entry{{Tag: UserObj, Perm: int(mode >> 6 & 7)}, {Tag: GroupObj, Perm: int(mode >> 3 & 7)}, {Tag: Other, Perm: int(mode & 7)}}, nil
 }
 
-// Parse reads the attribute's data; an error (ValueError) when it is not a POSIX ACL.
+// Parse reads the attribute's data; an error when it is not a POSIX ACL.
 func Parse(data []byte) ([]Entry, error) {
 	if len(data) < 4 || (len(data)-4)%8 != 0 || binary.LittleEndian.Uint32(data) != version {
 		return nil, fmt.Errorf("not a POSIX ACL")

@@ -6,16 +6,16 @@ package daclbackup
 import (
 	"bufio"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"unicode/utf8"
 
-	"win4wine/w4w/internal/exit"
-	"win4wine/w4w/internal/pyjson"
-	"win4wine/w4w/internal/pystr"
-	"win4wine/w4w/internal/pywalk"
 	"win4wine/w4w/internal/xattr"
 )
 
@@ -31,13 +31,14 @@ system of FOLDER is walked; symbolic links are not followed. Run it as the user 
 // Attribute is the extended attribute saved.
 const Attribute = "user.wine.dacl"
 
-func device(path string) (uint64, error) {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return 0, err
-	}
-	return uint64(info.Sys().(*syscall.Stat_t).Dev), nil
+// entry is a line of the file. PATHHEX holds a path that is not UTF-8.
+type entry struct {
+	Path    string `json:"path"`
+	PathHex string `json:"path_hex,omitempty"`
+	Value   string `json:"value"`
 }
+
+func device(info fs.FileInfo) uint64 { return uint64(info.Sys().(*syscall.Stat_t).Dev) }
 
 func save(target, folder string) error {
 	out, err := os.Create(target)
@@ -46,34 +47,43 @@ func save(target, folder string) error {
 	}
 	defer out.Close()
 	w := bufio.NewWriter(out)
-	dev, err := device(folder)
+	lines := json.NewEncoder(w)
+	top, err := os.Stat(folder)
 	if err != nil {
 		return err
 	}
 	count := 0
-	pywalk.Walk(folder, func(dir string, dirs *[]string, files []string) {
-		var kept []string
-		for _, d := range *dirs {
-			dv, err := device(pywalk.Join(dir, d))
+	// The slash also enters a FOLDER that is a link.
+	err = filepath.WalkDir(strings.TrimRight(folder, "/")+"/", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil // a folder that cannot be read
+		}
+		if d.IsDir() {
+			info, err := d.Info()
 			if err != nil {
-				panic(err)
+				return err
 			}
-			if dv == dev {
-				kept = append(kept, d)
+			if device(info) != device(top) {
+				return fs.SkipDir
 			}
 		}
-		*dirs = kept
-		for _, name := range append(append([]string(nil), kept...), files...) {
-			path := pywalk.Join(dir, name)
-			value, err := xattr.Get(path, Attribute, false)
-			if err != nil {
-				continue
-			}
-			obj := pyjson.NewObject("path", path, "value", hex.EncodeToString(value))
-			w.WriteString(pyjson.Dumps(obj) + "\n")
-			count++
+		if strings.HasSuffix(path, "/") {
+			return nil // FOLDER itself
 		}
+		value, err := xattr.Get(path, Attribute, false)
+		if err != nil {
+			return nil
+		}
+		line := entry{Path: path, Value: hex.EncodeToString(value)}
+		if !utf8.ValidString(path) {
+			line.PathHex = hex.EncodeToString([]byte(path))
+		}
+		count++
+		return lines.Encode(line)
 	})
+	if err != nil {
+		return err
+	}
 	if err := w.Flush(); err != nil {
 		return err
 	}
@@ -82,36 +92,29 @@ func save(target, folder string) error {
 }
 
 func restore(source string) int {
-	data, err := os.ReadFile(source)
+	in, err := os.Open(source)
 	if err != nil {
 		panic(err)
 	}
-	if !utf8.Valid(data) {
-		panic(fmt.Errorf("%s: 'utf-8' codec can't decode the file", source))
-	}
+	defer in.Close()
 	count, missing := 0, 0
-	for _, line := range pystr.SplitLines(string(data)) {
-		parsed, err := pyjson.Loads([]byte(line))
-		if err != nil {
-			panic(err)
+	for lines := json.NewDecoder(in); ; {
+		var line entry
+		if err := lines.Decode(&line); err == io.EOF {
+			break
+		} else if err != nil {
+			panic(fmt.Errorf("%s: %w", source, err))
 		}
-		entry, ok := parsed.(*pyjson.Object)
-		if !ok {
-			panic(fmt.Errorf("TypeError: an entry is not an object: %s", line))
+		value, err := hex.DecodeString(line.Value)
+		if err != nil || line.Path == "" {
+			panic(fmt.Errorf("%s: not a path and its value: %+v", source, line))
 		}
-		path, ok1 := get(entry, "path").(string)
-		value, ok2 := get(entry, "value").(string)
-		if !ok1 || !ok2 {
-			panic(fmt.Errorf("TypeError: path and value must be strings: %s", line))
+		if raw, _ := hex.DecodeString(line.PathHex); len(raw) > 0 {
+			line.Path = string(raw)
 		}
-		raw, err := fromhex(value)
-		if err != nil {
-			panic(err)
-		}
-		if err := xattr.Set(path, Attribute, raw, false); err != nil {
+		if err := xattr.Set(line.Path, Attribute, value, false); err != nil {
 			missing++
-			errno, _ := err.(syscall.Errno)
-			fmt.Fprintf(os.Stderr, "%s: %s\n", path, exit.Strerror(errno))
+			fmt.Fprintf(os.Stderr, "%s: %v\n", line.Path, err)
 			continue
 		}
 		count++
@@ -121,49 +124,6 @@ func restore(source string) int {
 		return 1
 	}
 	return 0
-}
-
-// get is entry[key]: a missing key stops the script (KeyError).
-func get(entry *pyjson.Object, key string) any {
-	v, ok := entry.Get(key)
-	if !ok {
-		panic(fmt.Errorf("KeyError: %s", pystr.Repr(key)))
-	}
-	return v
-}
-
-// fromhex is bytes.fromhex: pairs of hex digits, with ASCII whitespace
-// allowed between pairs (not inside one).
-func fromhex(s string) ([]byte, error) {
-	var out []byte
-	digit := func(c byte) (byte, bool) {
-		switch {
-		case c >= '0' && c <= '9':
-			return c - '0', true
-		case c >= 'a' && c <= 'f':
-			return c - 'a' + 10, true
-		case c >= 'A' && c <= 'F':
-			return c - 'A' + 10, true
-		}
-		return 0, false
-	}
-	for i := 0; i < len(s); {
-		if strings.IndexByte(" \t\n\r\v\f", s[i]) >= 0 {
-			i++
-			continue
-		}
-		hi, ok := digit(s[i])
-		if !ok || i+1 >= len(s) {
-			return nil, fmt.Errorf("ValueError: non-hexadecimal number found in fromhex() arg at position %d", i)
-		}
-		lo, ok := digit(s[i+1])
-		if !ok {
-			return nil, fmt.Errorf("ValueError: non-hexadecimal number found in fromhex() arg at position %d", i+1)
-		}
-		out = append(out, hi<<4|lo)
-		i += 2
-	}
-	return out, nil
 }
 
 // Main runs `w4w dacl-backup save FILE [FOLDER]` or `w4w dacl-backup restore FILE`.

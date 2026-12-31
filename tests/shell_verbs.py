@@ -14,10 +14,11 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL_VERBS = ROOT / '.local/bridge/shell-verbs'
-VERSION = 7
+VERSION = 8
 STATE = 'drive_c/xp/linux-apps'
 ISO_CLASS = 'Win4Wine.DiscImage'
 LINUX_RUN = '{3BD1F6A4-52C7-4E0B-8D5E-961A7C40E2B8}'
+LINUX_SCROLL = '{7C2E5B90-1D4A-4F63-B807-5AE931C64D72}'
 LINUX_TERMINAL = '{8524E83F-A4B4-4B25-8120-520029CC6172}'
 
 # Records each call; "reg query HKCR\.iso /ve" answers with $ISO_CLASS (none when empty),
@@ -58,6 +59,8 @@ class ShellVerbs(unittest.TestCase):
         (self.bridge / 'linuxcols.dll').write_bytes(b'MZ stand-in')
         (self.bridge / 'linuxrun.dll').write_bytes(b'MZ 32')
         (self.bridge / 'linuxrun64.dll').write_bytes(b'MZ 64')
+        (self.bridge / 'linuxscroll.dll').write_bytes(b'MZ scroll 32')
+        (self.bridge / 'linuxscroll64.dll').write_bytes(b'MZ scroll 64')
         os.environ['FAKE_LOG'] = str(self.log)
         os.environ['ISO_CLASS'] = ''
         os.environ['WIN4WINE_BRIDGE'] = str(self.bridge)
@@ -103,6 +106,13 @@ class ShellVerbs(unittest.TestCase):
         self.assertIn('"EnableShellExecuteHooks"=dword:00000001', regs[2])
         self.assertEqual((self.prefix / STATE / 'linuxrun64.dll').read_bytes(), b'MZ 64')
         self.assertFalse((self.prefix / STATE / 'linuxrun.dll').exists())
+        # Mouse Properties' Scrolling page, in the same view: main.cpl is 64-bit too.
+        self.assertIn(f'[HKEY_CLASSES_ROOT\\CLSID\\{LINUX_SCROLL}\\InprocServer32]\r\n'
+                      '@="C:\\\\xp\\\\linux-apps\\\\linuxscroll64.dll"', regs[2])
+        self.assertIn(f'\\Controls Folder\\Mouse\\shellex\\PropertySheetHandlers\\Win4WineScroll]\r\n@="{LINUX_SCROLL}"',
+                      regs[2])
+        self.assertEqual((self.prefix / STATE / 'linuxscroll64.dll').read_bytes(), b'MZ scroll 64')
+        self.assertFalse((self.prefix / STATE / 'linuxscroll.dll').exists())
         self.assertTrue(text.startswith('Windows Registry Editor Version 5.00\r\n'))
         self.assertIn('[HKEY_CLASSES_ROOT\\Directory\\Background\\shell\\LinuxTerminal\\command]', text)
         self.assertIn('--terminal \\"%V\\"', text)
@@ -172,7 +182,9 @@ class ShellVerbs(unittest.TestCase):
         self.assertIn('[-HKEY_CLASSES_ROOT\\Win4Wine.DesktopEntry]', text)
         self.assertIn(f'[-HKEY_CLASSES_ROOT\\CLSID\\{LINUX_RUN}]', text)
         self.assertIn(f'"{LINUX_RUN}"=-', text)
-        for name in ('shell-verbs.json', 'iso-mount', 'iso-disc.ico', 'linuxrun64.dll'):
+        self.assertIn(f'[-HKEY_CLASSES_ROOT\\CLSID\\{LINUX_SCROLL}]', text)
+        self.assertIn('\\PropertySheetHandlers\\Win4WineScroll]', text)
+        for name in ('shell-verbs.json', 'iso-mount', 'iso-disc.ico', 'linuxrun64.dll', 'linuxscroll64.dll'):
             self.assertFalse((self.prefix / STATE / name).exists(), name)
 
     def test_reactos_menu_handler(self):
@@ -188,6 +200,8 @@ class ShellVerbs(unittest.TestCase):
         self.assertIn('linuxrun.dll"', self.regs()[-1])
         self.assertNotIn('EnableShellExecuteHooks', self.regs()[-1])
         self.assertEqual((self.prefix / STATE / 'linuxrun.dll').read_bytes(), b'MZ 32')
+        self.assertIn('linuxscroll.dll"', self.regs()[-1])
+        self.assertEqual((self.prefix / STATE / 'linuxscroll.dll').read_bytes(), b'MZ scroll 32')
         self.assertIn('[-HKEY_CLASSES_ROOT\\Directory\\Background\\shell\\LinuxTerminal]', text)
         self.assertNotIn('[HKEY_CLASSES_ROOT\\Directory\\Background\\shell\\LinuxTerminal]', text)
         for key in ('Directory', 'Drive', 'Directory\\Background'):

@@ -49,11 +49,14 @@ publish() {
     chmod 755 "$work/$1" && mv -f -- "$work/$1" "$root/.local/bridge/$1"
 }
 # A Win32 program or DLL: compile NAME ARGUMENTS...
+# Solus's mingw-w64 13.0.0 has a snprintf that writes a NUL after %x: msvcrt's there.
+printf_option=()
+[[ $(. /etc/os-release 2>/dev/null; echo "${ID:-}") != solus ]] || printf_option=(-D__USE_MINGW_ANSI_STDIO=0)
 compile() {
     local name=$1
     shift
     "${MINGW_CC:-i686-w64-mingw32-gcc}" -std=c11 -Wall -Wextra -Werror -O2 -municode \
-        "$@" -o "$work/$name" && publish "$name"
+        "${printf_option[@]}" "$@" -o "$work/$name" && publish "$name"
 }
 # A native program: native NAME SOURCE ARGUMENTS... (SOURCE is for the message)
 native() {
@@ -344,6 +347,16 @@ def64=$work/linuxrun64.def
 sed 's/@[0-9]*\( PRIVATE\)*$/\1/' "$helpers/linuxrun.def" > "$def64"
 MINGW_CC=x86_64-w64-mingw32-gcc job compile linuxrun64.dll -std=gnu11 -shared "$helpers/linuxrun.c" "$def64" \
     -static-libgcc -lole32 -luser32 -ladvapi32 -luuid
+# The Scrolling page of Mouse Properties, for the 32-bit main.cpl of XP, Windows
+# 2000 and ReactOS and the 64-bit one of Windows 7.
+i686-w64-mingw32-windres -I "$helpers" "$helpers/linuxscroll.rc" -O coff -o "$work/linuxscroll.res"
+job compile linuxscroll.dll -std=gnu11 -shared "$helpers/linuxscroll.c" "$work/linuxscroll.res" \
+    "$helpers/linuxscroll.def" -Wl,--kill-at -static-libgcc -lcomctl32 -lole32 -luser32 -ladvapi32 -luuid
+x86_64-w64-mingw32-windres -I "$helpers" "$helpers/linuxscroll.rc" -O coff -o "$work/linuxscroll64.res"
+def64=$work/linuxscroll64.def
+sed 's/@[0-9]*\( PRIVATE\)*$/\1/' "$helpers/linuxscroll.def" > "$def64"
+MINGW_CC=x86_64-w64-mingw32-gcc job compile linuxscroll64.dll -std=gnu11 -shared "$helpers/linuxscroll.c" \
+    "$work/linuxscroll64.res" "$def64" -static-libgcc -lcomctl32 -lole32 -luser32 -ladvapi32 -luuid
 # ReactOS's list of file names while typing, one call at a time (w4w reactos puts it in C:\ros).
 job compile roscomplete.dll -std=gnu11 -shared "$helpers/roscomplete.c" "$helpers/roscomplete.def" \
     -Wl,--kill-at -static-libgcc -lole32 -luuid

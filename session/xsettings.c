@@ -1,12 +1,17 @@
-/* An XSETTINGS manager for the session's cursor theme.
+/* An XSETTINGS manager for the session's cursor theme and GTK's scale.
  *
  * GTK takes its cursor theme from XSETTINGS, then from the user's settings.ini
  * (gtk-cursor-theme-name, which desktops such as KDE Plasma write there), and
  * only then from XCURSOR_THEME. The session owns the XSETTINGS selection with
  * the shell's cursor theme, so that GTK applications show the shell's cursors
- * as the other Linux applications do. Settings it does not name, such as
- * Xft/DPI, fall back to the X resources (session/supervisor.c), as without a
- * manager. See https://specifications.freedesktop.org/xsettings-spec/ for the
+ * as the other Linux applications do. Settings it does not name fall back to
+ * the X resources (session/supervisor.c), as without a manager.
+ *
+ * From 192 DPI on it also has the settings with which GNOME scales GTK:
+ * Gdk/WindowScalingFactor for the widgets, Xft/DPI for the text of others and
+ * Gdk/UnscaledDPI for GTK's own, before the factor. With GDK_SCALE instead,
+ * Chromium takes the factor and Xft.dpi, and is four times as large at 192.
+ * See https://specifications.freedesktop.org/xsettings-spec/ for the
  * format. */
 #include "xsettings.h"
 
@@ -53,7 +58,14 @@ static void head(GByteArray *out, guint8 kind, const char *name)
     put32(out, 0); /* serial */
 }
 
-xcb_window_t xsettings_serve(xcb_connection_t *c, int screen, const char *theme, int size)
+static void integer(GByteArray *out, uint32_t *count, const char *name, int value)
+{
+    head(out, 0, name);
+    put32(out, (uint32_t)value);
+    ++*count;
+}
+
+xcb_window_t xsettings_serve(xcb_connection_t *c, int screen, const char *theme, int size, int scale, int dpi)
 {
     xcb_screen_iterator_t it = xcb_setup_roots_iterator(xcb_get_setup(c));
     for (int i = 0; i < screen; i++)
@@ -74,14 +86,23 @@ xcb_window_t xsettings_serve(xcb_connection_t *c, int screen, const char *theme,
     guint8 order[4] = { *(guint8 *)&one ? 0 : 1, 0, 0, 0 };
     g_byte_array_append(data, order, 4);
     put32(data, 0);
-    put32(data, size >= 0 ? 2 : 1);
-    head(data, 1, "Gtk/CursorThemeName");
-    put32(data, strlen(theme));
-    padded(data, theme, strlen(theme));
-    if (size >= 0) {
-        head(data, 0, "Gtk/CursorThemeSize");
-        put32(data, (uint32_t)size);
+    guint at = data->len; /* the count, known at the end */
+    uint32_t count = 0;
+    put32(data, 0);
+    if (theme) {
+        head(data, 1, "Gtk/CursorThemeName");
+        put32(data, strlen(theme));
+        padded(data, theme, strlen(theme));
+        count++;
+        if (size >= 0)
+            integer(data, &count, "Gtk/CursorThemeSize", size);
     }
+    if (scale > 1) {
+        integer(data, &count, "Gdk/WindowScalingFactor", scale);
+        integer(data, &count, "Gdk/UnscaledDPI", dpi * 1024 / scale);
+        integer(data, &count, "Xft/DPI", dpi * 1024);
+    }
+    memcpy(data->data + at, &count, sizeof(count));
     xcb_atom_t settings = atom(c, "_XSETTINGS_SETTINGS");
     xcb_change_property(c, XCB_PROP_MODE_REPLACE, w, settings, settings, 8, data->len, data->data);
     g_byte_array_free(data, TRUE);

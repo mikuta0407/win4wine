@@ -40,6 +40,7 @@
 #define XK_Escape 0xff1b
 #define XK_Delete 0xffff
 #define XK_Return 0xff0d
+#define XK_Home 0xff50
 #define XK_Left 0xff51
 #define XK_Up 0xff52
 #define XK_Right 0xff53
@@ -82,7 +83,7 @@
 /* Keys besides letters, digits and F1-F24 that XP's hotkeys use with the Windows key. */
 static const struct { uint32_t keysym; int vk; } virtual_keys[] = {
     {XK_Tab, 0x09}, {XK_Pause, 0x13}, {XK_Break, 0x13}, {XK_space, 0x20}, {XK_Escape, 0x1b}, {XK_Return, 0x0d},
-    {XK_Left, 0x25}, {XK_Up, 0x26}, {XK_Right, 0x27}, {XK_Down, 0x28},
+    {XK_Left, 0x25}, {XK_Up, 0x26}, {XK_Right, 0x27}, {XK_Down, 0x28}, {XK_Home, 0x24},
 };
 
 /* The keyboard's volume keys (XF86AudioRaiseVolume, XF86AudioLowerVolume,
@@ -1838,10 +1839,13 @@ static void focus(xcb_window_t w)
     if (c && c->kind == KIND_POPUP)
     {
         /* An XP Start popup needs real X keyboard focus for Wine activation,
-         * without becoming the active application task or an Alt+Tab entry. */
+         * without becoming the active application task or an Alt+Tab entry.
+         * Not mapped here (manage_window has done it): a menu that closed in
+         * the meantime would be on the screen again, and its UnmapNotify then
+         * unmanaged it. Wine's next XMapWindow asked for nothing, and the
+         * Start menu stayed behind the windows. */
         int before_count;
         xcb_window_t *before;
-        xcb_map_window(conn, w);
         before = stacking(&before_count);
         configure_stack(w, XCB_STACK_MODE_ABOVE);
         keep_unmanaged_above(before, before_count, &w, 1);
@@ -2749,7 +2753,7 @@ static void manage_window(xcb_window_t w, int iconic)
     client->hidden = 0;
     if (client->kind == KIND_NORMAL && client->owner && !client->hwnd && !client->placed)
     {
-        /* An owned Linux window has no frame; keep it inside the work area
+        /* Keep an owned Linux window (a dialog) inside the work area
          * (GTK's file chooser asks for a fixed size, larger than small screens),
          * centred on its owner unless it placed itself (GTK 4 does not). */
         int x = client->geometry[0], y = client->geometry[1], width, height;
@@ -3247,7 +3251,10 @@ static void write_geometry(void)
 /* ---- Icons -------------------------------------------------------------- */
 
 #define MAX_SIDE 256
-#define MAX_WORDS 262144
+/* What a client may offer: Electron applications often have a single icon of
+ * 512 or 1024 pixels, which is shrunk to MAX_SIDE. */
+#define MAX_OFFERED_SIDE 1024
+#define MAX_WORDS 2097152
 
 struct image
 {
@@ -3282,7 +3289,7 @@ static int net_icon(xcb_window_t w, int side, struct image *out)
         height = values[offset + 1];
         offset += 2;
         if (!width || !height || (uint64_t)width * height > (uint64_t)(count - offset)) goto fail;
-        if (width <= MAX_SIDE && height <= MAX_SIDE)
+        if (width <= MAX_OFFERED_SIDE && height <= MAX_OFFERED_SIDE)
         {
             long distance = labs((long)(width > height ? width : height) - side), size = (long)width * height;
             if (best_offset < 0 || distance < best_distance ||
@@ -3549,6 +3556,7 @@ static struct icon_data payload(xcb_window_t w, int side, struct image *hints, i
     }
     if (!have) return result;
     if (side < 32 && (image.width > side || image.height > side)) shrink(&image, side);
+    else if (image.width > MAX_SIDE || image.height > MAX_SIDE) shrink(&image, MAX_SIDE);
     result.size = 12 + 4 * (size_t)image.width * image.height;
     result.data = xmalloc(result.size);
     memcpy(result.data, "W4I1", 4);

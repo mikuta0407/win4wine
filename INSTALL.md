@@ -11,7 +11,7 @@
 
 | 項目 | 内容 |
 |---|---|
-| OS | Debian 13（推奨）・12、Ubuntu 24.04・26.04、Fedora 45、Arch Linux（NixOS は[実験的に対応](docs/nixos.md)。手順が異なります） |
+| OS | Debian 13（推奨）・12、Ubuntu 24.04・26.04、Fedora 45、Arch Linux（Solus は実験的に対応。NixOS も[実験的に対応](docs/nixos.md)、手順が異なります） |
 | CPU | x86_64（ARM64 は[実験的に対応](docs/setup.md#arm64-のマシン)） |
 | 空き容量 | リリースバージョン: 10 GB 以上<br>ソースからビルドする場合（master、Debian 12）: 40 GB 以上 |
 | ユーザー | `sudo` を使える一般ユーザー |
@@ -37,11 +37,11 @@
 ### 1. ダウンロード
 
 ```sh
-git clone --branch v0.21.0 https://github.com/win4wine/win4wine.git ~/win4wine
+git clone --branch v0.22.0 https://github.com/win4wine/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 
-`v0.21.0` は最新のリリースです。過去のバージョンは [Releases](https://github.com/win4wine/win4wine/releases) にあります。保存先のパスに空白は使えません。
+`v0.22.0` は最新のリリースです。過去のバージョンは [Releases](https://github.com/win4wine/win4wine/releases) にあります。保存先のパスに空白は使えません。
 
 ### 2. セットアップ
 
@@ -98,7 +98,7 @@ cd ~/win4wine
 
 - インストール済みのシェルがまとめてアップデートされます。
 - **Windows の ISO は、前回と同じ場所に置いたままにしてください。** 新しいバージョンが ISO のファイルを追加で使うことがあります。見つからない場合は、何も変更せずに、ISO を置く場所を表示して止まります。
-- 作業を続けたままアップデートできます。次回ログイン時に反映されます。
+- 作業を続けたままアップデートできます。次回ログイン時に反映されます。終わるまでは、動作が少し重くなることがあります。
 - 「win4wine の設定」が無いバージョンからは、下の「端末から」の手順でアップデートしてください。
 
 ### 端末から
@@ -106,7 +106,7 @@ cd ~/win4wine
 ```sh
 cd ~/win4wine
 git fetch --tags
-git checkout v0.21.0   # アップデート先のバージョン
+git checkout v0.22.0   # アップデート先のバージョン
 scripts/setup.sh --shell xp --greeter   # オプションは初回と同じ。ISO の場所が変わっていなければ --media は省略可
 ```
 
@@ -115,7 +115,7 @@ scripts/setup.sh --shell xp --greeter   # オプションは初回と同じ。IS
 - 「detached HEAD」と表示されますが、問題ありません。
 
 > [!IMPORTANT]
-> アップデート後の初回ログインには、数分かかることがあります。電源を切らずにお待ちください。
+> アップデート後の初回ログインは、いつもより時間がかかることがあります。電源を切らずにお待ちください。
 
 ### シェルごとに環境が分かれていたバージョンから
 
@@ -220,7 +220,7 @@ KDE の SDDM の場合は、`gdm3` を `sddm`、`gdm.service` を `sddm.service`
 
 | 内容 | ドキュメント |
 |---|---|
-| マシンに加える変更、設定ファイル、英語版の XP、ARM64、ntsync | [docs/setup.md](docs/setup.md) |
+| マシンに加える変更、設定ファイル、英語版の XP、Docker、ARM64、ntsync | [docs/setup.md](docs/setup.md) |
 | 各シェルの対応状況と制限 | [Windows 2000](docs/win2k.md)、[Windows 7](docs/windows7.md)、[ReactOS](docs/reactos.md) |
 | Wayland セッション | [docs/wayland.md](docs/wayland.md) |
 | ソースからのビルドと開発 | [docs/development.md](docs/development.md) |
