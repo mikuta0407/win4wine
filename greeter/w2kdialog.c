@@ -1730,6 +1730,18 @@ static void draw_tagline(W2kScreen *s, cairo_t *cr, int cx, int cy, int width)
     g_string_free(all, TRUE);
 }
 
+/* msgina's strip, stretched to W x H at X, Y. */
+static void draw_strip(W2kScreen *s, cairo_t *cr, int x, int y, int w, int h)
+{
+    cairo_save(cr);
+    cairo_translate(cr, x, y);
+    cairo_scale(cr, (double)w / s->assets->strip->width, (double)h / s->assets->strip->height);
+    cairo_set_source_surface(cr, s->assets->strip->surface, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
+    cairo_paint(cr);
+    cairo_restore(cr);
+}
+
 /* The banner msgina paints over the dialog: white band, the banner at its left,
  * the tagline on the logon family's, the strip stretched across its foot. */
 static void draw_band(W2kScreen *s, cairo_t *cr, int cx, int cy, int client_w, W2kPage page)
@@ -1748,13 +1760,7 @@ static void draw_band(W2kScreen *s, cairo_t *cr, int cx, int cy, int client_w, W
     if (logon)
         draw_tagline(s, cr, cx, cy, client_w);
     int strip_h = round_even(STRIP_HEIGHT * f);
-    cairo_save(cr);
-    cairo_translate(cr, cx, cy + band - strip_h);
-    cairo_scale(cr, (double)client_w / s->assets->strip->width, (double)strip_h / s->assets->strip->height);
-    cairo_set_source_surface(cr, s->assets->strip->surface, 0, 0);
-    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
-    cairo_paint(cr);
-    cairo_restore(cr);
+    draw_strip(s, cr, cx, cy + band - strip_h, client_w, strip_h);
 }
 
 /* A white field: sunken, or Luna's one line round it. */
@@ -2279,15 +2285,15 @@ cairo_surface_t *w2k_render(W2kScreen *s, int width, int height)
 
 /* ---- the status dialog ---------------------------------------------------------------------------- */
 
-/* The strip of STATUS's picture: CLIENT_W wide, its foot at BOTTOM. */
+/* STATUS's moving strip: CLIENT_W wide, its foot at BOTTOM. Not copied from the picture, which has only
+ * what of the dialog is on the screen. */
 static void take_strip(W2kStatus *status, W2kScreen *s, int x, int bottom, int client_w)
 {
     int strip_h = round_even(STRIP_HEIGHT * s->base_y / 12.0);
     status->place = (Rect){x, bottom - strip_h, client_w, strip_h};
     status->strip = cairo_image_surface_create(CAIRO_FORMAT_RGB24, client_w, strip_h);
     cairo_t *cr = cairo_create(status->strip);
-    cairo_set_source_surface(cr, status->base, -status->place.x, -status->place.y);
-    cairo_paint(cr);
+    draw_strip(s, cr, 0, 0, client_w, strip_h);
     cairo_destroy(cr);
     cairo_surface_flush(status->strip);
 }

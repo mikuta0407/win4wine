@@ -10,6 +10,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 
 root = Path(__file__).resolve().parent.parent
@@ -27,6 +28,29 @@ def png_size(path):
     header = path.read_bytes()[:24]
     assert header[:8] == b'\x89PNG\r\n\x1a\n', path
     return struct.unpack('>II', header[16:24])
+
+
+def pixels(path):
+    """The rows of an 8 bit RGB PNG file."""
+    data, at, packed = path.read_bytes(), 8, b''
+    width, height, depth, kind = struct.unpack('>IIBB', data[16:26])
+    assert (depth, kind) == (8, 2), path
+    while at < len(data):
+        size = int.from_bytes(data[at:at + 4], 'big')
+        if data[at + 4:at + 8] == b'IDAT':
+            packed += data[at + 8:at + 8 + size]
+        at += size + 12
+    raw, rows, above = zlib.decompress(packed), [], bytes(width * 3)
+    for y in range(height):
+        method, *line = raw[y * (width * 3 + 1):(y + 1) * (width * 3 + 1)]
+        for i in range(width * 3):
+            left, up, corner = (line[i - 3], above[i], above[i - 3]) if i > 2 else (0, above[i], 0)
+            guess = left + up - corner
+            paeth = min((left, up, corner), key=lambda v: abs(guess - v))
+            line[i] = (line[i] + (0, left, up, (left + up) // 2, paeth)[method]) & 255
+        rows.append(bytes(line))
+        above = rows[-1]
+    return rows
 
 
 with tempfile.TemporaryDirectory() as temporary:
@@ -69,6 +93,18 @@ with tempfile.TemporaryDirectory() as temporary:
                    '--size', '800x600', '--word', word, env=environment)
         assert done.returncode == 0, (word, done.stderr)
         assert png_size(out) == (800, 600)
+
+    # A dialog that is partly off the screen has the same moving strip: here both its ends are, as the
+    # screen is narrower than the dialog, whose middle is at the same place in the wider one.
+    for phase in (0, 120, 300):
+        shown = []
+        for width in (500, 300):
+            out = work / f'strip-{width}.png'
+            done = run(programs / 'w2k-splash', 'logoff', '--xp', '--assets', assets, '--render', out,
+                       '--size', f'{width}x240', '--word', 'shutdown', '--phase', phase, env=environment)
+            assert done.returncode == 0, (phase, width, done.stderr)
+            shown.append(pixels(out))
+        assert [row[100 * 3:400 * 3] for row in shown[0]] == shown[1], phase
 
     for state in ('locked', 'unlock', 'wrong'):
         out = work / f'lock-{state}.png'
