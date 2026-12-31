@@ -569,3 +569,9 @@ window/win32u-user32-external-menu-details.patch
 wine-fixes/win32u-caption-icon-and-pushed-colors.patch
 wine-fixes/user32-mdi-title-created-maximized.patch
 window/comctl32-external-status-bar-details.patch
+wine-fixes/comctl32-status-bar-move-repaint.patch
+window/win32u-external-owner-draw-menu-width.patch
+window/win32u-external-minimized-system-menu.patch
+window/winex11-win32u-external-minimized-menu-keys.patch
+window/user32-external-taskbar-restore-animation.patch
+shell-base/wineboot-no-update-window.patch

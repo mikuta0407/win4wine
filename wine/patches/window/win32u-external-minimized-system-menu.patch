@@ -1,0 +1,39 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: The system menu of a minimized window as in Windows
+
+Purpose: the taskbar's menu for a minimized window has Restore in bold.
+Windows behavior (2000, XP and 7): Restore is the default item of a minimized
+window's system menu and Close of any other; Move is grayed.
+Wine before: Close was always the default and Move could be chosen.
+Change: the same as Windows; a default item that the program chose stays.
+Evidence: tests/minimized-menu.c.
+Scope: WIN4WINE_EXTERNAL_SHELL.
+---
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -3969,7 +3984,7 @@
+     /* Grey the appropriate items in System menu */
+     gray = !(style & WS_THICKFRAME) || (style & (WS_MAXIMIZE | WS_MINIMIZE));
+     NtUserEnableMenuItem( hmenu, SC_SIZE, gray ? MF_GRAYED : MF_ENABLED );
+-    gray = ((style & WS_MAXIMIZE) != 0);
++    gray = ((style & WS_MAXIMIZE) != 0) || (win4wine_external_shell() && (style & WS_MINIMIZE));
+     NtUserEnableMenuItem( hmenu, SC_MOVE, gray ? MF_GRAYED : MF_ENABLED );
+     gray = !(style & WS_MINIMIZEBOX) || (style & WS_MINIMIZE);
+     NtUserEnableMenuItem( hmenu, SC_MINIMIZE, gray ? MF_GRAYED : MF_ENABLED );
+@@ -3981,6 +3996,15 @@
+ 
+     /* The menu item must keep its state if it's disabled */
+     if (gray) NtUserEnableMenuItem( hmenu, SC_CLOSE, MF_GRAYED );
++
++    /* win4wine: as on Windows 2000, XP and 7 (tests/minimized-menu.c); a default item
++     * that the program has chosen stays */
++    if (win4wine_external_shell())
++    {
++        UINT item = get_menu_default_item( hmenu, FALSE, GMDI_USEDISABLED );
++        if (style & WS_MINIMIZE) { if (item == SC_CLOSE) NtUserSetMenuDefaultItem( hmenu, SC_RESTORE, FALSE ); }
++        else if (item == SC_RESTORE) NtUserSetMenuDefaultItem( hmenu, SC_CLOSE, FALSE );
++    }
+ }
+ 
+ static BOOL init_popup( HWND owner, HMENU hmenu, UINT flags )

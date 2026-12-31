@@ -1,0 +1,75 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11, win32u: Keys for the taskbar's menu of a minimized window
+
+Purpose: Esc and the arrow keys work in the menu that a right click on the
+taskbar button of a minimized window opens.
+Windows behavior (2000, XP and 7): the minimized window is the foreground
+window, without a focus window, and gets the keys; WM_SETFOCUS comes when it is
+restored.
+Wine before: a minimized window cannot have X's focus. The driver made the
+window with X's focus, the taskbar, the foreground window again, and sent the
+keys to the taskbar's thread, which dropped them.
+Change: the foreground window stays while its thread shows a menu. Keys that
+arrive at a thread without an active and a focus window go to the foreground
+window. A minimized window that is activated gets no focus: once it had it,
+Notepad did not give it to its text when restored.
+Scope: WIN4WINE_EXTERNAL_SHELL.
+---
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -2211,6 +2211,13 @@
+         if (win4wine_external_shell() && *foreground == NtUserGetDesktopWindow() && active != root_window &&
+             active != X11DRV_get_whole_window( *foreground ))
+             *foreground = 0;
++        /* win4wine: the taskbar makes a minimized window the foreground window for
++         * its system menu, which X cannot do. Without this the menu got no keys. */
++        if (win4wine_external_shell() && *foreground && (NtUserGetWindowLongW( old_foreground, GWL_STYLE ) & WS_MINIMIZE))
++        {
++            GUITHREADINFO info = { .cbSize = sizeof(info) };
++            if (NtUserGetGUIThreadInfo( GetCurrentThreadId(), &info ) && (info.flags & GUI_INMENUMODE)) *foreground = 0;
++        }
+     }
+ 
+     if ((data = get_win_data( hwnd )))
+diff --git a/dlls/winex11.drv/keyboard.c b/dlls/winex11.drv/keyboard.c
+--- a/dlls/winex11.drv/keyboard.c
++++ b/dlls/winex11.drv/keyboard.c
+@@ -49,6 +49,7 @@
+ #include "kbd.h"
+ #include "wine/server.h"
+ #include "wine/debug.h"
++#include "wine/win4wine.h"
+ 
+ /* log format (add 0-padding as appropriate):
+     keycode  %u  as in output from xev
+@@ -1431,6 +1432,11 @@
+ 
+     update_lock_state( hwnd, vkey, event->state, event_time );
+ 
++    /* win4wine: X's focus is on the taskbar, which is not active in Win32, while
++     * the foreground window's system menu is open. As on Windows, the foreground
++     * window gets the keys; for the taskbar's thread they were dropped. */
++    if (win4wine_external_shell() && !get_active_window() && !get_focus()) hwnd = 0;
++
+     X11DRV_send_keyboard_input( hwnd, vkey & 0xff, bScan, dwFlags, event_time );
+     return TRUE;
+ }
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -2287,7 +2287,13 @@
+         if (hwnd == info.hwndActive)
+         {
+             if (!info.hwndFocus || !hwnd || NtUserGetAncestor( info.hwndFocus, GA_ROOT ) != hwnd)
+-                set_focus_window( hwnd );
++            {
++                /* win4wine: a minimized window gets no focus (see WM_SYSKEYDOWN);
++                 * it gets WM_SETFOCUS when it is restored, and Notepad then
++                 * focuses its text */
++                BOOL iconic = win4wine_external_shell() && hwnd && is_iconic( hwnd );
++                if (!iconic || info.hwndFocus) set_focus_window( iconic ? 0 : hwnd );
++            }
+         }
+     }
+ 

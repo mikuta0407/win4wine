@@ -1,0 +1,24 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wineboot: WIN4WINE_NO_UPDATE_WINDOW leaves out the window about the update
+
+Purpose: only "Welcome" is on the screen while the first login after an update
+of win4wine brings the prefix up to date.
+Wine before: "The Wine configuration is being updated" came up over it.
+Change: with WIN4WINE_NO_UPDATE_WINDOW, which the session sets when it has a
+welcome screen (session/supervisor.c), the window is not made. That update runs
+without WIN4WINE_EXTERNAL_SHELL, so that cannot decide it.
+Scope: only with the variable.
+---
+diff --git a/programs/wineboot/wineboot.c b/programs/wineboot/wineboot.c
+--- a/programs/wineboot/wineboot.c
++++ b/programs/wineboot/wineboot.c
+@@ -1761,7 +1761,8 @@
+ 
+         if ((process = start_rundll32( inf_path, L"PreInstall", IMAGE_FILE_MACHINE_TARGET_HOST )))
+         {
+-            HWND hwnd = show_wait_window();
++            /* win4wine: a session's welcome screen is there already; the window came up over it */
++            HWND hwnd = GetEnvironmentVariableW( L"WIN4WINE_NO_UPDATE_WINDOW", NULL, 0 ) ? 0 : show_wait_window();
+             for (;;)
+             {
+                 if (process)
