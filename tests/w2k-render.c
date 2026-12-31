@@ -8,6 +8,7 @@
  * STATE is a JSON object: "page" (welcome, logon, shutdown, locked, unlock,
  * security, logoff, none, or status with "line" and "phase"), "user",
  * "domain", "password", "focus" and "pressed" (controls' ids), "caret",
+ * "typed" (the caret at the end of the field, and nothing selected),
  * "expanded", "dialup", "authenticating", "message" [title, text] or
  * "message_strings" (the numbers of msgina's strings), "session" (Shut Down's
  * choices in the session), "can_sleep", "can_hibernate", "action",
@@ -73,6 +74,10 @@ int main(int argc, char **argv)
         s->focus = (guint32)v->number;
     if ((v = json_get(state, "pressed")) && v->type == J_NUMBER)
         s->pressed = (guint32)v->number;
+    if (json_truthy(state, "typed", FALSE) && w2k_field(s)) {
+        w2k_set_focus(s, s->focus);
+        text_edit_to_end(&s->edit, w2k_field(s));
+    }
     s->caret = json_truthy(state, "caret", TRUE);
     s->expanded = json_truthy(state, "expanded", FALSE);
     s->dialup = json_truthy(state, "dialup", FALSE);

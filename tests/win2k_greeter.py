@@ -45,6 +45,7 @@ SIZE = (1024, 768)
 OK, CANCEL = 1, 2
 SHUTDOWN, USERNAME, PASSWORD, DOMAIN, DIALUP, OPTIONS = 1501, 1502, 1503, 1504, 1505, 1514
 ACTION = 2201
+HELP = 2410  # the welcome dialog's link
 LOCK, LOGOFF, SHUTDOWN_DIALOG, CHANGE_PASSWORD, TASK_MANAGER = range(1800, 1805)
 WRONG = [1501, 1505]  # msgina's "Logon Message" and the message of a wrong password
 
@@ -95,7 +96,11 @@ class Layout(unittest.TestCase):
             hits = render(Path(directory) / 'a.png', page='logon', expanded=True, points=points)['hits']
             # Cancel is disabled in msgina's logon dialog.
             self.assertEqual(set(hits), {0, USERNAME, PASSWORD, DIALUP, OK, SHUTDOWN, OPTIONS})
-            self.assertEqual(set(render(Path(directory) / 'a.png', page='welcome', points=points)['hits']), {0})
+            # Nothing sticks out of the dialog, whatever the media's language.
+            x, y, w, h = info['outer']
+            beside = [[x + w + 2, row] for row in range(y, y + h)]
+            self.assertEqual(set(render(Path(directory) / 'a.png', page='logon', points=beside)['hits']), {0})
+            self.assertEqual(set(render(Path(directory) / 'a.png', page='welcome', points=points)['hits']), {0, HELP})
             self.assertEqual(set(render(Path(directory) / 'a.png', page='none', points=points)['hits']), {0})
 
     def test_without_the_files(self):
@@ -195,7 +200,7 @@ class Greeter(screens.Greeter):
         self.check('logon', page='logon', user='anna', focus=PASSWORD)
         self.xdo('type', 'wrong')
         self.xdo('key', 'BackSpace')
-        self.check('typed', page='logon', user='anna', focus=PASSWORD, password='wron')
+        self.check('typed', page='logon', user='anna', focus=PASSWORD, password='wron', typed=True)
         self.xdo('key', 'Return')
         time.sleep(0.5)
         # msgina's message box; the password is cleared.
@@ -284,6 +289,11 @@ class Greeter(screens.Greeter):
         self.xdo('mousemove', x, y)
         self.xdo('click', 1)
         self.logged(['suspend', 'restart'])
+        # The dialog stays until the computer is off, also when LightDM ends its programs.
+        self.greeter.terminate()
+        time.sleep(0.5)
+        self.assertIsNone(self.greeter.poll())
+        self.greeter.kill()
 
     def test_the_usual_greeter_where_it_cannot_run(self):
         self.assertIn('win2k-greeter: the logon screen is not available (missing',
