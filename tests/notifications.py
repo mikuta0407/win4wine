@@ -7,8 +7,8 @@ directory: capabilities and server information, a notification's markup,
 application icon and notification image, sender PID, actions in
 notify.tsv/notify-ID.argb/notify-ID-image.argb/notify-ID.actions, replacing
 a notification, the timeout's NotificationClosed, CloseNotification, the
-proxy's click/action/closed commands, and a second host deferring to the
-first.
+proxy's click/action/closed commands, a second host deferring to the first,
+and one taking the name from a host whose session has ended.
 """
 import os
 from pathlib import Path
@@ -121,6 +121,7 @@ def main():
     subscription = bus.signal_subscribe('org.freedesktop.Notifications', 'org.freedesktop.Notifications', None,
                                         '/org/freedesktop/Notifications', None,
                                         Gio.DBusSignalFlags.NONE, on_signal, None)
+    following = None
     try:
         check(wait(lambda: bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
                                          'NameHasOwner', GLib.Variant('(s)', ('org.freedesktop.Notifications',)),
@@ -261,6 +262,8 @@ def main():
         check(wait(lambda: not any(line.split('\t')[0] == str(persistent) for line in lines(ipc))),
               'persistent notification closes when asked')
 
+        # supervisor.pid names a process that exists (this test): a live session.
+        (ipc / 'supervisor.pid').write_text(f'{os.getpid()}\n')
         marker = ipc / 'notify-999.argb'
         marker.write_bytes(b'x')
         other = subprocess.run([str(NOTIFY), '--ipc', str(ipc)], capture_output=True, text=True, timeout=10,
@@ -268,10 +271,20 @@ def main():
         check(other.returncode == 0 and 'another notification daemon' in other.stderr,
               'a second host defers to the first')
         check(marker.exists(), 'a host that defers leaves the other daemon\'s files alone')
+
+        # Without it the first host's session has ended, and the next session's host takes over.
+        (ipc / 'supervisor.pid').unlink()
+        (work / 'next').mkdir()
+        following = subprocess.Popen([str(NOTIFY), '--ipc', str(work / 'next')], stdout=log,
+                                     stderr=subprocess.STDOUT, env=environment)
+        check(wait(lambda: host.poll() is not None), 'the stale host ends')
+        check(wait((work / 'next/notify.tsv').exists), 'the next session\'s host takes the name')
     finally:
         bus.signal_unsubscribe(subscription)
-        host.terminate()
-        host.wait(5)
+        for process in (host, following):
+            if process and process.poll() is None:
+                process.terminate()
+                process.wait(5)
         log.close()
     check(not (ipc / 'notify.tsv').exists(), 'notify.tsv removed when the host stops')
     if failures:
