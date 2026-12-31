@@ -169,3 +169,28 @@ func TestDropVistaFoldersTreeAndDesktop(t *testing.T) {
 		}
 	}
 }
+
+// A file of C:\users that is the same as the profile's goes; one that cannot be read is kept beside it.
+func TestRetireUnreadable(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root reads every file")
+	}
+	source, dest := filepath.Join(t.TempDir(), "users"), t.TempDir()
+	if err := os.Mkdir(source, 0o777); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"same", "unreadable"} {
+		for _, dir := range []string{source, dest} {
+			if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o666); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := os.Chmod(filepath.Join(source, "unreadable"), 0); err != nil {
+		t.Fatal(err)
+	}
+	retire(source, dest)
+	if files.Exists(source) || files.Exists(filepath.Join(dest, "same.pre-win2k")) || !files.Exists(filepath.Join(dest, "unreadable.pre-win2k")) {
+		t.Error(files.List(dest))
+	}
+}

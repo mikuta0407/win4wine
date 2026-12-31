@@ -17,7 +17,6 @@ import (
 	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/jsonfile"
 	"win4wine/w4w/internal/number"
-	"win4wine/w4w/internal/samefile"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/textenc"
 	"win4wine/w4w/internal/winerun"
@@ -872,7 +871,10 @@ func themeFiles(dest, assets string) {
 	windows := filepath.Join(dest, "drive_c/windows")
 	old := filepath.Join(windows, "Resources")
 	lowerRes := filepath.Join(windows, "resources")
-	if files.IsDir(old) && !(files.IsDir(lowerRes) && samefile.Same(old, lowerRes)) {
+	one, err1 := os.Stat(old)
+	other, err2 := os.Stat(lowerRes)
+	// On a file system that ignores case, both are the same folder.
+	if err1 == nil && one.IsDir() && !(err2 == nil && os.SameFile(one, other)) {
 		for _, path := range shellprefix.RGlob(old, "*") {
 			if !files.IsFile(path) {
 				continue

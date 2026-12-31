@@ -414,6 +414,8 @@ func retire(source, dest string) {
 		name := filepath.Base(path)
 		entry := filepath.Join(source, name)
 		target := filepath.Join(dest, name)
+		// A file that cannot be read is not the same, and is kept.
+		same, err := samefile.Check(entry, target)
 		switch {
 		case files.IsDir(entry) && !files.IsSymlink(entry):
 			if files.IsSymlink(target) || (files.Exists(target) && !files.IsDir(target)) {
@@ -427,7 +429,7 @@ func retire(source, dest string) {
 		case !files.Exists(target) && !files.IsSymlink(target):
 			mkdirs(filepath.Dir(target))
 			must(os.Rename(entry, target))
-		case files.IsFile(entry) && !files.IsSymlink(entry) && files.IsFile(target) && !files.IsSymlink(target) && samefile.Same(entry, target):
+		case err == nil && same && !files.IsSymlink(entry) && !files.IsSymlink(target):
 			must(os.Remove(entry))
 		default:
 			moveAside(entry, dest)
