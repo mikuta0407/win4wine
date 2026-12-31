@@ -41,7 +41,7 @@ As bridge-wm does, also for Windows 7's shell:
   such as the rounded corners of XP's and Windows 7's frames and the
   unused part of Windows 7's Start menu, were black.
 - A Linux window without a position of its own takes Windows' next
-  default-window slot (wm.py's cascade); one maximized before its frame's
+  default-window slot (wm.c's cascade); one maximized before its frame's
   borders were known is fitted again when they are.
 - The work area follows the taskbar's size and place (Windows 7's small
   icons); Wine's own windows are left out of labwc's rearranging, since
@@ -1502,7 +1502,7 @@ index 0000000..94ecb7f
 +#define _POSIX_C_SOURCE 200809L
 +/*
 + * win4wine: bridge-wm's protocol with the session's proxy.exe (see
-+ * include/win4wine.h and win4wine's bridge-wm/wm.py, which does the same
++ * include/win4wine.h and win4wine's bridge-wm/wm.c, which does the same
 + * on X11).
 + *
 + * Files in the IPC directory (WIN4WINE_IPC):
@@ -2754,7 +2754,7 @@ index 0000000..94ecb7f
 +/*
 + * XP's desktop below everything, the taskbar and topmost Win32 windows
 + * above the others, the Start menu above them; each frame right below
-+ * its window (wm.py's restack). The active fullscreen window is above the
++ * its window (wm.c's restack). The active fullscreen window is above the
 + * taskbar and below the topmost windows.
 + */
 +static void
@@ -3558,7 +3558,7 @@ index 0000000..94ecb7f
 +}
 +
 +/*
-+ * Windows' default-window slots, as wm.py: 22 pixels right (at 96 DPI,
++ * Windows' default-window slots, as wm.c: 22 pixels right (at 96 DPI,
 + * scaled by the frame's border) and the caption's height minus one down,
 + * again from the first after a quarter of the work area.
 + */
@@ -3628,7 +3628,7 @@ index 0000000..94ecb7f
 +		if (frame && !data->placed && data->frame_ready) {
 +			/*
 +			 * The first frame: a window without a position of its own
-+			 * takes Windows' next default-window slot (wm.py's cascade);
++			 * takes Windows' next default-window slot (wm.c's cascade);
 +			 * one with a position keeps its caption inside the work area.
 +			 */
 +			struct border margin;
@@ -4792,7 +4792,7 @@ index 0000000..94ecb7f
 +	}
 +}
 +
-+/* Usable area: XP's taskbar sets no strut; take its edge as wm.py does */
++/* Usable area: XP's taskbar sets no strut; take its edge as wm.c does */
 +void
 +win4wine_adjust_usable_area(struct output *output, struct wlr_box *usable)
 +{
