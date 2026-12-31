@@ -1497,7 +1497,7 @@ new file mode 100644
 index 0000000..94ecb7f
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,3664 @@
+@@ -0,0 +1,3669 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1680,7 +1680,6 @@ index 0000000..94ecb7f
 +	uint32_t switch_keys[8];    /* keys pressed while switching (consumed) */
 +	/* the Windows key under a native window (shellkeys.tsv) */
 +	bool shell_combo;
-+	unsigned int shell_seq;
 +	int combo_keys[16], combo_count;
 +	uint32_t combo_keycodes[16];
 +	int combo_keycode_count;
@@ -4915,16 +4914,22 @@ index 0000000..94ecb7f
 +	}
 +}
 +
++/* A line for each: the proxy reads all it has not read yet */
 +static void
 +write_shell_keys(const char *kind)
 +{
-+	char text[256];
-+	int n = snprintf(text, sizeof(text), "%u %s", ++w.shell_seq, kind);
-+	for (int i = 0; i < w.combo_count && n < (int)sizeof(text) - 8; i++) {
-+		n += snprintf(text + n, sizeof(text) - n, " %x", w.combo_keys[i]);
++	char path[4096];
++	snprintf(path, sizeof(path), "%s/shellkeys.tsv", w.ipc);
++	FILE *f = fopen(path, "a");
++	if (!f) {
++		return;
 +	}
-+	n += snprintf(text + n, sizeof(text) - n, "\n");
-+	write_file("shellkeys.tsv", text, n);
++	fputs(kind, f);
++	for (int i = 0; i < w.combo_count; i++) {
++		fprintf(f, " %x", w.combo_keys[i]);
++	}
++	fputc('\n', f);
++	fclose(f);
 +}
 +
 +/* The window with the keyboard, if it is a native one */

@@ -76,7 +76,7 @@ try:
     for keys, expected in (('super+Left', 'windows 25'), ('super+shift+Left', 'windows 125')):
         subprocess.run(['xdotool', 'key', keys], check=True)
         wait(lambda: (ipc / 'shellkeys.tsv').exists() and
-             (ipc / 'shellkeys.tsv').read_text().split(None, 1)[1].strip() == expected, keys)
+             (ipc / 'shellkeys.tsv').read_text().splitlines()[-1] == expected, keys)
     print('PASS: maximized on each of two monitors, Win+Shift+arrow')
 finally:
     d.close()
