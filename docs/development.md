@@ -171,7 +171,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/file_acl.py`, `tests/netbrowse.c`, `tests/netdrive.c`, `tests/netshare.c`, `tests/print-*.c`, `tests/cups-calls.c` | アクセス権、ネットワーク、プリンタのプローブ。XP のセッションと、決まった共有とパスワードの Samba のサーバーや CUPS のキューが要るものがあります（それぞれの先頭に書いてあります）。アクセス権を変えるものは、コンテナか仮想マシンで動かします |
 | `tests/computer-name.c` | XP の「コンピュータ名」タブが確かめる名前（`NetValidateName`、`I_NetNameValidate`、`DnsNameCompareEx_W`）とワークグループを、XP SP3 で測った答えと比べます（`dlls-computer-name-to-linux`）。XP でも PASS になります |
 | `tests/list-view-classes.c` | リスト ビューを持つプログラムの「開く」に一覧が出ること。リスト ビューとダイアログの、どちらを先に作っても動くこと（`user32-external-win7-control-class-version`。FAIL が無ければ正常） |
-| `tests/*.c` | 公開 API のプローブ。同じものを Wine と実際の XP で動かして数値を比べます（DPI は `dpi-metrics.c`、`char-widths-dpi.c`、`caption-glyph-dpi.c`、`text-bits-dpi.c`） |
+| `tests/*.c` | 公開 API のプローブ。同じものを Wine と実際の XP で動かして数値を比べます（DPI は `dpi-metrics.c`、`char-widths-dpi.c`、`caption-glyph-dpi.c`、`text-bits-dpi.c`。引き伸ばすプログラムの見分けは、シェルのフォルダーの外と中で `dpi-stretch.c`） |
 
 ## ウィンドウの中で試す（`xp.sh`）
 
@@ -222,7 +222,7 @@ Arch / CachyOS などで、いま使っているデスクトップ（KDE など�
 4. `bridge-wm/build.sh` で bridge を作り直し、セッションを起動し直します。
 
 見た目と DPI は、セッションを止めてから `.local/bin/w4w display --theme luna|classic --menu xp|classic --dpi N` で変えます（`--theme` は XP のテーマと同じく壁紙も変えます。classic はなし、luna は Bliss）。N は XP と
-同じく 96（通常）、120（大きいサイズ）、またはカスタムの 19〜480 です。セッションは同じ DPI を Linux のアプリにも渡します
+同じく 96（通常）、120（大きいサイズ）、またはカスタムの 19〜480 です。DPI に対応していないアプリの引き伸ばしは `--scaling auto|off`、1 つだけなら `--scaling off --program NAME.exe`（`on`、`auto` も）です（AppCompatFlags の Layers）。セッションは同じ DPI を Linux のアプリにも渡します
 （`Xft.dpi`、fontconfig、カーソルの大きさ、Qt 5 の拡大、192 以上では GTK の倍率。`session/dpi.c`、`session/xsettings.c`）。Wayland では出力の倍率も合わせます。ようこそ画面の DPI は
 `/etc/win4wine/greeter.json` の `"dpi"` で決めます（XP でもマシン全体の設定です）。
 

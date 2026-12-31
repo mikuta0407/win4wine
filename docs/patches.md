@@ -293,6 +293,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-external-xp-bitmap-metrics` | win32u: XP と Windows 2000 のセッションで、埋め込みビットマップのある大きさ（MS UI Gothic 9pt など）の文字の黒い部分（ABC 幅）をビットマップの点から求める（送り幅はアウトラインのまま）。XP と同じ ABC 幅になり、エディットの余白も XP と同じになる（Windows 2000 も同じ測り方。yuyukkuri さんの PR #14 の 0178） | あり（XP と Windows 2000 のセッション） |
 | `win32u-external-xp-simulated-bold` | win32u: XP のセッションの擬似太字（太字の無いフォント）を XP と同じく右に 1 画素太くする（コントロール パネルの「作業する分野を選びます」、スタートメニューの利用者名、ようこそ画面）（AshesTom） | あり（XP のセッション） |
 | `gdi32-external-blank-controls` | gdi32: アウトライン フォントの CR・LF・TAB を、描かず、幅も 0 にする（TextOut、GetTextExtent など）。間隔（dx）を渡されたら、送りだけ残す。ビットマップ フォントと、ANSI 版の幅は元のまま（XP SP3 と Windows 7 SP1 で測定。`tests/control-chars.c`）。前は四角などのグリフを描いていた | 外部シェル |
+| `win32u-external-stretch-dpi-unaware` | win32u, user32: 後から入れたプログラムのうち、DPI 対応を宣言していないもの（マニフェストの dpiAware、SetProcessDPIAware）を、Windows（Vista 以降）と同じく 96 DPI で描かせて引き伸ばす。`win32u-external-xp-dpi` はすべてを system DPI aware にしていて、自分で大きく描かないアプリが小さいままだった。シェルとその Windows に付属のもの（`ShellPaths`。`ntdll-program-windows-version`）と、DirectDraw・Direct3D・DirectInput・OpenGL・SDL などを使うゲーム（引き伸ばすと、144 DPI で 800x600 にした画面が 533x400 に見える）は前と同じ。プログラムごとに AppCompatFlags の HIGHDPIAWARE / DPIUNAWARE で変えられる（`w4w display --scaling`）。`tests/dpi-stretch.c` | あり |
 
 ### `controls`: コントロール
 

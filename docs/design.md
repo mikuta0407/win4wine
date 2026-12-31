@@ -119,7 +119,10 @@ WM（Wayland では labwc）、proxy.exe、tray、notify は、本人だけが�
 ## DPI
 
 - XP と同じく `LogPixels` 1 つで決めます。XP には DPI の仮想化が無く、どのアプリも自分で大きく描くので、Wine の画像の拡大
-  （ぼける）を止め、XP のシェルのプロセスを system DPI aware にしています（パッチ `win32u-external-xp-dpi`）。
+  （ぼける）を止め、シェルと Windows に付属のプログラムを system DPI aware にしています（パッチ `win32u-external-xp-dpi`）。
+- 後から入れたアプリで DPI 対応を宣言していないものは、Vista 以降の Windows と同じく引き伸ばします（パッチ
+  `win32u-external-stretch-dpi-unaware`）。少しぼけますが、小さいままよりよいためです。自分で大きく描けるのに宣言の無い古いアプリは、
+  アプリごとに引き伸ばしを切れます。ゲーム（DirectDraw、Direct3D、OpenGL などを使うもの）は、解像度を変えると画面が合わなくなるので引き伸ばしません。
 - アイコンやカーソルの大きさなど、XP が独自の規則を持つものは、実際の XP を 96〜216 DPI にして測りました（「DPI の拡大」）。
 - Linux のアプリには同じ DPI を `Xft.dpi` などで渡します。
 
