@@ -864,11 +864,12 @@ if [[ $distro != nixos ]] && ! w4w_release; then
     "$root/w4w/build.sh"
 fi
 # Access lists longer than about 4 KB are kept only on a file system
-# with ea_inode: ext4 without it refuses an attribute that big. A warning, not an error: a home folder
+# with ea_inode: ext4 without it refuses an attribute that big. A note, not an error: a home folder
 # on another file system works, with shorter lists. Checked without root, with a temporary file.
 if ! "$w4w" xattr-probe "$HOME"; then
-    printf 'Warning: the file system of %s cannot keep extended attributes of 8 KB. Ext4 needs\n' "$HOME" >&2
-    printf '         the ea_inode feature for the long access lists of shared folders: see INSTALL.md.\n' >&2
+    printf 'Note: on the file system of %s, very long lists of access rights of shared folders\n' "$HOME" >&2
+    printf '      are not kept in full. Everything else works, and nothing needs to be done.\n' >&2
+    printf '      (Ext4 without the optional ea_inode feature: see docs/setup.md)\n' >&2
 fi
 
 # extract_media WANT OUTPUT COMMAND [OPTIONS...]: `w4w COMMAND` takes the files from $media.
