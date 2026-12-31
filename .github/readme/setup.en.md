@@ -188,6 +188,21 @@ Windows 7's shortcuts work in every shell.
 | Win+Shift+Left / Win+Shift+Right | move to the next monitor |
 | Win+Home, shake a window | minimize the other windows |
 
+### Stretching small programs
+
+With a higher DPI, Windows programs that do not follow it are stretched. They have the size of the others, but their text is a little blurred.
+Games (programs that use DirectX or OpenGL) are not stretched, for that would break their full screen.
+You can turn that off for a program. It takes effect when the program starts again.
+
+```sh
+cd ~/win4wine
+export WINEPREFIX=$PWD/.local/shared WINE=$PWD/.local/wine-install/bin/wine
+.local/bin/w4w display --scaling off --program old.exe   # do not stretch old.exe
+.local/bin/w4w display --scaling on --program game.exe   # stretch a game too
+.local/bin/w4w display --scaling auto --program old.exe  # as before
+.local/bin/w4w display --scaling off                     # do not stretch any program
+```
+
 ### Starting win4wine Settings directly
 
 win4wine Settings is one of the Start menu's Linux applications. With `linux_menu` set to `false`, start it with:

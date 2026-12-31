@@ -188,6 +188,21 @@ Windows 7 と同じ操作を、すべてのシェルで使えます。
 | Win+Shift+← / Win+Shift+→ | 隣のモニターへ移動 |
 | Win+Home、ウィンドウを振る | ほかのウィンドウを最小化 |
 
+### 小さいアプリの引き伸ばし
+
+画面の拡大率（DPI）を上げると、DPI に対応していない Windows アプリは引き伸ばして表示します。大きさはそろいますが、文字が少しぼけます。
+ゲーム（DirectX や OpenGL を使うもの）は、全画面の表示が崩れないように引き伸ばしません。
+ぼけるのが気になるアプリは、引き伸ばしを切れます。アプリを起動し直すと反映されます。
+
+```sh
+cd ~/win4wine
+export WINEPREFIX=$PWD/.local/shared WINE=$PWD/.local/wine-install/bin/wine
+.local/bin/w4w display --scaling off --program old.exe   # old.exe だけ引き伸ばさない
+.local/bin/w4w display --scaling on --program game.exe   # ゲームなども引き伸ばす
+.local/bin/w4w display --scaling auto --program old.exe  # 元に戻す
+.local/bin/w4w display --scaling off                     # どのアプリも引き伸ばさない
+```
+
 ### 「win4wine の設定」を直接起動する
 
 「win4wine の設定」はスタートメニューの Linux アプリの一部です。`linux_menu` を `false` にした場合は、次のコマンドで起動できます。
