@@ -565,3 +565,7 @@ text-gdi/win32u-external-stretch-dpi-unaware.patch
 shell-base/user32-wineboot-external-ask-before-session-end.patch
 wine-fixes/win32u-track-mouse-leave-transparent-child.patch
 win7-control-panel/setupapi-win7-system-devices.patch
+window/win32u-user32-external-menu-details.patch
+wine-fixes/win32u-caption-icon-and-pushed-colors.patch
+wine-fixes/user32-mdi-title-created-maximized.patch
+window/comctl32-external-status-bar-details.patch

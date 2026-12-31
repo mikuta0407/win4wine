@@ -164,6 +164,8 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `ntdll-battery-energy-units` | ntdll: 容量を Wh で報告する電池（sysfs の `energy_full`、`energy_now`、`power_now`。ThinkPad やレッツノートなど）の残量を読む。前は `charge_*` だけを読み、こうした電池は `GetSystemPowerStatus` でいつも 100 % だった | すべて |
 | `kernelbase-GetOsSafeBootMode` | kernelbase: `GetOsSafeBootMode` を足す。通常の起動と同じく 0 を書いて TRUE を返す（Windows 8.1 で測った。`tests/safe-boot-mode.c`）。前は無く、Windows 8.1 の explorer が起動のときに呼んで止まっていた | すべて |
 | `win32u-track-mouse-leave-transparent-child` | win32u: WM_NCHITTEST に HTTRANSPARENT を返す部分へマウスが移ったとき、子の窓に WM_MOUSELEAVE を送る。親の窓が TrackMouseEvent を頼んでも、子の追跡を黙って消さない。XP のタスクバーのボタンから空いた所を通って素早く離れると、ボタンが光ったままになり、その後も毎回残っていた | `tests/track-mouse-leave.c` |
+| `win32u-caption-icon-and-pushed-colors` | win32u: 大きいアイコンだけを設定した窓の題名の帯に、そのアイコンの 16x16 の絵を使う（前は大きい絵を縮めていた。タスク マネージャーなど）。DrawCaptionTemp の押されたボタンは、面とハイライトの色を 1 ピクセルずつ交互に塗る（前は 2 つの色の OR で、暗い配色で違う色になった）。窓もアイコンも無ければアイコンを描かない。Windows 2000、XP、7 で測った | `tests/win2k-looks.c` |
+| `user32-mdi-title-created-maximized` | user32: 最大化した状態で作られた MDI の子の窓の題も、親の窓の題に入れる（「プログラム - [文書]」）。Windows 2000、XP、7 と同じ | `tests/win2k-looks.c` |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -275,6 +277,8 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-external-no-half-painted-window-at-setcursor` | win32u: カーソルを同じ形に設定し直しても、描く予定の残っている窓はまだ画面に出さない。ポインターの下で窓の大きさが変わると、描きかけの窓が一瞬見えていた（`tests/cursor-while-drawing.c`） | 外部シェル |
 | `win32u-winex11-external-live-border-drag` | win32u・winex11: 枠をドラッグして大きさを変えるとき、前の絵を新しい大きさに合わせてすぐ出す（枠とタイトルバーのボタンは新しい端に、間は隣の画素を延ばす）。縮めるときは絵が画面に出てから窓を縮め、それまで古い端は隠す。背景は描くときに消し、100 ms 描いていなければその場で描く。前は伸びた部分が描かれるまで白く、XP のフォルダーのサイドバーとロゴがちらついた。X サーバーでは（Xwayland を除く）、画面に見せる大きさとプログラムに知らせる大きさを分ける。画面には、最後に描いた絵をポインターの位置に合わせた大きさで 12 ms ごとに出し（プログラムが描いている途中でも）、プログラムには、前の大きさの処理が終わって 40 ms 後か、メッセージが無いときに知らせる。大きさを変えるとマウスの捕捉を放すプログラム（XP のタスク マネージャ）でも、枠が最後までポインターに付いてくる | 外部シェル |
 | `winex11-external-own-move-loop` | winex11: X11 のセッションでは、WM が `_NET_WM_MOVERESIZE` に応じるときも、Windows のプログラムの窓は Win32 の処理で動かし、大きさを変える（端への吸着と、枠と中身を一緒に動かす処理のため）。WM は、Firefox のように自分でタイトル バーを描く Linux のプログラムのために応じる（LunaticOS L0056） | あり |
+| `win32u-user32-external-menu-details` | user32, win32u: クラシックのメニューを Windows と同じに描く。チェック、丸、サブメニューの矢印は Marlett の字。選べない項目は配色の影とハイライトの色（前は白と灰色で固定。暗い配色で浮いていた）。項目の位置、ショートカットの位置、最大化した MDI の子の窓のボタンの大きさも同じ。Windows 2000、XP、7（クラシック）で `tests/win2k-looks.c` で測った | あり（テーマがメニューを描くときを除く） |
+| `comctl32-external-status-bar-details` | comctl32: ステータス バーのサイズ グリップを枠の内側に描き、文字を枠から 1 ピクセルにし、浮き出した区画の縁を細くする（Windows 2000、XP、7 の Common Controls 5 と同じ。`tests/win2k-looks.c`） | あり（テーマが描くときを除く） |
 
 ### `text-gdi`: 文字と GDI の画素
 

@@ -1,0 +1,65 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: The small image of a window's big icon in its title bar, and the scheme's colours in pushed buttons
+
+Purpose: Task Manager's title bar shows its icon as on Windows 2000, and the
+active taskbar button fits dark colour schemes.
+Windows behavior (2000, XP and 7 alike): a window that got only a big icon
+(WM_SETICON) shows the 16x16 image of the icon's resource in its title bar.
+DrawCaptionTemp with DC_INBUTTON and DC_ACTIVE fills with single pixels of the
+button face and the button highlight colours in turn. With DC_ICON but neither
+a window nor an icon, it draws no icon and leaves no room for one.
+Wine before: the big icon shrunk, though WM_GETICON gave the small one. The
+highlight colour was OR-ed with the face, which is right only with a white
+highlight. The default icon (Windows 7's session had this one right).
+Change: the same as Windows. An icon that was not loaded with LR_SHARED also
+shows its small image, where Windows shrinks it.
+Evidence: tests/win2k-looks.c on Windows 2000 SP4, XP SP3 and 7 SP1.
+Scope: every program.
+---
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -1541,6 +1541,9 @@
+     if (win && win != WND_OTHER_PROCESS && win != WND_DESKTOP)
+     {
+         icon = win->hIconSmall;
++        /* the 16x16 image of the big icon's resource, as on Windows 2000 and XP
++         * (tests/win2k-looks.c), not the big icon shrunk */
++        if (!icon) icon = win->hIconSmall2;
+         if (!icon) icon = win->hIcon;
+         release_win_ptr( win );
+     }
+@@ -2101,14 +2104,14 @@
+ 
+         if (flags & DC_ACTIVE)
+         {
+-            /* The pushed look is the face dithered with the highlight colour,
++            /* The pushed look is the face colour checkered with the highlight colour,
+              * whatever colours the DC has (Windows 2000's taskbar leaves its
+              * tab control's face and black text colours in it). */
+             HBRUSH hbr = NtGdiSelectBrush( hdc, get_55aa_brush() );
+             DWORD text, bk;
+-            NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, RGB( 0, 0, 0 ), &text );
++            NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, get_sys_color( COLOR_3DFACE ), &text );
+             NtGdiGetAndSetDCDword( hdc, NtGdiSetBkColor, get_sys_color( COLOR_3DHILIGHT ), &bk );
+-            NtGdiPatBlt( hdc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, 0xfa0089 );
++            NtGdiPatBlt( hdc, rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top, PATCOPY );
+             NtGdiGetAndSetDCDword( hdc, NtGdiSetBkColor, bk, NULL );
+             NtGdiGetAndSetDCDword( hdc, NtGdiSetTextColor, text, NULL );
+             NtGdiSelectBrush( hdc, hbr );
+@@ -2120,11 +2123,11 @@
+         draw_caption_bar( hdc, &rc, style, flags & DC_ACTIVE, flags & DC_GRADIENT );
+     }
+ 
+-    /* drawing icon; Windows 7 draws none and leaves no room for one when
+-     * there is neither a window nor an icon (the reference Windows 7,
+-     * tests/preview-temp.c; the preview of "Window Color and Appearance") */
++    /* drawing icon; Windows draws none and leaves no room for one when there is
++     * neither a window nor an icon (Windows 2000, XP and 7: tests/win2k-looks.c,
++     * tests/preview-temp.c), as in the previews of the colour settings */
+     if ((flags & DC_ICON) && !(flags & DC_SMALLCAP) &&
+-        (hwnd || icon || win4wine_shell() != WIN4WINE_SHELL_WIN7))
++        (hwnd || icon))
+     {
+         POINT pt;
+ 
