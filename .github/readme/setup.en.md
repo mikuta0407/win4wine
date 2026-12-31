@@ -224,7 +224,7 @@ These commands save and restore the access rights on the Windows side.
 
 ### `ea_inode`
 
-`setup.sh` may warn about `ea_inode`. On ext4 without this feature, long lists of access rights cannot always be stored in full. Only the finer access rights of shared folders are affected; everything else works.
+`setup.sh` may show a note about `ea_inode`. On ext4 without this feature, long lists of access rights cannot always be stored in full. Only the finer access rights of shared folders are affected; everything else works.
 
 To turn it on, **make a backup first, and unmount the file system** (for the root file system, use a live system).
 
