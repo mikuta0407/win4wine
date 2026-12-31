@@ -168,6 +168,9 @@ helper smb-share session/smb-share.c gio-2.0 -I"$root/session" "$root/session/re
 # too: it has the root helper change the accounts, through pkexec.
 helper account session/account.c gio-2.0 -I"$root/session" -I"$root/greeter" "$root/session/request.c" \
     "$root/session/w4w.c" "$root/greeter/lockpam.c" -ldl -lm
+# The helper of "Linux Update" (linux-update.dll), beside it: PackageKit's list of updates.
+helper linux-update session/linux-update.c gio-2.0 -I"$root/session" "$root/session/request.c" \
+    "$root/session/w4w.c" -lm
 # The programs that run as root, through pkexec, for XP's User Accounts and for
 # the Repair of Network Connections: only the C library, and hardened. They are
 # built here and installed by account-setup (scripts/setup.sh runs it as root).

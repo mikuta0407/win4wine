@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+"""session/linux-update.c, the helper of "Linux Update", against a stand-in for
+PackageKit on a private bus, and with test lists. It checks that the only
+transactions are RefreshCache and GetUpdates, without questions.
+
+    tests/linux_update.py
+
+It runs .local/bridge/linux-update (bridge-wm/build.sh), or
+$WIN4WINE_LINUX_UPDATE. Needs dbus-daemon and python3-gi; no PackageKit, no
+Wine, no root.
+"""
+import os
+from pathlib import Path
+import platform
+import subprocess
+import tempfile
+import threading
+import time
+import unittest
+
+from gi.repository import Gio, GLib
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPER = os.environ.get('WIN4WINE_LINUX_UPDATE', str(ROOT / '.local/bridge/linux-update'))
+NAME, PATH, TRANSACTION = 'org.freedesktop.PackageKit', '/org/freedesktop/PackageKit', '/1_abc'
+XML = '''<node><interface name="org.freedesktop.PackageKit">
+<method name="CreateTransaction"><arg type="o" direction="out"/></method>
+<method name="GetTimeSinceAction"><arg type="u" direction="in"/><arg type="u" direction="out"/></method>
+</interface><interface name="org.freedesktop.PackageKit.Transaction">
+<method name="SetHints"><arg type="as" direction="in"/></method>
+<method name="RefreshCache"><arg type="b" direction="in"/></method>
+<method name="GetUpdates"><arg type="t" direction="in"/></method></interface></node>'''
+LOW, NORMAL, IMPORTANT, SECURITY, CRITICAL = 3, 5, 7, 8, 26
+SUCCESS, FAILED = 1, 2
+
+
+class PackageKit:
+    """Its answers, and the calls it got."""
+
+    def __init__(self, address):
+        self.calls, self.hints = [], []
+        self.since = 3600
+        self.single, self.plural = [], []
+        self.errors = {}    # {method: what goes wrong}
+        self.vanish = False
+        self.bus = Gio.DBusConnection.new_for_address_sync(
+            address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+            None, None)
+        node = Gio.DBusNodeInfo.new_for_xml(XML)
+        self.bus.register_object(PATH, node.interfaces[0], self.on_call, None, None)
+        self.bus.register_object(TRANSACTION, node.interfaces[1], self.on_call, None, None)
+        self.name('RequestName', GLib.Variant('(su)', (NAME, 0)))
+
+    def name(self, method, values):
+        self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', method, values,
+                           None, Gio.DBusCallFlags.NONE, -1, None)
+
+    def emit(self, signal, kind, *values):
+        self.bus.emit_signal(None, TRANSACTION, NAME + '.Transaction', signal, GLib.Variant(kind, values))
+
+    def on_call(self, connection, sender, path, interface, method, values, invocation):
+        if method == 'CreateTransaction':
+            invocation.return_value(GLib.Variant('(o)', (TRANSACTION,)))
+        elif method == 'GetTimeSinceAction':
+            assert values.unpack() == (13,)
+            invocation.return_value(GLib.Variant('(u)', (self.since,)))
+        elif method == 'SetHints':
+            self.hints.append(values.unpack()[0])
+            invocation.return_value(None)
+        else:
+            self.calls.append(method)
+            invocation.return_value(None)
+            if self.vanish:
+                self.name('ReleaseName', GLib.Variant('(s)', (NAME,)))
+                return
+            if method in self.errors:
+                self.emit('ErrorCode', '(us)', 1, self.errors[method])
+                self.emit('Finished', '(uu)', FAILED, 5)
+                return
+            if method == 'GetUpdates':
+                for package in self.single:
+                    self.emit('Package', '(uss)', *package)
+                if self.plural:
+                    self.emit('Packages', '(a(uss))', self.plural)
+            self.emit('Finished', '(uu)', SUCCESS, 5)
+
+
+class LinuxUpdate(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.top = Path(directory.name)
+        self.daemon = subprocess.Popen(['dbus-daemon', '--session', '--nofork', '--print-address'],
+                                       stdout=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop)
+        self.address = self.daemon.stdout.readline().strip()
+
+    def stop(self):
+        self.daemon.terminate()
+        self.daemon.wait()
+        self.daemon.stdout.close()
+
+    def packagekit(self):
+        loop = GLib.MainLoop()
+        thread = threading.Thread(target=loop.run)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(loop.quit)
+        return PackageKit(self.address)
+
+    def run_helper(self, *arguments):
+        return subprocess.run([HELPER, *arguments], timeout=30, stderr=subprocess.PIPE, text=True,
+                              env={**os.environ, 'DBUS_SYSTEM_BUS_ADDRESS': self.address})
+
+    def ask(self, *lines):
+        """The answer's first line, its values, and its updates; what it printed is in self.printed."""
+        request, result = self.top / 'request', self.top / 'result'
+        request.write_text('\n'.join([*lines, f'result={result}', '']))
+        done = self.run_helper(str(request))
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.printed = done.stderr
+        self.assertFalse(request.exists())
+        first, *rest = result.read_text().splitlines()
+        pairs = [line.split('=', 1) for line in rest if '=' in line]
+        return first, dict(p for p in pairs if p[0] != 'update'), [p[1] for p in pairs if p[0] == 'update']
+
+    def test_list(self):
+        service = self.packagekit()
+        service.single = [(NORMAL, 'zlib;1.3-2;x86_64;Solus', 'Compression | library\nsecond line')]
+        service.plural = [(CRITICAL << 16 | SECURITY, 'openssl;3.5-1;x86_64;Solus', 'Secure sockets'),
+                          (NORMAL, 'Bash;5.3-9;x86_64;Solus', '')]
+        first, values, updates = self.ask('op=list')
+        self.assertEqual((first, values['status'], values['error']), ('ok', 'ok', ''))
+        self.assertEqual(updates, ['other|Bash|5.3-9|', 'important|openssl|3.5-1|Secure sockets',
+                                   'other|zlib|1.3-2|Compression | library second line'])
+        self.assertAlmostEqual(int(values['checked']), time.time() - 3600, delta=5)
+        self.assertEqual(service.calls, ['GetUpdates'])
+        self.assertIn('interactive=false', service.hints[0])
+
+    def test_important(self):
+        """Security updates, critical or not, and critical ones; not PackageKit's own "important"."""
+        service = self.packagekit()
+        service.plural = [(SECURITY, 'a;1;x86_64;R', ''), (LOW << 16 | SECURITY, 'b;1;x86_64;R', ''),
+                          (CRITICAL << 16 | SECURITY, 'c;1;x86_64;R', ''), (CRITICAL << 16 | NORMAL, 'd;1;x86_64;R', ''),
+                          (CRITICAL, 'e;1;x86_64;R', ''), (NORMAL, 'f;1;x86_64;R', ''), (IMPORTANT, 'g;1;x86_64;R', '')]
+        updates = self.ask('op=list')[2]
+        self.assertEqual([update.split('|')[:2] for update in updates],
+                         [['important', name] for name in 'abcde'] + [['other', name] for name in 'fg'])
+
+    def test_check(self):
+        service = self.packagekit()
+        service.since = 2 ** 32 - 1     # never
+        first, values, updates = self.ask('op=check')
+        self.assertEqual((values['status'], values['checked'], updates), ('ok', '0', []))
+        self.assertEqual(service.calls, ['RefreshCache', 'GetUpdates'])
+        self.assertTrue(all('interactive=false' in hints for hints in service.hints))
+
+    def test_error(self):
+        service = self.packagekit()
+        service.errors['RefreshCache'] = 'No network\nconnection'
+        first, values, updates = self.ask('op=check')
+        self.assertEqual((first, values['status'], values['error']), ('ok', 'error', 'No network connection'))
+        self.assertEqual(service.calls, ['RefreshCache'])
+
+    def test_stops(self):
+        self.packagekit().vanish = True
+        first, values, updates = self.ask('op=list')
+        self.assertEqual((values['status'], values['error']), ('error', 'PackageKit stopped'))
+
+    def test_missing(self):
+        first, values, updates = self.ask('op=check')
+        self.assertEqual((values['status'], values['checked'], updates), ('missing', '0', []))
+
+    def test_test_list(self):
+        file = self.top / 'list'
+        file.write_text('▲ rsync 3.5.3-27.x86_64 [Solus]\n\nimportant|openssl|3.5-1|Secure | sockets\n')
+        first, values, updates = self.ask('op=check', f'test={file}')
+        self.assertEqual(updates, ['important|openssl|3.5-1|Secure | sockets', 'other|rsync|3.5.3-27|'])
+        self.assertEqual(int(values['checked']), int(file.stat().st_mtime))
+        file.write_text('')
+        self.assertEqual(self.ask('op=list', f'test={file}')[1]['status'], 'ok')
+        file.write_text('\nhello\n')
+        self.assertIn('line 2 is not an update', self.ask('op=list', f'test={file}')[1]['error'])
+        file.unlink()
+        self.assertEqual(self.ask('op=list', f'test={file}')[1]['status'], 'error')
+
+    def test_quiet(self):
+        """The updates are printed only with debug; what went wrong always is."""
+        service = self.packagekit()
+        service.single = [(NORMAL, 'zlib;1.3-2;x86_64;Solus', '')]
+        self.ask('op=list')
+        self.assertEqual(self.printed, '')
+        self.ask('op=list', 'debug=1')
+        self.assertIn('zlib', self.printed)
+        service.errors['GetUpdates'] = 'No network'
+        self.ask('op=list')
+        self.assertIn('No network', self.printed)
+
+    def test_installed(self):
+        self.assertEqual(self.run_helper('--installed').returncode, 1)
+        service = self.packagekit()
+        self.assertEqual(self.run_helper('--installed').returncode, 0)
+        self.assertEqual(service.calls, [])
+
+    def test_installed_not_running(self):
+        """D-Bus can start it, and does not."""
+        services = self.top / 'services'
+        services.mkdir()
+        (services / f'{NAME}.service').write_text(f'[D-BUS Service]\nName={NAME}\nExec=/bin/touch {self.top}/started\n')
+        config = self.top / 'bus.conf'
+        config.write_text('<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" '
+                          '"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd"><busconfig>'
+                          f'<listen>unix:path={self.top}/bus</listen><servicedir>{services}</servicedir>'
+                          '<policy context="default"><allow send_destination="*"/><allow eavesdrop="true"/>'
+                          '<allow own="*"/></policy></busconfig>')
+        self.stop()
+        self.daemon = subprocess.Popen(['dbus-daemon', f'--config-file={config}', '--nofork', '--print-address'],
+                                       stdout=subprocess.PIPE, text=True)
+        self.address = self.daemon.stdout.readline().strip()
+        self.assertEqual(self.run_helper('--installed').returncode, 0)
+        self.assertFalse((self.top / 'started').exists())
+
+    def test_system(self):
+        """The distribution's name, whatever else the answer says."""
+        name = platform.freedesktop_os_release()['NAME']
+        self.assertEqual(self.ask('op=list')[1]['system'], name)
+        self.packagekit()
+        self.assertEqual(self.ask('op=list')[1]['system'], name)
+
+    def test_unknown(self):
+        self.assertEqual(self.ask('op=install')[0], 'error')
+
+
+if __name__ == '__main__':
+    unittest.main()
