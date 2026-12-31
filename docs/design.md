@@ -111,7 +111,7 @@ WM（Wayland では labwc）、proxy.exe、tray、notify は、本人だけが�
 
 ## ログイン画面
 
-- greeter は自作です（Python、GTK 3、cairo、Pango）。XP の logonui.exe と msgina.dll は動かさず、資源（画像と文字列）だけを読みます。
+- greeter は自作です（C、cairo、Pango）。XP の logonui.exe と msgina.dll は動かさず、資源（画像と文字列）だけを読みます。
   パスワードを扱う場所で Microsoft のコードを動かさないためです。
 - 文字は GDI の置き方をまねて描き、配置は実際の XP の画面で測った数値に合わせています（「ログイン画面（段階 9）」）。
 
