@@ -265,11 +265,11 @@ func StageMedia(prefix, wine string) {
 		}
 	}
 	// XP's other wallpapers, under the names XP's setup gives them.
-	for _, source := range pyshutil.Sorted(pyshutil.Glob(filepath.Join(assets, "web/wallpaper"), "*.jpg")) {
+	for _, source := range files.Glob(filepath.Join(assets, "web/wallpaper"), "*.jpg") {
 		target := filepath.Join(prefix, "drive_c/windows/Web/Wallpaper", filepath.Base(source))
-		if filepath.Base(source) != "bliss.jpg" && !pyshutil.Exists(target) {
+		if filepath.Base(source) != "bliss.jpg" && !files.Exists(target) {
 			must(os.MkdirAll(filepath.Dir(target), 0o777))
-			must(pyshutil.CopyFile(source, target))
+			files.Copy(source, target)
 		}
 	}
 	// Fonts that a later extraction added (MS Mincho in Japanese XP's).
