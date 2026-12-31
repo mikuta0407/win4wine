@@ -154,6 +154,9 @@ As bridge-wm does, also for Windows 7's shell:
   high as the caption after Alt+Tab. Windows 7's Start button, a window of
   its own over the taskbar, is covered with it. Show Desktop's WorkerW, as
   large as the screen, stays below the taskbar.
+- Fcitx5 before 5.1.13 gets a message 150 ms and 1 s after the keyboard moves,
+  as from bridge-wm: a Wine program that asked it for an input context could
+  hang until another program talked to it.
 ---
  include/labwc.h            |    5 +
  include/ssd.h              |    2 +
@@ -179,11 +182,11 @@ As bridge-wm does, also for Windows 7's shell:
  src/ssd/ssd.c              |   15 +-
  src/view-impl-common.c     |   15 +-
  src/view.c                 |   43 +-
- src/win4wine.c             | 3664 ++++++++++++++++++++++++++++++++++++++++++++
+ src/win4wine.c             | 3745 ++++++++++++++++++++++++++++++++++++++++++++
  src/xwayland-scale.c       |  566 +++++++
  src/xwayland-unmanaged.c   |   54 +-
  src/xwayland.c             |  359 ++++-
- 28 files changed, 5150 insertions(+), 132 deletions(-)
+ 28 files changed, 5231 insertions(+), 132 deletions(-)
 
 diff --git a/include/labwc.h b/include/labwc.h
 index d7f4321..b575bbe 100644
@@ -1494,10 +1497,10 @@ index cc5af20..94c28f1 100644
  		mappable_disconnect(&view->mappable);
 diff --git a/src/win4wine.c b/src/win4wine.c
 new file mode 100644
-index 0000000..94ecb7f
+index 0000000..1a3a9c1
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,3664 @@
+@@ -0,0 +1,3745 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +#define _POSIX_C_SOURCE 200809L
 +/*
@@ -1647,7 +1650,11 @@ index 0000000..94ecb7f
 +	xcb_connection_t *x;
 +	xcb_window_t root;
 +	xcb_atom_t atom_hwnd, atom_class, atom_net_wm_icon, atom_gtk_workareas,
-+		atom_net_active_window, atom_user_time, atom_motif, atom_ping;
++		atom_net_active_window, atom_user_time, atom_motif, atom_ping, atom_fcitx, atom_wake;
++	/* wake_input_method(): its timer, when it is due, and the question for the owner */
++	struct wl_event_source *wake_source;
++	int64_t wake_soon, wake_again;
++	unsigned int wake_request;
 +	struct wl_list requests;    /* struct request, in sequence order */
 +	int origin_x, origin_y;     /* the primary output in X space: Win32's 0,0 */
 +	bool randr;
@@ -2430,6 +2437,9 @@ index 0000000..94ecb7f
 +	w.atom_user_time = intern("_NET_WM_USER_TIME");
 +	w.atom_motif = intern("_MOTIF_WM_HINTS");
 +	w.atom_ping = intern("_NET_WM_PING");
++	w.atom_fcitx = intern("@server=fcitx");
++	w.atom_wake = intern("_WIN4WINE_WAKE");
++	w.wake_request = 0;
 +	const xcb_query_extension_reply_t *randr = xcb_get_extension_data(w.x, &xcb_randr_id);
 +	w.randr = randr && randr->present;
 +	w.randr_event = w.randr ? randr->first_event : 0;
@@ -3678,12 +3688,83 @@ index 0000000..94ecb7f
 +}
 +
 +
++/*
++ * As bridge-wm/wm.c: Fcitx5 before 5.1.13 (Debian 13 has 5.1.12) can leave an
++ * X event in its queue until the next one comes: a Wine program asked it for an
++ * input context (XCreateIC) and hung until another program talked to it. So
++ * shortly after the focus changed it gets a message that means nothing.
++ */
++#define WAKE_SOON_MS 150
++#define WAKE_AGAIN_MS 1000
++#define WAKE_REPLY_MS 20
++
++static int
++wake_input_method(void *unused)
++{
++	int64_t now = now_ms();
++	if (!w.x || w.atom_fcitx == XCB_ATOM_NONE) {
++		w.wake_soon = w.wake_again = 0;
++		w.wake_request = 0;
++		return 0;
++	}
++	if (w.wake_request) {
++		/* Not waiting for X in the compositor, which X may wait for */
++		void *reply = NULL;
++		xcb_generic_error_t *error = NULL;
++		if (xcb_poll_for_reply(w.x, w.wake_request, &reply, &error)) {
++			xcb_get_selection_owner_reply_t *owner = reply;
++			w.wake_request = 0;
++			if (owner && owner->owner) {
++				xcb_client_message_event_t event = {
++					.response_type = XCB_CLIENT_MESSAGE, .format = 32,
++					.window = owner->owner, .type = w.atom_wake,
++				};
++				xcb_send_event(w.x, 0, owner->owner, 0, (const char *)&event);
++			}
++		}
++		free(reply);
++		free(error);
++		/* What was read with the reply does not make the connection readable again */
++		handle_x_events(-1, 0, NULL);
++	} else if ((w.wake_soon && now >= w.wake_soon) || (w.wake_again && now >= w.wake_again)) {
++		if (w.wake_again && now >= w.wake_again) {
++			w.wake_again = 0;
++		}
++		w.wake_soon = 0;
++		w.wake_request = xcb_get_selection_owner(w.x, w.atom_fcitx).sequence;
++		xcb_flush(w.x);
++	}
++	int64_t next = w.wake_request ? now + WAKE_REPLY_MS : w.wake_soon ? w.wake_soon : w.wake_again;
++	if (next) {
++		wl_event_source_timer_update(w.wake_source, next > now ? (int)(next - now) : 1);
++	}
++	return 0;
++}
++
++static void
++wake_input_method_later(void)
++{
++	int64_t now = now_ms();
++	if (!w.wake_soon) {
++		w.wake_soon = now + WAKE_SOON_MS;
++	}
++	w.wake_again = now + WAKE_AGAIN_MS;
++	if (!w.wake_source) {
++		w.wake_source = wl_event_loop_add_timer(w.server->wl_event_loop, wake_input_method, NULL);
++	}
++	if (!w.wake_request) {
++		wl_event_source_timer_update(w.wake_source,
++			w.wake_soon > now ? (int)(w.wake_soon - now) : 1);
++	}
++}
++
 +void
 +win4wine_focus_changed(struct wlr_surface *surface)
 +{
 +	if (!w.ipc) {
 +		return;
 +	}
++	wake_input_method_later();
 +	if (surface != w.focused) {
 +		w.focused = surface;
 +		clock_gettime(CLOCK_REALTIME, &w.focus_time);
@@ -5144,6 +5225,9 @@ index 0000000..94ecb7f
 +	}
 +	if (w.x_source) {
 +		wl_event_source_remove(w.x_source);
++	}
++	if (w.wake_source) {
++		wl_event_source_remove(w.wake_source);
 +	}
 +	struct request *request, *tmp;
 +	wl_list_for_each_safe(request, tmp, &w.requests, link) {

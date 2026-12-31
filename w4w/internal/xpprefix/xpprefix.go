@@ -4,11 +4,14 @@
 package xpprefix
 
 import (
+	"bytes"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/media"
@@ -426,21 +429,69 @@ func wineEnv(prefix string, more ...string) []string {
 	return winerun.Env(nil, append([]string{"WINEPREFIX=" + prefix, "WINEDEBUG=-all"}, more...)...)
 }
 
+// simplifiedChinese is whether ASSETS are from a Simplified Chinese XP.
+func simplifiedChinese(assets string) bool {
+	languages, err := media.ResourceLanguages(filepath.Join(assets, "system32/shell32.dll"), media.RTVersion)
+	return err == nil && slices.Contains(languages, 0x804)
+}
+
+// soundName is NAME, a sound of a Simplified Chinese XP, as XP names it. It is
+// garbled in an extraction made before LAYOUT.INF was read in the medium's code
+// page: each byte of it in GBK became the Latin-1 character with that number.
+func soundName(name string) string {
+	data := make([]byte, 0, len(name))
+	ascii := true
+	for _, c := range name {
+		if c > 0xff {
+			return name
+		}
+		ascii = ascii && c < 0x80
+		data = append(data, byte(c))
+	}
+	if decoded := textenc.GBK(data); !ascii && !strings.ContainsRune(decoded, utf8.RuneError) {
+		return decoded
+	}
+	return name
+}
+
+// copySounds copies the sounds in SOURCE, if it is there, to TARGET, and takes
+// out those that an earlier version put there under a garbled name (CHINESE).
+func copySounds(source, target string, chinese bool) {
+	if !files.IsDir(source) {
+		return
+	}
+	if err := os.Mkdir(target, 0o777); err != nil && !files.IsDir(target) {
+		panic(err)
+	}
+	for _, wav := range files.List(source) {
+		extracted := filepath.Base(wav)
+		name := extracted
+		if chinese {
+			name = soundName(name)
+		}
+		files.Copy(wav, filepath.Join(target, name))
+		if garbled := filepath.Join(target, extracted); name != extracted && sameFile(wav, garbled) {
+			must(os.Remove(garbled))
+		}
+	}
+}
+
+// sameFile is whether the files A and B are there and have the same contents.
+func sameFile(a, b string) bool {
+	one, err := os.ReadFile(a)
+	if err != nil {
+		return false
+	}
+	other, err := os.ReadFile(b)
+	return err == nil && bytes.Equal(one, other)
+}
+
 // XPDefaults is xp_defaults(assets, prefix, wine): XP's own defaults for the
 // shell, from the user's files: its sounds (Windows\Media and HIVEDEF.INF's
 // sound scheme), HIVESFT.INF's Explorer settings and shimgvw.dll's image
 // handlers.
 func XPDefaults(assets, prefix, wine string) {
-	media := filepath.Join(assets, "media")
-	if files.IsDir(media) {
-		target := filepath.Join(prefix, "drive_c/windows/Media")
-		if err := os.Mkdir(target, 0o777); err != nil && !files.IsDir(target) {
-			panic(err)
-		}
-		for _, wav := range files.List(media) {
-			files.Copy(wav, filepath.Join(target, filepath.Base(wav)))
-		}
-	}
+	copySounds(filepath.Join(assets, "media"), filepath.Join(prefix, "drive_c/windows/Media"), simplifiedChinese(assets))
 	must(xputil.StageHelp(filepath.Join(assets, "help"), filepath.Join(prefix, "drive_c")))
 	// Every class XP's shell32 registers itself (its REGINST: Namespace Walker for
 	// the picture viewer, ...), then XP_CLASSES from the other DLLs over them.
