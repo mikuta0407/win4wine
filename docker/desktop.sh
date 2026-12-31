@@ -44,8 +44,9 @@ need_media() {
     [[ -r $media ]] || fail "The $shell files need the ISO: add -v /path/to/your.iso:$media:ro to docker run"
 }
 # Whether the volume has all the files that this version wants (as scripts/setup.sh
-# checks). XP's additions go into the extraction that is there. The help files of
-# XP's and 2000's dialogs are only added when the ISO is there.
+# checks). XP's additions go into the extraction that is there. XP's other
+# wallpapers and the help files of XP's and 2000's dialogs are only added when
+# the ISO is there.
 extracted() {
     [[ -f $assets/manifest.json ]] || return 1
     local have wanted added
@@ -53,7 +54,8 @@ extracted() {
         reactos) "$w4w" extract-reactos "$assets" --missing ;;
         xp)
             read -r -a added <<< "$("$w4w" extract --missing "$assets")"
-            ((${#added[@]})) && [[ ${added[*]} != help || -r $media ]] || return 0
+            ((${#added[@]})) || return 0
+            [[ -r $media || ! ${added[*]} =~ ^(web/wallpaper|help|web/wallpaper help)$ ]] || return 0
             need_media
             say "Adding ${added[*]} to the xp files"
             "$w4w" extract "${added[@]/#/--only=}" "$media" "$assets" || fail 'Adding the files failed'
