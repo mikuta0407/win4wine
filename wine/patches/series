@@ -562,3 +562,4 @@ xp-reactos/shell32-reactos-applets-com.patch
 wine-fixes/win32u-popup-menu-position.patch
 wine-fixes/win32u-alpha-blend-saturate.patch
 display/winex11-external-drop-shadow-refresh.patch
+wine-fixes/win32u-narrow-window-region.patch

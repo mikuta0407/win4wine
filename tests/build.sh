@@ -73,6 +73,7 @@ compile "$out/menu-layout-test.exe" -municode "$root/tests/menu-layout.c" -luser
 compile "$out/menu-separator-test.exe" -municode "$root/tests/menu-separator.c" -luser32
 compile "$out/menu-height-test.exe" "$root/tests/menu-height.c" -lgdi32 -luser32
 compile "$out/menu-position-test.exe" -municode "$root/tests/menu-position.c" -luser32
+compile "$out/narrow-region-test.exe" -municode "$root/tests/narrow-region.c" -lgdi32 -luser32
 compile "$out/menu-theme-layout-test.exe" -municode -mwindows "$root/tests/menu-theme-layout.c" -lgdi32 -luser32
 compile "$out/status-height-test.exe" -municode -mwindows "$root/tests/status-height.c" -lcomctl32 -lgdi32 -luser32
 compile "$out/tab-focus-test.exe" -municode -mwindows "$root/tests/tab-focus.c" -lcomctl32 -lgdi32 -luser32

@@ -1848,6 +1848,7 @@ static void focus(xcb_window_t w)
         xcb_window_t *before;
         before = stacking(&before_count);
         configure_stack(w, XCB_STACK_MODE_ABOVE);
+        raise_owned(w, NULL, 0);
         keep_unmanaged_above(before, before_count, &w, 1);
         free(before);
         raise_overlays();
@@ -2373,6 +2374,8 @@ static void restack(void)
         if (clients[i]->kind == KIND_POPUP && !clients[i]->hidden)
         {
             configure_stack(clients[i]->id, XCB_STACK_MODE_ABOVE);
+            /* XP's balloon about new programs, which Wine has the WM manage */
+            raise_owned(clients[i]->id, NULL, 0);
             if (!in_list(raised, raised_count, clients[i]->id)) raised[raised_count++] = clients[i]->id;
         }
     keep_unmanaged_above(before, before_count, raised, raised_count);

@@ -844,6 +844,62 @@ icon icon-native-b-small.argb 16 16 8dbbc0440d5b
 icon icon-native-b.argb 32 32 52a24a562316
 commands left []
 received []
+== balloon over the popup that owns it
+root active ['native-a'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup', 'balloon']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock', 'popup', 'balloon']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'popup', 'balloon']
+focus popup
+balloon viewable (220, 240, 60, 30, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_ABOVE'] extents []
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\t1\tNew title\nnative-b\t0\t0\t1\tLatin é name\nowned-c\t0\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+pids.tsv 'native-a\tPID\nnative-b\tPID\nowned-c\tPID\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
+== popup activated under its balloon
+root active ['native-a'] workarea [0, 0, 1024, 560]
+root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup', 'balloon']
+root stacking ['desktop', 'native-b', 'native-a', 'owned-c', 'dock', 'popup', 'balloon']
+stack ['desktop', 'native-b', 'frame-a', 'native-a', 'owned-c', 'dock', 'popup', 'balloon']
+focus popup
+balloon viewable (220, 240, 60, 30, 0) WM_STATE [1, 0] state ['_NET_WM_STATE_ABOVE'] extents []
+desktop viewable (0, 0, 1024, 600, 0) WM_STATE [1, 0] state [] extents []
+dock viewable (0, 570, 1024, 30, 0) WM_STATE [1, 0] state [] extents []
+frame-a viewable (30, 40, 600, 400, 0) WM_STATE [1, 0] state [] extents []
+native-a viewable (60, 70, 320, 240, 0) WM_STATE [1, 0] state [] extents [4, 4, 30, 4]
+native-b viewable (100, 100, 300, 200, 0) WM_STATE [1, 0] state [] extents []
+native-f gone
+owned-c viewable (0, 0, 900, 570, 0) WM_STATE [1, 0] state [] extents []
+popup viewable (200, 200, 100, 100, 0) WM_STATE [1, 0] state [] extents []
+windows.tsv 'native-a\t0\t0\t1\tNew title\nnative-b\t0\t0\t1\tLatin é name\nowned-c\t0\t0\t1\t\n'
+classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
+pids.tsv 'native-a\tPID\nnative-b\tPID\nowned-c\tPID\n'
+owners.tsv 'owned-c\tnative-a\n'
+geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
+shellkeys.tsv None
+hung.tsv None
+icon icon-native-a-small.argb 16 16 d358fd1601dd
+icon icon-native-a.argb 48 48 0f7a792e9e38
+icon icon-native-b-small.argb 16 16 8dbbc0440d5b
+icon icon-native-b.argb 32 32 52a24a562316
+commands left []
+received []
 == overlay
 root active ['native-a'] workarea [0, 0, 1024, 560]
 root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup']
