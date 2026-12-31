@@ -26,7 +26,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -38,6 +37,8 @@
 #include <gio/gio.h>
 #include <glib-unix.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
+
+#include "ipc-file.h"
 
 #define NOTIFICATIONS "org.freedesktop.Notifications"
 #define OBJECT "/org/freedesktop/Notifications"
@@ -135,22 +136,7 @@ static char *ipc_path(const char *name)
 
 static void write_atomic(const char *name, const void *data, gsize length)
 {
-    const char *dot = strrchr(name, '.');
-    char *stem = dot ? g_strndup(name, dot - name) : g_strdup(name);
-    char *tmp_name = g_strconcat(stem, ".tmp-notify", NULL);
-    char *tmp = ipc_path(tmp_name), *path = ipc_path(name);
-    GError *error = NULL;
-    if (!g_file_set_contents_full(tmp, data, length, G_FILE_SET_CONTENTS_NONE, 0644, &error))
-    {
-        fprintf(stderr, "%s\n", error->message);
-        g_error_free(error);
-    }
-    else if (rename(tmp, path))
-        perror(path);
-    g_free(stem);
-    g_free(tmp_name);
-    g_free(tmp);
-    g_free(path);
+    ipc_write(host.ipc, name, "tmp-notify", data, length);
 }
 
 static void unlink_notification(unsigned id)
@@ -169,34 +155,6 @@ static void unlink_notification(unsigned id)
     path = ipc_path(name);
     unlink(path);
     g_free(path);
-}
-
-/* Whitespace runs become one space and at most LIMIT characters stay. */
-static char *one_line(const char *text, int limit)
-{
-    GString *out = g_string_new(NULL);
-    char *valid = g_utf8_make_valid(text ? text : "", -1);
-    int count = 0, space = 0;
-    for (const char *p = valid; *p && count < limit; p = g_utf8_next_char(p))
-    {
-        gunichar c = g_utf8_get_char(p);
-        if (g_unichar_isspace(c) || c == 0x1c || c == 0x1d || c == 0x1e || c == 0x1f || c == 0x85)
-        {
-            space = out->len > 0;
-            continue;
-        }
-        if (space)
-        {
-            g_string_append_c(out, ' ');
-            count++;
-            space = 0;
-            if (count >= limit) break;
-        }
-        g_string_append_unichar(out, c);
-        count++;
-    }
-    g_free(valid);
-    return g_string_free(out, FALSE);
 }
 
 struct markup
@@ -288,71 +246,6 @@ static char *strip_markup(const char *text)
 }
 
 /* ---- Icons ---------------------------------------------------------------- */
-
-/* A W4I1 image of SIZE x SIZE, the picture scaled to fit and centred. */
-static GBytes *pixbuf_bytes(GdkPixbuf *pixbuf, int size)
-{
-    GdkPixbuf *picture = g_object_ref(pixbuf);
-    int width = gdk_pixbuf_get_width(pixbuf), height = gdk_pixbuf_get_height(pixbuf);
-    if (width < 1 || height < 1)
-    {
-        g_object_unref(picture);
-        return NULL;
-    }
-    if (width != size || height != size)
-    {
-        double scale = (double)size / (width > height ? width : height);
-        int sw = (int)rint(width * scale), sh = (int)rint(height * scale);
-        GdkPixbuf *scaled, *canvas;
-        if (sw < 1) sw = 1;
-        if (sh < 1) sh = 1;
-        scaled = gdk_pixbuf_scale_simple(pixbuf, sw, sh, GDK_INTERP_HYPER);
-        canvas = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, size, size);
-        g_object_unref(picture);
-        if (!scaled || !canvas)
-        {
-            if (scaled) g_object_unref(scaled);
-            if (canvas) g_object_unref(canvas);
-            return NULL;
-        }
-        gdk_pixbuf_fill(canvas, 0);
-        gdk_pixbuf_composite(scaled, canvas, (size - sw) / 2, (size - sh) / 2, sw, sh,
-                             (size - sw) / 2, (size - sh) / 2, 1, 1, GDK_INTERP_BILINEAR, 255);
-        g_object_unref(scaled);
-        picture = canvas;
-    }
-    if (!gdk_pixbuf_get_has_alpha(picture))
-    {
-        GdkPixbuf *with_alpha = gdk_pixbuf_add_alpha(picture, FALSE, 0, 0, 0);
-        g_object_unref(picture);
-        picture = with_alpha;
-    }
-    if (!picture) return NULL;
-    {
-        guchar *data = gdk_pixbuf_get_pixels(picture);
-        int stride = gdk_pixbuf_get_rowstride(picture);
-        gsize length = 12 + (gsize)size * size * 4;
-        guchar *out = g_malloc(length);
-        int side = size;
-        memcpy(out, "W4I1", 4);
-        memcpy(out + 4, &side, 4);
-        memcpy(out + 8, &side, 4);
-        for (int y = 0, o = 12; y < size; y++)
-        {
-            const guchar *row = data + (gsize)y * stride;
-            /* W4I1 pixels are little-endian ARGB words: B, G, R, A in memory. */
-            for (int x = 0; x < size; x++, o += 4)
-            {
-                out[o] = row[x * 4 + 2];
-                out[o + 1] = row[x * 4 + 1];
-                out[o + 2] = row[x * 4];
-                out[o + 3] = row[x * 4 + 3];
-            }
-        }
-        g_object_unref(picture);
-        return g_bytes_new_take(out, length);
-    }
-}
 
 static GdkPixbuf *image_pixbuf(GVariant *image)
 {

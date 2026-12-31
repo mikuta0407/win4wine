@@ -27,7 +27,6 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
-#include <math.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -45,6 +44,8 @@
 #include <xcb/damage.h>
 #include <xcb/shape.h>
 #include <xcb/xtest.h>
+
+#include "ipc-file.h"
 
 #define WATCHER "org.kde.StatusNotifierWatcher"
 #define ITEM "org.kde.StatusNotifierItem"
@@ -138,23 +139,7 @@ static char *ipc_path(const char *name)
 
 static void write_atomic(const char *name, const void *data, gsize length)
 {
-    /* Path.with_suffix('.tmp-tray'): the extension replaced. */
-    const char *dot = strrchr(name, '.');
-    char *stem = dot ? g_strndup(name, dot - name) : g_strdup(name);
-    char *tmp_name = g_strconcat(stem, ".tmp-tray", NULL);
-    char *tmp = ipc_path(tmp_name), *path = ipc_path(name);
-    GError *error = NULL;
-    if (!g_file_set_contents_full(tmp, data, length, G_FILE_SET_CONTENTS_NONE, 0644, &error))
-    {
-        fprintf(stderr, "%s\n", error->message);
-        g_error_free(error);
-    }
-    else if (rename(tmp, path))
-        perror(path);
-    g_free(stem);
-    g_free(tmp_name);
-    g_free(tmp);
-    g_free(path);
+    ipc_write(host.ipc, name, "tmp-tray", data, length);
 }
 
 static void unlink_ipc(const char *format, unsigned id)
@@ -183,34 +168,6 @@ static int icon_size(void)
     return size;
 }
 
-/* ' '.join(text.split())[:127]: whitespace runs become one space, at most 127 characters. */
-static char *one_line(const char *text)
-{
-    GString *out = g_string_new(NULL);
-    char *valid = g_utf8_make_valid(text ? text : "", -1);
-    int count = 0, space = 0;
-    for (const char *p = valid; *p && count < 127; p = g_utf8_next_char(p))
-    {
-        gunichar c = g_utf8_get_char(p);
-        if (g_unichar_isspace(c) || c == 0x1c || c == 0x1d || c == 0x1e || c == 0x1f || c == 0x85)
-        {
-            space = out->len > 0;
-            continue;
-        }
-        if (space)
-        {
-            g_string_append_c(out, ' ');
-            count++;
-            space = 0;
-            if (count >= 127) break;
-        }
-        g_string_append_unichar(out, c);
-        count++;
-    }
-    g_free(valid);
-    return g_string_free(out, FALSE);
-}
-
 /* dbusmenu marks access keys with _ (and __ for a literal _); Win32 uses &. */
 static char *mnemonic(const char *label)
 {
@@ -237,61 +194,6 @@ static char *mnemonic(const char *label)
     for (char *c = out->str; *c; c++)
         if (*c == '\t' || *c == '\n') *c = ' ';
     return g_string_free(out, FALSE);
-}
-
-/* A W4I1 image of size x size, the picture scaled to fit and centred. */
-static GBytes *pixbuf_bytes(GdkPixbuf *pixbuf, int size)
-{
-    GdkPixbuf *picture = g_object_ref(pixbuf), *with_alpha;
-    int width = gdk_pixbuf_get_width(pixbuf), height = gdk_pixbuf_get_height(pixbuf);
-    if (width != size || height != size)
-    {
-        double scale = (double)size / (width > height ? width : height);
-        int sw = (int)rint(width * scale), sh = (int)rint(height * scale);
-        GdkPixbuf *scaled, *canvas;
-        if (sw < 1) sw = 1;
-        if (sh < 1) sh = 1;
-        scaled = gdk_pixbuf_scale_simple(pixbuf, sw, sh, GDK_INTERP_HYPER);
-        canvas = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, size, size);
-        if (!scaled || !canvas)
-        {
-            if (scaled) g_object_unref(scaled);
-            if (canvas) g_object_unref(canvas);
-            g_object_unref(picture);
-            return NULL;
-        }
-        gdk_pixbuf_fill(canvas, 0);
-        gdk_pixbuf_copy_area(scaled, 0, 0, sw, sh, canvas, (size - sw) / 2, (size - sh) / 2);
-        g_object_unref(scaled);
-        g_object_unref(picture);
-        picture = canvas;
-    }
-    with_alpha = gdk_pixbuf_get_has_alpha(picture) ? g_object_ref(picture)
-                                                   : gdk_pixbuf_add_alpha(picture, FALSE, 0, 0, 0);
-    g_object_unref(picture);
-    if (!with_alpha) return NULL;
-    int stride = gdk_pixbuf_get_rowstride(with_alpha);
-    const guchar *data = gdk_pixbuf_read_pixels(with_alpha);
-    gsize length = 12 + (gsize)size * size * 4;
-    guchar *out = g_malloc(length), *o = out + 12;
-    guint32 side = GUINT32_TO_LE((guint32)size);
-    memcpy(out, "W4I1", 4);
-    memcpy(out + 4, &side, 4);
-    memcpy(out + 8, &side, 4);
-    for (int y = 0; y < size; y++)
-    {
-        const guchar *row = data + (gsize)y * stride;
-        /* W4I1 pixels are little-endian ARGB words: B, G, R, A in memory. */
-        for (int x = 0; x < size; x++, o += 4)
-        {
-            o[0] = row[x * 4 + 2];
-            o[1] = row[x * 4 + 1];
-            o[2] = row[x * 4];
-            o[3] = row[x * 4 + 3];
-        }
-    }
-    g_object_unref(with_alpha);
-    return g_bytes_new_take(out, length);
 }
 
 static void free_pixels(guchar *pixels, gpointer data)
@@ -481,7 +383,7 @@ static char *item_tooltip(struct item *item)
         GVariant *title = g_variant_get_child_value(tip, 2);
         if (g_variant_is_of_type(title, G_VARIANT_TYPE_STRING) && *g_variant_get_string(title, NULL))
             text = g_variant_get_string(title, NULL);
-        line = text ? one_line(text) : NULL;
+        line = text ? one_line(text, 127) : NULL;
         g_variant_unref(title);
         if (line)
         {
@@ -492,7 +394,7 @@ static char *item_tooltip(struct item *item)
     if (tip) g_variant_unref(tip);
     text = prop_string(item, "Title", "");
     if (!*text) text = prop_string(item, "Id", "");
-    return one_line(text);
+    return one_line(text, 127);
 }
 
 static GdkPixbuf *item_pixbuf(struct item *item, int size)
@@ -977,7 +879,7 @@ static void embedded_name(struct xembed *tray, struct embedded *icon)
             g_free(class_property);
         }
     }
-    line = one_line(title ? title : "");
+    line = one_line(title ? title : "", 127);
     g_free(title);
     if (!icon->title || strcmp(line, icon->title))
     {
@@ -1502,8 +1404,8 @@ static void publish_ids(void)
         char *id, *icon;
         if (((struct entry *)entries->pdata[i])->embedded) continue;
         item = entries->pdata[i];
-        id = one_line(prop_string(item, "Id", ""));
-        icon = one_line(prop_string(item, "IconName", ""));
+        id = one_line(prop_string(item, "Id", ""), 127);
+        icon = one_line(prop_string(item, "IconName", ""), 127);
         g_string_append_printf(text, "%u\t%u\t%s\t%s\n", item->entry.id, item->pid, id, icon);
         g_free(id);
         g_free(icon);
