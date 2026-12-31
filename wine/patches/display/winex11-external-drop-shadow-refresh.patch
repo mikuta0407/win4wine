@@ -15,20 +15,23 @@ is done for the pixels inside the shape.
 A tooltip is left out: the Start button's may still show, or be drawn, when the
 menu is already up. Its picture and its shadow stayed in the menu's shadow, a
 white or a dark line on the taskbar, as the X server has nothing exposed there
-when it goes. When a window is hidden, the taskbar's picture is now shown again
-where that window was under a shadow.
+when it goes. When a window is hidden, the taskbar and the topmost windows now
+show their picture again where that window was under a shadow. They do so too
+when a shadow is made: a tooltip may have gone just before, and the taskbar not
+been drawn again yet when the screen is copied.
 Limits: drawing by another process under an open menu's shadow still shows only when the menu opens again. Translucent
 shadows (Xwayland) are composited and need none of this.
 Evidence: with the Start menu open, the button's top is dark like the rest of it.
 The shadow of the balloon "New programs installed" follows the highlight of All
 Programs under it; it stayed white. tests/tooltip-shadow.c: a tooltip that is
-hidden under a menu's shadow leaves no wrong pixel, 312 to 500 before.
+hidden under the shadow of a menu or a balloon leaves no wrong pixel, as on XP
+SP3; 485, 500, 312 and 10 before.
 Scope: only with WIN4WINE_EXTERNAL_SHELL.
 ---
  dlls/winex11.drv/bitblt.c | 6
- dlls/winex11.drv/window.c | 254
+ dlls/winex11.drv/window.c | 269
  dlls/winex11.drv/x11drv.h | 2
- 3 files changed, 251 insertions(+), 11 deletions(-)
+ 3 files changed, 266 insertions(+), 11 deletions(-)
 
 diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
 --- a/dlls/winex11.drv/bitblt.c
@@ -49,7 +52,7 @@ diff --git a/dlls/winex11.drv/bitblt.c b/dlls/winex11.drv/bitblt.c
 diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
 --- a/dlls/winex11.drv/window.c
 +++ b/dlls/winex11.drv/window.c
-@@ -1581,6 +1581,200 @@ static BYTE *get_window_mask( struct x11drv_win_data *data, int width, int heigh
+@@ -1581,6 +1581,210 @@ static BYTE *get_window_mask( struct x11drv_win_data *data, int width, int heigh
      return mask;
  }
  
@@ -206,11 +209,13 @@ diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
 +    }
 +}
 +
-+/* A window of this process that showed in 'rect' is gone. A shadow that was made while it was
-+ * there, as the Start menu's is while the Start button's tooltip still shows, has a copy of it and
-+ * of its own shadow. The X server has nothing exposed under the shadow, so ask the taskbar for its
-+ * picture. Only the taskbar: elsewhere a Linux window may show, which has no picture here. */
-+static void uncover_drop_shadows( const RECT *rect )
++/* A window of this process in 'rect' is gone, or a shadow is new. A shadow that was made while a
++ * window was there, as the Start menu's is while the Start button's tooltip still shows, has a copy
++ * of it and of its own shadow; so it may have if the window has just gone, and what is below has not
++ * been drawn again yet. The X server has nothing exposed under the shadow, so ask the windows there
++ * for their picture. Only the taskbar and topmost windows, as the Start menu under a balloon is: over
++ * others a Linux window may show, which has no picture here. */
++static void redraw_drop_shadows( const RECT *rect )
 +{
 +    struct { HWND hwnd; RECT rect; } found[8];
 +    struct shadow_copy *shadow;
@@ -234,23 +239,31 @@ diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
 +    while (count--)
 +    {
 +        HWND under = found[count].hwnd;
-+        RECT part = found[count].rect;
 +
-+        while ((under = NtUserGetWindowRelative( under, GW_HWNDNEXT )) && !is_external_taskbar( under )) {}
-+        if (!under || !(data = get_win_data( under ))) continue;
-+        pos = root_to_virtual_screen( part.left, part.top );
-+        OffsetRect( &part, pos.x - part.left - data->rects.client.left, pos.y - part.top - data->rects.client.top );
-+        release_win_data( data );
-+        /* its surface is drawn again, which calls refresh_drop_shadows */
-+        NtUserExposeWindowSurface( under, RDW_INVALIDATE | RDW_ALLCHILDREN, &part,
-+                                   NtUserGetWinMonitorDpi( under, MDT_RAW_DPI ) );
++        while ((under = NtUserGetWindowRelative( under, GW_HWNDNEXT )))
++        {
++            RECT part = found[count].rect;
++            BOOL shows;
++
++            if (!(NtUserGetWindowLongW( under, GWL_STYLE ) & WS_VISIBLE)) continue;
++            if (!(NtUserGetWindowLongW( under, GWL_EXSTYLE ) & WS_EX_TOPMOST) && !is_external_taskbar( under )) continue;
++            if (!(data = get_win_data( under ))) continue; /* another process has it */
++            pos = root_to_virtual_screen( part.left, part.top );
++            OffsetRect( &part, pos.x - part.left, pos.y - part.top );
++            shows = intersect_rect( &part, &part, &data->rects.visible );
++            OffsetRect( &part, -data->rects.client.left, -data->rects.client.top );
++            release_win_data( data );
++            /* its surface is drawn again, which calls refresh_drop_shadows */
++            if (shows) NtUserExposeWindowSurface( under, RDW_INVALIDATE | RDW_ALLCHILDREN, &part,
++                                                  NtUserGetWinMonitorDpi( under, MDT_RAW_DPI ) );
++        }
 +    }
 +}
 +
  static int shadow_image_error( Display *display, XErrorEvent *event, void *arg )
  {
      return 1;
-@@ -1651,11 +1845,12 @@ static Window create_alpha_shadow( Display *display, Window above, int part, con
+@@ -1651,11 +1855,12 @@ static Window create_alpha_shadow( Display *display, Window above, int part, con
      return window;
  }
  
@@ -265,7 +278,7 @@ diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
      XSetWindowAttributes attr;
      XImage *image;
      Pixmap pixmap;
-@@ -1672,29 +1867,42 @@ static Window create_shadow( Display *display, Window above, int part, const str
+@@ -1672,29 +1877,42 @@ static Window create_shadow( Display *display, Window above, int part, const str
       * on the reference machine is otherwise the same) */
      bias = win4wine_shell() == WIN4WINE_SHELL_WIN7 ? 0.5 : 0.0;
  
@@ -312,7 +325,7 @@ diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
          }
      pixmap = XCreatePixmap( display, root, cx, cy, image->depth );
      gc = XCreateGC( display, pixmap, 0, NULL );
-@@ -1705,16 +1913,37 @@ static Window create_shadow( Display *display, Window above, int part, const str
+@@ -1705,16 +1923,37 @@ static Window create_shadow( Display *display, Window above, int part, const str
      attr.background_pixmap = pixmap;
      window = XCreateWindow( display, root, x, y, cx, cy, 0, DefaultDepth( display, screen ), InputOutput,
                              DefaultVisual( display, screen ), CWOverrideRedirect | CWBackPixmap, &attr );
@@ -352,7 +365,7 @@ diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
          data->shadows[i] = 0;
      }
      data->shadow_pending = FALSE;
-@@ -1746,7 +1975,7 @@ static void create_drop_shadow( struct x11drv_win_data *data, Window above )
+@@ -1746,7 +1985,7 @@ static void create_drop_shadow( struct x11drv_win_data *data, Window above )
          if (get_shadow_shape( mask, rect.right - rect.left, rect.bottom - rect.top, &shape ))
          {
              if (shape.count)
@@ -361,7 +374,7 @@ diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
                                                    rect.right - rect.left + 5, rect.bottom - rect.top + 5 );
              free_shadow_shape( &shape );
          }
-@@ -1754,9 +1983,9 @@ static void create_drop_shadow( struct x11drv_win_data *data, Window above )
+@@ -1754,9 +1993,9 @@ static void create_drop_shadow( struct x11drv_win_data *data, Window above )
          free( mask );
          return;
      }
@@ -373,12 +386,33 @@ diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
                                        rect.right - rect.left - 5, 5 );
  }
  
-@@ -3921,6 +4150,9 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+@@ -3832,6 +4071,8 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     UINT ex_style = NtUserGetWindowLongW( hwnd, GWL_EXSTYLE ), new_style = NtUserGetWindowLongW( hwnd, GWL_STYLE );
+     struct window_rects old_rects;
+     BOOL is_managed, was_fullscreen, activate = !(swp_flags & SWP_NOACTIVATE), fullscreen = !!(swp_flags & WINE_SWP_FULLSCREEN);
++    BOOL new_shadow;
++    Window old_shadow;
+ 
+     /* win4wine: a window made smaller already got its picture, on the other connection:
+      * the X server must have drawn it before the window loses its old edges */
+@@ -3842,6 +4083,7 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+     if (!(data = get_win_data( hwnd ))) return;
+     if (is_managed) window_set_managed( data, TRUE );
+ 
++    old_shadow = data->shadows[0];
+     old_rects = data->rects;
+     was_fullscreen = data->is_fullscreen;
+     if (!(new_style & WS_MINIMIZE) || is_virtual_desktop()) data->rects = *new_rects;
+@@ -3919,8 +4161,13 @@ void X11DRV_WindowPosChanged( HWND hwnd, HWND insert_after, HWND owner_hint, UIN
+ 
+     XFlush( data->display );  /* make sure changes are done before we start painting again */
      is_managed = data->managed;
++    new_shadow = data->shadows[0] && data->shadows[0] != old_shadow;
      release_win_data( data );
  
 +    if (win4wine_external_shell() && (swp_flags & SWP_HIDEWINDOW) && !is_managed)
-+        uncover_drop_shadows( &old_rects.visible );
++        redraw_drop_shadows( &old_rects.visible );
++    if (new_shadow) redraw_drop_shadows( &new_rects->visible );
 +
      /* the picture in the new size comes next */
      if (is_managed && !(swp_flags & SWP_NOSIZE) && window_is_sizing( hwnd )) wait_window_size( hwnd );
