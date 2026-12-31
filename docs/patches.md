@@ -162,6 +162,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `server-dump-deleted-keys` | server: SIGHUP で書き出すオブジェクトの一覧に、開いたまま削除されたレジストリのキーがあっても落ちない。セッションを強制終了したとき（`loginctl terminate-session` など）に wineserver が落ちていた | なし |
 | `comdlg32-documents-folder` | comdlg32: ファイルのダイアログは、作業フォルダーに選んだ種類のファイルが無ければ「マイ ドキュメント」で開く。前はどの種類でも（「すべてのファイル」でも）見ていたので、メモ帳の最初の「名前を付けて保存」がホームで開いた（LunaticOS L0052） | なし |
 | `ntdll-battery-energy-units` | ntdll: 容量を Wh で報告する電池（sysfs の `energy_full`、`energy_now`、`power_now`。ThinkPad やレッツノートなど）の残量を読む。前は `charge_*` だけを読み、こうした電池は `GetSystemPowerStatus` でいつも 100 % だった | すべて |
+| `kernelbase-GetOsSafeBootMode` | kernelbase: `GetOsSafeBootMode` を足す。通常の起動と同じく 0 を書いて TRUE を返す（Windows 8.1 で測った。`tests/safe-boot-mode.c`）。前は無く、Windows 8.1 の explorer が起動のときに呼んで止まっていた | すべて |
 | `win32u-popup-menu-position` | win32u: 位置の下に収まらないメニューは上に、右に収まらないメニューは左に開く（TPM_BOTTOMALIGN・TPM_RIGHTALIGN はその逆、中央揃えは画面内へずらす）。XP SP3 で測ったとおり。Wine は収まるまでずらしていた。XP のセッションではモニターの中に、ほかでは位置が作業領域の中なら作業領域に、外（タスクバーの上など）ならモニターに収める | なし |
 | `win32u-alpha-blend-saturate` | win32u: AlphaBlend の各色を 255 で止める。アルファより明るい色（XP のイメージ リストのアイコンにある）を白の上に重ねると、桁があふれて隣の色に入り、黒い点になっていた | なし |
 | `win32u-narrow-window-region` | win32u: 窓のリージョンの細い部分（1 行が 8 ピクセルの 1 組の中で始まって終わる所）を正しく出す。前はその行の右側が代わりに出て、バルーンの吹き出しの先が欠けていた（`tests/narrow-region.c`） | なし |
