@@ -163,6 +163,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `comdlg32-documents-folder` | comdlg32: ファイルのダイアログは、作業フォルダーに選んだ種類のファイルが無ければ「マイ ドキュメント」で開く。前はどの種類でも（「すべてのファイル」でも）見ていたので、メモ帳の最初の「名前を付けて保存」がホームで開いた（LunaticOS L0052） | なし |
 | `ntdll-battery-energy-units` | ntdll: 容量を Wh で報告する電池（sysfs の `energy_full`、`energy_now`、`power_now`。ThinkPad やレッツノートなど）の残量を読む。前は `charge_*` だけを読み、こうした電池は `GetSystemPowerStatus` でいつも 100 % だった | すべて |
 | `kernelbase-GetOsSafeBootMode` | kernelbase: `GetOsSafeBootMode` を足す。通常の起動と同じく 0 を書いて TRUE を返す（Windows 8.1 で測った。`tests/safe-boot-mode.c`）。前は無く、Windows 8.1 の explorer が起動のときに呼んで止まっていた | すべて |
+| `win32u-track-mouse-leave-transparent-child` | win32u: WM_NCHITTEST に HTTRANSPARENT を返す部分へマウスが移ったとき、子の窓に WM_MOUSELEAVE を送る。親の窓が TrackMouseEvent を頼んでも、子の追跡を黙って消さない。XP のタスクバーのボタンから空いた所を通って素早く離れると、ボタンが光ったままになり、その後も毎回残っていた | `tests/track-mouse-leave.c` |
 
 ### `shell-base`: 外部シェルの基盤
 

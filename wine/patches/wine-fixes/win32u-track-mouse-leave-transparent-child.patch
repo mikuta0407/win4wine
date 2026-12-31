@@ -1,0 +1,59 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: a child that is HTTRANSPARENT under the mouse gets its WM_MOUSELEAVE
+
+Purpose: end TrackMouseEvent's TME_LEAVE for a child window when the mouse
+moves to a part of it that answers WM_NCHITTEST with HTTRANSPARENT, where
+the window behind it gets the mouse.
+Windows behavior: the child gets WM_MOUSELEAVE, whether or not the window
+behind asks for tracking too, and a request of the parent does not end the
+child's tracking.
+Wine before: the window under the cursor was found without WM_NCHITTEST, so
+the mouse still counted as inside the child. When the parent then asked for
+its own tracking, the child's was dropped without a WM_MOUSELEAVE.
+Windows XP's taskbar buttons are a toolbar that is transparent where it has
+no button, and DefWindowProc asks for tracking for the taskbar behind it:
+after a quick move from a button to the empty part and off the taskbar the
+button stayed highlighted, and as the toolbar asks again only after a
+WM_MOUSELEAVE, so did every button after that until the next logon.
+Change: when the last mouse message, at this very position, went to a parent
+of the window under the cursor, the mouse is in that parent. A request of a
+window that does not have the mouse leaves the tracking of the one that has
+it alone.
+Evidence: tests/track-mouse-leave.c passes on Windows 7 SP1 and with this
+patch; without it the child got no WM_MOUSELEAVE. WINEDEBUG=+win,+message of
+XP's shell: WM_NCHITTEST of the toolbar returns -1, then TrackMouseEvent with
+TME_LEAVE | TME_NONCLIENT for Shell_TrayWnd.
+---
+ dlls/win32u/input.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/dlls/win32u/input.c b/dlls/win32u/input.c
+--- a/dlls/win32u/input.c
++++ b/dlls/win32u/input.c
+@@ -1844,6 +1844,15 @@ static HWND get_mouse_window( HWND hwnd,
+         *hittest = tracking->last_mouse_message_hittest;
+         *ret_pos = tracking->last_mouse_message_pos;
+     }
++    /* A child that answered WM_NCHITTEST with HTTRANSPARENT here: the mouse is
++     * in the window behind it, which got the last mouse message. */
++    else if (ret && tracking->last_mouse_message_hwnd && is_child( tracking->last_mouse_message_hwnd, ret ) &&
++             tracking->last_mouse_message_pos.x == pos.x && tracking->last_mouse_message_pos.y == pos.y)
++    {
++        ret = tracking->last_mouse_message_hwnd;
++        *hittest = tracking->last_mouse_message_hittest;
++        *ret_pos = pos;
++    }
+     else
+     {
+         tracking->last_mouse_message_hwnd = NULL;
+@@ -2004,6 +2013,10 @@ BOOL WINAPI NtUserTrackMouseEvent( TRACK
+         if ((tracking->info.dwFlags & TME_LEAVE) && tracking->info.hwndTrack != NULL)
+             check_mouse_leave( hwnd, hittest, tracking );
+ 
++        /* The mouse is still in the tracked window, a child of the one that
++         * asks: go on, or the child would never get its WM_MOUSELEAVE. */
++        if ((tracking->info.dwFlags & TME_LEAVE) && info->hwndTrack != hwnd) return TRUE;
++
+         NtUserKillSystemTimer( tracking->info.hwndTrack, SYSTEM_TIMER_TRACK_MOUSE );
+         tracking->info.hwndTrack = 0;
+         tracking->info.dwFlags = 0;
