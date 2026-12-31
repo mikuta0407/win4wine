@@ -51,7 +51,7 @@ starts under another locale.
 const (
 	marker = "reactos-shell.json"
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 20
+	VERSION = 21
 	// TCP/IP's instance among the network protocols (ReactOS's setup makes a new one).
 	tcpipInstance = "{8A1F5D2C-3B44-4E0B-9D6E-57696E347734}"
 	sxs           = "x86_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
@@ -169,7 +169,10 @@ var appSections = []appSection{{"accessoriesshortcuts", []string{"ACCESSORIES"}}
 var appFolderNames = map[string][][2]string{"ja": {{"ACCESSORIES", "アクセサリ"}, {"SYSTOOLS", "システム ツール"},
 	{"ENTERTAINMENT", "エンターテイメント"}, {"GAMES", "ゲーム"}}}
 var infLanguages = map[string]string{"ja": "0411"}
-var hiddenDesktopItems = []string{"{871C5380-42A0-1069-A2EA-08002B30309D}", "{9D20AAE8-0625-44B0-9CA7-71889C2254D9}"}
+
+const unixRoot = "{9D20AAE8-0625-44B0-9CA7-71889C2254D9}"
+
+var hiddenDesktopItems = []string{"{871C5380-42A0-1069-A2EA-08002B30309D}", unixRoot}
 
 func logfont(height, weight int32) string {
 	var b bytes.Buffer
@@ -617,6 +620,11 @@ func (p *prefix) registrations() {
 	p.Try("reg", "delete", `HKCR\Folder\shell\open\ddeexec`, "/f")
 	for _, extension := range []string{".exe", ".com"} {
 		p.regDefault(`HKCR\`+extension, "exefile", 0)
+	}
+	// Wine's Unix root folder ("/") is an item of the desktop, which ReactOS's
+	// shell can't open: in the Folders tree it did nothing. Z: is the same folder.
+	for _, view := range []string{"/reg:32", "/reg:64"} {
+		p.Try("reg", "delete", `HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\Desktop\Namespace\`+unixRoot, "/f", view)
 	}
 	p.regDword(`HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer`, "NoSMHelp", 1)
 	p.menuFolders()
