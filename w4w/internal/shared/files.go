@@ -50,7 +50,7 @@ type Manifest map[string]Entry
 // (Prefix.record) and temporary files.
 func skipped(rel string) bool {
 	switch rel {
-	case "dosdevices", "recovery", stateDir, "system.reg", "user.reg", "userdef.reg", updateRecord:
+	case systemFile, "dosdevices", "recovery", stateDir, "system.reg", "user.reg", "userdef.reg", updateRecord:
 		return true
 	}
 	// The Temp folders themselves are the template's, not what is in them.
@@ -99,6 +99,11 @@ func isNotDir(err error) bool {
 // The Linux applications' shortcuts, which each session makes anew
 // (session/linux-apps.c), are not a shell's: SKIP has them.
 func Scan(dir string, known Manifest, moved []Move, skip map[string]bool) (Manifest, error) {
+	return scan(dir, known, moved, skip, nil)
+}
+
+// scan is Scan; the template of all users (SYS) has links for its larger files.
+func scan(dir string, known Manifest, moved []Move, skip map[string]bool, sys *system) (Manifest, error) {
 	byFrom := make(map[string]Entry, len(known))
 	for _, e := range known {
 		byFrom[e.source()] = e
@@ -138,7 +143,9 @@ func Scan(dir string, known Manifest, moved []Move, skip map[string]bool) (Manif
 		if info.Mode().IsRegular() {
 			e.Size, e.Mtime, e.Mode = info.Size(), info.ModTime().UnixNano(), uint32(info.Mode().Perm())
 		}
-		if old, ok := byFrom[rel]; ok && info.Mode().IsRegular() && len(old.ID) == 64 && old.Size == e.Size && old.Mtime == e.Mtime {
+		if sys != nil && info.Mode().IsRegular() && sys.links(rel, info.Size()) {
+			e.ID, e.Size, e.Mtime, e.Mode = "link:"+filepath.Join(sys.Dir, rel), 0, 0, 0
+		} else if old, ok := byFrom[rel]; ok && info.Mode().IsRegular() && len(old.ID) == 64 && old.Size == e.Size && old.Mtime == e.Mtime {
 			e.ID = old.ID
 		} else if e.ID, err = identify(path); err != nil {
 			return err
@@ -156,6 +163,9 @@ func Scan(dir string, known Manifest, moved []Move, skip map[string]bool) (Manif
 		m[key] = e
 		return nil
 	})
+	if err == nil && sys != nil {
+		err = sys.personal(dir, known, m)
+	}
 	m.spare()
 	return m, err
 }
