@@ -582,3 +582,4 @@ wine-fixes/urlmon-filter-mime-type.patch
 wine-fixes/urlmon-filter-release.patch
 wine-fixes/urlmon-read-reference.patch
 wine-fixes/ole32-drag-scroll-effect.patch
+win7-shell/dwmapi-external-win7-colorization-parameters.patch

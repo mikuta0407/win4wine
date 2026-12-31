@@ -1,0 +1,292 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dwmapi: Implement the colorization parameters (ordinals 127 and 131)
+
+Purpose: the values behind Windows 7's "Window Color", for desktop
+composition in the Windows 7 session. Nothing in win4wine turns composition
+on for Windows 7's programs yet, so for them nothing changes yet.
+Windows behavior: measured on Windows 7 SP1 x64 with composition on. 127
+gives seven DWORDs, the values of HKCU\Software\Microsoft\Windows\DWM
+(ColorizationColor, Afterglow, ColorBalance, AfterglowBalance, BlurBalance,
+GlassReflectionIntensity, OpaqueBlend). 131 takes them and a second
+argument: 0 saves them and posts WM_DWMCOLORIZATIONCOLORCHANGED to top-level
+windows (also when nothing changed); any other value applies them without
+saving or a message. The three balances and the reflection intensity are
+limited to 120. NULL is E_INVALIDARG; 131 without composition is
+DWM_E_COMPOSITIONDISABLED. With color balance cb, afterglow balance ab and
+blur balance bb as fractions, DwmGetColorizationColor's channels are
+cb * color + cb * ab * afterglow * luminance(color) (Rec. 709, 0 to 1), its
+alpha 1 - ab - bb, in single precision; its opaque blend is the stored
+value. A channel over 255 wraps there and saturates in the message. With no
+registry values DWM starts with ff409efe 0 27 0 73 50 0, and without
+ColorizationColorBalance it uses only the color and the opaque blend.
+Wine before: 127 and DwmGetColorizationColor were stubs that return
+E_NOTIMPL, 131 an unimplemented export.
+Change: implement the three. Values applied without saving are kept in a
+volatile subkey, win4wine-unsaved, so that every program sees them; saving
+removes it. They act only for Windows 7's programs (no support for Windows
+8.1 or later declared) in the Windows 7 session when DwmIsCompositionEnabled
+gives them TRUE. Otherwise 127 and DwmGetColorizationColor return E_NOTIMPL
+as before, and 131 DWM_E_COMPOSITIONDISABLED.
+Unlike Windows, which keeps the values in the desktop window manager, a
+value written to the registry by something else is seen at once, and 127
+and DwmGetColorizationColor do not answer without composition. 32-bit
+Windows rounds some halves of the color differently from 64-bit Windows and
+the message; both builds here follow the latter.
+Evidence: tests/dwm-colorization-color.c.
+Scope: WIN4WINE_SHELL=win7, Windows 7's programs, with composition. 131 no
+longer ends a program that calls it anywhere.
+---
+ dlls/dwmapi/Makefile.in   |   1 +
+ dlls/dwmapi/dwmapi.spec   |   2 +-
+ dlls/dwmapi/dwmapi_main.c | 192 ++++++++++++++++++++++++++++++++++++++++++++--
+ 3 files changed, 189 insertions(+), 6 deletions(-)
+diff --git a/dlls/dwmapi/Makefile.in b/dlls/dwmapi/Makefile.in
+index 7df79cf..0bfb112 100644
+--- a/dlls/dwmapi/Makefile.in
++++ b/dlls/dwmapi/Makefile.in
+@@ -1,5 +1,6 @@
+ MODULE    = dwmapi.dll
+ IMPORTS   = user32
++DELAYIMPORTS = advapi32
+ IMPORTLIB = dwmapi
+ 
+ SOURCES = \
+diff --git a/dlls/dwmapi/dwmapi.spec b/dlls/dwmapi/dwmapi.spec
+index cfdf59b..8f0dfd3 100644
+--- a/dlls/dwmapi/dwmapi.spec
++++ b/dlls/dwmapi/dwmapi.spec
+@@ -28,7 +28,7 @@
+ 128 stub DwmpDxgiIsThreadDesktopComposited
+ 129 stub -noname DwmpDxgiDisableRedirection
+ 130 stub -noname DwmpDxgiEnableRedirection
+-131 stub -noname DwmpSetColorizationParameters
++131 stdcall -noname DwmpSetColorizationParameters(ptr long)
+ 132 stub -noname DwmpGetCompositionTimingInfoEx
+ 133 stub DwmpDxUpdateWindowRedirectionBltSurface
+ 134 stub -noname DwmpDxSetContentHostingInformation
+diff --git a/dlls/dwmapi/dwmapi_main.c b/dlls/dwmapi/dwmapi_main.c
+index 3972915..d5c5db6 100644
+--- a/dlls/dwmapi/dwmapi_main.c
++++ b/dlls/dwmapi/dwmapi_main.c
+@@ -27,6 +27,8 @@
+ #include "winbase.h"
+ #include "wingdi.h"
+ #include "winuser.h"
++#include "winerror.h"
++#include "winreg.h"
+ #include "dwmapi.h"
+ #include "wine/debug.h"
+ #include "wine/win4wine.h"
+@@ -53,6 +55,137 @@ static BOOL win7_basic_process(void)
+     return basic;
+ }
+ 
++/* The colorization parameters, Windows 7's "Window Color": the values the
++ * desktop window manager keeps under HKCU, in the order of ordinals 127 and
++ * 131. Measured on Windows 7 SP1 (tests/dwm-colorization-color.c). */
++enum
++{
++    COLOR, AFTERGLOW, COLOR_BALANCE, AFTERGLOW_BALANCE, BLUR_BALANCE, REFLECTION, OPAQUE_BLEND,
++    COLORIZATION_COUNT
++};
++
++static const WCHAR dwm_key[] = L"Software\\Microsoft\\Windows\\DWM";
++/* volatile: values applied without saving them */
++static const WCHAR unsaved_key[] = L"Software\\Microsoft\\Windows\\DWM\\win4wine-unsaved";
++static const WCHAR * const colorization_names[COLORIZATION_COUNT] =
++{
++    L"ColorizationColor", L"ColorizationAfterglow", L"ColorizationColorBalance",
++    L"ColorizationAfterglowBalance", L"ColorizationBlurBalance",
++    L"ColorizationGlassReflectionIntensity", L"ColorizationOpaqueBlend",
++};
++
++/* Only for Windows 7's programs in its session, and only when they are told
++ * that there is composition. A program that declares support for Windows 8.1
++ * or later is told so without any Aero, and keeps Wine's behaviour, as every
++ * program does elsewhere. */
++static BOOL colorization_composited(void)
++{
++    OSVERSIONINFOW version = {sizeof(version)};
++    BOOL enabled;
++
++    return win4wine_shell() == WIN4WINE_SHELL_WIN7 && GetVersionExW( &version ) &&
++           (version.dwMajorVersion < 6 || (version.dwMajorVersion == 6 && version.dwMinorVersion < 3)) &&
++           DwmIsCompositionEnabled( &enabled ) == S_OK && enabled;
++}
++
++static void clamp_colorization( DWORD *params )
++{
++    int i;
++
++    for (i = COLOR_BALANCE; i <= REFLECTION; i++) params[i] = min( params[i], 120 );
++}
++
++static void read_colorization( DWORD *params )
++{
++    /* what Windows 7 starts with when the registry has no values */
++    static const DWORD defaults[COLORIZATION_COUNT] = { 0xff409efe, 0, 27, 0, 73, 50, 0 };
++    DWORD value, size = COLORIZATION_COUNT * sizeof(*params);
++    BOOL balanced;
++    int i;
++
++    if (!RegGetValueW( HKEY_CURRENT_USER, unsaved_key, L"Values", RRF_RT_REG_BINARY, NULL, params, &size )
++        && size == COLORIZATION_COUNT * sizeof(*params))
++        return;
++
++    memcpy( params, defaults, sizeof(defaults) );
++    size = sizeof(value);
++    balanced = !RegGetValueW( HKEY_CURRENT_USER, dwm_key, colorization_names[COLOR_BALANCE],
++                              RRF_RT_REG_DWORD, NULL, &value, &size );
++    for (i = 0; i < COLORIZATION_COUNT; i++)
++    {
++        /* without a colour balance, Windows 7 does not use the afterglow and the rest */
++        if (!balanced && i != COLOR && i != OPAQUE_BLEND) continue;
++        size = sizeof(value);
++        if (!RegGetValueW( HKEY_CURRENT_USER, dwm_key, colorization_names[i], RRF_RT_REG_DWORD,
++                           NULL, &value, &size ))
++            params[i] = value;
++    }
++    clamp_colorization( params );
++}
++
++static void write_colorization( const DWORD *params, BOOL save )
++{
++    HKEY key, unsaved;
++    int i;
++
++    if (RegCreateKeyExW( HKEY_CURRENT_USER, dwm_key, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL ))
++        return;
++    if (save)
++    {
++        for (i = 0; i < COLORIZATION_COUNT; i++)
++            RegSetValueExW( key, colorization_names[i], 0, REG_DWORD, (const BYTE *)&params[i], sizeof(*params) );
++        RegDeleteKeyW( HKEY_CURRENT_USER, unsaved_key );
++    }
++    else if (!RegCreateKeyExW( HKEY_CURRENT_USER, unsaved_key, 0, NULL, REG_OPTION_VOLATILE,
++                               KEY_SET_VALUE, NULL, &unsaved, NULL ))
++    {
++        RegSetValueExW( unsaved, L"Values", 0, REG_BINARY, (const BYTE *)params,
++                        COLORIZATION_COUNT * sizeof(*params) );
++        RegCloseKey( unsaved );
++    }
++    RegCloseKey( key );
++}
++
++/* Stored, so that i386's x87 rounds each step to single precision too */
++static float single( float value )
++{
++    volatile float ret = value;
++    return ret;
++}
++
++/* The colour derived from the parameters, as fitted to DwmGetColorizationColor
++ * on Windows 7 (the order of the single precision steps matters for halves).
++ * It drops a channel's overflow; the message's colour saturates. */
++static DWORD colorization_color( const DWORD *params, BOOL saturate )
++{
++    /* Rec. 709 */
++    static const float weights[3] = { 0.0722f, 0.7152f, 0.2126f }; /* blue, green, red */
++    float color_balance, afterglow_balance, luminance = 0.0f, alpha, color, afterglow;
++    DWORD ret = 0, value;
++    int i;
++
++    color_balance = single( params[COLOR_BALANCE] / 100.0f );
++    afterglow_balance = single( params[AFTERGLOW_BALANCE] / 100.0f );
++    alpha = single( single( 1.0f - afterglow_balance ) - single( params[BLUR_BALANCE] / 100.0f ) );
++    if (alpha > 0.0f) ret = (DWORD)single( single( alpha * 255.0f ) + 0.5f ) << 24;
++
++    for (i = 2; i >= 0; i--)
++    {
++        color = single( ((params[COLOR] >> (8 * i)) & 0xff) / 255.0f );
++        luminance = single( luminance + single( weights[i] * color ) );
++    }
++    for (i = 0; i < 3; i++)
++    {
++        color = single( ((params[COLOR] >> (8 * i)) & 0xff) / 255.0f );
++        afterglow = single( ((params[AFTERGLOW] >> (8 * i)) & 0xff) / 255.0f );
++        afterglow = single( single( single( color_balance * afterglow_balance ) * afterglow ) * luminance );
++        color = single( single( color_balance * color ) + afterglow );
++        value = single( single( color * 255.0f ) + 0.5f );
++        ret |= (saturate ? min( value, 255 ) : value & 0xff) << (8 * i);
++    }
++    return ret;
++}
++
+ /**********************************************************************
+  *           DwmIsCompositionEnabled         (DWMAPI.@)
+  */
+@@ -100,9 +233,22 @@ HRESULT WINAPI DwmExtendFrameIntoClientArea(HWND hwnd, const MARGINS* margins)
+  */
+ HRESULT WINAPI DwmGetColorizationColor(DWORD *colorization, BOOL *opaque_blend)
+ {
+-    FIXME("(%p, %p) stub\n", colorization, opaque_blend);
++    DWORD params[COLORIZATION_COUNT];
+ 
+-    return E_NOTIMPL;
++    if (!colorization_composited())
++    {
++        FIXME("(%p, %p) stub\n", colorization, opaque_blend);
++        return E_NOTIMPL;
++    }
++
++    TRACE("(%p, %p)\n", colorization, opaque_blend);
++
++    if (!colorization || !opaque_blend)
++        return E_INVALIDARG;
++    read_colorization( params );
++    *colorization = colorization_color( params, FALSE );
++    *opaque_blend = params[OPAQUE_BLEND];
++    return S_OK;
+ }
+ 
+ /**********************************************************************
+@@ -410,10 +556,46 @@ HRESULT WINAPI DwmpIsCompositionCapable(void *reserved, BOOL *capable)
+ /**********************************************************************
+  *           DwmpGetColorizationParameters         (DWMAPI.@)
+  */
+-HRESULT WINAPI DwmpGetColorizationParameters(void *params)
++HRESULT WINAPI DwmpGetColorizationParameters(DWORD *params)
+ {
+-    FIXME("(%p) stub\n", params);
+-    return E_NOTIMPL;
++    if (!colorization_composited())
++    {
++        FIXME("(%p) stub\n", params);
++        return E_NOTIMPL;
++    }
++
++    TRACE("(%p)\n", params);
++
++    if (!params)
++        return E_INVALIDARG;
++    read_colorization( params );
++    return S_OK;
++}
++
++/**********************************************************************
++ *           DwmpSetColorizationParameters         (DWMAPI.131)
++ *
++ * A non-zero second argument applies the values without saving or announcing
++ * them, for a preview.
++ */
++HRESULT WINAPI DwmpSetColorizationParameters(const DWORD *params, UINT preview)
++{
++    DWORD values[COLORIZATION_COUNT];
++
++    TRACE("(%p, %u)\n", params, preview);
++
++    if (!params)
++        return E_INVALIDARG;
++    if (!colorization_composited())
++        return DWM_E_COMPOSITIONDISABLED;
++
++    memcpy( values, params, sizeof(values) );
++    clamp_colorization( values );
++    write_colorization( values, !preview );
++    if (!preview)
++        PostMessageW( HWND_BROADCAST, WM_DWMCOLORIZATIONCOLORCHANGED,
++                      colorization_color( values, TRUE ), values[OPAQUE_BLEND] );
++    return S_OK;
+ }
+ 
+ /**********************************************************************
