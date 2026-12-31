@@ -72,7 +72,7 @@ index 4bc1d8e06c1..921b009a665 100644
 + * prefix is one shell's own, and all programs count as such. */
 +static BOOL is_shell_program(void)
 +{
-+    const WCHAR *image = RtlGetCurrentPeb()->ProcessParameters->ImagePathName.Buffer, *p, *end;
++    const WCHAR *image = NtCurrentTeb()->Peb->ProcessParameters->ImagePathName.Buffer, *p, *end;
 +    char buffer[4096 + sizeof(KEY_VALUE_PARTIAL_INFORMATION)];
 +    KEY_VALUE_PARTIAL_INFORMATION *info = (KEY_VALUE_PARTIAL_INFORMATION *)buffer;
 +    unsigned int len = lstrlenW( image );
