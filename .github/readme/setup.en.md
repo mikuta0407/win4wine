@@ -258,7 +258,7 @@ It is used from the next login. To stop using it, delete `/etc/modules-load.d/nt
 ## Docker
 
 > [!NOTE]
-> This is experimental. In a container, only the ReactOS shell has been tested.
+> This is experimental. In a container, only the ReactOS and XP shells have been tested.
 
 The [Dockerfile](../../Dockerfile) builds win4wine with nothing but Docker (23 or later) on the machine. The first build of Wine takes long (30 minutes on 4 cores); later ones compile only what changed.
 
