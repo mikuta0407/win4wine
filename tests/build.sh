@@ -109,6 +109,8 @@ compile "$out/sheet-button-pressed-test.exe" "$root/tests/sheet-button-pressed.c
     "$out/windows-folder-comctl32-res.o" -lcomctl32 -luser32
 compile "$out/list-add-items-test.exe" "$root/tests/list-add-items.c" \
     "$out/windows-folder-comctl32-res.o" -lcomctl32 -lgdi32 -luser32
+"${MINGW_WINDRES:-i686-w64-mingw32-windres}" -I "$root/tests" "$root/tests/win2k-looks.rc" "$out/win2k-looks-res.o"
+compile "$out/win2k-looks-test.exe" "$root/tests/win2k-looks.c" "$out/win2k-looks-res.o" -lcomctl32 -lgdi32 -luser32
 compile "$out/preview-temp-test.exe" -municode "$root/tests/preview-temp.c" -luser32 -lgdi32
 compile "$out/open-folders-test.exe" "$root/tests/open-folders.c" -lshell32 -lole32
 compile "$out/shown-file-system-test.exe" -municode "$root/tests/shown-file-system.c"
