@@ -1579,11 +1579,14 @@ if [[ $system == yes ]]; then
     # checkout yet, and all users would get them half.
     if [[ $wine_waits == yes || $additions_wait == yes ]]; then
         printf '*** A session runs from the checkout: log off, log in and run this again with --all-users to install for all users ***\n' >&2
+        mkdir -p "$local/setup-tool"
+        touch "$local/setup-tool/all-users-waits"  # for the settings tool
         [[ -f $config || -d /opt/win4wine ]] ||
             "$w4w" session-config "$config" "$wine" "$shared" "$shell" "$locale" "$template" "$old"
         [[ ! -d /opt/win4wine ]] || export WIN4WINE_SYSTEM_ROOT=/opt/win4wine
     else
         "$root/scripts/system-install.sh" "$locale"
+        rm -f "$local/setup-tool/all-users-waits"
         export WIN4WINE_SYSTEM_ROOT=/opt/win4wine
     fi
     # The Wayland session still runs from the checkout, in the prefix that

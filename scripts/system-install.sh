@@ -44,8 +44,10 @@ as_root rm -rf -- "$template/.staged.json" "$template/.additions-pending" "$temp
 as_root sed -i -e "s|\"$local/|\"$base/.local/|g" -e '/^ *"home":/d' "$template/xp-shell.json"
 printf '{"user": "%s", "home": "%s", "dir": "%s"}\n' "$(id -un)" "$HOME" "$base/.local/shells/xp" |
     as_root tee "$template/.win4wine-system.json" >/dev/null
-printf '{\n  "wine": "%s",\n  "locale": "%s",\n  "template": "%s"\n}\n' \
-    "$base/.local/wine-install/bin/wine" "$locale" "$base/.local/shells/xp" |
+# The last three are for the settings tool (w4w/internal/setuptool).
+version=$(git -C "$root" describe --tags --match 'v[0-9]*' 2>/dev/null || git -C "$root" rev-parse --short HEAD 2>/dev/null || true)
+printf '{\n  "wine": "%s",\n  "locale": "%s",\n  "template": "%s",\n  "checkout": "%s",\n  "user": "%s",\n  "version": "%s"\n}\n' \
+    "$base/.local/wine-install/bin/wine" "$locale" "$base/.local/shells/xp" "$root" "$(id -un)" "$version" |
     as_root tee "$new/.local/session.json" >/dev/null
 [[ -n ${WIN4WINE_SYSTEM_BASE:-} ]] || as_root chown -R root:root "$new"
 as_root chmod -R u+rwX,go+rX,go-w "$new"

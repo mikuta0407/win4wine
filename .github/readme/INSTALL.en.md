@@ -99,7 +99,7 @@ Start → All Programs → Settings → "win4wine Settings" → "Update"
 - It updates all installed shells.
 - **Keep the Windows ISO where it was.** A new version may use more files from it. If the ISO is not there, the update changes nothing and says where to put it.
 - You can go on working. The new version is used from the next login. The computer may be a little slower until the update has finished.
-- Not for XP installed for all users: update it from a terminal as below.
+- XP installed for all users is updated only by the user who installed it.
 - If your version has no win4wine Settings, update from a terminal as below.
 
 ### From a terminal

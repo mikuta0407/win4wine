@@ -916,12 +916,19 @@ const char *checkout_root(void)
     return root;
 }
 
-bool system_install(void)
+char *settings_root(void)
 {
-    char *file = g_build_filename(checkout_root(), SYSTEM_CONFIG, NULL);
-    bool found = g_file_test(file, G_FILE_TEST_IS_REGULAR);
+    char *file = g_build_filename(checkout_root(), SYSTEM_CONFIG, NULL), *problem = NULL;
+    Json *config = is_file(file) ? json_read_file(file, &problem) : NULL;
+    const char *checkout = config ? json_str(config, "checkout", NULL) : NULL;
+    char *w4w = checkout ? g_build_filename(checkout, ".local/bin/w4w", NULL) : NULL;
+    struct stat st;
+    char *root = g_strdup(w4w && !stat(w4w, &st) && st.st_uid == getuid() ? checkout : checkout_root());
+    g_free(w4w);
+    json_free(config);
+    g_free(problem);
     g_free(file);
-    return found;
+    return root;
 }
 
 char **strv_new(const char *first, ...)

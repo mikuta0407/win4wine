@@ -98,7 +98,8 @@ With `--all-users`, XP's X11 session runs from a copy, in `/opt/win4wine`, of wh
 - If you used XP from `~/win4wine` before, your programs are copied there once. After that, the other shells no longer share their programs with XP.
 - Desktop, My Documents, My Pictures, My Music, My Videos and Downloads are your Linux folders, and Shared Documents is `/srv/shared-documents`. What the copied prefix had in them is moved there.
 - `/opt/win4wine` is a link to the newest `/opt/win4wine-DATE`. A later install removes the older ones that no session uses.
-- win4wine Settings and the daily check for updates are off in this session. Update with `setup.sh`. If another shell's session runs at that time, `setup.sh` may ask you to log in again and run it once more.
+- Updates and new shells are up to the user who installed it, in win4wine Settings or with `setup.sh`. The daily look for a new version also tells only that user. The other users' win4wine Settings says who updates it.
+- If a session of another shell runs during an update, you may be told to log in again and run it once more.
 - `win4wine-wine` runs each shell with the installation that it belongs to.
 
 #### Going back to an installation for yourself

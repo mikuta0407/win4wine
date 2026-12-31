@@ -104,8 +104,8 @@ class SetupTool(unittest.TestCase):
         if greeter:
             self.put(self.system / f'usr/share/xgreeters/{shell}-greeter.desktop', f'Exec={shell}\n')
 
-    def tool(self, *args, **env):
-        done = subprocess.run([self.checkout / '.local/bin/w4w', 'setup-tool', *args], env={**self.env, **env},
+    def tool(self, *args, program=None, **env):
+        done = subprocess.run([program or self.checkout / '.local/bin/w4w', 'setup-tool', *args], env={**self.env, **env},
                               capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         answer = {}
@@ -393,6 +393,50 @@ class SetupTool(unittest.TestCase):
             self.assertEqual((self.checkout / '.local/setup-tool/next').read_text(), expected + '\n', sessions)
             self.tool('seen')
             (self.system / 'usr/share/wayland-sessions/reactos-shell-wayland.desktop').unlink(missing_ok=True)
+
+    def for_all(self, checkout):
+        """XP for all users, made from CHECKOUT: the tool of that installation."""
+        base = self.system / 'opt/win4wine'
+        self.put(base / '.local/session.json', json.dumps({
+            'locale': 'en_US.UTF-8', 'checkout': str(checkout), 'user': 'maker', 'version': 'v0.9.0'}))
+        (base / '.local/bin').mkdir()
+        shutil.copy2(W4W, base / '.local/bin/w4w')
+        return base / '.local/bin/w4w'
+
+    def test_all_users_owner(self):
+        program = self.for_all(self.checkout)
+        (self.home / '.config/win4wine/session.json').unlink()  # never logged on to it
+        self.release('v1.1.0')
+        status = self.tool('status', program=program)
+        self.assertEqual(status['version'], 'v1.0.0')
+        self.assertNotIn('managed', status)
+        self.assertIn('xp|Windows XP|English|In use|', status['shell'])
+        self.assertEqual(self.tool('check', program=program)['latest'], 'v1.1.0')
+        waits = self.put(self.checkout / '.local/setup-tool/all-users-waits', '')
+        self.assertEqual(self.tool('update', program=program), {})
+        done = self.finish()
+        self.assertEqual(done['jobstatus'], 'done')
+        self.assertIn('XP for all users is still the version from before', done['notice'])
+        self.assertEqual([run.split()[1] for run in self.runs()], ['xp', 'win2k'])
+        self.assertEqual(self.tool('check')['available'], '1')
+        waits.unlink()
+        self.assertEqual(self.tool('check')['available'], '0')
+        self.assertNotIn('notice', self.tool('progress'))
+
+    def test_all_users_others(self):
+        program = self.for_all(self.top / 'closed')
+        text = 'maker, who installed win4wine, updates it'
+        self.put(self.system / 'usr/share/wayland-sessions/xp-shell-wayland.desktop', '')
+        status = self.tool('status', program=program, WIN4WINE_SHELL='')
+        self.assertEqual((status['managed'], status['version'], status['current']), (text, 'v0.9.0', 'xp'))
+        self.assertNotIn('wayland', status)
+        self.assertEqual(self.tool('check', program=program), {'managed': text})
+        self.assertEqual(self.tool('update', program=program), {'error': text})
+        self.assertEqual(self.tool('add', 'shell=reactos', program=program), {'error': text})
+        self.tool('daily', program=program)
+        self.assertEqual(self.tool('switch', 'shell=xp', program=program), {})
+        self.assertFalse((self.top / 'windows').exists())
+        self.assertFalse((self.system / 'opt/win4wine/.local/setup-tool').exists())
 
     def test_broker_ends_with_the_tool(self):
         """What setup.sh leaves behind holds the socket, not the broker."""

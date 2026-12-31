@@ -867,8 +867,6 @@ static void start_linux_menu(void)
  * the last (w4w setup-tool daily); asked again each hour of a long session. */
 static void daily_check(void)
 {
-    if (system_install())
-        return; /* an administrator updates it, with scripts/setup.sh */
     char *w4w = path(checkout_root(), ".local/bin/w4w", NULL);
     if (is_executable(w4w) && (!S.daily || proc_poll(S.daily))) {
         char **command = strv_new(w4w, "setup-tool", "daily", NULL);
@@ -2032,7 +2030,8 @@ static void end_programs(void)
  * log-off screen says so, or a terminal window without one. */
 static void wait_for_update(void)
 {
-    char *lock = path(checkout_root(), ".local/setup-tool/job.lock", NULL);
+    char *root = settings_root(), *lock = path(root, ".local/setup-tool/job.lock", NULL);
+    g_free(root);
     int fd = open(lock, O_RDWR | O_CLOEXEC);
     if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK) {
         say("the log off waits for the update");

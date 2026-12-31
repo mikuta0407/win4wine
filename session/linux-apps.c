@@ -1381,8 +1381,6 @@ static void add_opener(const Menu *m)
 
 static void add_settings(const Menu *m, GHashTable *links)
 {
-    if (system_install())
-        return; /* it updates a checkout, which this is not */
     char *source = g_build_filename(checkout_root(), ".local/bridge/" SETTINGS, NULL), *data = NULL;
     gsize length = 0;
     if (g_file_get_contents(source, &data, &length, NULL)) {
