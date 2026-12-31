@@ -1,5 +1,5 @@
-/* The session bus names of the tray bridge (bridge-wm/tray.c) and the
- * notification bridge (notify.c): owned by one live session at a time. */
+/* The session bus names of the tray bridge (tray.c) and the
+ * notification bridge (session/notify.c): owned by one live session at a time. */
 #ifndef IPC_HOST_H
 #define IPC_HOST_H
 
