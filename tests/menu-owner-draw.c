@@ -2,8 +2,8 @@
  * (check mark, shortcuts), and what a status bar repaints when it moves.
  *
  * On Wine: win32u-external-owner-draw-menu-width and
- * comctl32-status-bar-move-repaint. Also runs on Windows 2000 and XP; the
- * menu widths are not those of Windows 7. Prints PASS or FAIL. */
+ * comctl32-status-bar-move-repaint. Also runs on Windows 2000, XP and 7.
+ * Prints PASS or FAIL (with the Windows 7 shell, FAIL for the shortcuts). */
 #define _WIN32_WINNT 0x0500
 #include <windows.h>
 #include <commctrl.h>

@@ -93,8 +93,9 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/richedit-lines.c` | RichEdit の行間と、日本語の折り返し位置（`riched20-line-spacing`、`riched20-cjk-line-breaks`）。結果は `richedit-lines.txt` にも書く。MS Gothic と 96 DPI が前提。XP でも動きます |
 | `tests/track-mouse-leave.c` | 子の窓の HTTRANSPARENT の部分へマウスが移ったときの WM_MOUSELEAVE（`win32u-track-mouse-leave-transparent-child`。PASS/FAIL）。マウスを動かす。Windows 7 でも動きます |
 | `tests/win2k-looks.c [フォルダー]` と `tests/win2k_looks.py Windows の結果 Wine の結果` | クラシックの見た目（メニュー、題名の帯、押されたボタン、ステータス バー、MDI）を場面ごとに BMP に書き、2 つの結果を画素で比べる（`win32u-user32-external-menu-details` など）。配色とメニューのフォントを一時的に変える。Windows 2000、XP、7（クラシック）でも動きます |
-| `tests/menu-owner-draw.c` | オーナードローの項目が混ざるメニューの幅（`win32u-external-owner-draw-menu-width`）と、動いたステータス バーの元の場所の描き直し（`comctl32-status-bar-move-repaint`）。PASS/FAIL。Windows 2000、XP でも動きます |
+| `tests/menu-owner-draw.c` | オーナードローの項目が混ざるメニューの幅（`win32u-external-owner-draw-menu-width`）と、動いたステータス バーの元の場所の描き直し（`comctl32-status-bar-move-repaint`）。PASS/FAIL（7 のシェルでは、ショートカットの項目は FAIL）。Windows 2000、XP、7 でも動きます |
 | `tests/minimized-menu.c` | 窓が普通、最大化、最小化のときの、システム メニューの既定の項目と選べる項目（`win32u-external-minimized-system-menu`）。PASS/FAIL。Windows 2000、XP、7 でも動きます |
+| `tests/system-menu-hook.c` | タスクバーの頼み（0x0313）でシステム メニューが開いたとき、シェルに HSHELL_SYSMENU が届くか（`win32u-external-shell-hook-system-menu`）。PASS/FAIL。Windows 2000、XP、7 でも動きます |
 | `tests/context-help.c [--hold 秒]` | 部品の説明の吹き出し（`user32-winhlp32-context-popups`）: F1・「?」・右クリックでの表示、位置、Esc とクリックで閉じること。`windows\help\windows.hlp` が必要。キーとマウスを動かすので、ほかの操作をしない。XP でも動きます |
 | `tests/msxml-load-dispatch.c` | DOMDocument を VT_DISPATCH で渡した `load`（`msxml3-load-dispatch`。XP でも動きます。終了コード 0 で PASS） |
 | `tests/msxml-dtd-defaults.c` | DTD が既定値を宣言する属性を、`getAttribute`・`getAttributeNode`・`getQualifiedItem` で取れるか（`msxml3-dtd-default-attributes`。項目ごとに PASS/FAIL） |

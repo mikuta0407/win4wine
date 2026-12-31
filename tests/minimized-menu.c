@@ -54,6 +54,8 @@ static void check(const char *name, int show, UINT item, const char *items)
     expected_items = items;
     ShowWindow(window, show);
     pump(300);
+    /* until this makes the window's own copy, Windows shows the standard menu, not that copy */
+    GetSystemMenu(window, FALSE);
     SetTimer(window, 1, 300, check_menu);
     SendMessageA(window, POPUP_SYSTEM_MENU, 0, MAKELONG(100, 100));
     pump(100);

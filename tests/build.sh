@@ -113,6 +113,7 @@ compile "$out/list-add-items-test.exe" "$root/tests/list-add-items.c" \
 compile "$out/win2k-looks-test.exe" "$root/tests/win2k-looks.c" "$out/win2k-looks-res.o" -lcomctl32 -lgdi32 -luser32
 compile "$out/menu-owner-draw-test.exe" "$root/tests/menu-owner-draw.c" -lcomctl32 -lgdi32 -luser32
 compile "$out/minimized-menu-test.exe" "$root/tests/minimized-menu.c" -luser32
+compile "$out/system-menu-hook-test.exe" "$root/tests/system-menu-hook.c" -luser32
 compile "$out/preview-temp-test.exe" -municode "$root/tests/preview-temp.c" -luser32 -lgdi32
 compile "$out/open-folders-test.exe" "$root/tests/open-folders.c" -lshell32 -lole32
 compile "$out/shown-file-system-test.exe" -municode "$root/tests/shown-file-system.c"

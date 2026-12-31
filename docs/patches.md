@@ -281,8 +281,9 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `winex11-external-own-move-loop` | winex11: X11 のセッションでは、WM が `_NET_WM_MOVERESIZE` に応じるときも、Windows のプログラムの窓は Win32 の処理で動かし、大きさを変える（端への吸着と、枠と中身を一緒に動かす処理のため）。WM は、Firefox のように自分でタイトル バーを描く Linux のプログラムのために応じる（LunaticOS L0056） | あり |
 | `win32u-user32-external-menu-details` | user32, win32u: クラシックのメニューを Windows と同じに描く。チェック、丸、サブメニューの矢印は Marlett の字。選べない項目は配色の影とハイライトの色（前は白と灰色で固定。暗い配色で浮いていた）。項目の位置、ショートカットの位置、最大化した MDI の子の窓のボタンの大きさも同じ。Windows 2000、XP、7（クラシック）で `tests/win2k-looks.c` で測った | あり（テーマがメニューを描くときを除く） |
 | `comctl32-external-status-bar-details` | comctl32: ステータス バーのサイズ グリップを枠の内側に描き、文字を枠から 1 ピクセルにし、浮き出した区画の縁を細くする（Windows 2000、XP、7 の Common Controls 5 と同じ。`tests/win2k-looks.c`） | あり（テーマが描くときを除く） |
-| `win32u-external-owner-draw-menu-width` | win32u: オーナードローの項目と普通の項目が混ざるメニューで、オーナードローの項目にもチェックとショートカットの分の幅を足す（前は 18 px 狭かった）。Windows 2000 と XP で測った（`tests/menu-owner-draw.c`） | あり（クラシックと XP のメニュー） |
+| `win32u-external-owner-draw-menu-width` | win32u: オーナードローの項目と普通の項目が混ざるメニューで、オーナードローの項目にもチェックとショートカットの分の幅を足す（前は 18 px 狭かった）。Windows 2000、XP、7 と同じ（7 のシェルではショートカットの分は足さない。`tests/menu-owner-draw.c`） | あり |
 | `win32u-external-minimized-system-menu` | win32u: 最小化した窓のシステム メニューは「元のサイズに戻す」を既定（太字）にし、「移動」を選べなくする。Windows 2000、XP、7 と同じ（`tests/minimized-menu.c`） | あり |
+| `win32u-external-shell-hook-system-menu` | win32u: タスクバーの頼みで窓のシステム メニューを開いたとき、シェルに HSHELL_SYSMENU を送る。Windows 2000 のタスクバーは、これが無いと 2 秒後に「応答なし」とみなして、別のメニューを重ねていた。Windows 2000、XP、7 と同じ（`tests/system-menu-hook.c`） | あり |
 | `winex11-win32u-external-minimized-menu-keys` | winex11, win32u: 最小化した窓のタスクバーのメニューで、Esc や矢印キーを使えるようにする。メニューの間は前面の窓を変えず、キーを前面の窓に送る。最小化した窓にはフォーカスを渡さない（Windows と同じ） | あり |
 | `user32-external-taskbar-restore-animation` | user32: タスクバーのボタンで窓を元に戻すときも、タイトルバーのアニメーションを出す（XP と同じく WM_SYSCOMMAND を送る） | あり（XP と Windows 2000） |
 
