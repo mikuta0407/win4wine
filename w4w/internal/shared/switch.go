@@ -221,6 +221,19 @@ func (p Prefix) Use(shell, template string) error {
 		}
 	}
 	moves, links := layout(registries["system.reg"], registries["user.reg"])
+	h, err := p.home()
+	if err != nil {
+		return err
+	}
+	if h != nil {
+		if err := h.link(p.Dir); err != nil {
+			return err
+		}
+		moves = h.moves(moves)
+		for i := range links {
+			links[i].Path = h.stored(links[i].Path)
+		}
+	}
 	manifest, err := Scan(template, last, moves, linuxApps(template, registries["system.reg"]))
 	if err != nil {
 		return err
@@ -232,6 +245,11 @@ func (p Prefix) Use(shell, template string) error {
 		if k := strings.ToLower(m.To); manifest[k].ID == "" {
 			manifest[k] = Entry{Path: m.To, ID: "dir", Mtime: sticky} // a link leads there
 		}
+	}
+	if h != nil {
+		h.files(manifest)
+		h.registry(registries["user.reg"])
+		h.registry(registries["system.reg"])
 	}
 	programVersion(registries["user.reg"], manifest)
 	if err := p.change(active, shell, template, registries, last, manifest); err != nil {
@@ -339,6 +357,13 @@ func (p Prefix) change(active, shell, template string, next map[string]*Registry
 	files, err := p.plan(active, shell, template, old, last, manifest, deleted)
 	if err != nil {
 		return err
+	}
+	if h, err := p.home(); err != nil {
+		return err
+	} else if h != nil {
+		if err := h.outsideHome(files); err != nil {
+			return err
+		}
 	}
 	// The registry: everything new is written beside the old before the plan
 	// is, which is what makes the change happen.

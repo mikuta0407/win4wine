@@ -96,6 +96,11 @@ func (p Prefix) take(shell, template, old string, roots []string) (*Imported, er
 	if wineinstall.PrefixInUse(old) {
 		return nil, exit.Fail("%s is in use", old)
 	}
+	if h, err := p.home(); err != nil {
+		return nil, err
+	} else if h != nil {
+		return nil, exit.Fail("%s has the Linux home as its profile: importing into it is not done yet", p.Dir)
+	}
 	if err := p.Use(shell, template); err != nil {
 		return nil, err
 	}

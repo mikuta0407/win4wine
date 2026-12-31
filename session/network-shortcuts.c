@@ -1383,8 +1383,12 @@ static char *win2k_nethood(const char *prefix, const char *user)
 
 static void folder_init(Folder *f, const char *prefix, const char *wine, const char *user)
 {
+    /* Beside the profile, where that is the Linux home (w4w shared). */
+    char *profile = g_strdup_printf("%s/drive_c/users/%s", prefix, user);
+    char *store = g_strconcat(user, g_file_test(profile, G_FILE_TEST_IS_SYMLINK) ? ".WIN4WINE" : "", NULL);
+    g_free(profile);
     char *relative = WIN2K ? win2k_nethood(prefix, user)
-                           : g_strdup_printf("users/%s/AppData/Roaming/Microsoft/Windows/Network Shortcuts", user);
+                           : g_strdup_printf("users/%s/AppData/Roaming/Microsoft/Windows/Network Shortcuts", store);
     f->prefix = g_strdup(prefix);
     f->wine = g_strdup(wine);
     f->links = g_build_filename(prefix, "drive_c", relative, NULL);
@@ -1396,6 +1400,7 @@ static void folder_init(Folder *f, const char *prefix, const char *wine, const c
     f->state_dir = g_build_filename(prefix, STATE, NULL);
     f->state_file = g_build_filename(f->state_dir, "state.json", NULL);
     f->computers_file = g_build_filename(f->state_dir, "computers.txt", NULL);
+    g_free(store);
     g_free(backslashed);
     g_free(relative);
 }
