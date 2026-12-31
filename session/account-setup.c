@@ -51,6 +51,8 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include "user-name.h"
+
 #define HELPER "usr/local/libexec/win4wine-account"
 #define ACTION "usr/share/polkit-1/actions/org.win4wine.account.policy"
 /* An earlier version's rule, which let the changes through without a password. */
@@ -118,10 +120,7 @@ static char *path_of(const char *name)
 /* NAME, the user who logs on: one that exists and is not root. */
 static void check_user(const char *name)
 {
-    bool ok = (*name >= 'a' && *name <= 'z') || *name == '_';
-    for (const char *c = name + (ok ? 1 : 0); ok && *c; c++)
-        ok = (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '-';
-    if (!ok) {
+    if (!user_name_ok(name)) {
         fprintf(stderr, "Not a user name: '%s'\n", name);
         exit(1);
     }

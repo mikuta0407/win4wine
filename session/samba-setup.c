@@ -57,6 +57,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "user-name.h"
+
 #define BEGIN "# win4wine: begin (session/samba-setup.c)"
 /* Any version's: the Python one named its own file. */
 #define BEGIN_ANY "# win4wine: begin"
@@ -222,10 +224,7 @@ static char *polkit_rule(const char *user)
 /* NAME, the user who logs on: one that exists and is not root. */
 static void check_user(const char *name)
 {
-    bool ok = (*name >= 'a' && *name <= 'z') || *name == '_';
-    for (const char *c = name + (ok ? 1 : 0); ok && *c; c++)
-        ok = (*c >= 'a' && *c <= 'z') || (*c >= '0' && *c <= '9') || *c == '_' || *c == '-';
-    if (!ok)
+    if (!user_name_ok(name))
         stop("Not a user name: '%s'", name);
     struct passwd *entry = getpwnam(name);
     if (!entry)
