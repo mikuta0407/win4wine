@@ -1,5 +1,5 @@
-/* What the tray bridge (bridge-wm/tray.c) and the notification bridge
- * (notify.c) write to the IPC directory. */
+/* What the tray bridge (tray.c) and the notification bridge
+ * (session/notify.c) write to the IPC directory. */
 #ifndef IPC_FILE_H
 #define IPC_FILE_H
 
