@@ -1,6 +1,8 @@
-/* ReactOS's classic look for cairo (classic.c): no visual style, the "Windows
- * Standard" colors, two-line 3D borders. For the screens that draw ReactOS's
- * dialogs. Built into each program that needs it (bridge-wm/build.sh). */
+/* The classic look for cairo (classic.c): no visual style, the "Windows
+ * Standard" colors, two-line 3D borders. For the screens in this folder that
+ * draw the dialogs of ReactOS and Windows 2000 without Wine (logon, lock,
+ * shutdown, permission). Built into each program that needs it
+ * (bridge-wm/build.sh). */
 #ifndef GREETER_CLASSIC_H
 #define GREETER_CLASSIC_H
 

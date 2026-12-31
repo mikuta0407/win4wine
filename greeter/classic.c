@@ -1,4 +1,4 @@
-/* ReactOS's classic look for cairo (classic.h). */
+/* The classic look for cairo (classic.h). */
 #include "classic.h"
 
 #include <string.h>
