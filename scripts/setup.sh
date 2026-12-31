@@ -85,6 +85,10 @@
 #                  runs the release's x86-64 Wine there, than those that
 #                  scripts/box64-libs.sh downloads: for example the
 #                  usr/lib/x86_64-linux-gnu of an x86-64 Debian 13
+#   --all-users    install the XP shell's X11 session for all users of the computer, in
+#                  /opt/win4wine; later runs without this option keep it so
+#   --this-user-only
+#                  go back from --all-users to the session of this checkout
 #   --no-shadowfb  on a virtual machine whose graphics card X draws into directly
 #                  (QEMU's standard VGA, Hyper-V, VirtualBox's VBoxVGA/VBoxSVGA),
 #                  do not make X draw in memory first (see "Virtual machines" below)
@@ -99,7 +103,10 @@
 # for packages and system files. It builds Wine with this repository's patches,
 # extracts the XP files, creates the XP prefix and registers the "XP Shell"
 # session. Steps already done are skipped, so it can be run again after a failure.
-# Everything it builds stays in .local/ of this checkout.
+# Everything it builds stays in .local/ of this checkout, and the sessions run from
+# there, for this user alone. With --all-users the XP shell's X11 session runs from
+# a copy of it in /opt/win4wine (scripts/system-install.sh); each user's own part,
+# with links to it, is in ~/.local/share/win4wine.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 local=$root/.local
@@ -124,6 +131,8 @@ build_wine=no
 box64_libs=
 shadowfb=yes
 allow_no_password=()
+system=
+kept=no
 while (($#)); do
     case $1 in
         --media) media=${2:?--media needs a path}; shift 2 ;;
@@ -147,6 +156,8 @@ while (($#)); do
         --wayland) wayland=yes; shift ;;
         --no-shadowfb) shadowfb=no; shift ;;
         --insecure-allow-no-password) allow_no_password=(--allow-no-password); shift ;;
+        --all-users) system=yes; shift ;;
+        --this-user-only) system=no; shift ;;
         --build-wine) build_wine=yes; shift ;;
         --box64-libs) box64_libs=$(realpath -e -- "${2:?--box64-libs needs a directory}"); shift 2 ;;
         --wine-install) prebuilt=$(realpath -e -- "${2:?--wine-install needs a directory}"); shift 2 ;;
@@ -172,6 +183,12 @@ if [[ -n $boot_palette || $boot_palettes == yes ]]; then
 fi
 [[ $classic != on || $greeter == yes || -f /etc/win4wine/greeter.json ]] ||
     { printf -- '--classic-logon needs --greeter\n' >&2; exit 2; }
+[[ $system != yes || $shell == xp ]] || { printf -- '--all-users is for the XP shell\n' >&2; exit 2; }
+# Without either option the kind of install that is there stays: the X11 session's.
+if [[ -z $system && $shell == xp ]] && [[ -L /opt/win4wine ]] &&
+    grep -qsF 'exec /opt/win4wine/' /usr/local/bin/xp-shell-session; then
+    system=yes kept=yes
+fi
 # lacks_media SHELL: this version wants more files from SHELL's medium than were
 # extracted, and the medium is not where it was; prints that place, or an empty
 # line. (Without the help files of Windows 2000's dialogs, 50, the shell does.)
@@ -310,6 +327,7 @@ if [[ -f $root/.win4wine-nix ]]; then
     distro=nixos
     [[ $greeter == no ]] || { printf -- '--greeter is not available on NixOS\n' >&2; exit 2; }
     ((!${#allow_no_password[@]})) || { printf -- '--insecure-allow-no-password is not available on NixOS\n' >&2; exit 2; }
+    [[ $system != yes ]] || { printf -- '--all-users is not available on NixOS\n' >&2; exit 2; }
 elif [[ -e /etc/NIXOS ]]; then
     printf 'On NixOS win4wine is a module, and win4wine-setup sets up a shell: see docs/nixos.md\n' >&2
     exit 2
@@ -329,6 +347,7 @@ else
         printf 'Warning: written for Debian 13 (trixie); this is %s\n' "$(. /etc/os-release; echo "$PRETTY_NAME")" >&2
     fi
 fi
+[[ $kept == no ]] || printf 'Installing for all users, as before (--this-user-only goes back)\n'
 step() { printf '\n=== %s\n' "$*"; }
 # On ARM64, Box64 runs the x86-64 Wine. Asked for first, before the packages
 # and downloads; not for --wine-install, whose bin/wine names its own Box64.
@@ -921,11 +940,12 @@ if [[ $distro != nixos ]] && ! w4w_release; then
     "$root/w4w/build.sh"
 fi
 # Access lists longer than about 4 KB are kept only on a file system
-# with ea_inode: ext4 without it refuses an attribute that big. A warning, not an error: a home folder
+# with ea_inode: ext4 without it refuses an attribute that big. A note, not an error: a home folder
 # on another file system works, with shorter lists. Checked without root, with a temporary file.
 if ! "$w4w" xattr-probe "$HOME"; then
-    printf 'Warning: the file system of %s cannot keep extended attributes of 8 KB. Ext4 needs\n' "$HOME" >&2
-    printf '         the ea_inode feature for the long access lists of shared folders: see INSTALL.md.\n' >&2
+    printf 'Note: on the file system of %s, very long lists of access rights of shared folders\n' "$HOME" >&2
+    printf '      are not kept in full. Everything else works, and nothing needs to be done.\n' >&2
+    printf '      (Ext4 without the optional ea_inode feature: see docs/setup.md)\n' >&2
 fi
 
 # extract_media WANT OUTPUT COMMAND [OPTIONS...]: `w4w COMMAND` takes the files from $media.
@@ -1538,7 +1558,29 @@ fi
 # The prefix that the sessions run in: this shell's part, and once the programs
 # of the prefix that it had for itself, which stays as it is.
 import_waits=no
-if [[ -n $template ]]; then
+# The XP shell for all users: this user's prefix is made at the login, and
+# after that it is the one to change; the checkout's stays as it was.
+if [[ $system == yes && -z $template ]]; then
+    printf 'The install for all users needs the prefix that all shells share (see above)\n' >&2
+    exit 1
+fi
+personal=${XDG_DATA_HOME:-$HOME/.local/share}/win4wine/prefix
+if [[ $system == yes && ( -f $personal/system.reg || ( ! -f $old/system.reg && ! -f $shared/system.reg ) ) ]]; then
+    if [[ -f $personal/system.reg && $theme_asked$dpi$smoothing != no ]]; then
+        if in_use "$personal"; then
+            printf 'A session is running: log off, and the next login takes the changes\n'
+        else
+            change() {
+                WINEPREFIX=$personal WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" display "$@" >> "$prefix_log" 2>&1 ||
+                    { tail -20 "$prefix_log" >&2; printf 'Changing the settings failed; see %s\n' "$prefix_log" >&2; exit 1; }
+                WINEPREFIX=$personal "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+            }
+            [[ -z $dpi || -n $dpi_old ]] || change --dpi "$dpi"
+            [[ -z $smoothing ]] || change --font-smoothing "$smoothing"
+            [[ $theme_asked == no ]] || change --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)"
+        fi
+    fi
+elif [[ -n $template ]]; then
     step 'Programs of all shells'
     mkdir -p "$shared"
     moved=no
@@ -1595,7 +1637,35 @@ esac
 config=${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/$config_name
 # Kept, with the Wine and the language of the prefix brought up to date (a
 # new prefix may be made with another Wine, or in another language); else new.
-if [[ -n $template ]]; then
+if [[ $system == yes ]]; then
+    # A Wine or additions that wait for the end of a session are not in the
+    # checkout yet, and all users would get them half.
+    if [[ $wine_waits == yes || $additions_wait == yes ]]; then
+        printf '*** A session runs from the checkout: log off, log in and run this again with --all-users to install for all users ***\n' >&2
+        mkdir -p "$local/setup-tool"
+        touch "$local/setup-tool/all-users-waits"  # for the settings tool
+        [[ -f $config || -d /opt/win4wine ]] ||
+            "$w4w" session-config "$config" "$wine" "$shared" "$shell" "$locale" "$template" "$old"
+        [[ ! -d /opt/win4wine ]] || export WIN4WINE_SYSTEM_ROOT=/opt/win4wine
+    else
+        "$root/scripts/system-install.sh" "$locale"
+        rm -f "$local/setup-tool/all-users-waits"
+        export WIN4WINE_SYSTEM_ROOT=/opt/win4wine
+    fi
+    # The Wayland session still runs from the checkout, in the prefix that
+    # session.json names; the X11 session makes that file only at its login.
+    [[ $wayland == no || -f $config || ! -d /opt/win4wine ]] ||
+        "$w4w" shared personal /opt/win4wine/.local/session.json "$config"
+elif [[ -n $template ]]; then
+    if [[ $shell == xp ]] && grep -qsF "\"$personal\"" "$config"; then
+        # --this-user-only after an install for all users: back to the checkout's prefix.
+        if [[ -f $config.before-system ]]; then
+            mv -f -- "$config.before-system" "$config"
+        else
+            old=$personal # which session-config replaces
+        fi
+        printf 'The session uses the prefix of the checkout again; %s stays\n' "$personal"
+    fi
     "$w4w" session-config "$config" "$wine" "$shared" "$shell" "$locale" "$template" "$old"
 else
     "$w4w" session-config "$config" "$wine" "$prefix" "$shell" "$locale"

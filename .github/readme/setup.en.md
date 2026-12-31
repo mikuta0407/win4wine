@@ -24,6 +24,7 @@ Besides installing packages, `setup.sh` makes these changes.
 | Sessions | each shell's session is registered in `/usr/share/xsessions` and the like |
 | Boot screen (XP) | `--boot-screen` changes the Plymouth theme and rebuilds the initramfs |
 | Login screen pictures (XP) | `/var/lib/win4wine/pictures` is made, where every user can put their own picture |
+| Installation for all users (XP) | with `--all-users`, copied to `/opt/win4wine` ([below](#installing-for-all-users-xp)) |
 | Samba (XP) | `/etc/samba/smb.conf` is changed for shared folders (below) |
 | User accounts (XP, 7) | a helper is added with which Windows' windows change Linux accounts |
 | win4wine Settings | a helper is added that updates win4wine and adds shells |
@@ -93,6 +94,51 @@ Wine and the bridge come from:
 - Downloads are checked against the release's SHA256SUMS.
 - Building installs about 1.7 GB of further packages, such as compilers.
 - The build's log is `.local/wine-build.log`.
+
+### Installing for all users (XP)
+
+With `--all-users`, XP's X11 session runs from a copy, in `/opt/win4wine`, of what was built in `~/win4wine/.local` (owned by root; `scripts/system-install.sh`). The other shells and the Wayland sessions still run from `~/win4wine`.
+
+- Later runs of `setup.sh` keep this kind of installation without the option.
+- Each user gets a small prefix of their own at the first login, `~/.local/share/win4wine/prefix`. XP's and Wine's files in it are links to `/opt/win4wine`.
+- If you used XP from `~/win4wine` before, your programs are copied there once. After that, the other shells no longer share their programs with XP.
+- Desktop, My Documents, My Pictures, My Music, My Videos and Downloads are your Linux folders, and Shared Documents is `/srv/shared-documents`. What the copied prefix had in them is moved there.
+- `/opt/win4wine` is a link to the newest `/opt/win4wine-DATE`. A later install removes the older ones that no session uses.
+- Updates and new shells are up to the user who installed it, in win4wine Settings or with `setup.sh`. The daily look for a new version also tells only that user. The other users' win4wine Settings says who updates it.
+- If a session of another shell runs during an update, you may be told to log in again and run it once more.
+- `win4wine-wine` runs each shell with the installation that it belongs to.
+
+#### Going back to an installation for yourself
+
+1. Log out of XP, and run this in a terminal of another desktop or the text console.
+
+   ```sh
+   cd ~/win4wine
+   scripts/setup.sh --shell xp --this-user-only
+   ```
+
+   XP uses the prefix in `~/win4wine/.local/shared` again. It is as you left it before `--all-users`; programs installed since then have to be installed again.
+
+   XP's X11 session then runs from the home folder of the user who ran the command. **The other users can no longer log in to XP on X11.**
+2. Your files stay in the Linux folders. My Documents is your home folder again, so `Documents` is in it. Copy what XP should show on its desktop and in My Pictures and so on, for example:
+
+   ```sh
+   user=~/win4wine/.local/shared/drive_c/users/$USER
+   cp -an ~/Desktop/. "$user/Desktop/"
+   cp -an ~/Pictures/. "$user/Pictures/"
+   cp -an /srv/shared-documents/. ~/win4wine/.local/shared/drive_c/users/Public/Documents/
+   ```
+
+   The Linux folders keep a small `desktop.ini` each, which gave them their look in XP. You can delete it.
+3. When nobody needs the installation for all users any more, delete it. **Each user's programs in it, their settings and their files on drive C: go with it.** The files in the Linux folders stay.
+
+   ```sh
+   sudo rm -rf /opt/win4wine /opt/win4wine-2*
+   sudo rm -f /usr/local/bin/win4wine-wine
+   rm -rf ~/.local/share/win4wine/prefix        # each user
+   ```
+
+   Other users also delete `~/.config/win4wine/session.json`. `/srv/shared-documents` has everyone's files: look before you delete it.
 
 ### Files and sessions
 
@@ -233,7 +279,7 @@ These commands save and restore the access rights on the Windows side.
 
 ### `ea_inode`
 
-`setup.sh` may warn about `ea_inode`. On ext4 without this feature, long lists of access rights cannot always be stored in full. Only the finer access rights of shared folders are affected; everything else works.
+`setup.sh` may show a note about `ea_inode`. On ext4 without this feature, long lists of access rights cannot always be stored in full. Only the finer access rights of shared folders are affected; everything else works.
 
 To turn it on, **make a backup first, and unmount the file system** (for the root file system, use a live system).
 
