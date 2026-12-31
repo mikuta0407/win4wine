@@ -56,6 +56,7 @@ cd ~/win4wine
 
 - `--greeter` を付けると、ログイン画面もそのシェルのデザインになります。今のログイン画面を使い続ける場合は外してください。
 - 複数のシェルを使う場合は、シェルごとに実行します。
+- 自分だけが使えるようにインストールされます。`--all-users` を付けると、XP（X11）をこのコンピューターのすべてのユーザー用にインストールします（[詳細](docs/setup.md#すべてのユーザー用のインストールxp)）。
 - 途中で失敗した場合は、同じコマンドをもう一度実行してください。完了した処理はスキップされます。
 
 ### 3. 再起動してログイン
@@ -99,6 +100,7 @@ cd ~/win4wine
 - インストール済みのシェルがまとめてアップデートされます。
 - **Windows の ISO は、前回と同じ場所に置いたままにしてください。** 新しいバージョンが ISO のファイルを追加で使うことがあります。見つからない場合は、何も変更せずに、ISO を置く場所を表示して止まります。
 - 作業を続けたままアップデートできます。次回ログイン時に反映されます。終わるまでは、動作が少し重くなることがあります。
+- すべてのユーザー用にインストールした XP では使えません。下の「端末から」の手順でアップデートしてください。
 - 「win4wine の設定」が無いバージョンからは、下の「端末から」の手順でアップデートしてください。
 
 ### 端末から
@@ -161,6 +163,8 @@ scripts/setup.sh --shell reactos --theme lautus        # ReactOS のテーマを
 | `--theme NAME` | テーマ<br>XP: `luna`（既定）、`classic`<br>Windows 7: `basic`（既定）、`classic`<br>ReactOS: `classic`（既定）、`lautus`、`lunar`、`mizu` |
 | `--dpi N` | 画面の DPI。96（標準）、120 など、19〜480 |
 | `--font-smoothing NAME` | フォントのスムージング（XP のみ）。`standard`（既定）、`cleartype` |
+| `--all-users` | XP の X11 セッションをすべてのユーザー用にインストールする（[詳細](docs/setup.md#すべてのユーザー用のインストールxp)）。次回からは省略しても同じです |
+| `--this-user-only` | `--all-users` から自分だけのインストールに戻す |
 | `--lang ja\|en` | ReactOS の言語（省略すると OS の言語に合わせます） |
 
 ビルド関連など、残りのオプションは [docs/setup.md](docs/setup.md#その他のオプション) にあります。
@@ -193,15 +197,19 @@ scripts/setup.sh --shell reactos --theme lautus        # ReactOS のテーマを
    sudo .local/bridge/samba-setup --undo
    sudo .local/bridge/account-setup --undo
    sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf
+   # すべてのユーザー用のインストールを削除する
+   sudo rm -rf /opt/win4wine /opt/win4wine-2*
+   sudo rm -f /usr/local/bin/win4wine-wine
    ```
 
-3. `~/win4wine` を削除します。**インストールした Windows アプリとその設定、Windows 側だけに保存したファイルも消えます。** 必要なデータは先に移してください。
+3. `~/win4wine` を削除します。**インストールした Windows アプリとその設定、Windows 側だけに保存したファイルも消えます。** 必要なデータは先に移してください。すべてのユーザー用にインストールした場合、これらは各ユーザーの `~/.local/share/win4wine` にあります。これも削除します。
 
 次のものは残ります。不要なら手動で戻してください。
 
 - 追加されたパッケージ（LightDM、Samba、CUPS など）
 - ユーザーが追加されたグループ（`sambashare`、`lpadmin` など）と、プリンタ「PDF」
 - 設定とログ（`~/.config/win4wine`、`~/.local/state/win4wine`）
+- すべてのユーザー用のインストールの共有ドキュメント（`/srv/shared-documents`）と、その中の全員のファイル
 
 ### GDM などに戻す
 

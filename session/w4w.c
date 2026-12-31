@@ -916,6 +916,14 @@ const char *checkout_root(void)
     return root;
 }
 
+bool system_install(void)
+{
+    char *file = g_build_filename(checkout_root(), SYSTEM_CONFIG, NULL);
+    bool found = g_file_test(file, G_FILE_TEST_IS_REGULAR);
+    g_free(file);
+    return found;
+}
+
 char **strv_new(const char *first, ...)
 {
     GPtrArray *a = g_ptr_array_new();
