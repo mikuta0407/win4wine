@@ -127,7 +127,7 @@ func InstallClassicFonts(run RunFunc, exists ExistsFunc, language string) error 
 	}
 	font, ok := ClassicFonts[language]
 	if !ok {
-		panic("KeyError: " + language)
+		panic("unknown language: " + language)
 	}
 	for _, f := range []struct {
 		name   string

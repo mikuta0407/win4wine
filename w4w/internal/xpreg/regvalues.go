@@ -1,12 +1,11 @@
 package xpreg
 
 import (
-	"fmt"
 	"regexp"
 	"strings"
 
 	"win4wine/w4w/internal/omap"
-	"win4wine/w4w/internal/pystr"
+	"win4wine/w4w/internal/textenc"
 )
 
 // RegKey is a key of RegValues: its name, and the lines of its values by their
@@ -26,24 +25,24 @@ var valueName = regexp.MustCompile(`^(@|"(?:[^"\\\n]|\\[^\n])*")=`)
 func RegValues(text string) *omap.Map[string, *RegKey] {
 	keys := omap.New[string, *RegKey]()
 	var values map[string]string
-	for _, line := range pystr.SplitLines(text) {
+	for _, line := range textenc.Lines(text) {
 		if strings.HasPrefix(line, "[") && !strings.HasPrefix(line, "[-") {
 			end := strings.LastIndex(line, "]")
 			if end < 0 {
-				panic(fmt.Errorf("ValueError: substring not found"))
+				panic("no closing bracket in: " + line)
 			}
 			key := line[1:end]
-			k, ok := keys.Get(pystr.Lower(key))
+			k, ok := keys.Get(strings.ToLower(key))
 			if !ok {
 				k = &RegKey{key, map[string]string{}}
-				keys.Set(pystr.Lower(key), k)
+				keys.Set(strings.ToLower(key), k)
 			}
 			values = k.Values
 		} else if values != nil {
 			if m := valueName.FindStringSubmatch(line); m != nil {
 				name := NoneName
 				if m[1] != "@" {
-					name = pystr.Lower(m[1][1 : len(m[1])-1])
+					name = strings.ToLower(m[1][1 : len(m[1])-1])
 				}
 				values[name] = line
 			}
@@ -54,7 +53,7 @@ func RegValues(text string) *omap.Map[string, *RegKey] {
 
 // Lookup is the line of the value NAME of KEY.
 func Lookup(keys *omap.Map[string, *RegKey], key, name string) (string, bool) {
-	k, ok := keys.Get(pystr.Lower(key))
+	k, ok := keys.Get(strings.ToLower(key))
 	if !ok {
 		return "", false
 	}
