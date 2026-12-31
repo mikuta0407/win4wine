@@ -347,6 +347,25 @@ class MessageBox(unittest.TestCase):
                                   'password.  Letters in passwords must be typed using the correct case.', 'unlock'),
                          [207, 349, 615, 126])
 
+    def test_the_text_is_drawn_as_measured(self):
+        """No line breaks again when it is drawn: as many lines as the box has room for, from its place."""
+        for size, name, box in (('878x617', 'OLIVER-2DB36F42', [188, 275, 509, 126]), ('1280x800', 'X201', None)):
+            text = f'This computer is locked.  Only {name}\\oliver or an administrator can unlock this computer.'
+            with tempfile.TemporaryDirectory() as directory:
+                picture = Path(directory, 'a.png')
+                done = subprocess.run([W2K_RENDER, str(ASSETS), 'xp', str(picture), size,
+                                       json.dumps({'page': 'unlock', 'message': ['Computer Locked.', text]})],
+                                      capture_output=True, text=True, check=True, env=dict(os.environ, HOME=directory))
+                x, y, w, h = json.loads(done.stdout)['message']
+                rows = screens.pixels(picture)
+            if box:
+                self.assertEqual([x, y, w, h], box)   # the real one's size
+            step = len(rows[0]) // int(size.split('x')[0])
+            inside = [row[(x + 63) * step:(x + w - 8) * step] for row in rows[y + 32:y + 82]]
+            ink = [i for i, row in enumerate(inside) if row != inside[0]]
+            lines = 1 + sum(b - a > 1 for a, b in zip(ink, ink[1:]))
+            self.assertEqual((lines, ink[0] < 17), (2, True) if box else (1, False), size)
+
     def test_the_title_fits(self):
         self.assertEqual(self.box('1024x768', 'Logon Message', 'Short')[2:], [132, 126])
         self.assertEqual(self.box('800x600', 'A longer title than Logon Message', 'Short')[2:], [248, 126])

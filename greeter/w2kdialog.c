@@ -2199,20 +2199,54 @@ static int units_y(W2kScreen *s, int px)
     return muldiv(muldiv(px, 8, s->base_y), s->base_y, 8);
 }
 
+/* TEXT with a line feed wherever a line would be wider than WIDTH. Pango breaks lines by the outlines' widths
+ * and not by hinted_widths(): the text would break elsewhere when it is drawn than when it is measured. */
+static char *broken_lines(W2kScreen *s, cairo_t *cr, const char *text, int width)
+{
+    PangoLayout *layout = layout_of(s, cr, "", FALSE, NULL, 0);
+    pango_layout_set_text(layout, text, -1);
+    int count;
+    const PangoLogAttr *attributes = pango_layout_get_log_attrs_readonly(layout, &count);
+    GString *out = g_string_new(NULL);
+    const char *start = text, *fits = NULL, *p = text;
+    for (int i = 1; i < count; i++) {
+        p = g_utf8_next_char(p);
+        if (!attributes[i].is_line_break && *p)
+            continue;
+        char *line = g_strchomp(g_strndup(start, p - start));
+        if (fits && text_width(s, cr, line) > width) {
+            char *before = g_strchomp(g_strndup(start, fits - start));
+            g_string_append_printf(out, "%s\n", before);
+            g_free(before);
+            start = fits;
+        }
+        g_free(line);
+        fits = p;
+        if (attributes[i].is_mandatory_break && *p) {
+            g_string_append_len(out, start, p - start);
+            start = p, fits = NULL;
+        }
+    }
+    g_string_append(out, start);
+    g_object_unref(layout);
+    return g_string_free(out, FALSE);
+}
+
+/* The widest line of text in XP's message box: the box is at most 5/8 of the screen wide. */
+static int message_wrap(W2kScreen *s, int width)
+{
+    return width * 5 / 8 - 2 * FRAME - units_x(s, 62) - 10;
+}
+
 /* XP's message box, as measured on XP SP3 at 640x480, 800x600 and 1024x768: at most 5/8 of the screen
  * wide, and lower than the middle because its client area is centred, with half a caption added. */
 static void xp_message_box(W2kScreen *s, cairo_t *cr, int width, int height, Rect *box, Rect *ok, int *text_h)
 {
-    int left = units_x(s, 62), right = 10, wrap = width * 5 / 8 - 2 * FRAME - left - right;
-    PangoLayout *probe = layout_of(s, cr, s->message, FALSE, NULL, 0);
+    char *text = broken_lines(s, cr, s->message, message_wrap(s, width));
+    PangoLayout *probe = layout_of(s, cr, text, FALSE, NULL, 0);
+    g_free(text);
     PangoRectangle extent;
     pango_layout_get_pixel_extents(probe, NULL, &extent);
-    if (extent.width > wrap) {
-        pango_layout_set_width(probe, wrap * PANGO_SCALE);
-        pango_layout_set_wrap(probe, PANGO_WRAP_WORD_CHAR);
-        hinted_widths(probe);
-        pango_layout_get_pixel_extents(probe, NULL, &extent);
-    }
     *text_h = pango_layout_get_line_count(probe) * font_height(s, 0);
     g_object_unref(probe);
     /* The whole title shows, with the close button beside it. */
@@ -2220,7 +2254,7 @@ static void xp_message_box(W2kScreen *s, cairo_t *cr, int width, int height, Rec
     probe = s->assets->luna ? luna_title(s, cr, s->message_title) : layout_of(s, cr, s->message_title, TRUE, NULL, 0);
     pango_layout_get_pixel_extents(probe, NULL, &title);
     g_object_unref(probe);
-    int client_w = units_x(s, MAX(left + extent.width + right, title.width + 36));
+    int client_w = units_x(s, MAX(units_x(s, 62) + extent.width + 10, title.width + 36));
     int ok_y = units_y(s, 11 + MAX(*text_h, 32) + 17), client_h = units_y(s, ok_y + 23 + 11);
     int x = units_x(s, floor_div(width - client_w, 2)), y = units_y(s, floor_div(height - client_h + caption_of(s), 2));
     if (s->message_moved.w)
@@ -2277,7 +2311,7 @@ static void draw_message(W2kScreen *s, cairo_t *cr, int width, int height)
     message_box(s, cr, width, height, &box, &ok, &text_h);
     window(s, cr, box.x, box.y, box.w, box.h, s->message_title, s->assets->xp);
     Style style = STYLE;
-    int top = box.y + FRAME + caption_of(s) + 12, left = box.x + 12, right = 12;
+    int top = box.y + FRAME + caption_of(s) + 12, left = box.x + 12;
     if (s->assets->xp) {
         top += units_y(s, 11) - 12, left += FRAME + units_x(s, 11) - 12;
         cairo_surface_t *icon = s->message_kind == W2K_MESSAGE_INFORMATION ? s->assets->information
@@ -2302,10 +2336,12 @@ static void draw_message(W2kScreen *s, cairo_t *cr, int width, int height)
         }
         /* Beside the icon's middle; Pango's ink is a pixel lower than GDI's. */
         top = box.y + FRAME + caption_of(s) + units_y(s, 11 + MAX(0, floor_div(32 - text_h, 2))) - 1;
-        left = box.x + FRAME + units_x(s, 62), right = FRAME + 9;
+        left = box.x + FRAME + units_x(s, 62);
     }
-    style.width = box.x + box.w - right - left, style.wrap = TRUE;
-    text_at(s, cr, s->message, left, top, style);
+    char *text = s->assets->xp ? broken_lines(s, cr, s->message, message_wrap(s, width)) : g_strdup(s->message);
+    style.width = s->assets->xp ? width : box.x + box.w - 12 - left, style.wrap = TRUE;
+    text_at(s, cr, text, left, top, style);
+    g_free(text);
     if (s->assets->luna) {
         luna_part(s->assets->luna, cr, "Button.PushButton", s->message_pressed == 1 ? 2 : s->message_hot == 1 ? 1 : 4, ok, 96);
         style = STYLE;

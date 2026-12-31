@@ -513,7 +513,7 @@ static Action w2k_activate(guint32 id)
          * administrator can unlock it." (Windows also lets an administrator
          * log the user off; here only the session's user unlocks.) */
         char *text = w2k_locked_by(W2K_IDS_LOCKED_OTHER);
-        w2k_set_message(w2k, w2k_string(w2k->assets, W2K_IDS_LOCKED), text);
+        (w2k_xp ? w2k_set_stop : w2k_set_message)(w2k, w2k_string(w2k->assets, W2K_IDS_LOCKED), text);
         g_free(text);
         g_string_truncate(w2k->password, 0);
     } else if (id == W2K_IDCANCEL && w2k->no_cancel)
