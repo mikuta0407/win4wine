@@ -1499,7 +1499,7 @@ index 0000000..94ecb7f
 +++ b/src/win4wine.c
 @@ -0,0 +1,3664 @@
 +// SPDX-License-Identifier: GPL-2.0-only
-+#define _POSIX_C_SOURCE 200809L
++#define _GNU_SOURCE /* strverscmp */
 +/*
 + * win4wine: bridge-wm's protocol with the session's proxy.exe (see
 + * include/win4wine.h and win4wine's bridge-wm/wm.py, which does the same
@@ -4022,9 +4022,9 @@ index 0000000..94ecb7f
 +		}
 +	}
 +	closedir(dir);
-+	/* In order, as wm.py (sorted names) */
++	/* PID-SEQUENCE.cmd: in the order the proxy wrote them (9 before 10) */
 +	for (size_t i = 1; i < count; i++) {
-+		for (size_t j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; j--) {
++		for (size_t j = i; j > 0 && strverscmp(names[j - 1], names[j]) > 0; j--) {
 +			char *t = names[j];
 +			names[j] = names[j - 1];
 +			names[j - 1] = t;
