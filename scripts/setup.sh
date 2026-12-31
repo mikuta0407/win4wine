@@ -1689,7 +1689,6 @@ boot_theme=/usr/share/plymouth/themes/win4wine-xp
 if [[ $boot_palettes == yes ]]; then
     step 'Boot screen color tables'
     "$root/boot/install.sh" --palettes "$assets" || boot_failed=yes
-    printf 'Then: scripts/setup.sh --shell xp --boot-palette NUMBER\n'
 elif [[ $boot_screen == on ]]; then
     step 'Startup and shutdown screens'
     # The rest is set up either way, so a failure here does not end the setup.

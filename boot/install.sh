@@ -103,8 +103,8 @@ done
     die "Missing $assets/boot/ntoskrnl.exe: run scripts/setup.sh with your XP media again"
 if [[ $list == yes ]]; then
     "$root/.local/bridge/boot-art" --palettes "$assets/boot/ntoskrnl.exe" "$HOME/xp-palettes"
-    printf 'Open the pictures in %s, then: boot/install.sh --palette NUMBER (of palette-NUMBER.png)\n' \
-        "$HOME/xp-palettes"
+    printf 'Open the pictures in %s. With the NUMBER of the right one, palette-NUMBER.png:\n' "$HOME/xp-palettes"
+    printf '  scripts/setup.sh --shell xp --boot-palette NUMBER\n  (or boot/install.sh --palette NUMBER)\n'
     exit 0
 fi
 command -v plymouth >/dev/null || die 'Install Plymouth first (with its script and label plugins)'

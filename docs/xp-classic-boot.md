@@ -26,9 +26,10 @@ scripts/setup.sh --shell xp --boot-screen       # install (and Plymouth with it)
 scripts/setup.sh --shell xp --no-boot-screen    # back to the previous theme
 ```
 
-If it asks for a color table, `--boot-palettes` draws the logo with each it found into `~/xp-palettes`,
-and `--boot-palette NUMBER` (from `palette-NUMBER.png`) installs with that one. The number is remembered
-for later runs with the same kernel.
+XP's kernel holds the screen's colors apart from the pictures, among other data that looks like them. The table
+is chosen by the colors that it gives the logo. If none suits it, the setup asks you to pick one:
+`--boot-palettes` draws the logo with each it found into `~/xp-palettes`, and `--boot-palette NUMBER`
+(from `palette-NUMBER.png`) installs with that one. The number is remembered for later runs with the same kernel.
 
 With neither option, `setup.sh` leaves them as they are. `boot/install.sh`, which it runs, can also
 be run by itself, and has more options: `--home` for the Home Edition progress bar, `--size 1920x1080`.

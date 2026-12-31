@@ -42,15 +42,23 @@ with tempfile.TemporaryDirectory() as temporary:
     for name in ('background.png', 'bar-05.png'):
         assert (work / 'boot-False' / name).read_bytes() == (work / 'boot-True' / name).read_bytes(), name
 
-    # No bitmap has colors: a single table in the data is used, of several one is picked.
+    # No bitmap has colors: a single table in the data is used, of many the first that suits
+    # the logo; when none does, the user picks one.
     kernel = work / 'one.exe'
     fake_xp.ntoskrnl(kernel, data_tables=1)
     done = run(programs / 'boot-art', kernel, work / 'one')
     assert done.returncode == 0, done.stderr
+    kernel = work / 'many.exe'
+    fake_xp.ntoskrnl(kernel, data_tables=100, screen_at=80)
+    done = run(programs / 'boot-art', kernel, work / 'many')
+    assert done.returncode == 0 and 'of 100 possible' in done.stdout, done
+    assert (work / 'many/background.png').read_bytes() == (work / 'one/background.png').read_bytes()
+    kernel = work / 'unsuitable.exe'
+    fake_xp.ntoskrnl(kernel, data_tables=3, screen_at=None)
+    done = run(programs / 'boot-art', kernel, work / 'unsuitable')
+    assert done.returncode == 1 and '3 possible' in done.stderr and '--boot-palettes' in done.stderr, done.stderr
     kernel = work / 'three.exe'
     fake_xp.ntoskrnl(kernel, data_tables=3)
-    done = run(programs / 'boot-art', kernel, work / 'three')
-    assert done.returncode == 1 and '3 possible' in done.stderr, done.stderr
     done = run(programs / 'boot-art', '--palettes', kernel, work / 'previews')
     assert done.returncode == 0 and len(done.stdout.split()) == 3, done
     offset = done.stdout.split()[0].removeprefix('palette-').removesuffix('.png')
