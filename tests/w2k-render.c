@@ -10,6 +10,7 @@
  * "message_strings" (the numbers of msgina's strings), "session" (Shut Down's
  * choices in the session), "can_sleep", "can_hibernate", "action",
  * "combo_open", "highlight", "lock_message", "logon_name", "logon_date";
+ * "moved" [x, y] (the dialog's way from its first place);
  * what is left out is as a new screen has it. It prints, as JSON, the dialog's
  * outer rectangle and client origin, the base units, the controls that Tab
  * visits, and with "points" [[x, y]] the control at each.
@@ -92,6 +93,10 @@ int main(int argc, char **argv)
     set_text(&s->logon_name, state, "logon_name");
     set_text(&s->logon_date, state, "logon_date");
     set_text(&s->logoff_user, state, "logoff_user");
+
+    if ((v = json_get(state, "moved")) && v->type == J_ARRAY && v->items->len == 2)
+        for (guint i = 0; i < 2; i++)
+            s->moved[s->page][i] = (int)((Json *)v->items->pdata[i])->number;
 
     cairo_surface_t *surface;
     if (!strcmp(page, "status")) {

@@ -112,6 +112,9 @@ typedef struct {
     /* private */
     const char *family;
     int px, base_x, base_y;
+    int moved[W2K_LOGOFF + 1][2];   /* each dialog's way from its first place */
+    gboolean dragging;
+    int drag_x, drag_y;
 } W2kScreen;
 
 W2kScreen *w2k_screen_new(W2kAssets *assets, const char *user, const char *domain);
@@ -127,6 +130,14 @@ cairo_surface_t *w2k_render(W2kScreen *screen, int width, int height);
 cairo_surface_t *w2k_background(int width, int height);
 /* The dialog's outer rectangle and its client origin on a screen of WIDTH x HEIGHT. */
 void w2k_geometry(W2kScreen *screen, int width, int height, Rect *outer, int *client_x, int *client_y);
+/* Moving the dialog by its caption: a press there (TRUE: the caption took it),
+ * the pointer's motion (TRUE: the dialog moved) and the release (TRUE: it was
+ * held). */
+gboolean w2k_drag_press(W2kScreen *screen, int width, int height, int x, int y);
+gboolean w2k_drag_motion(W2kScreen *screen, int x, int y);
+gboolean w2k_drag_release(W2kScreen *screen);
+/* PAGE's dialog opens anew, at its first place. */
+void w2k_place(W2kScreen *screen, W2kPage page);
 /* The id of the enabled control at the point, or 0. */
 guint32 w2k_hit(W2kScreen *screen, int width, int height, int x, int y);
 /* The controls that Tab visits, in order: at most MOST ids into IDS; their number. */

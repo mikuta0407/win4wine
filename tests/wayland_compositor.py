@@ -27,6 +27,7 @@ applications):
 - a Wine window that does not answer: in hung.tsv after the user turned to it, its ghost in its place
   until it answers, with the keyboard and where the ghost was moved to
 - hung.tsv: a Linux window that does not answer after "close", until it answers or goes
+- after the keyboard moved, the messages that wake fcitx5 before 5.1.13 (as tests/input_method_wake.py)
 
   LABWC=.local/labwc-install/bin/labwc python3 tests/wayland_compositor.py
 """
@@ -761,6 +762,27 @@ def run(d, ipc):
         client.wait(10)
     mine.unmap(); d.flush()
     wait(lambda: f'{mine.id:x}' not in pids(), 'pids.tsv: the unmapped window goes', show=pids)
+
+    # fcitx5 before 5.1.13 can leave a request in its queue until its next event
+    server = root.create_window(-5, -5, 1, 1, 0, X.CopyFromParent, override_redirect=True)
+    server.set_selection_owner(atom('@server=fcitx'), X.CurrentTime)
+    d.sync()
+
+    def wakes(seconds):
+        started, times = time.monotonic(), []
+        while time.monotonic() - started < seconds:
+            while d.pending_events():
+                e = d.next_event()
+                if e.type == X.ClientMessage and e.window == server and e.client_type == atom('_WIN4WINE_WAKE'):
+                    times.append(round(time.monotonic() - started, 2))
+            time.sleep(.01)
+        return times
+
+    wakes(2)
+    assert wakes(1.5) == [], 'the keyboard stays: no message'
+    make('Wake', 300, 200, 200, 150, 'Wake', 0x7001)
+    times = wakes(2.5)
+    assert 2 <= len(times) <= 4 and .1 < times[0] < 1 and .9 < times[-1] < 2, times
 
 
 XCLIENT = '''import sys

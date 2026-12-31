@@ -21,7 +21,7 @@ prefix の補助ツールがこの変数を設定します。同じ Wine で普�
   `apphelp-advapi32-run-checks`、`uxtheme-export-ordinals`、`uxtheme-is-theme-active-by-policy`）、普通のアプリの見た目と動作を変えない
   `winex11-export-window-identity`・`user32-shell-hook-subscriptions`、`win7-shell` のうち Windows 7 のシェルが呼ぶ API と Wine の修正の多くと、
   版 4 のスタイルでだけ効くテーマの修正（`theme` の `uxtheme-msstyles-format-4` から `uxtheme-min-part-size` までの 7 本）です。
-- `user32-external-session-request` は `WIN4WINE_SESSION_REQUEST` があるときだけ効きます。
+- `user32-external-session-request` と `user32-wineboot-external-ask-before-session-end` は `WIN4WINE_SESSION_REQUEST` があるときだけ効きます。
 - `explorer-external-folder-shell` は、さらに `WIN4WINE_FOLDER_SHELL` があるときだけ効きます（フォルダーの窓をシェル自身の explorer に任せるセッションが設定します）。
 - ReactOS のシェルのセッションは `WIN4WINE_SHELL=reactos` も設定します。`comctl32-external-themed-shell-controls` はそのとき、XP のための部品の差し替えをしません。
 - 「XP のセッション」と書いたものは、`WIN4WINE_EXTERNAL_SHELL` があって `WIN4WINE_SHELL` が無いとき（XP のシェルのセッション）だけ効きます。ReactOS と Windows 7 のシェルには影響しません。
@@ -217,6 +217,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-winex11-external-active-window-on-top` | win32u・winex11: アクティブになった窓を、Win32 の Z オーダーでも一番上にする（自分のダイアログは除く。デスクトップの窓は対象外）。画面で窓を上げるのはウィンドウ マネージャーだけで、Win32 の順は古いままだった。winex11 が Expose・EnterNotify・LeaveNotify から順を推測して窓を動かすのをやめ、実際のマウスの移動とクリックだけで直す。Win+D で戻した窓の順が変わっていた | 外部シェル |
 | `win32u-external-foreground-event` | win32u: スレッドのアクティブな窓のままだった窓が前面に戻ったときも、EVENT_SYSTEM_FOREGROUND を送る。セッションのプロキシがクリックを知らず、Win+D で古い順に戻すことがあった | 外部シェル |
 | `server-external-last-press-foreground` | server: シェルのセッションで、最後のキーかボタンを受け取ったプロセスは、その後 10 秒間、前面の窓を変えられる（Windows の SetForegroundWindow の決まり）。もう開いているフォルダーを「ファイル名を指定して実行」やスタート メニューから開き直しても、前に出てこなかった。デスクトップの窓は除く（LunaticOS L0057） | あり |
+| `user32-wineboot-external-ask-before-session-end` | user32、wineboot: ログオフ・終了・再起動の前に、画面を残したままアプリに `WM_QUERYENDSESSION` で尋ねる。保存の確認が前に出て（最小化した窓は戻す）、「キャンセル」でセッションが続く。全部のアプリが応じてから、要求をセッションに知らせる。応答しないプログラムには「待機中」を窓の題名つきで出す。シェルとセッション自身の道具には尋ねない。前はすぐにログオフの画面で覆い、保存していない文書が確認なしで失われた | `WIN4WINE_SESSION_REQUEST` |
 
 ### `display`: bridge、X11、Wayland、複数モニター
 

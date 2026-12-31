@@ -38,6 +38,9 @@ func (t *Tool) inUse() string {
 }
 
 func (t *Tool) describe(commit string) string {
+	if t.owner != nil {
+		return t.owner.Version
+	}
 	if t.nix() {
 		name, _, _ := strings.Cut(t.text(filepath.Join(t.Root, ".win4wine-nix")), "\n")
 		return name
@@ -99,12 +102,23 @@ func (t *Tool) newer(to target) bool {
 	}
 	head, _ := t.git("rev-parse", "HEAD")
 	done := t.text(t.state("installed"))
-	return done != "" && done != head
+	return done != "" && done != head || t.waits()
+}
+
+// waits says whether the installation for all users is still the version from
+// before: scripts/setup.sh does not make it while a session runs from the checkout.
+func (t *Tool) waits() bool {
+	_, err := os.Stat(t.state("all-users-waits"))
+	return err == nil && t.forAll() != nil
 }
 
 func (t *Tool) check(w words, a *answer) {
 	if t.nix() {
 		a.add("nixos", 1)
+		return
+	}
+	if t.owner != nil {
+		a.add("managed", t.ownerText(w))
 		return
 	}
 	to, problem := t.newest(w)
