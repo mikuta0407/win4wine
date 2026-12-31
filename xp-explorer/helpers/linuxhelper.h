@@ -17,8 +17,10 @@
 
 /* How long a helper gets, unless it is given another time; its own limits are shorter. */
 #define HELPER_MS 90000
-/* What a helper answers at most: a list of shares. */
+/* What a helper answers at most: a list of shares. A longer list defines it first. */
+#ifndef ANSWER_BYTES
 #define ANSWER_BYTES 65536
+#endif
 
 typedef char *(CDECL *unix_file_name)(const WCHAR *);
 

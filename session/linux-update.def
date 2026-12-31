@@ -1,0 +1,4 @@
+LIBRARY linux-update.dll
+EXPORTS
+    DllCanUnloadNow PRIVATE
+    DllGetClassObject PRIVATE
