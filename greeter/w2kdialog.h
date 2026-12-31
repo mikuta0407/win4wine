@@ -220,6 +220,7 @@ gboolean w2k_pointer_move(W2kScreen *screen, int width, int height, int x, int y
 gboolean w2k_pointer_release(W2kScreen *screen);
 /* What of the message box the point is on: 1 its OK button, 2 XP's close button, 0 neither. */
 int w2k_message_ok_hit(W2kScreen *screen, int width, int height, int x, int y);
+Rect w2k_message_rect(W2kScreen *screen, int width, int height);   /* its outer rectangle */
 /* What a point hits of Shut Down's choice: -1 nothing, -2 the field, or an
  * item of the open list. */
 int w2k_combo_target(W2kScreen *screen, int width, int height, int x, int y);

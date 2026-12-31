@@ -19,6 +19,7 @@ from pathlib import Path
 import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
@@ -29,6 +30,7 @@ ROOT = Path(__file__).resolve().parents[1]
 GREETER = os.environ.get('WIN4WINE_XP_GREETER', str(ROOT / '.local/bridge/xp-greeter'))
 CLASSIC = os.environ.get('WIN4WINE_XP_CLASSIC_GREETER', str(ROOT / '.local/bridge/win2k-greeter'))
 RENDER = str(ROOT / '.local/bridge/welcome-render')
+W2K_RENDER = str(ROOT / '.local/bridge/w2k-render')
 ASSETS = None
 
 
@@ -323,6 +325,31 @@ class Greeter(screens.Greeter):
         fake.write_text(json.dumps(dict(self.fake, users=[])))
         self.assertIn('LightDM lists no users',
                       self.usual_greeter(GREETER, '--assets', str(ASSETS), WIN4WINE_GREETER_FAKE=str(fake)))
+
+
+class MessageBox(unittest.TestCase):
+    """The classic logon's message boxes, as XP SP3 (English, Luna) has them."""
+
+    def box(self, size, title, text, page='logon'):
+        with tempfile.TemporaryDirectory() as directory:
+            done = subprocess.run([W2K_RENDER, str(ASSETS), 'xp', f'{directory}/a.png', size,
+                                   json.dumps({'page': page, 'message': [title, text]})],
+                                  capture_output=True, text=True, check=True, env=dict(os.environ, HOME=directory))
+        return json.loads(done.stdout)['message']
+
+    def test_size_and_place(self):
+        wrong = ('The system could not log you on.  Make sure your User name and domain are correct, then type your '
+                 'password again.  Letters in passwords must be typed using the correct case.')
+        self.assertEqual(self.box('640x480', 'Logon Message', wrong), [128, 202, 392, 133])
+        self.assertEqual(self.box('800x600', 'Logon Message', wrong)[2:], [494, 133])
+        self.assertEqual(self.box('1024x768', 'Logon Message', wrong), [209, 349, 614, 126])
+        self.assertEqual(self.box('1024x768', 'Computer Locked.', 'The password is incorrect.  Please retype your '
+                                  'password.  Letters in passwords must be typed using the correct case.', 'unlock'),
+                         [207, 349, 615, 126])
+
+    def test_the_title_fits(self):
+        self.assertEqual(self.box('1024x768', 'Logon Message', 'Short')[2:], [132, 126])
+        self.assertEqual(self.box('800x600', 'A longer title than Logon Message', 'Short')[2:], [248, 126])
 
 
 class Classic(screens.Greeter):

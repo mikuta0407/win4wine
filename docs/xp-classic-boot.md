@@ -68,7 +68,8 @@ The logon text is unsmoothed, as XP's own logon screen draws Tahoma at this size
 The classic dialogs' buttons, fields and face are Luna's (with `"classic_logon_theme": "classic"`,
 Windows Classic's). Their message boxes play XP's exclamation, its asterisk for information and its
 critical stop for a wrong unlock password, through `paplay`, `pw-play` or `aplay`; `greeter/install.sh`
-copies the sounds for the logon screen.
+copies the sounds for the logon screen. Their size and place are XP's, measured at 640x480, 800x600 and
+1024x768: a long message wraps so that the box is at most 5/8 of the screen wide.
 
 While you log on, the status dialog says "Loading your personal settings..."; your desktop's wallpaper comes up
 behind it, and then the taskbar and the icons on that. (XP goes on to "Applying your personal settings..." only
@@ -189,7 +190,7 @@ disk; not tested on other distributions.
 
 - The classic logon dialogs were compared with XP Professional (English, 800x600, 96 DPI, not in a domain):
   other languages and font sizes follow the dialog templates.
-- The width of the message boxes, and the Start menu's classic dialogs under Wine.
+- The Start menu's classic dialogs under Wine.
 - The progress bar's position and speed follow ReactOS.
 - The edition text ("Professional", "Home Edition") is not drawn.
 

@@ -17,7 +17,8 @@
  * (the message box's place);
  * what is left out is as a new screen has it. It prints, as JSON, the dialog's
  * outer rectangle and client origin, the base units, the controls that Tab
- * visits, and with "points" [[x, y]] the control at each.
+ * visits, the message box's rectangle, and with "points" [[x, y]] the control
+ * at each.
  *
  * bridge-wm/build.sh builds it into .local/bridge/w2k-render. */
 #include "w2kdialog.h"
@@ -141,6 +142,10 @@ int main(int argc, char **argv)
            outer.w, outer.h, cx, cy, s->base_x, s->base_y);
     for (int i = 0; i < count; i++)
         printf("%s%u", i ? ", " : "", order[i]);
+    if (s->message) {
+        Rect box = w2k_message_rect(s, width, height);
+        printf("], \"message\": [%d, %d, %d, %d", box.x, box.y, box.w, box.h);
+    }
     printf("], \"hits\": [");
     if ((v = json_get(state, "points")) && v->type == J_ARRAY)
         for (guint i = 0; i < v->items->len; i++) {

@@ -1477,7 +1477,7 @@ static int character_at(W2kScreen *s, int width, int height, int px)
 }
 
 /* The message box's outer rectangle. */
-static Rect message_rect(W2kScreen *s, int width, int height)
+Rect w2k_message_rect(W2kScreen *s, int width, int height)
 {
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1, 1);
     cairo_t *cr = cairo_create(surface);
@@ -1495,7 +1495,7 @@ gboolean w2k_pointer_press(W2kScreen *s, int width, int height, int x, int y, gb
     if (s->page == W2K_NONE)
         return FALSE;
     if (s->message)
-        outer = message_rect(s, width, height);
+        outer = w2k_message_rect(s, width, height);
     else
         w2k_geometry(s, width, height, &outer, NULL, NULL);
     /* Shut Down stays where it is, on Windows 2000 and XP (measured). */
@@ -1628,6 +1628,11 @@ static const guint8 *selection_of(W2kScreen *s)
     return s->assets->luna ? themed : CLASSIC_SELECTION;
 }
 
+static PangoLayout *luna_title(W2kScreen *s, cairo_t *cr, const char *caption)
+{
+    return layout_of(s, cr, caption, TRUE, "Trebuchet MS", 13);
+}
+
 /* XP's window frame from Luna's parts, over the classic dialog's face. */
 static void luna_window(W2kScreen *s, cairo_t *cr, int x, int y, int w, int h, const char *caption, gboolean close)
 {
@@ -1638,7 +1643,7 @@ static void luna_window(W2kScreen *s, cairo_t *cr, int x, int y, int w, int h, c
     luna_part(luna, cr, "Window.FrameLeft", s->inactive ? 1 : 0, (Rect){x, y + top, side, h - top - side}, 96);
     luna_part(luna, cr, "Window.FrameRight", s->inactive ? 1 : 0, (Rect){x + w - side, y + top, side, h - top - side}, 96);
     luna_part(luna, cr, "Window.FrameBottom", s->inactive ? 1 : 0, (Rect){x, y + h - side, w, side}, 96);
-    PangoLayout *layout = layout_of(s, cr, caption, TRUE, "Trebuchet MS", 13);
+    PangoLayout *layout = luna_title(s, cr, caption);
     PangoRectangle extent;
     pango_layout_get_pixel_extents(layout, NULL, &extent);
     int ty = y + 3 + floor_div(top - 3 - extent.height, 2);
@@ -2183,17 +2188,62 @@ static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
         draw_combo_list(s, cr, cx, cy);   /* above every other control */
 }
 
+/* PX as a whole number of dialog units: a message box is laid out in them. */
+static int units_x(W2kScreen *s, int px)
+{
+    return muldiv(muldiv(px, 4, s->base_x), s->base_x, 4);
+}
+
+static int units_y(W2kScreen *s, int px)
+{
+    return muldiv(muldiv(px, 8, s->base_y), s->base_y, 8);
+}
+
+/* XP's message box, as measured on XP SP3 at 640x480, 800x600 and 1024x768: at most 5/8 of the screen
+ * wide, and lower than the middle because its client area is centred, with half a caption added. */
+static void xp_message_box(W2kScreen *s, cairo_t *cr, int width, int height, Rect *box, Rect *ok, int *text_h)
+{
+    int left = units_x(s, 62), right = 10, wrap = width * 5 / 8 - 2 * FRAME - left - right;
+    PangoLayout *probe = layout_of(s, cr, s->message, FALSE, NULL, 0);
+    PangoRectangle extent;
+    pango_layout_get_pixel_extents(probe, NULL, &extent);
+    if (extent.width > wrap) {
+        pango_layout_set_width(probe, wrap * PANGO_SCALE);
+        pango_layout_set_wrap(probe, PANGO_WRAP_WORD_CHAR);
+        hinted_widths(probe);
+        pango_layout_get_pixel_extents(probe, NULL, &extent);
+    }
+    *text_h = pango_layout_get_line_count(probe) * font_height(s, 0);
+    g_object_unref(probe);
+    /* The whole title shows, with the close button beside it. */
+    PangoRectangle title;
+    probe = s->assets->luna ? luna_title(s, cr, s->message_title) : layout_of(s, cr, s->message_title, TRUE, NULL, 0);
+    pango_layout_get_pixel_extents(probe, NULL, &title);
+    g_object_unref(probe);
+    int client_w = units_x(s, MAX(left + extent.width + right, title.width + 36));
+    int ok_y = units_y(s, 11 + MAX(*text_h, 32) + 17), client_h = units_y(s, ok_y + 23 + 11);
+    int x = units_x(s, floor_div(width - client_w, 2)), y = units_y(s, floor_div(height - client_h + caption_of(s), 2));
+    if (s->message_moved.w)
+        x = s->message_moved.x, y = s->message_moved.y;
+    *box = (Rect){x, y, client_w + 2 * FRAME, client_h + 2 * FRAME + caption_of(s)};
+    *ok = (Rect){x + FRAME + units_x(s, floor_div(client_w - 75, 2)), y + FRAME + caption_of(s) + ok_y, 75, 23};
+}
+
 /* The message box's frame and its OK button, on a screen of WIDTH x HEIGHT. */
 static void message_box(W2kScreen *s, cairo_t *cr, int width, int height, Rect *box, Rect *ok, int *text_h)
 {
-    int w = 70 * s->base_x, icon = s->assets->xp ? 42 : 0;
+    if (s->assets->xp) {
+        xp_message_box(s, cr, width, height, box, ok, text_h);
+        return;
+    }
+    int w = 70 * s->base_x;
     PangoLayout *probe = layout_of(s, cr, s->message, FALSE, NULL, 0);
     PangoRectangle extent;
-    pango_layout_set_width(probe, (w - 24 - icon) * PANGO_SCALE);
+    pango_layout_set_width(probe, (w - 24) * PANGO_SCALE);
     pango_layout_set_wrap(probe, PANGO_WRAP_WORD_CHAR);
     pango_layout_get_pixel_extents(probe, NULL, &extent);
     g_object_unref(probe);
-    *text_h = MAX(extent.height, icon ? 32 : 0);
+    *text_h = extent.height;
     int h = 2 * FRAME + caption_of(s) + 12 + *text_h + 14 + 23 + 12;
     int x = floor_div(width - w, 2), y = floor_div(height - h, 2);
     if (s->message_moved.w)
@@ -2219,7 +2269,7 @@ int w2k_message_ok_hit(W2kScreen *s, int width, int height, int px, int py)
     return ok.x <= px && px < ok.x + ok.w && ok.y <= py && py < ok.y + ok.h;
 }
 
-/* A message box (MB_ICONERROR style without the icon) over the dialog. */
+/* A message box over the dialog; Windows 2000's is without its icon and close button. */
 static void draw_message(W2kScreen *s, cairo_t *cr, int width, int height)
 {
     Rect box, ok;
@@ -2227,8 +2277,9 @@ static void draw_message(W2kScreen *s, cairo_t *cr, int width, int height)
     message_box(s, cr, width, height, &box, &ok, &text_h);
     window(s, cr, box.x, box.y, box.w, box.h, s->message_title, s->assets->xp);
     Style style = STYLE;
-    int top = box.y + FRAME + caption_of(s) + 12, left = box.x + 12;
+    int top = box.y + FRAME + caption_of(s) + 12, left = box.x + 12, right = 12;
     if (s->assets->xp) {
+        top += units_y(s, 11) - 12, left += FRAME + units_x(s, 11) - 12;
         cairo_surface_t *icon = s->message_kind == W2K_MESSAGE_INFORMATION ? s->assets->information
                               : s->message_kind == W2K_MESSAGE_STOP        ? s->assets->stop
                                                                            : NULL;
@@ -2249,16 +2300,17 @@ static void draw_message(W2kScreen *s, cairo_t *cr, int width, int height)
             classic_fill(cr, CLASSIC_TEXT, left + 14, top + 10, 4, 12);
             classic_fill(cr, CLASSIC_TEXT, left + 14, top + 24, 4, 4);
         }
-        left += 42;
+        /* Beside the icon's middle; Pango's ink is a pixel lower than GDI's. */
+        top = box.y + FRAME + caption_of(s) + units_y(s, 11 + MAX(0, floor_div(32 - text_h, 2))) - 1;
+        left = box.x + FRAME + units_x(s, 62), right = FRAME + 9;
     }
-    style.width = box.x + box.w - 12 - left, style.wrap = TRUE;
+    style.width = box.x + box.w - right - left, style.wrap = TRUE;
     text_at(s, cr, s->message, left, top, style);
     if (s->assets->luna) {
         luna_part(s->assets->luna, cr, "Button.PushButton", s->message_pressed == 1 ? 2 : s->message_hot == 1 ? 1 : 4, ok, 96);
         style = STYLE;
         style.width = ok.w, style.height = ok.h, style.center = TRUE;
         text_at(s, cr, "OK", ok.x, ok.y, style);
-        classic_focus_rect(cr, ok.x + 3, ok.y + 3, ok.w - 6, ok.h - 6);
         return;
     }
     classic_fill(cr, CLASSIC_FACE, ok.x, ok.y, ok.w, ok.h);
@@ -2268,7 +2320,8 @@ static void draw_message(W2kScreen *s, cairo_t *cr, int width, int height)
     style = STYLE;
     style.width = ok.w, style.height = ok.h, style.center = TRUE;
     text_at(s, cr, "OK", ok.x + shift, ok.y + shift, style);
-    classic_focus_rect(cr, ok.x + 4, ok.y + 4, ok.w - 8, ok.h - 8);
+    if (!s->assets->xp)   /* XP hides it, like the underlines */
+        classic_focus_rect(cr, ok.x + 4, ok.y + 4, ok.w - 8, ok.h - 8);
 }
 
 cairo_surface_t *w2k_render(W2kScreen *s, int width, int height)
