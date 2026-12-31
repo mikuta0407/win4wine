@@ -193,6 +193,8 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   サービスが無い）。資格情報マネージャーは資格情報コンテナーのサービス（vaultsvc）が無いので、Wine の `vaultcli-no-service` の vaultcli.dll が
   「コンテナーが見つからない」と答え、Windows 7 の「資格情報コンテナーまたは項目が見つかりません」のメッセージ（2 回）の後で
   説明だけのページになります（Windows 7 の vaultcli.dll はサービスが無いとシェルごと落ちていました）。
+- 「システムとセキュリティ」の「Linux Update」: win4wine の項目で、Linux の更新の状態と一覧のページが同じ窓で開きます。Windows Update と同じカテゴリです。
+  PackageKit があるときだけ出ます（[architecture.md](architecture.md) の「Linux Update」）。Microsoft の Windows Update のファイルは使いません。
 - 「時計、言語、および地域」の「地域と言語」: Windows 7 の intl.cpl で、Windows 7 Professional と同じ 4 つのタブ（形式・場所・
   キーボードと言語・管理）が開きます。intl.cpl が kernel32 に求める関数（ポリシーの確認、変更の通知、言語の属性）は Wine の `kernelbase-win7-intl-cpl` です。
   ポリシーは Windows と同じ `Software\Policies\Microsoft\Control Panel\International` の値を読みます（値が無ければすべて出ます）。

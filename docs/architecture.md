@@ -381,6 +381,30 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
 - `supervisor.c` は、デスクトップが出て 60 秒後と、その後 1 時間ごとに `setup-tool daily` を起動します（問い合わせは 1 日 1 回）。
   ログオフのときに `job.lock` が使われていれば、ログオフの画面に「更新しています」と出して待ちます。
 
+## Linux Update（`session/linux-update-folder.c`、`linux-update-page.c`、`linux-update.c`）
+
+- Linux の更新を Windows Update に似た配置で一覧にする、Windows 7 のコントロール パネルのページです。一覧を出すだけで、インストールはしません。
+  1 ページ目に状態とリンク、2 ページ目（「利用できる更新」）に重要な更新とオプションの更新の一覧が出ます。
+- シェルの名前空間の拡張（`linux-update.dll`、64bit）なので、コントロール パネルと同じ窓で開き、アドレス バーと「戻る」「進む」が使えます。
+  `linux-update-folder.c` が explorer の開くフォルダー（IShellFolder と IShellView）、`linux-update-page.c` がページの中身です。
+  Microsoft の公開の資料だけで書いていて、Windows Update のファイルは使いません。
+- 「システムとセキュリティ」と、すべての項目の一覧に出ます。`w4w win7 stage` がログインのたびに
+  `linux-update --installed`（D-Bus に PackageKit の名前があるかだけを尋ね、起動はしません）で確かめ、あれば 2 つのファイルを
+  `C:\w7\bin` に置いて項目を登録し、無ければ登録を消します（`w4w/internal/win7/parts.go` の `linuxUpdate`）。
+  ログインの後で PackageKit を入れたときは、次のログインから出ます。ほかのシェルにはまだ入れていません。
+- explorer の中で動くので、ページは待ちません。別のスレッドが隣の `linux-update` を動かし、それが D-Bus で PackageKit に尋ねます
+  （`GetUpdates`。「更新の確認」では先に `RefreshCache`）。やり取りは `linuxhelper.h` の依頼ファイルです。
+  `interactive=false` を渡すので、パスワードは聞かれません。答えは 1 つで、開いているすべてのページが同じものを出します。
+- explorer は、前のビューも同じ拡張のときにしか、ツールバーや詳細ペインを出すか（IExplorerPaneVisibility）を尋ねません。
+  そのため、よそから開いたページは空のページへ行って戻ります（`linux-update-folder.c` の `step`）。履歴には残りません。
+  開いた直後に、ツールバーが一瞬だけ見えます。
+- PackageKit が security または critical とする更新を「重要な更新」、残りを「オプションの更新」に入れます。
+  前回の確認の日時は PackageKit の `GetTimeSinceAction`、「更新の対象」は `/etc/os-release` の `NAME` です。
+- 試験用に、`HKCU\Software\win4wine\LinuxUpdate` の `TestFile`（REG_SZ、ファイルのパス）があれば、PackageKit の代わりにその一覧を出します
+  （書式は `session/linux-update.c` の先頭）。端末やログには失敗だけを書きます。`Debug`（REG_DWORD）が 1 なら、答えの初めの 200 文字も書きます。
+- 絵は `resources/linux-update*.svg` です。16～32 ピクセルは `-small.svg`、それより大きいものは
+  もう一方から .ico にします。`linux-update.ico` の 40～96 ピクセルは、明るい縁を付けた `-medium.svg` からです。
+
 ## Windows の設定画面で Linux を設定する（`session/settings.c`）
 
 - シェルの設定は、できるだけ Windows 自身の設定画面で行います。XP のシェルでは、利用者の XP のメディアから

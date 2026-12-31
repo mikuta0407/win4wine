@@ -643,6 +643,66 @@ func accounts(p *prefix) {
 	}
 }
 
+// "Linux Update" (session/linux-update-folder.c) and its helper.
+var linuxUpdateFiles = []string{"linux-update.dll", "linux-update"}
+
+const (
+	linuxUpdateClsid = "{84929F77-7E25-4925-B01F-CDF54658FED2}" // win4wine's own
+	linuxUpdateName  = "win4wine.LinuxUpdate"
+	controlPanelKey  = `HKLM\Software\Microsoft\Windows\CurrentVersion\Explorer\ControlPanel\NameSpace\`
+)
+
+// linuxUpdate has "Linux Update" in the Control Panel, under System and
+// Security (category 5) as Windows Update is on Windows, while there is a
+// PackageKit; it is looked for again at each login. It is a folder of our own
+// (a shell namespace extension), which opens in the Control Panel's window.
+func linuxUpdate(p *prefix) {
+	bridge := filepath.Join(winerun.Root(), ".local/bridge")
+	folder := filepath.Join(p.Path, "drive_c/w7/bin")
+	show := true
+	for _, name := range linuxUpdateFiles {
+		show = show && files.IsFile(filepath.Join(bridge, name))
+	}
+	if show {
+		status, err := winerun.Run(winerun.Opts{Timeout: 15 * time.Second}, filepath.Join(bridge, "linux-update"), "--installed")
+		show = err == nil && status == 0
+	}
+	class := `HKCR\CLSID\` + linuxUpdateClsid
+	have := shellprefix.RegistryValues(filepath.Join(p.Path, "system.reg"),
+		`Software\\Classes\\CLSID\\`+linuxUpdateClsid)["System.ApplicationName"] == `"`+linuxUpdateName+`"`
+	if show {
+		for _, name := range linuxUpdateFiles {
+			p.place(filepath.Join(bridge, name), filepath.Join(folder, name))
+		}
+		shellprefix.Must(os.Chmod(filepath.Join(folder, "linux-update"), 0o755))
+	}
+	if show == have {
+		return
+	}
+	defer p.stop()
+	if !show {
+		p.Try("reg", "delete", controlPanelKey+linuxUpdateClsid, "/f")
+		p.Try("reg", "delete", class, "/f")
+		return
+	}
+	tip := "See which updates there are for this computer's Linux system."
+	if p.Lang == "ja" {
+		tip = "このコンピューターの Linux の更新を一覧で確認します。"
+	}
+	library := `C:\w7\bin\linux-update.dll`
+	p.regDefault(class, "Linux Update", "REG_SZ")
+	p.reg(class, "LocalizedString", "Linux Update")
+	p.reg(class, "InfoTip", tip)
+	p.regDword(class, "System.ControlPanel.Category", 5)
+	p.regDefault(class+`\DefaultIcon`, library+",0", "REG_SZ")
+	p.regDefault(class+`\InProcServer32`, library, "REG_SZ")
+	p.reg(class+`\InProcServer32`, "ThreadingModel", "Apartment")
+	p.regDword(class+`\ShellFolder`, "Attributes", 0x20000000) // SFGAO_FOLDER
+	p.regDefault(controlPanelKey+linuxUpdateClsid, "Linux Update", "REG_SZ")
+	// The last: the item is complete.
+	p.reg(class, "System.ApplicationName", linuxUpdateName)
+}
+
 // Network Connections' classes that Wine's netman.dll serves in the process.
 var netmanClasses = []string{"{BA126AD1-2166-11D1-B1D0-00805FC1270E}", "{BA126AE5-2166-11D1-B1D0-00805FC1270E}",
 	"{BA126ADB-2166-11D1-B1D0-00805FC1270E}"}
