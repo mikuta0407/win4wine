@@ -1718,11 +1718,21 @@ static void draw_band(W2kScreen *s, cairo_t *cr, int cx, int cy, int client_w, W
     if (!band)
         return;
     gboolean logon = high_banner(s, page);
-    classic_fill(cr, CLASSIC_WINDOW, cx, cy, client_w, band);
     Bitmap *banner = logon ? s->assets->banner_logon : s->assets->banner_shutdown;
+    int left = 0;
+    if (s->assets->xp && client_w > banner->width) {
+        /* Japanese XP's dialogs are wider: the banner is in the middle, and its blue at both sides. */
+        left = (client_w - banner->width) / 2;
+        cairo_surface_flush(banner->surface);
+        guint32 corner;
+        memcpy(&corner, cairo_image_surface_get_data(banner->surface), sizeof corner);
+        const guint8 blue[3] = {corner >> 16 & 255, corner >> 8 & 255, corner & 255};
+        classic_fill(cr, blue, cx, cy, client_w, band);
+    } else
+        classic_fill(cr, CLASSIC_WINDOW, cx, cy, client_w, band);
     /* Clipped: the banner (413 pixels) is wider than the English dialogs (411), and XP's welcome dialog. */
-    cairo_set_source_surface(cr, banner->surface, cx, cy);
-    cairo_rectangle(cr, cx, cy, client_w, band);
+    cairo_set_source_surface(cr, banner->surface, cx + left, cy);
+    cairo_rectangle(cr, cx + left, cy, MIN(client_w, banner->width), band);
     cairo_fill(cr);
     if (logon)
         draw_tagline(s, cr, cx, cy, client_w);
@@ -1759,9 +1769,9 @@ static char *field_text(W2kScreen *s, guint32 id)
             g_string_append_c(out, *p);
         }
     } else
-        /* XP's themed password fields show bullets, the classic ones asterisks. */
+        /* XP's themed password fields show bullets, the classic ones and Japanese XP's asterisks. */
         for (glong i = g_utf8_strlen(text->str, -1); i > 0; i--)
-            g_string_append(out, s->assets->luna ? "\u25cf" : "*");
+            g_string_append(out, s->assets->luna && s->assets->language != 0x411 ? "\u25cf" : "*");
     return g_string_free(out, FALSE);
 }
 

@@ -99,13 +99,14 @@ def bitmap(width, height, palette, pixel):
             + b''.join(bytes((b, g, r, 0)) for r, g, b in colors) + bytes(rows))
 
 
-def msgina(path):
-    banner = [(255, 255, 255), (0, 51, 153), (255, 102, 0)]
+def msgina(path, width=275, background=(255, 255, 255)):
+    """WIDTH: the logon dialog's, in units; BACKGROUND: the banners'."""
+    banner = [background, (0, 51, 153), (255, 102, 0)]
     resources = {
         (RT_BITMAP, 101): bitmap(413, 72, banner, lambda x, y: 1 if 20 < y < 50 and 20 < x < 260 else 0),
         (RT_BITMAP, 103): bitmap(413, 5, banner, lambda x, y: 1 if x < 206 else 2),
         (RT_BITMAP, 107): bitmap(413, 88, banner, lambda x, y: 1 if 20 < y < 66 and 20 < x < 300 else 0),
-        (RT_DIALOG, 1500): dialog('Test logon', 275, 134, [
+        (RT_DIALOG, 1500): dialog('Test logon', width, 134, [
             (STATIC, 1506, '&Name:', 7, 68, 50, 8, 0),
             (EDIT, 1502, '', 72, 65, 160, 12, 0x10080),
             (STATIC, 1507, '&Secret:', 7, 85, 50, 8, 0),

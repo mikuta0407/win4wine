@@ -87,6 +87,18 @@ with tempfile.TemporaryDirectory() as temporary:
                        env=environment)
             assert json.loads(done.stdout)['hits'] == [2 if page in pages else 0], (language, page, done.stdout)
 
+    # A dialog wider than the banner (413 pixels), as in Japanese: the banner is in its middle, in its own color.
+    wide = work / 'wide'
+    fake_xp.classic_assets(wide)
+    fake_xp.msgina(wide / 'system32/msgina.dll', 340, (98, 134, 225))
+    out = work / 'wide.png'
+    done = run(programs / 'w2k-render', wide, 'xp', out, '800x600', '{"page":"logon"}', env=environment)
+    assert done.returncode == 0, done.stderr
+    x, y = json.loads(done.stdout)['client']
+    row = pixels(out)[y + 40]
+    row = [tuple(row[(x + i) * 3:(x + i) * 3 + 3]) for i in range(510)]
+    assert row == [(0, 51, 153) if 48 + 20 < i < 48 + 300 else (98, 134, 225) for i in range(510)], row
+
     for word in ('logoff', 'saving', 'shutdown'):
         out = work / f'splash-{word}.png'
         done = run(programs / 'w2k-splash', 'logoff', '--xp', '--assets', assets, '--render', out,
