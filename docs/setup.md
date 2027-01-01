@@ -167,7 +167,7 @@ Wine と bridge は、次のように用意します。
 | `--wine-install DIR` | 別のマシンでビルドした Wine を使う |
 | `--build-wine` | リリースでも Wine をビルドする |
 | `--jobs N` | ビルドの並列数（既定は CPU の数） |
-| `--ctrl-alt-del`、`--no-ctrl-alt-del` | クラシック ログオンの前に Ctrl+Alt+Delete を求める / 求めない（既定。XP のみ） |
+| `--ctrl-alt-del`、`--no-ctrl-alt-del` | XP のクラシック ログオンと Windows 2000 のログオンの前に Ctrl+Alt+Delete を求める / 求めない（既定）。設定は共通 |
 | `--boot-palettes`、`--boot-palette N` | 起動画面の色の表を選ぶ（[詳細](xp-classic-boot.md)、英語） |
 | `--no-shadowfb` | 仮想マシンの画面設定を変更しない |
 | `--retain-xp-insecure-behaviors` | 安全でない XP の動作を残す: [パスワードのないアカウント](#管理者用の補助プログラム)でログインでき、消したパスワードを Ctrl+Z で戻せる |

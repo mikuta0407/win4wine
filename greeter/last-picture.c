@@ -54,14 +54,15 @@
 #define LOCK PICTURE ".lock"
 #define SHOWN PICTURE ".shown"
 #define TURN PICTURE ".turn"
-#define PLACE PICTURE ".strip"       /* where the strip of the picture shown is: "X Y" */
+#define PLACE PICTURE ".strip"       /* the strip of the picture shown: a struct strip and its pixels */
 #define NEXT PICTURE ".next"         /* the next X server has the screen */
 #define CLASSIC "/run/win4wine-classic.png"   /* for Plymouth's theme (boot/win4wine-xp.script) */
 #define SESSION PICTURE ".session"   /* and the display's name: a session runs there */
 #define STRIP_PROPERTY "_WIN4WINE_STRIP"   /* xwin.h */
 #define CURSOR "/sys/module/vt/parameters/global_cursor_default"
 
-enum { HOLD_SECONDS = 30, STARTING_SECONDS = 90, SETTLE_MS = 400, HANDOVER_MS = 15000, GOING_OFF_MS = 1500, FIRST_X_VT = 7, OWN_VT = 62 };
+enum { HOLD_SECONDS = 30, STARTING_SECONDS = 90, SETTLE_MS = 400, HANDOVER_MS = 15000, GOING_OFF_MS = 1500, FIRST_X_VT = 7, OWN_VT = 62,
+       STRIP_STEP = 5 /* w2kdialog.h's W2K_STATUS_STEP */ };
 #define OWN_VT_FILE "/dev/tty62"
 #define NEXT_VT_FILE "/dev/tty7"   /* FIRST_X_VT */
 
@@ -102,6 +103,12 @@ static void find_display(void)
     globfree(&found);
 }
 
+/* The frame at this moment, as in the other programs (w2k_status_now). */
+static unsigned int frame_now(void)
+{
+    return (unsigned int)(now_ms() / STARTING_UP_MS);
+}
+
 /* The X screen into PICTURE, in the frame buffer's own layout; nothing where that differs. */
 static void take_picture(char *strip, size_t size)
 {
@@ -115,9 +122,11 @@ static void take_picture(char *strip, size_t size)
     int format;
     unsigned long count, left;
     unsigned char *place = NULL;
-    if (!XGetWindowProperty(d, DefaultRootWindow(d), XInternAtom(d, STRIP_PROPERTY, False), 0, 2, False, XA_CARDINAL,
-                            &type, &format, &count, &left, &place) && place && format == 32 && count == 2)
-        snprintf(strip, size, "%ld,%ld", ((long *)(void *)place)[0], ((long *)(void *)place)[1]);
+    if (!XGetWindowProperty(d, DefaultRootWindow(d), XInternAtom(d, STRIP_PROPERTY, False), 0, 4, False, XA_CARDINAL,
+                            &type, &format, &count, &left, &place) && place && format == 32 && count == 4) {
+        const long *r = (const void *)place;
+        snprintf(strip, size, "%ld,%ld,%ld,%ld,%u", r[0], r[1], r[2], r[3], frame_now());
+    }
     int width = DisplayWidth(d, DefaultScreen(d)), height = DisplayHeight(d, DefaultScreen(d));
     if (v.bits_per_pixel != 32 || v.red.offset != 16 || v.green.offset != 8 || v.blue.offset ||
         (int)v.xres != width || (int)v.yres != height)
@@ -177,6 +186,11 @@ static void on_signal(int number)
 
 /* ---- "Windows is starting up..." -------------------------------------------------------------- */
 
+/* A strip on the screen as it is at the frame FIRST; it goes round by STRIP_STEP pixels a frame. */
+struct strip {
+    unsigned int x, y, w, h, first;
+};
+
 typedef struct {
     char *pixels;
     size_t size;
@@ -184,6 +198,7 @@ typedef struct {
     char *strips;
     size_t line;                  /* bytes from a line of the screen to the next */
     size_t strip_at;              /* the strip's first byte in PIXELS */
+    unsigned int first;           /* the frame that STRIPS begins with */
 } Picture;
 
 static char *read_file(const char *name, size_t *size)
@@ -218,16 +233,10 @@ static const char *starting_up_file(void)
     return !xp ? NULL : classic ? STARTING_UP_CLASSIC : STARTING_UP_WELCOME;
 }
 
-/* The frame at this moment, as in the other programs (w2k_status_now). */
-static unsigned int frame_now(void)
-{
-    return (unsigned int)(now_ms() / STARTING_UP_MS);
-}
-
 static void next_strip(Picture *p, unsigned int frame)
 {
     size_t row = (size_t)p->head.strip_w * 4;
-    const char *from = p->strips + frame % p->head.frames * row * p->head.strip_h;
+    const char *from = p->strips + (frame - p->first) % p->head.frames * row * p->head.strip_h;
     for (unsigned int y = 0; y < p->head.strip_h; y++)
         memcpy(p->pixels + p->strip_at + y * p->line, from + y * row, row);
 }
@@ -248,26 +257,57 @@ static int read_starting_up(const char *name, char **data, struct starting_up *h
     return 0;
 }
 
-/* The session's last picture has the strip at PLACE, "X,Y". */
+/* All frames of the strip S from its pixels ONE; their number in FRAMES. As w2k_status_now has them. */
+static char *strip_frames(const struct strip *s, const char *one, unsigned int *frames)
+{
+    size_t row = (size_t)s->w * 4;
+    *frames = s->w / STRIP_STEP ? s->w / STRIP_STEP : 1;
+    char *all = malloc(row * s->h * *frames), *to = all;
+    for (unsigned int i = 0; all && i < *frames; i++) {
+        size_t right = (size_t)s->w * i / *frames * 4;
+        for (unsigned int y = 0; y < s->h; y++, to += row) {
+            memcpy(to + right, one + y * row, row - right);
+            memcpy(to, one + y * row + row - right, right);
+        }
+    }
+    return all;
+}
+
+/* The session's last picture has a strip at PLACE, "X,Y,W,H,FRAME": it goes on from there, whichever shell's it is. */
 static void session_strip(Picture *p, int fb, const char *place)
 {
     struct fb_var_screeninfo v;
     struct fb_fix_screeninfo f;
-    struct starting_up h;
-    char *data;
-    unsigned int x, y;
-    if (!p->pixels || sscanf(place, "%u,%u", &x, &y) != 2 || ioctl(fb, FBIOGET_VSCREENINFO, &v) ||
-        ioctl(fb, FBIOGET_FSCREENINFO, &f) || !read_starting_up(STARTING_UP_CLASSIC, &data, &h))
+    struct strip s;
+    char *one;
+    if (!p->pixels || sscanf(place, "%u,%u,%u,%u,%u", &s.x, &s.y, &s.w, &s.h, &s.first) != 5 ||
+        ioctl(fb, FBIOGET_VSCREENINFO, &v) || ioctl(fb, FBIOGET_FSCREENINFO, &f))
         return;
-    if (x > v.xres || h.strip_w > v.xres - x || y > v.yres || h.strip_h > v.yres - y ||
-        p->size < (size_t)v.yres * f.line_length - (f.line_length - v.xres * 4)) {
-        free(data);
+    if (!s.w || !s.h || s.w > v.xres || s.x > v.xres - s.w || s.h > v.yres || s.y > v.yres - s.h ||
+        p->size < (size_t)v.yres * f.line_length - (f.line_length - v.xres * 4) || !(one = malloc((size_t)s.w * s.h * 4)))
         return;
-    }
     p->line = f.line_length;
-    p->strip_at = (size_t)y * f.line_length + x * 4;
-    p->strips = data + sizeof h + (size_t)h.w * h.h * 4;
-    p->head = h;
+    p->strip_at = (size_t)s.y * f.line_length + s.x * 4;
+    for (unsigned int y = 0; y < s.h; y++)
+        memcpy(one + (size_t)y * s.w * 4, p->pixels + p->strip_at + y * p->line, (size_t)s.w * 4);
+    if ((p->strips = strip_frames(&s, one, &p->head.frames)))
+        p->head.strip_w = s.w, p->head.strip_h = s.h, p->first = s.first;
+    else
+        p->head.frames = 0;
+    free(one);
+}
+
+/* For the next X server (on_display). */
+static void leave_strip(const Picture *p)
+{
+    struct strip s = {.x = p->strip_at % p->line / 4, .y = p->strip_at / p->line, .w = p->head.strip_w,
+                      .h = p->head.strip_h, .first = p->first};
+    int out = open(PLACE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (out >= 0 && (!write_all(out, (const char *)&s, sizeof s, 0) ||
+                     !write_all(out, p->strips, (size_t)s.w * s.h * 4, sizeof s)))
+        unlink(PLACE);
+    if (out >= 0)
+        close(out);
 }
 
 /* The dialog where msgina has it (w2k_status_new), on a screen of the frame buffer's size. */
@@ -466,13 +506,8 @@ static int hold(const char *place)
         session_strip(&p, fb, place);
     unlink(NEXT);
     unlink(PLACE);
-    if (p.head.frames) {
-        FILE *out = fopen(PLACE, "we");
-        if (out) {
-            fprintf(out, "%zu %zu\n", p.strip_at % p.line / 4, p.strip_at / p.line);
-            fclose(out);
-        }
-    }
+    if (p.head.frames)
+        leave_strip(&p);
     if (p.pixels) {
         /* Already now, unseen: it shows as soon as X or Plymouth lets go of the screen. */
         write_all(fb, p.pixels, p.size, 0);
@@ -577,16 +612,20 @@ static int ignore_error(Display *d, XErrorEvent *e)
 /* The logon screen's X server has started with the picture ("-background none"). */
 static void on_display(void)
 {
-    char *data, *text;
-    struct starting_up h;
+    char *data;
+    struct strip s;
     size_t size;
-    int x, y, null, made = open(NEXT, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+    unsigned int frames;
+    int null, made = open(NEXT, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
     if (made >= 0)
         close(made);
-    if (!(text = read_file(PLACE, &size)))
+    if (!(data = read_file(PLACE, &size)))
         return;
     unlink(PLACE);
-    if (sscanf(text, "%d %d", &x, &y) != 2 || !read_starting_up(STARTING_UP_CLASSIC, &data, &h) || !h.frames)
+    if (size < sizeof s)
+        return;
+    memcpy(&s, data, sizeof s);
+    if (!s.w || !s.h || s.w > 16384 || s.h > 16384 || size != sizeof s + (size_t)s.w * s.h * 4)
         return;
     Display *d = XOpenDisplay(NULL);
     if (!d || fork())   /* LightDM waits for this program */
@@ -598,13 +637,12 @@ static void on_display(void)
     XSetErrorHandler(ignore_error);
     int screen = DefaultScreen(d), width = DisplayWidth(d, screen), height = DisplayHeight(d, screen);
     Window root = DefaultRootWindow(d);
-    char *strips = data + sizeof h + (size_t)h.w * h.h * 4;
-    XImage *there = x + (int)h.strip_w <= width && y + (int)h.strip_h <= height
-                        ? XGetImage(d, root, x, y, h.strip_w, h.strip_h, AllPlanes, ZPixmap) : NULL,
-           *image = XCreateImage(d, DefaultVisual(d, screen), DefaultDepth(d, screen), ZPixmap, 0, NULL, h.strip_w,
-                                 h.strip_h, 32, 0);
+    char *strips = strip_frames(&s, data + sizeof s, &frames);
+    XImage *there = s.x + s.w <= (unsigned int)width && s.y + s.h <= (unsigned int)height
+                        ? XGetImage(d, root, s.x, s.y, s.w, s.h, AllPlanes, ZPixmap) : NULL,
+           *image = XCreateImage(d, DefaultVisual(d, screen), DefaultDepth(d, screen), ZPixmap, 0, NULL, s.w, s.h, 32, 0);
     /* Not on a black screen, where the X server did not take the picture over. */
-    if (!there || !image || image->bits_per_pixel != 32 || !(XGetPixel(there, 0, 0) & 0xffffff))
+    if (!strips || !there || !image || image->bits_per_pixel != 32 || !(XGetPixel(there, 0, 0) & 0xffffff))
         return;
     XSelectInput(d, root, SubstructureNotifyMask);
     for (long until = now_ms() + HOLD_SECONDS * 1000; now_ms() < until; nap(STARTING_UP_MS)) {
@@ -615,8 +653,8 @@ static void on_display(void)
             if (e.type == MapNotify && XGetWindowAttributes(d, e.xmap.window, &a) && a.width >= width && a.height >= height)
                 return;
         }
-        image->data = strips + (size_t)(frame_now() % h.frames) * h.strip_w * h.strip_h * 4;
-        XPutImage(d, root, DefaultGC(d, screen), image, 0, 0, x, y, h.strip_w, h.strip_h);
+        image->data = strips + (size_t)((frame_now() - s.first) % frames) * s.w * s.h * 4;
+        XPutImage(d, root, DefaultGC(d, screen), image, 0, 0, s.x, s.y, s.w, s.h);
         XFlush(d);
     }
 }
@@ -726,7 +764,7 @@ int main(int argc, char **argv)
     }
     unlink(PICTURE);
     unlink(SHOWN);
-    char strip[32] = "";
+    char strip[64] = "";
     if (argc == 1) {
         find_display();
         take_picture(strip, sizeof strip);

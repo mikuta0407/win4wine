@@ -843,6 +843,7 @@ static bool group(const char *action, const char *group_name, const char *name)
 /* XP's "Change the way users log on or off": XP's greeter configuration, which
  * the logon screen reads at each logon and the session watches. */
 #define LOGON_CONFIG "/etc/win4wine/greeter.json"
+#define WIN2K_CONFIG "/etc/win4wine/win2k-greeter.json"
 #define CLASSIC_GREETER "/usr/local/libexec/win4wine-xp-classic-greeter"
 
 /* TEXT, a JSON object, with KEY at true or false; NULL if KEY holds something else. */
@@ -918,7 +919,7 @@ static bool write_logon_config(const char *config, char *text)
     return true;
 }
 
-/* XP's "Require users to press Ctrl+Alt+Delete". */
+/* XP's "Require users to press Ctrl+Alt+Delete"; Windows 2000's logon screen follows it where it is installed. */
 static bool ctrl_alt_delete(const char *wanted)
 {
     char config[PATH_MAX], *text;
@@ -928,6 +929,15 @@ static bool ctrl_alt_delete(const char *wanted)
     if (!(text = read_logon_config(config)))
         return false;
     char *changed = with_flag(text, "ctrl_alt_del", !strcmp(wanted, "on"));
+    free(text);
+    if (!write_logon_config(config, changed))
+        return false;
+    snprintf(config, sizeof(config), "%s%s", test_root ? test_root : "", WIN2K_CONFIG);
+    if (access(config, F_OK))
+        return true;
+    if (!(text = read_logon_config(config)))
+        return false;
+    changed = with_flag(text, "ctrl_alt_del", !strcmp(wanted, "on"));
     free(text);
     return write_logon_config(config, changed);
 }

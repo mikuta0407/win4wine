@@ -131,7 +131,7 @@ installed() {
 }
 # set_flag KEY true|false: a flag of XP's greeter configuration.
 set_flag() {
-    local config=/etc/win4wine/greeter.json text
+    local config=${3:-/etc/win4wine/greeter.json} text
     text=$(cat "$config")
     if grep -q "\"$1\"" <<<"$text"; then
         text=$(sed -E "s/\"$1\"[[:space:]]*:[[:space:]]*(true|false)/\"$1\": $2/" <<<"$text")
@@ -184,16 +184,19 @@ if [[ ${1:-} == --classic-logon ]]; then
     esac
     exit 0
 fi
-# Whether XP's classic logon and lock want Ctrl+Alt+Delete first.
+# Whether the classic logon and lock of XP and the logon screen of Windows 2000 want Ctrl+Alt+Delete
+# first: one setting, in the configuration of each that is installed.
 if [[ ${1:-} == --ctrl-alt-del ]]; then
     case ${2:-} in
         on) flag=true ;;
         off) flag=false ;;
         *) printf 'Usage: greeter/install.sh --ctrl-alt-del on|off\n' >&2; exit 2 ;;
     esac
-    [[ -f /etc/win4wine/greeter.json ]] ||
-        { printf 'Install XP'\''s logon screen first: greeter/install.sh ASSETS\n' >&2; exit 1; }
-    set_flag ctrl_alt_del "$flag"
+    [[ -f /etc/win4wine/greeter.json || -f /etc/win4wine/win2k-greeter.json ]] ||
+        { printf 'Install the logon screen of XP or Windows 2000 first: greeter/install.sh ASSETS\n' >&2; exit 1; }
+    for config in /etc/win4wine/{greeter,win2k-greeter}.json; do
+        [[ ! -f $config ]] || set_flag ctrl_alt_del "$flag" "$config"
+    done
     printf 'Ctrl+Alt+Delete before the classic logon and unlock is %s.\n' "$2"
     exit 0
 fi
@@ -279,9 +282,18 @@ if [[ ${1:-} == --win2k ]]; then
     # msgina's dialogs and winlogon's status lines.
     sudo install -m644 "$assets"/system32/{msgina.dll,winlogon.exe} "$share/win2k/system32/"
     for f in "${fonts[@]}"; do sudo install -m644 "$assets/$f" "$share/win2k/fonts/"; done
-    # "ctrl_alt_del": true shows "Press Ctrl-Alt-Delete to begin" first.
-    printf '{"assets": "%s/win2k", "lang": "%s", "ctrl_alt_del": false, "fallback": "lightdm-gtk-greeter"}\n' \
-        "$share" "$lang" | sudo install -Dm644 /dev/stdin /etc/win4wine/win2k-greeter.json
+    # The warning icon of the message boxes.
+    [[ ! -f $assets/resources/user32.dll ]] ||
+        sudo install -Dm644 "$assets/resources/user32.dll" "$share/win2k/resources/user32.dll"
+    # "ctrl_alt_del": true shows "Press Ctrl-Alt-Delete to begin" first: as chosen for XP, or before.
+    cad=false
+    for config in /etc/win4wine/{greeter,win2k-greeter}.json; do
+        [[ -f $config ]] || continue
+        ! grep -Eq '"ctrl_alt_del"[[:space:]]*:[[:space:]]*true' "$config" || cad=true
+        break
+    done
+    printf '{"assets": "%s/win2k", "lang": "%s", "ctrl_alt_del": %s, "fallback": "lightdm-gtk-greeter"}\n' \
+        "$share" "$lang" "$cad" | sudo install -Dm644 /dev/stdin /etc/win4wine/win2k-greeter.json
     sudo install -Dm644 "$root/greeter/win2k-greeter.desktop" /usr/share/xgreeters/win2k-greeter.desktop
     use_greeter win2k "${3:-win2k-shell}"
     installed 'the Windows 2000 logon screen' /etc/win4wine/win2k-greeter.json

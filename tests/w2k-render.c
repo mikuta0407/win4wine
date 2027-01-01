@@ -9,12 +9,13 @@
  * security, logoff, none, or status with "line" and "phase"), "user",
  * "domain", "password", "focus" and "pressed" (controls' ids), "caret",
  * "typed" (the caret at the end of the field, and nothing selected),
- * "expanded", "dialup", "authenticating", "message" [title, text] or
+ * "expanded", "dialup", "can_cancel", "authenticating", "message" [title, text] or
  * "message_strings" (the numbers of msgina's strings), "session" (Shut Down's
  * choices in the session), "can_sleep", "can_hibernate", "action",
  * "combo_open", "highlight", "lock_message", "logon_name", "logon_date";
  * "moved" [x, y] (the dialog's way from its first place), "message_moved" [x, y]
- * (the message box's place);
+ * (the message box's place); "under" (the page that the dialog was opened over), and
+ * "under_moved" [x, y] (the way of that one);
  * what is left out is as a new screen has it. It prints, as JSON, the dialog's
  * outer rectangle and client origin, the base units, the controls that Tab
  * visits, the message box's rectangle, and with "points" [[x, y]] the control
@@ -30,7 +31,7 @@
 static W2kPage page_of(const char *name)
 {
     static const char *const names[] = {"none", "welcome", "logon", "shutdown", "locked", "unlock", "security",
-                                        "logoff", "password"};
+                                        "logoff", "password", "help"};
     for (gsize i = 0; i < G_N_ELEMENTS(names); i++)
         if (!strcmp(name, names[i]))
             return (W2kPage)i;
@@ -84,6 +85,7 @@ int main(int argc, char **argv)
     s->caret = json_truthy(state, "caret", TRUE);
     s->expanded = json_truthy(state, "expanded", FALSE);
     s->dialup = json_truthy(state, "dialup", FALSE);
+    s->can_cancel = json_truthy(state, "can_cancel", FALSE);
     s->authenticating = json_truthy(state, "authenticating", FALSE);
     s->combo_open = json_truthy(state, "combo_open", FALSE);
     if ((v = json_get(state, "message")) && v->type == J_ARRAY && v->items->len == 2) {
@@ -104,16 +106,38 @@ int main(int argc, char **argv)
     set_text(&s->logon_date, state, "logon_date");
     set_text(&s->logoff_user, state, "logoff_user");
 
+    const char *under = json_str(state, "under", NULL);
+    if (under) {
+        if ((v = json_get(state, "under_moved")) && v->type == J_ARRAY && v->items->len == 2) {
+            W2kPage over = s->page;
+            Rect first;
+            s->page = page_of(under);
+            w2k_geometry(s, width, height, &first, NULL, NULL);
+            s->moved = (Rect){first.x + (int)((Json *)v->items->pdata[0])->number,
+                              first.y + (int)((Json *)v->items->pdata[1])->number, 1, 1};
+            s->moved_page = s->page;
+            s->page = over;
+        }
+        s->under = page_of(under);
+    }
     if ((v = json_get(state, "moved")) && v->type == J_ARRAY && v->items->len == 2) {
         Rect first;
         w2k_geometry(s, width, height, &first, NULL, NULL);
-        s->moved = (Rect){first.x + (int)((Json *)v->items->pdata[0])->number,
+        *(under ? &s->over_moved : &s->moved) = (Rect){first.x + (int)((Json *)v->items->pdata[0])->number,
                           first.y + (int)((Json *)v->items->pdata[1])->number, 1, 1};
-        s->moved_page = s->page;
+        if (!under)
+            s->moved_page = s->page;
     }
     if ((v = json_get(state, "message_moved")) && v->type == J_ARRAY && v->items->len == 2)
         s->message_moved = (Rect){(int)((Json *)v->items->pdata[0])->number,
                                   (int)((Json *)v->items->pdata[1])->number, 1, 1};
+
+    if (s->page == W2K_HELP) {   /* "frame": its animation's */
+        s->page = s->under ? s->under : W2K_WELCOME;
+        w2k_open_help(s);
+        if (assets->help && (v = json_get(state, "frame")) && v->type == J_NUMBER)
+            s->help_since -= (gint64)((v->number + 0.5) * assets->help->frame_ms * 1000);
+    }
 
     cairo_surface_t *surface;
     if (!strcmp(page, "status")) {

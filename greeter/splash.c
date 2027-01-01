@@ -121,8 +121,9 @@ static void show(void)
     animate();
     if (ends && splash->now) {
         int x, y;
-        cairo_surface_destroy(splash->moving(phase, &x, &y));
-        xwin_note_strip(d, x, y);
+        cairo_surface_t *part = splash->moving(phase, &x, &y);
+        xwin_note_strip(d, x, y, cairo_image_surface_get_width(part), cairo_image_surface_get_height(part));
+        cairo_surface_destroy(part);
     }
 }
 

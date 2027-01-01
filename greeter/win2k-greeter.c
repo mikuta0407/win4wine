@@ -83,7 +83,7 @@ static void start_strip(void)
     strip_timer = g_timeout_add(W2K_STATUS_FRAME_MS, move_strip, NULL);
 }
 
-/* XP moves the strip of its logon dialog too while it checks the password. */
+/* msgina moves the strip of its logon dialog too while it checks the password (seen on both). */
 static void show_checking(gboolean checking)
 {
     if (checking) {
@@ -113,16 +113,17 @@ static void note_dialog(Display *d, const W2kStatus *status, gboolean held)
                     (unsigned char *)place, 5);
 }
 
-/* "--moving-strip ASSETS": LightDM ends the greeter some seconds before the session can show its
+/* "--moving-strip ASSETS LANG" ("xp" for XP's files): LightDM ends the greeter some seconds before the session can show its
  * splash. This process stays and moves the strip of the picture that the greeter left on the
  * root window, until a window covers the screen; a minute at most. The dialog can be dragged. LightDM has logind end
  * all of the greeter's session, so it ignores those signals (own_session). */
-static int moving_strip(const char *root)
+static int moving_strip(const char *root, const char *lang)
 {
     char *problem = NULL;
     char *cache = g_build_filename(g_get_home_dir(), ".cache/win2k-greeter", NULL);
     Display *d = XOpenDisplay(NULL);
-    if (!d || !(assets = w2k_assets_open_xp(root, cache, &problem)))
+    assets = !strcmp(lang, "xp") ? w2k_assets_open_xp(root, cache, &problem) : w2k_assets_open(root, lang, cache, &problem);
+    if (!d || !assets)
         return 1;
     /* For start_moving_strip: LightDM may end the greeter now. */
     (void)!write(STDOUT_FILENO, "\n", 1);
@@ -133,7 +134,7 @@ static int moving_strip(const char *root)
     GC gc = DefaultGC(d, DefaultScreen(d));
     width = DisplayWidth(d, DefaultScreen(d)), height = DisplayHeight(d, DefaultScreen(d));
     screen = w2k_screen_new(assets, "", NULL);
-    char *line = w2k_winlogon_string(assets, W2K_IDS_STATUS_LOADING);
+    char *line = w2k_logon_line(assets);
     W2kStatus *status = w2k_status_new(screen, line, width, height);
     Rect r = status->place;
     /* It takes the mouse, unseen: the root window's events may be the window manager's. */
@@ -208,7 +209,8 @@ static void own_session(void *data)
 static void start_moving_strip(void)
 {
     char *program = g_file_read_link("/proc/self/exe", NULL);
-    char *command[] = {program, "--moving-strip", assets->root, NULL};
+    char *lang = xp ? "xp" : assets->language == 0x411 ? "ja" : "en";
+    char *command[] = {program, "--moving-strip", assets->root, lang, NULL};
     int ready;
     if (program && g_spawn_async_with_pipes(NULL, command, NULL, G_SPAWN_STDERR_TO_DEV_NULL, own_session, NULL, NULL,
                                             NULL, &ready, NULL, NULL)) {
@@ -246,33 +248,31 @@ static void on_complete(void *data)
     if (!waiting)
         return;
     waiting = FALSE;
-    /* XP's dialog is enabled again only after its message. */
-    screen->authenticating = xp && !ldm_is_authenticated();
+    /* The dialog is enabled again only after the message. */
+    screen->authenticating = !ldm_is_authenticated();
     show_checking(FALSE);
     screen->pressed = 0;
     if (ldm_is_authenticated()) {
         char *session = session_of(screen->user->str);
-        /* The status dialog, to which the session's splash (greeter/w2k-splash.c)
-         * adds the line. Another shell's session gets the desktop's colour. */
+        /* The status dialog, with which the session's splash (greeter/w2k-splash.c)
+         * goes on. Another shell's session gets the desktop's colour. */
         if (from_welcome)
             leave_behind(big_welcome());
         else if (session && g_str_has_prefix(session, xp ? "xp-shell" : "win2k-shell")) {
-            /* XP's has a line at once, winlogon's while it loads the profile; the
-             * splash goes on with the same one. */
-            char *line = xp ? w2k_winlogon_string(screen->assets, W2K_IDS_STATUS_LOADING) : g_strdup("");
+            char *line = w2k_logon_line(screen->assets);
             W2kStatus *status = w2k_status_new(screen, line, width, height);
             g_free(line);
             leave_behind(cairo_surface_reference(status->base));
             w2k_status_free(status);
-            if (xp)
-                start_moving_strip();
+            start_moving_strip();
         } else
             leave_behind(w2k_background(width, height));
         start_session(session);
         g_free(session);
         return;
     }
-    /* msgina: "The system could not log you on..." in a message box; the password is cleared. */
+    /* msgina: "The system could not log you on..." in a message box; the password is cleared, on Windows 2000
+     * when the message is closed (measured). */
     gboolean japanese = screen->assets->language == 0x411;
     char *none = no_password_yet(screen->user->str)
                      ? g_strconcat(NO_PASSWORD_TITLE(japanese), "\n", NO_PASSWORD_TEXT(japanese), NULL)
@@ -280,7 +280,8 @@ static void on_complete(void *data)
     w2k_set_message(screen, w2k_string(screen->assets, W2K_IDS_LOGONTITLE),
                     none ? none : w2k_string(screen->assets, W2K_IDS_WRONG));
     g_free(none);
-    g_string_truncate(screen->password, 0);
+    if (xp)
+        g_string_truncate(screen->password, 0);
     screen->focus = W2K_IDC_PASSWORD;
     refresh();
     draw();
@@ -292,7 +293,8 @@ static void note_strip(void)
 {
     Display *other = XOpenDisplay(NULL);
     if (other) {
-        xwin_note_strip(other, status_shown->place.x, status_shown->place.y);
+        Rect r = status_shown->place;
+        xwin_note_strip(other, r.x, r.y, r.w, r.h);
         XCloseDisplay(other);
     }
 }
@@ -351,6 +353,7 @@ static void cancel_logon(void)
 static void close_message(void)
 {
     w2k_set_message(screen, NULL, NULL);
+    g_string_truncate(screen->password, 0);
     screen->authenticating = FALSE;
 }
 
@@ -367,7 +370,7 @@ static void activate(guint32 id)
     } else if (s->page == W2K_LOGON) {
         if (id == W2K_IDOK) {
             s->authenticating = log_on(s->user->str, s->password);
-            if (xp && s->authenticating && !status_shown)
+            if (s->authenticating && !status_shown)
                 show_checking(TRUE);
         } else if (id == W2K_IDC_OPTIONS) {
             s->expanded = !s->expanded;
@@ -613,7 +616,7 @@ static void begin(void)
     const char *hint = ldm_last_user();
     screen = w2k_screen_new(assets, hint ? hint : account_count ? accounts[0].name : "", g_get_host_name());
     screen->page = ctrl_alt_del && !from_welcome ? W2K_WELCOME : W2K_LOGON;
-    screen->can_cancel = xp && (ctrl_alt_del || from_welcome);
+    screen->can_cancel = ctrl_alt_del || from_welcome;
     w2k_set_actions(screen, FALSE, ldm_can_suspend(), ldm_can_hibernate());
 }
 
@@ -632,8 +635,8 @@ int main(int argc, char **argv)
         .options = options, .open = open_files, .begin = begin, .render = render, .caret = caret, .key = key,
         .motion = motion, .press = press, .release = release, .ldm = {answer_prompt, log_message, on_complete},
     };
-    if (argc == 3 && !strcmp(argv[1], "--moving-strip"))
-        return moving_strip(argv[2]);
+    if (argc == 4 && !strcmp(argv[1], "--moving-strip"))
+        return moving_strip(argv[2], argv[3]);
     /* XP's configuration and cursors: greeter_run needs them as it starts. */
     if (g_strv_contains((const char *const *)argv, "--xp")) {
         logon.config = WELCOME_CONFIG;

@@ -81,7 +81,8 @@ Windows that are still open when the settings are saved are hidden then, before 
 ends, and none is mapped after the window manager has ended. When the computer goes off, the dialog stays until the X server ends.
 
 Between two X servers (log off), and between X and Plymouth (shutdown), the kernel would show its text console with a
-cursor. `greeter/last-picture.c` keeps the last picture on the frame buffer there, with its strip moving: LightDM
+cursor. `greeter/last-picture.c` keeps the last picture on the frame buffer there, with its strip moving (it turns the picture's
+own strip, so Windows 2000's dialog keeps its colours): LightDM
 runs it as `session-cleanup-script` and `display-stopped-script`, and systemd as `ExecStop` of `lightdm.service`, and as
 `ExecStartPre` between the boot screen and the logon screen, where it shows XP's "Windows is starting up..."
 (`/etc/systemd/system/lightdm.service.d/win4wine.conf`). With several monitors of different sizes only the cursor is hidden.
@@ -131,7 +132,8 @@ greeter/install.sh --ctrl-alt-del on      # or off; setup.sh: --ctrl-alt-del, --
 ```
 
 It is also "Require users to press Ctrl+Alt+Delete" under **Advanced** in `control userpasswords2`. As on XP it
-applies to the classic logon only: the Welcome screen never asks for it.
+applies to the classic logon only: the Welcome screen never asks for it. Windows 2000's logon screen, if it is installed,
+follows the same setting.
 
 Two more settings in `/etc/win4wine/greeter.json`:
 

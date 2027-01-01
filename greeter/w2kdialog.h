@@ -138,7 +138,7 @@ typedef struct {
     gboolean message_pressed;
     gboolean expanded;        /* the logon dialog's Options */
     gboolean no_cancel;       /* Unlock Computer's Cancel greyed */
-    gboolean can_cancel;      /* XP's logon dialog: Cancel goes back to where it was opened from */
+    gboolean can_cancel;      /* the logon dialog's Cancel goes back to where it was opened from */
     gboolean dialup;          /* its dial-up check box */
     gboolean authenticating;  /* the password is checked: every control is disabled (not in XP's Unlock Computer) */
     /* Shut Down: the names' and descriptions' strings; the drop-down list */
@@ -248,6 +248,9 @@ void w2k_status_place(W2kScreen *screen, int x, int y, int grip_x, int grip_y);
 void w2k_status_wave(W2kStatus *status, cairo_t *cr, int x, int y, int phase);
 /* msgina moves the strip 5 pixels every 20 ms (measured on XP SP3 and Windows 2000 SP4). */
 enum { W2K_STATUS_FRAME_MS = 20, W2K_STATUS_STEP = 5 };
+/* winlogon's line between the password and the desktop (to be freed): XP's "Loading your personal
+ * settings...", Windows 2000's "Applying your personal settings..." (as seen on each). */
+char *w2k_logon_line(W2kAssets *assets);
 /* The phase at this moment. By the computer's clock, so that the strip goes on where the next program
  * (greeter/last-picture.c too) takes over. */
 int w2k_status_now(const W2kStatus *status);

@@ -85,8 +85,8 @@ with tempfile.TemporaryDirectory() as temporary:
     # 274 x 126 units and the banner, less the locked half's 68, in the classic scheme's frame.
     assert shown['base'] == [6, 13] and shown['outer'][2:] == [417, 212], shown
 
-    # The caption's close button: Shut Down and XP's Log Off have it (not Change Password: seen on SP3).
-    for language, pages in (('xp', {'shutdown', 'logoff'}), ('en', {'shutdown'})):
+    # The caption's close button: Shut Down and Log Off have it (not XP's Change Password: seen on SP3).
+    for language, pages in (('xp', {'shutdown', 'logoff'}), ('en', {'shutdown', 'logoff'})):
         for page in ('shutdown', 'logoff', 'password'):
             state = {'page': page}
             done = run(programs / 'w2k-render', assets, language, work / 'close.png', '800x600', json.dumps(state),

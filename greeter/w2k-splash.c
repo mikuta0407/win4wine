@@ -6,7 +6,7 @@
  *
  *   w2k-splash logon|logoff [--dpi N] [--xp [--assets DIR]]
  *
- * msgina's status dialog (2450) on the winlogon desktop's colour, one third
+ * msgina's status dialog (2450), one third
  * down the screen, with Shut Down's banner and the strip under it moving, as
  * msgina moves it (5 pixels every 20 ms); its line is one of winlogon.exe's
  * status strings: "Applying personal settings..." while the shell starts,
@@ -20,11 +20,12 @@
  *
  * --xp is XP's with the Welcome screen turned off (greeter/xp-splash.c runs it
  * so): XP's msgina and winlogon.exe, from --assets or the greeter's
- * configuration (/etc/win4wine/greeter.json). The user's desktop (WINEPREFIX's
- * wallpaper) is behind the dialog while XP's shell starts, and then stays on the
- * root window, and while the user is logged off, until the settings are saved.
- * When they cannot draw it, XP's
+ * configuration (/etc/win4wine/greeter.json). When they cannot draw it, XP's
  * Welcome screen is shown after all.
+ *
+ * The user's desktop (WINEPREFIX's wallpaper) is behind the dialog while the shell starts, and then
+ * stays on the root window, and while the user is logged off, until the settings are saved; otherwise
+ * the winlogon desktop's colour.
  *
  * For tests: --assets DIR [--lang LANG] stands for those files; --render
  * FILE.png --size WxH [--word WORD] [--phase N] draws the screen into a PNG file
@@ -60,13 +61,13 @@ enum { XP_IDS_STATUS_LOGOFF = 1691 };
  * log off takes the first step of its own sequence). */
 static char *line(SplashWord word)
 {
-    static const guint32 numbers[] = {W2K_IDS_STATUS_PERSONAL, W2K_IDS_STATUS_LOGOFF, W2K_IDS_STATUS_SAVING,
-                                      W2K_IDS_STATUS_SHUTDOWN};
+    static const guint32 numbers[] = {[SPLASH_LOGOFF] = W2K_IDS_STATUS_LOGOFF, [SPLASH_SAVING] = W2K_IDS_STATUS_SAVING,
+                                      [SPLASH_SHUTDOWN] = W2K_IDS_STATUS_SHUTDOWN};
     on_desktop = word != SPLASH_SHUTDOWN;
     /* XP goes on to "Applying your personal settings..." only when there is group policy to apply
      * (seen on XP Professional, with and without a logon script); win4wine has none. */
-    if (xp && word == SPLASH_LOGON)
-        return w2k_winlogon_string(screen->assets, W2K_IDS_STATUS_LOADING);
+    if (word == SPLASH_LOGON)
+        return w2k_logon_line(screen->assets);
     if (xp && word == SPLASH_LOGOFF)
         return w2k_winlogon_string(screen->assets, XP_IDS_STATUS_LOGOFF);
     return word == SPLASH_UPDATING ? NULL : w2k_winlogon_string(screen->assets, numbers[word]);
@@ -79,10 +80,10 @@ static void saved(void)
 
 static cairo_surface_t *render(int width, int height, const char *text)
 {
-    /* XP shows the user's desktop behind it until the user's settings are saved, and
-     * the winlogon desktop's colour from there on. */
+    /* The user's desktop is behind it until the user's settings are saved, and
+     * the winlogon desktop's colour from there on (seen on both). */
     static cairo_surface_t *wallpaper;
-    if (xp && on_desktop && !wallpaper)
+    if (on_desktop && !wallpaper)
         wallpaper = wallpaper_desktop(g_getenv("WINEPREFIX"), width, height);
     screen->desktop = on_desktop ? wallpaper : NULL;
     w2k_status_free(status);

@@ -525,6 +525,13 @@ class LogonOptions(unittest.TestCase):
             self.assertEqual(self.answer(['cad', wanted])[0], 'ok')
             data = json.loads(self.config.read_text())
             self.assertEqual(data, {'assets': '/a', 'fallback': 'x', 'ctrl_alt_del': wanted == 'on'})
+        # Windows 2000's logon screen, where it is installed, follows.
+        win2k = self.config.with_name('win2k-greeter.json')
+        win2k.write_text('{"assets": "/b", "lang": "en", "ctrl_alt_del": true}')
+        for wanted in ('off', 'on'):
+            self.assertEqual(self.answer(['cad', wanted])[0], 'ok')
+            self.assertEqual(json.loads(win2k.read_text()),
+                             {'assets': '/b', 'lang': 'en', 'ctrl_alt_del': wanted == 'on'})
         before = self.config.read_text()
         self.assertEqual(self.answer(['cad', 'yes'])[:2], ['error', '87'])
         self.assertEqual(self.config.read_text(), before)

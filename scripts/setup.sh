@@ -42,8 +42,9 @@
 #                  Welcome screen turned off, or the Welcome screen again. Needs
 #                  XP's logon screen (--greeter, now or in an earlier run)
 #   --ctrl-alt-del, --no-ctrl-alt-del
-#                  XP's classic logon only: press Ctrl+Alt+Delete before logging on
-#                  and unlocking, or not (the default)
+#                  XP's classic logon and Windows 2000's logon screen: press
+#                  Ctrl+Alt+Delete before logging on (and unlocking XP), or not
+#                  (the default). One setting for both
 #   --boot-screen, --no-boot-screen
 #                  XP only: XP's startup and shutdown screens for Plymouth
 #                  (boot/install.sh; installs Plymouth and rebuilds the initramfs),
@@ -171,8 +172,9 @@ done
     { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
 [[ -z $classic || $shell == xp ]] || { printf -- '--classic-logon is for the XP shell\n' >&2; exit 2; }
 [[ -z $boot_screen || $shell == xp ]] || { printf -- '--boot-screen is for the XP shell\n' >&2; exit 2; }
-[[ -z $cad || $shell == xp ]] || { printf -- '--ctrl-alt-del is for the XP shell\n' >&2; exit 2; }
-[[ -z $cad || $greeter == yes || -f /etc/win4wine/greeter.json ]] ||
+[[ -z $cad || $shell == xp || $shell == win2k ]] ||
+    { printf -- '--ctrl-alt-del is for the XP and Windows 2000 shells\n' >&2; exit 2; }
+[[ -z $cad || $greeter == yes || -f /etc/win4wine/greeter.json || -f /etc/win4wine/win2k-greeter.json ]] ||
     { printf -- '--ctrl-alt-del needs --greeter\n' >&2; exit 2; }
 if [[ -n $boot_palette || $boot_palettes == yes ]]; then
     [[ $shell == xp ]] || { printf -- '--boot-palette is for the XP shell\n' >&2; exit 2; }

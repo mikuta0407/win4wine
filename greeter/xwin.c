@@ -85,11 +85,11 @@ Pixmap xwin_set_root_background(Display *d, cairo_surface_t *surface)
     return image;
 }
 
-void xwin_note_strip(Display *d, int x, int y)
+void xwin_note_strip(Display *d, int x, int y, int w, int h)
 {
-    long place[2] = {x, y};
+    long place[4] = {x, y, w, h};
     XChangeProperty(d, DefaultRootWindow(d), XInternAtom(d, XWIN_STRIP, False), XA_CARDINAL, 32, PropModeReplace,
-                    (unsigned char *)place, 2);
+                    (unsigned char *)place, 4);
 }
 
 Window xwin_cover(Display *d, long event_mask, int *width, int *height)
