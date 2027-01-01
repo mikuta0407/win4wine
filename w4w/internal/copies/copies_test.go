@@ -46,14 +46,19 @@ var copies = []struct {
 		files: []string{"session/account-root.c", "session/account.c"},
 	},
 	{
-		name:  "the helper that changes accounts",
-		item:  `"(/usr/local/libexec/[^"]+)"`,
-		files: []string{"session/account-root.c", "session/account.c"},
+		name:  "the root helper for accounts",
+		item:  `"/?(usr/local/libexec/win4wine-account)"`,
+		files: []string{"session/account-root.c", "session/account.c", "session/account-setup.c"},
 	},
 	{
-		name:  "the helper for the network",
-		item:  `"(/usr/local/libexec/[^"]+)"`,
-		files: []string{"session/network-root.c", "session/settings.c"},
+		name:  "the root helper for the network",
+		item:  `"/?(usr/local/libexec/win4wine-network)"`,
+		files: []string{"session/network-root.c", "session/settings.c", "session/account-setup.c"},
+	},
+	{
+		name:  "the root helper for win4wine Settings",
+		item:  `"/?(usr/local/libexec/win4wine-setup-root)"`,
+		files: []string{"w4w/internal/setuptool/setuptool.go", "session/account-setup.c"},
 	},
 	{
 		name:  "the shells' sessions",
