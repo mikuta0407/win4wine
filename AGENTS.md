@@ -44,6 +44,7 @@ for the main decisions, and [docs/history/investigations.md](docs/history/invest
 - `scripts/setup.sh` installs packages and changes the login screen and other system settings. Do not run it, or tests that change accounts or
   permissions, on the user's machine without asking; use a virtual machine or a container.
 - Add only what the change needs. Update the documents that mention the parts you changed, internals included.
+- Tests that need no Wine: `tests/run.sh` (after `bridge-wm/build.sh` and `w4w/build.sh`).
 - Builds and tests: [docs/development.md](docs/development.md).
 
 ## Pull requests
