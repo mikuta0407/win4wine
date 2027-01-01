@@ -1,5 +1,6 @@
 # A ReactOS session (Dockerfile's desktop) used as a person would use it:
-# tests/reactos_session.py. ReactOS is free; the other shells need a Windows
+# tests/reactos_session.py, and the probes of the Wine patches that hold there:
+# tests/reactos_probes.py. ReactOS is free; the other shells need a Windows
 # medium, which CI must not have.
 #
 # Wine is built from wine/ and cached, so only a change of wine/ builds it (long;
@@ -53,11 +54,8 @@ jobs:
           docker build --build-context wine=.local/wine-stage -t win4wine .
           docker build --target toolchain -t toolchain .
 
-      - name: The program that logs off
-        run: |
-          mkdir -p .local/bridge
-          docker run --rm -v "$PWD:/src" toolchain i686-w64-mingw32-gcc -std=c11 -O2 -municode \
-            tests/exit-windows.c -o .local/bridge/exit-windows-test.exe -luser32 -lgdi32
+      - name: Probes' build
+        run: docker run --rm -v "$PWD:/src" toolchain tests/build.sh
 
       - name: Session
         run: |
@@ -67,6 +65,15 @@ jobs:
           docker exec -d session sh -c '/opt/win4wine/docker/desktop.sh reactos > ~/session.log 2>&1'
           docker exec session timeout 600 sh -c \
             'until grep -qs xp-shell ~/.local/state/win4wine/status.json; do sleep 1; done'
+
+      - name: Probes
+        run: |
+          docker exec -e DISPLAY=:0 session \
+            python3 -u /src/tests/reactos_probes.py /home/user/.config/win4wine/reactos-session.json
+
+      - name: Use and log off
+        if: success() || failure()
+        run: |
           docker exec -e DISPLAY=:0 session \
             python3 -u /src/tests/reactos_session.py /home/user/.config/win4wine/reactos-session.json
 

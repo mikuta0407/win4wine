@@ -169,6 +169,7 @@ PR と master では、CI（`.github/workflows/tests.yml`）がこれと、プ�
 | `tests/account_setup.py` | root の補助プログラムと polkit のアクションの導入と削除 |
 | `tests/recovery_integration.py CONFIG.json` | シェルが落ちたときの切り替え |
 | `tests/reactos_session.py CONFIG.json` | ReactOS のシェルのセッション: タスクバーとデスクトップ、スタート メニュー、ファイル名を指定して実行、種類の分からないファイル、デスクトップの表示、`explorer.exe` で開くフォルダ（`explorer-external-folder-shell`）、ログオフ（`user32-external-session-request`）。PR と master では、CI（`.github/workflows/session.yml`）が `Dockerfile` のデスクトップで実行します |
+| `tests/reactos_probes.py CONFIG.json [名前...]` | ReactOS のシェルのセッションで、そこで PASS になるはずのプローブ（`tests/*.c`）。これも CI が同じセッションで実行します。ReactOS で判定できるプローブを足したら、一覧に加えてください |
 | `tests/greeter_session.py` | ログイン画面が始めるセッション: 画面のシェルのもの。X11 と Wayland は前に使った方（python3-gi-cairo が要ります） |
 | `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）、ロック画面の長い名前（枠と欄の外に描かないこと）、起動・ログオフの画面（`greeter/ros-splash.c`）と、Xvfb と LightDM の代わり（`WIN4WINE_GREETER_FAKE`）で動かしたグリーター（`greeter/reactos-greeter.c`）のキーボード・マウス・パスワード・シャットダウン。ASSETS は `w4w extract-reactos` が取り出したもの |
 | `tests/win7_greeter.py ASSETS [OUTDIR]` | Windows 7 のログオン画面の配置（`greeter/w7logon.c`、1024x768 と 1280x800 の実測値）、起動・ログオフの画面（`greeter/w7-splash.c`）、Xvfb と LightDM の代わりで動かしたグリーター（`greeter/win7-greeter.c`）の利用者の一覧（多いときのスクロールも）・キーボード・マウス・パスワード・ユーザーの切り替え・シャットダウンのメニュー。ASSETS は `w4w extract-win7` が取り出したもの |
