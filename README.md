@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/images/screenshot.png" alt="win4wine: Debian 13 の上で動く Windows XP のシェルと、Linux と Windows のアプリ" width="800" />
+  <img src="docs/images/screenshot-en.png" alt="win4wine: the Windows XP shell on Debian 13 with Linux and Windows applications" width="800" />
 </p>
 <p align="center">
-  <strong>Linux のデスクトップを、Windows のシェルで。</strong><br />
-  Windows XP ・ Windows 2000 ・ Windows 7 ・ ReactOS
+  <strong>The Linux desktop, with a Windows shell.</strong><br />
+  Windows XP · Windows 2000 · Windows 7 · ReactOS
 </p>
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL--2.1--or--later-blue?style=flat" alt="License: LGPL-2.1-or-later"></a>
@@ -11,218 +11,219 @@
   <img src="https://img.shields.io/badge/Wine-11.0-8B0000?style=flat" alt="Wine 11.0">
 </p>
 <p align="center">
-  <strong>日本語</strong> ·
-  <a href=".github/readme/README.en.md">English</a>
+  <strong>English</strong> ·
+  <a href=".github/readme/README.ja.md">日本語</a>
 </p>
 
 > [!IMPORTANT]
-> 個人のプロジェクトです。動作を確認しているのは、**新しくインストールした Debian 13・12、Ubuntu 24.04・26.04、Fedora 45、Arch Linux** に導入スクリプトで入れた場合です。
-> 試すときは、仮想マシンや試験用のマシンをおすすめします。
+> A personal project. It is tested on **freshly installed Debian 13 and 12, Ubuntu 24.04 and 26.04, Fedora 45 and Arch Linux** set up with the installation script.
+> A virtual machine or a spare machine is recommended.
 
-## これは何？
+## What it is
 
-**Linux のデスクトップで、Windows のシェル** (タスクバー、スタートメニュー、デスクトップ、エクスプローラー)をそのまま使えるようにします。
-本物の Windows の `explorer.exe` を、パッチを当てた Wine の上で動かしています。Linux のアプリも、Windows のアプリと同じように
-タスクバーやスタートメニューから使えます。
+**It gives the Linux desktop a Windows shell** (taskbar, Start menu, desktop and Explorer).
+Windows' real `explorer.exe` runs on a patched Wine. Linux applications work from the taskbar and the Start menu just as
+Windows applications do.
 
-対応しているシェルは次の 4 つです。並べて入れて、ログイン画面で選べます。
+Four shells are supported. They can be installed side by side and chosen at the login screen.
 
-| シェル | 用意するもの | 見た目 |
+| Shell | What you need | Looks |
 |---|---|---|
-| Windows XP | Windows XP Professional SP3（x86）の ISO | Luna、クラシック |
-| Windows 2000 | Windows 2000 Professional SP4 の ISO | クラシック |
-| Windows 7 | Windows 7 SP1（x64）の ISO | ベーシック、クラシック |
-| ReactOS | 不要（公式のリリースを自動で取得） | クラシック |
+| Windows XP | A Windows XP Professional SP3 (x86) ISO | Luna, classic |
+| Windows 2000 | A Windows 2000 Professional SP4 ISO | Classic |
+| Windows 7 | A Windows 7 SP1 (x64) ISO | Basic, classic |
+| ReactOS | Nothing (its official release is downloaded) | Classic |
 
-Microsoft のファイルは同梱していません。お手元の ISO から、必要なファイルだけを取り出して使います。
-どのシェルも日本語版と英語版のメディアに対応しています。
+No Microsoft files are included: only the files that are needed are extracted locally from your own ISO.
+Every shell works with Japanese and English media.
 
-## スクリーンショット
+## Screenshots
 
 <table>
   <tr>
     <td align="center" colspan="2">
-      <img src="docs/images/screenshot-win2k.png" alt="Windows 2000 のシェルのスタートメニューと、Linux と Windows のアプリ" width="800" /><br />
-      Windows 2000
+      <img src="docs/images/screenshot-win2k.png" alt="The Windows 2000 shell's Start menu with Linux and Windows applications" width="800" /><br />
+      Windows 2000 (Japanese media)
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/screenshot-settings-win2k.png" alt="Windows 2000 のコントロールパネルと画面のプロパティ、同じ解像度を示す Linux の端末" width="400" /><br />
-      Windows 2000 のモニター設定
+      <img src="docs/images/screenshot-settings-win2k.png" alt="Windows 2000's Control Panel and Display Properties beside a Linux terminal showing the same resolution" width="400" /><br />
+      Windows 2000's display settings
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/screenshot-win2k-logon.png" alt="Windows 2000 のログオン画面" width="400" /><br />
-      Windows 2000 のログオン画面
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="50%">
-      <img src="docs/images/screenshot-classic.png" alt="クラシックのテーマの XP のシェルと Linux のアプリ" width="400" /><br />
-      Windows XP（クラシック）
-    </td>
-    <td align="center" width="50%">
-      <img src="docs/images/screenshot-settings-xp.png" alt="XP の日付と時刻と画面のプロパティ、同じ値を示す Linux の端末" width="400" /><br />
-      Windows XP の時計とモニター設定
+      <img src="docs/images/screenshot-win2k-logon.png" alt="The Windows 2000 logon screen" width="400" /><br />
+      Windows 2000's logon screen
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/screenshot-win7.png" alt="Windows 7 のシェルのスタートメニューと、Linux と Windows のアプリ" width="400" /><br />
+      <img src="docs/images/screenshot-classic-en.png" alt="The XP shell with the classic theme and Linux applications" width="400" /><br />
+      Windows XP (classic)
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-settings-xp-en.png" alt="XP's Date and Time and Display Properties beside a Linux terminal showing the same values" width="400" /><br />
+      Windows XP's clock and display settings
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/screenshot-win7-en.png" alt="The Windows 7 shell's Start menu with Linux and Windows applications" width="400" /><br />
       Windows 7
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/screenshot-win7-classic.png" alt="Windows クラシックのテーマの Windows 7 のシェルのコンピューターとスタートメニュー" width="400" /><br />
-      Windows 7（クラシック）
+      <img src="docs/images/screenshot-win7-classic.png" alt="The Windows 7 shell's Computer window and Start menu with the Windows Classic theme" width="400" /><br />
+      Windows 7 (classic)
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/screenshot-win7-personalize.png" alt="Windows 7 の個人設定とスクリーン セーバーの設定" width="400" /><br />
-      Windows 7 の個人設定
+      <img src="docs/images/screenshot-win7-personalize.png" alt="Windows 7's Personalization and Screen Saver Settings" width="400" /><br />
+      Windows 7's Personalization
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/screenshot-win7-small.png" alt="小さいアイコンでラベル付きのタスクバーの Windows 7 のシェル" width="400" /><br />
-      Windows 7 のタスクバー（小さいアイコン、結合しない）
+      <img src="docs/images/screenshot-win7-small-en.png" alt="The Windows 7 shell with the taskbar's small icons and labels" width="400" /><br />
+      Windows 7's taskbar (small icons, never combine)
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/screenshot-settings-win7.png" alt="Windows 7 のコントロールパネル、ネットワークと共有センター、ユーザーアカウント" width="400" /><br />
-      Windows 7 のネットワークとユーザーアカウント
+      <img src="docs/images/screenshot-settings-win7-en.png" alt="Windows 7's Control Panel, Network and Sharing Center and User Accounts" width="400" /><br />
+      Windows 7's network and user accounts
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/screenshot-win7-logon.png" alt="Windows 7 のログオン画面で利用者を選ぶところ" width="400" /><br />
-      Windows 7 のログオン画面
+      <img src="docs/images/screenshot-win7-logon.png" alt="Choosing a user on the Windows 7 logon screen" width="400" /><br />
+      Windows 7's logon screen
     </td>
   </tr>
   <tr>
     <td align="center" colspan="2">
-      <img src="docs/images/screenshot-reactos.png" alt="ReactOS のシェルと Linux のアプリ" width="400" /><br />
+      <img src="docs/images/screenshot-reactos-en.png" alt="The ReactOS shell and Linux applications" width="400" /><br />
       ReactOS
     </td>
   </tr>
 </table>
 
-## できること
+## What it does
 
-**見た目**
-- ログオン画面、ロック画面、スクリーンセーバーもそれぞれの Windows のもの（ログオン画面は任意）
-- コントロールパネルの個人設定や画面のプロパティで、テーマや配色を変えられます
+**Looks**
+- Each Windows' own logon screen (optional), lock screen and screen savers
+- Themes and colors from Control Panel's Personalization or Display Properties
 
-**Linux との統合**
-- Linux のアプリが Windows のウィンドウデザインと統合され、タスクバー、Alt+Tab、スタートメニューから使えます
-- 「ファイル名を指定して実行」（Win+R）に `firefox` のように打つと、Linux のコマンドが起動します
-- トレイアイコン（libappindicator の StatusNotifierItem と XEmbed）は通知領域に表示されます。ネットワーク、音量、バッテリーのアイコンも出ます
-- Linux のアプリの通知（libnotify）は、そのアプリのトレイアイコン（無ければアプリのアイコン）のバルーンで表示されます
-- コントロール パネルで Linux の設定が可能です（日付と時刻、画面、サウンド、マウス、キーボード、電源、ネットワーク、ユーザー アカウントなど）
-- USB メモリの自動マウント、.iso のマウント、ネットワーク ドライブと共有フォルダ、プリンタ（CUPS）
-- 日本語入力（fcitx5 + Mozc）、ウィンドウのスナップ、画面の拡大（DPI）
+**Working with Linux**
+- Linux applications get Windows' window design and work from the taskbar, Alt+Tab and the Start menu
+- Linux commands start from the Run dialog (Win+R): type `firefox`, for example
+- Tray icons (libappindicator's StatusNotifierItem and XEmbed) show in the notification area, with network, volume and battery icons
+- Linux applications' notifications (libnotify) appear on the application's tray icon, or with the application icon when it has none
+- Control Panel configures Linux: date and time, display, sound, mouse, keyboard, power, network, user accounts and more
+- USB drives mounted with drive letters, .iso images, network drives and shared folders, printers (CUPS)
+- Japanese input (fcitx5 + Mozc), window snapping, larger text (DPI)
 
-**Windows のアプリ**
-- Wine 11.0（WoW64）で 32bit と 64bit のアプリが動き、ショートカットはスタートメニューに入ります
-- XP と Windows 2000 の Windows Media Player で、音楽と動画（MP3、WMV、AVI、MPEG）を再生できます
-- Windows 7 の付箋、Snipping Tool、ペイントなどの標準アプリが使えます
+**Windows applications**
+- Wine 11.0 (WoW64) runs 32-bit and 64-bit applications; their shortcuts go into the Start menu
+- Windows Media Player in XP and Windows 2000 plays music and video (MP3, WMV, AVI, MPEG)
+- Windows 7's own programs work, such as Sticky Notes, the Snipping Tool and Paint
 
-**そのほか**
-- Wayland のセッション（パッチを当てた labwc）。モニターごとの倍率が使えます（[docs/wayland.md](docs/wayland.md)）
-- ARM64 のマシンでも動きます（実験的。Box64 が必要）
+**Also**
+- A Wayland session (a patched labwc) with per-monitor scaling ([docs/wayland.md](docs/wayland.md), Japanese)
+- It also runs on ARM64 (experimental; needs Box64)
 
-それぞれの詳しいことは [docs/](docs/README.md) にあります。
+The details are in [docs/](docs/README.md) (Japanese).
 
-## 導入
+## Install
 
-### 用意するもの
+### What you need
 
-- Debian 13・12、Ubuntu 24.04・26.04、Fedora 45、Arch Linux のいずれか（NixOS は[実験的](docs/nixos.md)。主に確認しているのは Debian 13。ほかのディストリビューションでも、各シェルのインストール、ログイン、スタートメニューやアプリの起動まで確認）
-- 使うシェル用の ISO（[上の表](#これは何)のもの。ReactOS を利用する場合は不要）
+- Debian 13 or 12, Ubuntu 24.04 or 26.04, Fedora 45, or Arch Linux (NixOS is [experimental](.github/readme/nixos.en.md); mainly tested on Debian 13; on the others, each shell's install, logon, Start menu and starting applications are tested)
+- The ISO for the shell (see [the table above](#what-it-is); not needed for ReactOS)
 
-### 入れ方
+### Steps
 
-ログインして使うユーザーで、次の順に進めます。
+As the user who will log in:
 
-**1. 取得する**（`v0.22.0` は最新のリリースです）
+**1. Get it** (`v0.22.0` is the latest release)
 
 ```sh
 git clone --branch v0.22.0 https://github.com/win4wine/win4wine.git ~/win4wine
 cd ~/win4wine
 ```
 
-**2. 導入スクリプトを実行する**（シェルごとに次のどれか。ISO のパスはお手元のものに）
+**2. Run the setup script** (one of these, with the path of your ISO)
 
-| シェル | コマンド |
+| Shell | Command |
 |---|---|
 | Windows XP | `scripts/setup.sh --shell xp --media /path/to/xp.iso --greeter` |
 | Windows 2000 | `scripts/setup.sh --shell win2k --media /path/to/win2k.iso --greeter` |
 | Windows 7 | `scripts/setup.sh --shell win7 --media /path/to/win7.iso --greeter` |
 | ReactOS | `scripts/setup.sh --shell reactos --greeter` |
 
-`--greeter` はログオン画面もそのシェルのものにします（付けなければ、今のログイン画面のまま）。
-リリースのタグからなら、ビルド済みのものを取得します（master からインストールする場合は Wine などをビルドするので、その分のストレージと時間が必要になります）。
+`--greeter` makes the login screen the shell's own too (without it, the current login screen stays).
+From a release's tag, everything is downloaded already built (installing from master builds Wine and more, which needs the disk space and time for it).
 
-**3. 再起動する**
+**3. Reboot**
 
-ログイン画面でセッション（「Windows 2000 Shell (Wine, X11)」など）を選んで入ります。
+Choose the session ("Windows 2000 Shell (Wine, X11)" and so on) at the login screen.
 
-### もっと詳しく
+### More
 
-- オプション、テーマや文字の大きさの変更: [INSTALL.md](INSTALL.md)
-- アップデート、シェルの切り替え: スタートメニューの「win4wine の設定」（[INSTALL.md の「アップデート」](INSTALL.md#アップデート)）
-- アンインストール、GDM などに戻す: [INSTALL.md の「アンインストール」](INSTALL.md#アンインストール)
-- リリースは [Releases](https://github.com/win4wine/win4wine/releases) のタグ（`vX.Y.Z`）です。master は開発中で、動かないことがあります。
+- Options, changing the theme or the text size: [INSTALL.en.md](.github/readme/INSTALL.en.md)
+- Updating, switching shells: "win4wine Settings" in the Start menu ([Updating](.github/readme/INSTALL.en.md#updating))
+- Uninstalling, back to GDM and the like: [Uninstall](.github/readme/INSTALL.en.md#uninstall)
+- Releases are the tags (`vX.Y.Z`) on the [Releases](https://github.com/win4wine/win4wine/releases) page; master is work in progress and may not work.
 
-## 注意
+## Caution
 
 > [!WARNING]
-> - **Windows の ISO はご自身で入手してください。** このリポジトリにも導入スクリプトにも、Microsoft のファイルを取得する処理はありません。
->   ISO と取り出したファイルの扱いは、Microsoft の使用許諾に従ってください。
-> - **利用は自己責任でお願いします。** データの損失や不具合について、作者は責任を負いません。
-> - Microsoft とも Wine プロジェクトとも関係のない、非公式のプロジェクトです。
-> - 確認しているのは日本語版と英語版のメディアだけです。ほかの言語のメディアは英語版と同じ設定で入れます（`setup.sh` は警告を出して続けます）。
+> - **Get the Windows ISOs yourself.** Neither this repository nor the setup script downloads any Microsoft files.
+>   Use the ISOs and the extracted files as Microsoft's license allows.
+> - **Use at your own risk.** The author is not responsible for data loss or other problems.
+> - An unofficial project, not affiliated with Microsoft or the Wine project.
+> - Only Japanese and English media have been tried. Media in other languages are set up as English ones (`setup.sh` warns and continues).
 
-## 仕組み
+## How it works
 
 ```text
-LightDM ─ ログオン画面 (greeter/)
-   └─ シェルのセッション (session/supervisor.c)
-        ├─ Wine 11.0 + パッチ (wine/patches/)
-        │    └─ explorer.exe, shell32.dll, …（ISO から取り出したもの。ReactOS のシェルでは ReactOS のもの）
-        ├─ bridge-wm: X11 のウィンドウマネージャー + Win32 の代理ウィンドウ (bridge-wm/)
-        │    （Wayland のセッションでは、ウィンドウマネージャーの代わりにパッチを当てた labwc。wayland/）
-        └─ fcitx5 + Mozc, トレイと通知の仲介 (bridge-wm/tray.c, session/notify.c)
+LightDM ─ logon screen (greeter/)
+   └─ the shell's session (session/supervisor.c)
+        ├─ Wine 11.0 + patches (wine/patches/)
+        │    └─ explorer.exe, shell32.dll, … (extracted from the ISO; ReactOS's in the ReactOS shell)
+        ├─ bridge-wm: an X11 WM + Win32 proxy windows (bridge-wm/)
+        │    (Wayland session: a patched labwc instead of the WM, wayland/)
+        └─ fcitx5 + Mozc, tray and notification bridge (bridge-wm/tray.c, session/notify.c)
 ```
 
-仕組みや設計の詳しい説明は [docs/](docs/README.md) にまとめています。
+The design documents are in Japanese; [docs/README.md](docs/README.md) lists them.
 
-## 似たプロジェクト
+## Similar projects
 
-- [loss32](https://loss32.org/): Wine の上の Win32 のソフトウェアだけでデスクトップを作る Linux ディストリビューションの計画です。
-  ReactOS の部品も使います。win4wine が 本物の Windows のシェルを Debian の上で動かすのに対し、loss32 は自由なソフトウェアだけで作ります。
+- [loss32](https://loss32.org/): a planned Linux distribution whose desktop is made only of Win32 software on Wine,
+  with parts of ReactOS. While win4wine runs Windows' own shells on Debian, loss32 is built from free software only.
 
-## 守っていること
+## Ground rules
 
-- Windows 由来のバイナリには手を加えません。違いは Wine とその周辺で吸収します。
-- Microsoft のバイナリを逆アセンブルしません。挙動は公開 API と、実際の Windows の上で動かす自作のプローブで調べています。
-- 流出した Windows のソースコードを使いません。
-- Microsoft のファイル、取り出したもの、Wine の prefix は、Git 管理外の `localres/` と `.local/` にだけ置きます。
+- Binaries from Windows are never modified; differences are handled in Wine and around it.
+- Microsoft binaries are never disassembled. Behavior is studied through public APIs and our own probes on real Windows.
+- Leaked Windows source code is never used.
+- Microsoft files, extracted files and prefixes live only in `localres/` and `.local/`, which Git ignores.
 
-## 貢献してくださった方
+## Contributors
 
-不具合の報告や PR の出し方は [CONTRIBUTING.md](CONTRIBUTING.md) にあります。
+[CONTRIBUTING.md](CONTRIBUTING.md) tells how to report a bug or send a pull request.
 
-- [AshesTom](https://github.com/AshesTom) さん（[フォーク](https://github.com/AshesTom/win4wine)）: XP の画面のプロパティ、
-  サウンド、キーボードの配列、通知領域の XP のアイコン、スタートメニューの左の列、Internet Explorer 6 と Windows Media Player 9、
-  起動中のようこそ画面、タイトルバーのアニメーションと小さいアイコン、Arch Linux への対応、`xp.sh` など。
-- [tslmy](https://github.com/tslmy) さん: ARM64 のマシンで Box64 を通して Wine を動かす `scripts/box64-wine.sh`、Windows 7 のごみ箱が開くようにした修正（Wine のパッチ `dlls-win7-shell-imports` の NdrStubCall3）。
-- [youp211](https://github.com/youp211)（Mason Bramer）さん: 英語版の Windows 7 のメディアで見つけた、Windows 7 のシェルとログオン画面などの 14 件の修正。
-- [yuyukkuri](https://github.com/yuyukkuri) さん: Windows 2000 のシェル（PR #14。取り出し、prefix、Wine のパッチ、ログオン画面などの元になりました）。
-- [JAAYapps](https://github.com/JAAYapps) さん: Windows 7 の拡大鏡（PR #44。Wine のパッチ `dlls-win7-magnifier` と `win32u-external-alpha-zero-layered`）。
-- [leap0x7b](https://github.com/leap0x7b) さん: Linux のアプリの通知（libnotify）をシェルのバルーンで出す仕組み（`session/notify.c`）とトレイアイコンの修正（PR #45）、X11 のウィンドウのフォーカスと枠の修正（PR #37）。
-- [chrisnew](https://github.com/chrisnew)（Christian R.）さん（[LunaticOS](https://github.com/chrisnew/LunaticOS)）: C 版の WM（`bridge-wm/wm.c`）、応答しないプログラムのゴーストウィンドウと「プログラムの終了」、Linux のダイアログの枠、全画面、Alt+Tab の並び、Wine の修正（[docs/patches.md](docs/patches.md) で「LunaticOS」と書いたもの）、USB メモリとディスクイメージ、ネットワークドライブと共有、ユーザーアカウントとアクセス権、プリンタ、スクリーンセーバーとロック画面ほか。
+- [AshesTom](https://github.com/AshesTom) ([fork](https://github.com/AshesTom/win4wine)): XP's Display Properties,
+  sounds, keyboard layouts, XP's own notification area icons, the Start menu's left column, Internet Explorer 6 and
+  Windows Media Player 9, the welcome screen while the shell starts, caption animation and small icons, Arch Linux
+  support, `xp.sh` and more.
+- [tslmy](https://github.com/tslmy): running Wine under Box64 on ARM64 machines (`scripts/box64-wine.sh`), and the fix that opens the Windows 7 Recycle Bin (NdrStubCall3 in the Wine patch `dlls-win7-shell-imports`).
+- [youp211](https://github.com/youp211) (Mason Bramer): fourteen fixes to the Windows 7 shell, its logon screen and more, found with English Windows 7 media.
+- [yuyukkuri](https://github.com/yuyukkuri): the Windows 2000 shell (PR #14, the base of its extraction, prefix, Wine patches, logon screen and more).
+- [JAAYapps](https://github.com/JAAYapps): the Windows 7 Magnifier (PR #44, Wine patches `dlls-win7-magnifier` and `win32u-external-alpha-zero-layered`).
+- [leap0x7b](https://github.com/leap0x7b): Linux applications' notifications (libnotify) shown as the shell's balloons (`session/notify.c`) and tray icon fixes (PR #45), and fixes for X11 window focus and decorations (PR #37).
+- [chrisnew](https://github.com/chrisnew) (Christian R.; [LunaticOS](https://github.com/chrisnew/LunaticOS)): the WM in C (`bridge-wm/wm.c`), ghost windows and End Program for programs that do not answer, frames for Linux dialogs, full screen, Alt+Tab's order, Wine fixes (marked "LunaticOS" in docs/patches.md), USB sticks and disc images, network drives and sharing, user accounts and access rights, printers, screen savers and the lock screen, and more.
 
-## ライセンス
+## License
 
-[LGPL-2.1-or-later](LICENSE)（Wine と同じ）です。対象はこのリポジトリのコードとパッチだけです。
-ただし `wayland/patches/labwc/` は labwc と同じ GPL-2.0-only、`wayland/patches/wlroots/` は wlroots と同じ MIT です。
-Windows XP、Windows 7、Windows 2000 のファイルと、スクリーンショットに写っているそれらの画面の著作権は Microsoft にあります。
-ReactOS のシェルで使う ReactOS のファイルは、ReactOS のライセンス（GPL-2.0-or-later、DLL の多くは LGPL-2.1-or-later）に従います。
+[LGPL-2.1-or-later](LICENSE), the same as Wine. It covers only the code and patches in this repository,
+except `wayland/patches/labwc/` (GPL-2.0-only, as labwc) and `wayland/patches/wlroots/` (MIT, as wlroots).
+The Windows XP, Windows 7 and Windows 2000 files, and their screens in the screenshots, are copyrighted by Microsoft.
+The ReactOS files that the ReactOS shell uses are under ReactOS's licenses (GPL-2.0-or-later; most of its DLLs LGPL-2.1-or-later).
