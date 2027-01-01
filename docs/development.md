@@ -155,7 +155,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/bridge_integration.py` | WM と proxy と XP のシェル |
 | `tests/native_frames.py` | Linux のウィンドウの XP の枠（Luna とクラシック） |
 | `tests/xterm_redraw.py`, `tests/wm_latency.py` | 再描画と遅れ |
-| `tests/wayland_compositor.py` | Wayland のセッションの labwc を Wine なしで（入れ子、倍率 1.5）: X の空間、作業領域、IPC、枠の対応、重なり順（キーやクリックで並べ直さないことも）、最大化、最前面。`DISPLAY`（Xvfb）と `LABWC` を渡します |
+| `tests/wayland_compositor.py` | Wayland のセッションの labwc を Wine なしで（入れ子、倍率 1.5）: X の空間、作業領域、IPC、枠の対応、重なり順（キーやクリックで並べ直さないことも）、最大化、最前面。`DISPLAY`（Xvfb）と `LABWC` を渡します。PR と master では CI（`.github/workflows/wayland.yml`）が実行します |
 | `tests/tray_host.py` | トレイの仲介（StatusNotifierItem と XEmbed。libappindicator のオブジェクト パスの登録、通知と対応させる PID と Id も） |
 | `tests/tray_takeover.py` | 終わったセッションの tray から watcher と登録済みの項目を引き継ぐこと、まだ動いているセッションの tray には譲ること |
 | `tests/notifications.py` | 通知の仲介（libnotify の `org.freedesktop.Notifications`: markup、アプリのアイコンと通知の画像、送り主の PID、操作、timeout、`CloseNotification`、`*.notify` のコマンド） |

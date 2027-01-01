@@ -1,0 +1,47 @@
+# The Wayland session's compositor: the patched labwc, built as scripts/setup.sh
+# does on Debian 13 (wayland/build.sh), and its test, on Xvfb and without Wine.
+name: Wayland
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: wayland-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compositor:
+    runs-on: ubuntu-24.04
+    container: debian:trixie
+    timeout-minutes: 30
+    steps:
+      # git first: without it, the checkout has no .git, which the builds read
+      - name: Git
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
+
+      - uses: actions/checkout@v4
+
+      - name: Packages
+        run: |
+          # The first five lines are scripts/setup.sh's for --wayland, the rest is for the test
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends golang-go \
+            build-essential pkg-config meson ninja-build wayland-protocols libwayland-dev libxkbcommon-dev libxml2-dev \
+            libcairo2-dev libpango1.0-dev libglib2.0-dev libinput-dev libpixman-1-dev libpng-dev librsvg2-dev libdrm-dev \
+            libgbm-dev libegl-dev libgles-dev libseat-dev libdisplay-info-dev libliftoff-dev liblcms2-dev hwdata \
+            libxcb1-dev libxcb-{composite0,dri3,errors,ewmh,icccm4,present,randr0,render0,render-util0,res0,shm0,xfixes0,xinput}-dev \
+            xwayland wlr-randr libsystemd-dev \
+            xvfb xauth python3-xlib foot
+        shell: bash
+
+      - name: Build
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          JOBS=$(nproc) wayland/build.sh
+
+      - name: Test
+        run: xvfb-run -a -s '-screen 0 1400x900x24' python3 -u tests/wayland_compositor.py
