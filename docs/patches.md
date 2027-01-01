@@ -167,6 +167,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-caption-icon-and-pushed-colors` | win32u: 大きいアイコンだけを設定した窓の題名の帯に、そのアイコンの 16x16 の絵を使う（前は大きい絵を縮めていた。タスク マネージャーなど）。DrawCaptionTemp の押されたボタンは、面とハイライトの色を 1 ピクセルずつ交互に塗る（前は 2 つの色の OR で、暗い配色で違う色になった）。窓もアイコンも無ければアイコンを描かない。Windows 2000、XP、7 で測った | `tests/win2k-looks.c` |
 | `user32-mdi-title-created-maximized` | user32: 最大化した状態で作られた MDI の子の窓の題も、親の窓の題に入れる（「プログラム - [文書]」）。Windows 2000、XP、7 と同じ | `tests/win2k-looks.c` |
 | `comctl32-status-bar-move-repaint` | comctl32: 窓の大きさに合わせて動いたステータス バーの、元の場所を描き直す（前はタスク マネージャーなどで、窓を広げると跡が残った）。Windows 2000 と XP と同じ | `tests/menu-owner-draw.c` |
+| `propsys-PSPropertyBag_ReadDWORD` | propsys: `PSPropertyBag_ReadDWORD` を足す。`IPropertyBag::Read` を VT_UI4 で 1 回呼び、文字列は 10 進か 0x の数として読んで下位 32 ビットを返し、ほかの型は `VariantChangeType` で VT_UI4 にする。失敗したら値は変えない（Windows 8.1 で測った。`tests/property-bag-read-dword.c`、`tests/property-bag-dword-types.c`）。前は無く、Windows 8.1 の shell32 がユーザーのフォルダーの中のフォルダーを開くときに呼んで止まっていた | すべて |
 
 ### `shell-base`: 外部シェルの基盤
 

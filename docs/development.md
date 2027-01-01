@@ -149,6 +149,8 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/win7_cursors.py ASSETS` | Windows 7 の取り出しに、「マウスのプロパティ」が並べる 12 のポインターの配色（`registry-cursors.reg` の `Control Panel\Cursors\Schemes`）と、それが指す `cursors/` のファイルがある |
 | `tests/path-valid-char.c` | `PathIsValidCharA`・`PathIsValidCharW` の答えを、文字 0〜126 と 127・128・200・255・256・65535 について、クラス 0 と全部のビットで書き出す（`kernelbase-PathIsValidChar-letters`。Windows でも動きます。Windows 8.1 の出力と同じなら正常） |
 | `tests/safe-boot-mode.c [null]` | `GetOsSafeBootMode` を kernel32 と kernelbase のどちらが持つかと、12345 を入れた変数で呼んだ答えを書き出す（`kernelbase-GetOsSafeBootMode`。Windows でも動きます。`null` を付けると NULL で呼ぶ（Windows 8.1 では落ちる）。Windows 8.1 の出力と同じなら正常） |
+| `tests/property-bag-read-dword.c` | 自前のプロパティ バッグで `PSPropertyBag_ReadDWORD` を 12 通りの答えで呼び、`Read` に渡された名前、VARIANT の型、エラー ログと、返り値と値を書き出す（`propsys-PSPropertyBag_ReadDWORD`。Windows でも動きます。Windows 8.1 の出力と同じなら正常） |
+| `tests/property-bag-dword-types.c` | 30 通りの VARIANT について、`PSPropertyBag_ReadDWORD`、`VariantToUInt32`、`PropVariantToUInt32`、`VariantChangeType` の答えを並べて書き出す（`propsys-PSPropertyBag_ReadDWORD`。Windows でも動きます。Wine の `VariantToUInt32` はスタブなので、Wine では呼ばない。ReadDWORD と VariantChangeType の列が Windows 8.1 と同じなら正常） |
 | `tests/release_tag.py` | 導入の手順（README.md、INSTALL.md と英語版）が、すべて同じ、最新か出すところのリリースのタグを指す |
 | `tests/bridge_integration.py` | WM と proxy と XP のシェル |
 | `tests/native_frames.py` | Linux のウィンドウの XP の枠（Luna とクラシック） |

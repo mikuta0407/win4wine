@@ -1,0 +1,125 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] propsys: Add PSPropertyBag_ReadDWORD
+
+Purpose: in our tests, Windows 8.1's shell32.dll reads a delegate folder's
+InitPropertyBag "Attributes" value with PSPropertyBag_ReadDWORD when it
+parses a folder inside the user files folder. Wine had no such export, so
+those runs stopped with "Unimplemented function
+PROPSYS.dll.PSPropertyBag_ReadDWORD".
+Signature: HRESULT PSPropertyBag_ReadDWORD(IPropertyBag *propBag,
+LPCWSTR propName, DWORD *value), from MSDN (propsys.h).
+Windows behavior: on Windows 8.1 (build 9600, 64-bit), with a property bag
+of our own:
+ - IPropertyBag::Read is called once, with the VARIANT set to VT_UI4 and a
+   NULL error log;
+ - a failing Read returns its error and leaves the value alone;
+ - a VT_BSTR is read as a decimal or 0x number and the low 32 bits are
+   kept ("12abc" gives 12, "-1" gives 4294967295, "0x100000001" gives 1,
+   "1.5" gives 1, "4294967296" gives 0);
+ - text that is not such a number, and every other type, goes through
+   VariantChangeType to VT_UI4, with the same answer and error as calling
+   VariantChangeType directly ("&h10" gives 16, I4 -1 gives 4294967295,
+   I2 -1 gives DISP_E_OVERFLOW, VT_NULL and "abc" give DISP_E_TYPEMISMATCH,
+   R8 3.5 gives 4);
+ - on any failure the value is left alone.
+Wine before: no PSPropertyBag_ReadDWORD in propsys.spec.
+Change: adds it that way, using shlwapi StrToInt64ExW with
+STIF_SUPPORT_HEX for the text, and declares it in propsys.idl.
+Evidence: tests/property-bag-read-dword.c (12 answers) prints the same
+lines on Windows 8.1 and on Wine with this; in
+tests/property-bag-dword-types.c (30 values) the ReadDWORD and
+VariantChangeType columns are the same.
+Not verified against Windows: NULL pointers; 32-bit.
+Scope: all programs.
+---
+ dlls/propsys/Makefile.in    |  2 +-
+ dlls/propsys/propsys.spec   |  1 +
+ dlls/propsys/propsys_main.c | 33 +++++++++++++++++++++++++++++++++
+ include/propsys.idl         |  1 +
+ 4 files changed, 36 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/propsys/Makefile.in b/dlls/propsys/Makefile.in
+index a8661ca..2d72c8d 100644
+--- a/dlls/propsys/Makefile.in
++++ b/dlls/propsys/Makefile.in
+@@ -1,7 +1,7 @@
+ EXTRADEFS = -D_PROPSYS_
+ MODULE    = propsys.dll
+ IMPORTLIB = propsys
+-IMPORTS   = ole32 oleaut32 uuid
++IMPORTS   = ole32 oleaut32 shlwapi uuid
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+diff --git a/dlls/propsys/propsys.spec b/dlls/propsys/propsys.spec
+index 2824545..dd2d9ed 100644
+--- a/dlls/propsys/propsys.spec
++++ b/dlls/propsys/propsys.spec
+@@ -87,6 +87,7 @@
+ @ stdcall PSGetPropertySystem(ptr ptr)
+ @ stub PSGetPropertyValue
+ @ stub PSLookupPropertyHandlerCLSID
++@ stdcall PSPropertyBag_ReadDWORD(ptr wstr ptr)
+ @ stdcall PSPropertyKeyFromString(wstr ptr)
+ @ stdcall PSRefreshPropertySchema()
+ @ stdcall PSRegisterPropertySchema(wstr)
+diff --git a/dlls/propsys/propsys_main.c b/dlls/propsys/propsys_main.c
+index 011c05e..9c3f3e7 100644
+--- a/dlls/propsys/propsys_main.c
++++ b/dlls/propsys/propsys_main.c
+@@ -29,6 +29,7 @@
+ #include "rpcproxy.h"
+ #include "propsys.h"
+ #include "propkey.h"
++#include "shlwapi.h"
+ #include "wine/debug.h"
+ 
+ #include "propsys_private.h"
+@@ -907,3 +908,35 @@ static HRESULT propdesc_get_by_key( const PROPERTYKEY *key, IPropertyDescription
+ 
+     return TYPE_E_ELEMENTNOTFOUND;
+ }
++
++/**********************************************************************
++ *      PSPropertyBag_ReadDWORD                            (PROPSYS.@)
++ */
++HRESULT WINAPI PSPropertyBag_ReadDWORD(IPropertyBag *bag, LPCWSTR name, DWORD *value)
++{
++    VARIANT var, dst;
++    LONGLONG num;
++    HRESULT hr;
++
++    TRACE("%p, %s, %p\n", bag, debugstr_w(name), value);
++
++    VariantInit(&var);
++    V_VT(&var) = VT_UI4;
++    V_UI4(&var) = 0;
++    hr = IPropertyBag_Read(bag, name, &var, NULL);
++    if (FAILED(hr)) return hr;
++
++    /* Text is read as a decimal or 0x number first; the low 32 bits are kept. */
++    if (V_VT(&var) == VT_BSTR && V_BSTR(&var) && StrToInt64ExW(V_BSTR(&var), STIF_SUPPORT_HEX, &num))
++    {
++        *value = (DWORD)num;
++        VariantClear(&var);
++        return S_OK;
++    }
++
++    VariantInit(&dst);
++    hr = VariantChangeType(&dst, &var, 0, VT_UI4);
++    VariantClear(&var);
++    if (SUCCEEDED(hr)) *value = V_UI4(&dst);
++    return hr;
++}
+diff --git a/include/propsys.idl b/include/propsys.idl
+index 1cfcaf3..ee9ca8e 100644
+--- a/include/propsys.idl
++++ b/include/propsys.idl
+@@ -817,6 +817,7 @@ cpp_quote("PSSTDAPI PSGetPropertyDescriptionListFromString(LPCWSTR,REFIID,void *
+ cpp_quote("PSSTDAPI PSRefreshPropertySchema(void);")
+ cpp_quote("PSSTDAPI PSRegisterPropertySchema(LPCWSTR);")
+ cpp_quote("PSSTDAPI PSUnregisterPropertySchema(LPCWSTR);")
++cpp_quote("PSSTDAPI PSPropertyBag_ReadDWORD(IPropertyBag*,LPCWSTR,DWORD*);")
+ 
+ /* TODO: Add remainder of the C api here */
+ 
