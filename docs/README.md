@@ -15,7 +15,7 @@
 | [wayland.md](wayland.md) | Wayland のセッション（試験中）。パッチを当てた labwc、モニターごとの倍率、X11 のセッションとの違い |
 | [original-features.md](original-features.md) | XP には無いオリジナル機能。「ファイル名を指定して実行」から Linux のコマンド、窓の寄せ（`window_snap`、既定でオン） |
 
-使い方と導入は、リポジトリの [README](../README.md) と [INSTALL.md](../INSTALL.md) にあります。
+使い方と導入は、リポジトリの [README](../.github/readme/README.ja.md) と [INSTALL.md](../INSTALL.md) にあります。
 
 ## 記録（history/）
 

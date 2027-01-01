@@ -3,7 +3,7 @@
 **日本語** · [English](.github/readme/INSTALL.en.md)
 
 > [!WARNING]
-> - Windows の ISO はご自身で用意してください。利用は自己責任でお願いします（[README の注意](README.md#注意)）。
+> - Windows の ISO はご自身で用意してください。利用は自己責任でお願いします（[README の注意](.github/readme/README.ja.md#注意)）。
 > - パッケージの追加や、ログイン画面・Samba などの設定変更を行います。仮想マシンや検証用のマシンで試すことをおすすめします（[変更内容の一覧](docs/setup.md#マシンに加える変更)）。
 > - 動作確認は、OS を新規インストールした直後の環境で行っています。
 
