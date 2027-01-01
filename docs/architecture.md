@@ -338,7 +338,9 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   `session/shells.c` が組み立て、supervisor と `win4wine-wine`（`session/wine.c`、`~/.local/bin` に入れます。すべてのユーザー用のインストールでは `/usr/local/bin` にも）が使います。
   `win4wine-wine` は、
   セッションの外から起動した Windows のプログラムもセッションと同じ見た目と動きにします（opt-in が無いと Wine の標準の
-  見た目になります）。セッションの中ではそのまま `wine` を起動します。シェルの Wine が別のインストール（`/opt/win4wine` かチェックアウト）の
+  見た目になります）。セッションの中では、環境を変えずに、そのシェルの `session.json` の
+  Wine をフルパスで起動します。端末の profile が `PATH` を作り直すディストリビューション（Solus）では、`PATH` の先頭が別の Wine になるためです。
+  シェルの Wine が別のインストール（`/opt/win4wine` かチェックアウト）の
   ものなら、そのインストールの `win4wine-wine` に渡します。
   `WIN4WINE_FOLDER_SHELL` はシェルの explorer の名前で、Wine の `explorer.exe`（`explorer C:\パス` など）が開くフォルダを
   シェルの窓に渡します（`explorer-external-folder-shell`。XP、ReactOS、Windows 7 のどのシェルでも）。`control` と `control printers` もシェルの
