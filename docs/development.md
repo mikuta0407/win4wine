@@ -79,6 +79,9 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 
 ## 試験
 
+Wine も Windows のメディアも要らない試験は、`bridge-wm/build.sh` と `w4w/build.sh` の後に `tests/run.sh [名前...]` でまとめて動かせます。
+PR と master では、CI（`.github/workflows/tests.yml`）がこれと、プローブのビルド（`tests/build.sh`）を実行します。
+
 | 試験 | 内容 |
 |---|---|
 | `tests/wm_integration.py` | WM 単体（Alt+Tab、フォーカス、最小化、Windows キーの受け渡し、モーダルのダイアログ、タスクバーから窓へのクリック）。どちらの WM にも使えます |
