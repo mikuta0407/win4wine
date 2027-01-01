@@ -80,6 +80,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 ## 試験
 
 Wine も Windows のメディアも要らない試験は、`bridge-wm/build.sh` と `w4w/build.sh` の後に `tests/run.sh [名前...]` でまとめて動かせます。
+`tests/*.py` を足すと自動で対象になります。Wine や Windows のファイルが要るものは、`tests/run.sh` の `not_here` に書きます。
 PR と master では、CI（`.github/workflows/tests.yml`）がこれと、プローブのビルド（`tests/build.sh`）を実行します。
 
 | 試験 | 内容 |
