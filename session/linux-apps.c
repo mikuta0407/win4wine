@@ -863,39 +863,6 @@ static bool make_icon(const char *name, const char *target)
 
 /* The menu ------------------------------------------------------------------------ */
 
-/* ARGS as one Windows command line (Python's subprocess.list2cmdline). */
-static char *quote(char **args)
-{
-    GString *out = g_string_new(NULL);
-    for (char **a = args; *a; a++) {
-        if (a != args)
-            g_string_append_c(out, ' ');
-        bool needquote = strchr(*a, ' ') || strchr(*a, '\t') || !**a;
-        if (needquote)
-            g_string_append_c(out, '"');
-        size_t backslashes = 0;
-        for (const char *c = *a; *c; c++) {
-            if (*c == '\\')
-                backslashes++;
-            else if (*c == '"') {
-                for (size_t i = 0; i < backslashes * 2; i++)
-                    g_string_append_c(out, '\\');
-                backslashes = 0;
-                g_string_append(out, "\\\"");
-            } else {
-                for (; backslashes; backslashes--)
-                    g_string_append_c(out, '\\');
-                g_string_append_c(out, *c);
-            }
-        }
-        for (size_t i = 0; i < backslashes * (needquote ? 2 : 1); i++)
-            g_string_append_c(out, '\\');
-        if (needquote)
-            g_string_append_c(out, '"');
-    }
-    return g_string_free(out, FALSE);
-}
-
 static char *windows_path_in(const char *prefix, const char *path)
 {
     char *drive = g_build_filename(prefix, "drive_c", NULL);
@@ -1031,7 +998,7 @@ static GHashTable *wanted(void)
         Item *item = g_new0(Item, 1);
         item->link = *directory ? g_strdup_printf("%s\\%s.lnk", directory, link) : g_strdup_printf("%s.lnk", link);
         item->launcher = launcher_name(file_id);
-        item->arguments = quote(args);
+        item->arguments = list2cmdline(args);
         char *work = unescape(get(f->entry, "Path") ? get(f->entry, "Path") : "");
         if (work[0] == '/') {
             char *backslashed = replace_chars(work, "/", '\\');
@@ -1199,7 +1166,7 @@ static void save_relaunch(const Menu *m, GHashTable *links)
             continue;
         }
         char *launcher[] = { WINDOWS_STATE "\\linux-launch.exe", NULL };
-        char *quoted = quote(launcher);
+        char *quoted = list2cmdline(launcher);
         char *icon_file = g_strdup_printf("%s/icons/%s.ico", m->state_dir, file_id);
         char *icon = NULL;
         if (g_file_test(icon_file, G_FILE_TEST_IS_REGULAR)) {
@@ -1264,19 +1231,6 @@ static void save_relaunch(const Menu *m, GHashTable *links)
     g_ptr_array_free(rows, TRUE);
     g_ptr_array_free(ids, TRUE);
     g_hash_table_destroy(found);
-}
-
-static bool same_contents(const char *a, const char *b)
-{
-    char *x, *y;
-    gsize nx, ny;
-    bool same = g_file_get_contents(a, &x, &nx, NULL) && g_file_get_contents(b, &y, &ny, NULL) && nx == ny &&
-                !memcmp(x, y, nx);
-    if (same) {
-        g_free(x);
-        g_free(y);
-    }
-    return same;
 }
 
 static bool same_file(const char *a, const char *b)
