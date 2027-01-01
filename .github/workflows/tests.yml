@@ -1,0 +1,50 @@
+# The tests of tests/ that need neither Wine nor a Windows medium (tests/run.sh), and
+# whether the probes for Windows and Wine (tests/*.c) still compile. No path
+# filter: they read scripts/, resources/ and the READMEs too, and take minutes.
+name: Tests
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    # Not in a container: the tests are to run as an ordinary user
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # release_tag.py reads the tags
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24' # Debian 13's, as in wine.yml
+          cache-dependency-path: w4w/go.mod
+
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            $(grep -v '^#' scripts/packages/bridge.txt) xvfb xauth dbus xdotool x11-xserver-utils x11-utils \
+            imagemagick p7zip-full attr acl python3-xlib python3-gi python3-gi-cairo python3-dbus python3-pil gir1.2-gtk-3.0
+
+      - name: Build
+        run: |
+          w4w/build.sh
+          bridge-wm/build.sh
+          .local/bin/w4w extract-reactos .local/assets-reactos
+
+      - name: Tests
+        run: tests/run.sh
+
+      - name: Probes
+        run: tests/build.sh

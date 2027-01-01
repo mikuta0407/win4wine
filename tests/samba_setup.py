@@ -106,7 +106,8 @@ class Configuring(unittest.TestCase):
 
     def test_rule(self):
         rule = polkit_rule('cr')
-        for needed in ('"smbd.service"', '"nmbd.service"', '"start"', '"stop"', 'subject.user == "cr"',
+        d = 'd' if '"smbd.service"' in rule else ''  # Debian's names, where its Samba is installed
+        for needed in (f'"smb{d}.service"', f'"nmb{d}.service"', '"start"', '"stop"', 'subject.user == "cr"',
                        'subject.local', 'subject.active'):
             self.assertIn(needed, rule)
         self.assertNotIn('manage-unit-files', rule)
