@@ -201,7 +201,12 @@ compile "$out/theme-parts-test.exe" "$root/tests/theme-parts.c" -luxtheme -lgdi3
 compile "$out/theme-file-class-test.exe" "$root/tests/theme-file-class.c" -luxtheme -lgdi32 -luser32
 
 # Synthetic strings exercise the source parser without reading theme assets.
-python3 "$root/tests/font_parser.py"
+# It needs Wine's source, which wine/build.sh leaves there.
+if [[ -f $root/.local/wine-upstream/dlls/uxtheme/msstyles.c ]]; then
+    python3 "$root/tests/font_parser.py"
+else
+    echo 'font-parser-test.exe is not built: no Wine source in .local/wine-upstream'
+fi
 
 # Self-authored activation manifest selects the public v6 Button API on XP.
 "${MINGW_WINDRES:-i686-w64-mingw32-windres}" -I "$root/tests" \
