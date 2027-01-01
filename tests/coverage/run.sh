@@ -15,9 +15,10 @@ if [[ -e .local/bridge && ! -e $COVERAGE ]]; then
 fi
 rm -rf -- "$COVERAGE"
 mkdir -p "$COVERAGE"
-(cd w4w && go test -count=1 -coverpkg=./... -coverprofile="$COVERAGE/go.out" ./... > /dev/null)
 w4w/build.sh
 [[ -d .local/assets-reactos ]] || .local/bin/w4w extract-reactos .local/assets-reactos
+# After it: some of these tests read ReactOS's files
+(cd w4w && go test -count=1 -coverpkg=./... -coverprofile="$COVERAGE/go.out" ./... > /dev/null)
 gcc -O2 -Wall -Wextra -c -o "$COVERAGE/flush.o" tests/coverage/flush.c
 (
     PATH=$PWD/tests/coverage:$PATH
