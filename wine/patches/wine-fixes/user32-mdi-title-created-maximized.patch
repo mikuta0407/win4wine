@@ -1,0 +1,25 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: The title of an MDI child that is created maximized is in the frame's title
+
+Purpose: "Program - [Document]" in the title bar from the start.
+Windows behavior: creating a child with WS_MAXIMIZE adds its title to the
+frame's title (Windows 2000, XP and 7).
+Wine before: the title was read from the active child, which is not set yet at
+that time, so the frame kept its own title alone.
+Change: read it from the maximized child.
+Evidence: tests/win2k-looks.c on Windows 2000 SP4, XP SP3 and 7 SP1.
+Scope: every program.
+---
+diff --git a/dlls/user32/mdi.c b/dlls/user32/mdi.c
+--- a/dlls/user32/mdi.c
++++ b/dlls/user32/mdi.c
+@@ -958,7 +977,8 @@
+ 	    if( i_frame_text_length + 6 < MDI_MAXTITLELENGTH )
+             {
+ 		lstrcatW( lpBuffer, L" - [" );
+-                if (GetWindowTextW( ci->hwndActiveChild, lpBuffer + i_frame_text_length + 4,
++                /* the active child may not be set yet for one that is created maximized */
++                if (GetWindowTextW( ci->hwndChildMaximized, lpBuffer + i_frame_text_length + 4,
+                                     MDI_MAXTITLELENGTH - i_frame_text_length - 5 ))
+                     lstrcatW( lpBuffer, L"]" );
+                 else

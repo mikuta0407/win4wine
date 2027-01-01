@@ -437,17 +437,6 @@ static GPtrArray *files(const char *prefix)
     return names;
 }
 
-static bool same_contents(const char *a, const char *b)
-{
-    char *x = NULL, *y = NULL;
-    gsize nx, ny;
-    bool same = g_file_get_contents(a, &x, &nx, NULL) && g_file_get_contents(b, &y, &ny, NULL) && nx == ny &&
-                !memcmp(x, y, nx);
-    g_free(x);
-    g_free(y);
-    return same;
-}
-
 /* SOURCE to TARGET through TARGET's ".tmp" name, with SOURCE's mode. */
 static bool copy_file(const char *source, const char *target)
 {

@@ -72,14 +72,17 @@ static gboolean write_ipc(const char *name, const char *data)
     return done;
 }
 
-/* "NUMBER KIND" for the proxy, which acts on a number it has not seen yet:
- * one far from the WM's own count, which starts at 1 with the session. */
-static gboolean tell_proxy(const char *kind)
+/* A line with KIND for the proxy, after those of the WM. */
+static void tell_proxy(const char *kind)
 {
-    char *line = g_strdup_printf("%u %s\n", (1u << 30) + (unsigned)(g_get_real_time() / 1000 % (1u << 30)), kind);
-    gboolean done = write_ipc("shellkeys.tsv", line);
-    g_free(line);
-    return done;
+    char *path = g_build_filename(ipc, "shellkeys.tsv", NULL);
+    FILE *file = fopen(path, "a");
+    if (file) {
+        fprintf(file, "%s\n", kind);
+        fclose(file);
+    } else
+        fprintf(stderr, NAME ": cannot write %s\n", path);
+    g_free(path);
 }
 
 static void change_password(void)

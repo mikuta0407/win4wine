@@ -646,7 +646,8 @@ session.json の `shutdown_command`/`reboot_command`（既定 `systemctl powerof
 
 **判断: 利用者メディアの Bliss.jpg と beach.bmp を抽出し、XP と同じ場所へ無改変で置く。**
 XP は JPEG の壁紙を自分で Wallpaper1.bmp に変換して表示し、変換がないと HTML の Active Desktop に切り替わる
-（mshtml を無効にしているため白画面になった）。自作の `prefix/wallpaper-convert.c` が Wine の WIC で同じ変換を
+（当時は mshtml を無効にしていたため白画面になった。今は XP の mshtml が表示する。アイコンを隠したデスクトップも
+このページで、`.htt` の登録と `urlmon-filter-mime-type`、`urlmon-filter-release` が要る）。自作の `prefix/wallpaper-convert.c` が Wine の WIC で同じ変換を
 行い、0056 が XP Explorer の process での読み込みと WallpaperStyle 2（拡大）を描く。元の画像は変更しない。
 registry profile 15/16 は壁紙設定と `LogonType=1`（ようこそ画面）を一度だけ入れる。実XP参照機と同じく
 Start のユーザー画像と「終了オプション」、XP の「コンピュータの電源を切る」ダイアログになる。

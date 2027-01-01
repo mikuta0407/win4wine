@@ -37,7 +37,7 @@ The public network gains the property bag, and GetNetwork finds
 the private networks and sets *ppNetwork to NULL when it fails. Strings in
 netprofm.rc (ja.po).
 Scope: the private class is registered only in the Windows 7 shell's
-prefix (prefix/win7.py); the public property bag and GetNetwork fix apply
+prefix (w4w win7); the public property bag and GetNetwork fix apply
 to every prefix.
 ---
  dlls/netprofm/Makefile.in        |    6 +-

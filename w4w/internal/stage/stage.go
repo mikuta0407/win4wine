@@ -293,7 +293,7 @@ func StageMedia(prefix, wine string) {
 		files.Copy(source, target)
 	}
 	// XP converts a JPEG wallpaper to Wallpaper1.bmp; without it, XP's desktop
-	// switches to the HTML Active Desktop that this shell does not provide.
+	// shows it on the page of the HTML Active Desktop instead.
 	// Display Properties' Windows XP theme (luna.theme) names
 	// %WinDir%\web\wallpaper\Bliss.bmp, which XP's setup installs beside Bliss.jpg,
 	// under the name of the XP's language (theme_wallpaper).

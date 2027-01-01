@@ -660,17 +660,7 @@ build_packages() {
         # mingw-w64-binutils adds this folder to PATH, but only from the next login on.
         [[ :$PATH: == *:/usr/share/mingw-w64/bin:* ]] || export PATH=$PATH:/usr/share/mingw-w64/bin
     else
-        # (gettext: msgfmt, for Wine's own programs and dialogs in the session's
-        # language; libxcomposite-dev: Direct3D and OpenGL drawn into child windows,
-        # e.g. Windows 7's card games)
-        debian_install build-essential flex bison pkg-config gettext gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
-            libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
-            libxcomposite-dev libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev \
-            libpulse-dev libdbus-1-dev libudev-dev libcups2-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-            libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev \
-            libxcb-randr0-dev libxcb-present-dev libxcb-render0-dev libxcb-xfixes0-dev \
-            libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev
+        debian_install $(grep -hv '^#' "$root"/scripts/packages/*.txt)
     fi
 }
 

@@ -51,7 +51,7 @@ index 38a08d3..641e042 100644
 +    UINT length;
 +    BOOL ok;
 +
-+    /* Windows 2000's shell runs its applets in its own copy of rundll32 (prefix/win2k.py). */
++    /* Windows 2000's shell runs its applets in its own copy of rundll32 (w4w win2k). */
 +    if (win4wine_shell() == WIN4WINE_SHELL_WIN2K) lstrcpyW(path, L"C:\\\\win2k\\\\win2k-rundll32.exe");
 +    else
 +    {

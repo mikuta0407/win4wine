@@ -1,0 +1,58 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] urlmon: keep count when a download ends during a read
+
+Purpose: XP's Display Properties crashed now and then when a JPEG was
+picked as the background, mostly the first time that a picture was read.
+Its preview reads the file in one thread and ends the download in another.
+Wine before: BindProtocol's Read released This->protocol if the field was
+NULL after the read, though it had only taken a reference if the field was
+NULL before. Terminate clears the field, so when it ran in between, Read
+gave back a reference that it did not have. The download was then freed
+while the program still used it.
+Change: always hold a reference during the read.
+Evidence: tests/read-terminate.c ends the download from inside a read: one
+reference too few before, the same as after a read now. In a crashed
+rundll32, mshtml's thread was releasing a BindProtocol whose memory was
+already in use for another one.
+Scope: all programs.
+Upstream: good: a small fix, with a probe.
+---
+ dlls/urlmon/bindprot.c |   15 +++++++++------
+ 1 file changed, 9 insertions(+), 6 deletions(-)
+
+diff --git a/dlls/urlmon/bindprot.c b/dlls/urlmon/bindprot.c
+--- a/dlls/urlmon/bindprot.c
++++ b/dlls/urlmon/bindprot.c
+@@ -792,14 +792,18 @@
+         IInternetProtocol *protocol;
+         ULONG cread = 0;
+ 
+-        /* FIXME: We shouldn't need it, but out binding code currently depends on it. */
+-        if(!This->protocol && This->protocol_unk) {
++        /* Another thread may call Terminate during the read, which clears This->protocol. */
++        protocol = This->protocol;
++        if(protocol) {
++            IInternetProtocol_AddRef(protocol);
++        }else {
++            /* FIXME: We shouldn't need it, but out binding code currently depends on it. */
++            if(!This->protocol_unk)
++                return E_ABORT;
+             hres = IUnknown_QueryInterface(This->protocol_unk, &IID_IInternetProtocol,
+                                            (void**)&protocol);
+             if(FAILED(hres))
+                 return E_ABORT;
+-        }else {
+-            protocol = This->protocol;
+         }
+ 
+         if(is_apartment_thread(This))
+@@ -809,8 +813,7 @@
+             This->continue_call--;
+         read += cread;
+ 
+-        if(!This->protocol)
+-            IInternetProtocol_Release(protocol);
++        IInternetProtocol_Release(protocol);
+     }
+ 
+     *pcbRead = read;

@@ -28,6 +28,7 @@ on:
       - 'prefix/**'
       - 'xp-explorer/helpers/**'
       - 'scripts/bridge-package.sh'
+      - 'scripts/packages/**'
       - '.github/workflows/wine.yml'
 
 concurrency:
@@ -40,23 +41,17 @@ jobs:
     container: debian:trixie
     timeout-minutes: 300
     steps:
-      - name: Packages
-        run: |
-          apt-get update
-          # The Wine build's packages of scripts/setup.sh, so that this Wine is
-          # configured as a local build is; Go for w4w (Debian 13: 1.24)
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential flex bison pkg-config git ca-certificates gettext \
-            libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxcomposite-dev \
-            libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev \
-            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-            gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
-            libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev \
-            libxcb-randr0-dev libxcb-present-dev libxcb-render0-dev libxcb-xfixes0-dev \
-            libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev libwayland-dev \
-            golang-go xz-utils
+      # git first: without it, the checkout has no .git, which the builds read
+      - name: Git
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
 
       - uses: actions/checkout@v4
+
+      - name: Packages
+        run: |
+          # Go for w4w (Debian 13: 1.24)
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            $(grep -hv '^#' scripts/packages/wine.txt scripts/packages/bridge.txt) golang-go xz-utils
 
       - name: w4w
         run: |
@@ -107,11 +102,7 @@ jobs:
             debian:trixie linux32 bash -euo pipefail -c '
               apt-get update
               DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-                build-essential flex bison pkg-config git ca-certificates gettext \
-                libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxcomposite-dev \
-                libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev \
-                libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
-                gcc-mingw-w64-i686 golang-go xz-utils
+                $(grep -v "^#" scripts/packages/wine.txt) git ca-certificates golang-go xz-utils
               git config --global --add safe.directory /src
               JOBS=$(nproc) WIN4WINE_RELEASE=1 wine/build.sh
               WINE_PACKAGE_SOURCE=no scripts/wine-package.sh "$label" dist
@@ -132,20 +123,15 @@ jobs:
     container: debian:trixie
     timeout-minutes: 60
     steps:
-      - name: Packages
-        run: |
-          apt-get update
-          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-            build-essential pkg-config git ca-certificates \
-            libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev libxcomposite-dev \
-            libfreetype-dev libfontconfig-dev libasound2-dev libpulse-dev libdbus-1-dev libudev-dev libcups2-dev \
-            gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 \
-            libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev \
-            libxcb-randr0-dev libxcb-present-dev libxcb-render0-dev libxcb-xfixes0-dev \
-            libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev libwayland-dev \
-            golang-go xz-utils
+      - name: Git
+        run: apt-get update && apt-get install -y --no-install-recommends git ca-certificates
 
       - uses: actions/checkout@v4
+
+      - name: Packages
+        run: |
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            $(grep -v '^#' scripts/packages/bridge.txt) golang-go xz-utils
 
       - name: Bridge
         run: |
