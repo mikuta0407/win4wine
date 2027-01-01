@@ -36,6 +36,7 @@ jobs:
       - name: Wine
         if: steps.wine.outputs.cache-hit != 'true'
         run: |
+          mkdir -p .local # docker makes it 0700, and the session's user reads .local/bridge
           docker build --target dist --output .local/dist .
           mkdir -p .local/wine-stage/src/.local
           mv .local/dist/wine-install .local/wine-stage/src/.local/
