@@ -18,7 +18,7 @@
  *   name" changes it alone, as in XP.
  * - A new account's login name is made from the name typed (login_name()). It
  *   has no password until one is made for it, and cannot log on before (with
- *   scripts/setup.sh --insecure-allow-no-password it can, as in XP). Without that
+ *   scripts/setup.sh --retain-xp-insecure-behaviors it can, as in XP). Without that
  *   option "Remove the password" fails with NERR_PasswordTooShort, for which the
  *   page has its own message.
  *   Only the value NoPassword of its key (linuxaccounts.c) says so, since

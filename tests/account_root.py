@@ -145,9 +145,9 @@ class Machine:
             path.write_text(f'#!{sys.executable}\n' + COMMAND)
             path.chmod(0o755)
 
-    def allow_no_password(self):
-        """As scripts/setup.sh --insecure-allow-no-password."""
-        (self.dir / 'etc/win4wine/allow-no-password').write_text('')
+    def retain_xp_insecure_behaviors(self):
+        """As scripts/setup.sh --retain-xp-insecure-behaviors."""
+        (self.dir / 'etc/win4wine/retain-xp-insecure-behaviors').write_text('')
 
     def locked(self):
         """The accounts the logon screens are told have no password yet."""
@@ -229,8 +229,8 @@ class Accounts(unittest.TestCase):
         self.assertEqual(self.machine.locked(), [])
 
     def test_add_without_password_where_allowed(self):
-        # --insecure-allow-no-password: as on XP, it logs on without one.
-        self.machine.allow_no_password()
+        # --retain-xp-insecure-behaviors: as on XP, it logs on without one.
+        self.machine.retain_xp_insecure_behaviors()
         self.assertEqual(self.answer(['add', 'anna', 'Anna'], '\n'), ['ok', ''])
         self.assertEqual([argv for argv, _ in self.machine.calls][1:],
                          [['/usr/bin/passwd', '-d', 'anna'], ['/usr/bin/pdbedit', '-x', '-u', 'anna']])
@@ -239,7 +239,7 @@ class Accounts(unittest.TestCase):
         self.assertEqual(self.machine.locked(), [])
 
     def test_half_made_add_without_password_is_undone(self):
-        self.machine.allow_no_password()
+        self.machine.retain_xp_insecure_behaviors()
         self.machine.fail['passwd'] = (1, 'passwd: broken')
         self.assertEqual(self.answer(['add', 'anna', 'Anna'], '\n')[:2], ['error', str(UNEXP_NET_ERR)])
         self.assertNotIn('anna', self.names())
@@ -272,11 +272,11 @@ class Accounts(unittest.TestCase):
         self.assertIn('anna', self.machine.smb)
         self.assertEqual(len(self.machine.calls), calls)
         # Only a file allows it, not a link that someone made.
-        (self.machine.dir / 'etc/win4wine/allow-no-password').symlink_to('/dev/null')
+        (self.machine.dir / 'etc/win4wine/retain-xp-insecure-behaviors').symlink_to('/dev/null')
         self.assertEqual(self.answer(['nopassword', 'anna'])[:2], ['error', str(PASSWORD_TOO_SHORT)])
 
     def test_no_password_where_allowed(self):
-        self.machine.allow_no_password()
+        self.machine.retain_xp_insecure_behaviors()
         self.answer(['add', 'anna', 'Anna'], 'pw\n')
         self.assertIn('anna', self.machine.smb)
         self.assertEqual(self.answer(['nopassword', 'anna']), ['ok', ''])

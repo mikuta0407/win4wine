@@ -53,7 +53,7 @@ Both ask for an administrator's password. Only switching to the login screen of 
 
 Accounts made in User Accounts can log in to Linux too. They are locked, and cannot log in, until a password is set. "Remove the password" does not work.
 
-To let accounts log in without a password, as on XP, give `scripts/setup.sh` the option `--insecure-allow-no-password`. Anyone who can use this machine can then log in to such an account (to Linux too) until it gets a password, and "Remove the password" works. The setting is kept in `/etc/win4wine/allow-no-password`, also when you run the script again without the option. Delete the file to go back; give accounts that have no password one first.
+To keep XP behaviour that is insecure, give `scripts/setup.sh` the option `--retain-xp-insecure-behaviors`: accounts without a password can then log in, as on XP. Anyone who can use this machine can then log in to such an account (to Linux too) until it gets a password, and "Remove the password" works. The setting is kept in `/etc/win4wine/retain-xp-insecure-behaviors`, also when you run the script again without the option. Delete the file to go back; give accounts that have no password one first.
 
 The home folder of an account deleted with "Keep Files" stays, as a folder that only root can read.
 
@@ -162,7 +162,7 @@ When you switch shells, the next login exchanges only the shell's own part of th
 | `--build-wine` | build Wine also from a release |
 | `--jobs N` | parallel jobs of the build (the number of CPUs by default) |
 | `--no-shadowfb` | leave a virtual machine's screen setting alone |
-| `--insecure-allow-no-password` | let [accounts without a password](#administrators-helpers) log in |
+| `--retain-xp-insecure-behaviors` | keep XP behaviour that is insecure: [accounts without a password](#administrators-helpers) can log in |
 | `--box64-libs DIR` | on ARM64, x86-64 libraries to use instead of the downloaded ones |
 
 ## Configuration file

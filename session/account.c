@@ -13,7 +13,7 @@
  *   op=delete    name=, files=delete (the home folder too; without it, it stays)
  *   op=password  name=, password=
  *   op=nopassword name=   (takes the password away, where scripts/setup.sh
- *                --insecure-allow-no-password allows it; an empty password= is refused)
+ *                --retain-xp-insecure-behaviors allows it; an empty password= is refused)
  *   op=fullname  name=, fullname=
  *   op=group     action=add|remove, group=sudo|users, name=
  *   op=logon     welcome=on|off, switching=on|off (XP's logon options)
@@ -58,7 +58,7 @@
  * says that the change may have been made or may still happen.
  *
  * For tests: WIN4WINE_ACCOUNT_HELPER stands for the root helper's path,
- * WIN4WINE_ACCOUNT_ALLOW for /etc/win4wine/allow-no-password's, and
+ * WIN4WINE_ACCOUNT_ALLOW for /etc/win4wine/retain-xp-insecure-behaviors's, and
  * WIN4WINE_ACCOUNT_TIMEOUT, WIN4WINE_ACCOUNT_KEEP_IDLE and
  * WIN4WINE_ACCOUNT_KEEP_MOST for the times below, in seconds.
  *
@@ -85,7 +85,7 @@
 
 static const char *HELPER = "/usr/local/libexec/win4wine-account";
 /* Accounts may have no password (session/account-setup.c). */
-static const char *ALLOW_NO_PASSWORD = "/etc/win4wine/allow-no-password";
+static const char *RETAIN_XP_INSECURE = "/etc/win4wine/retain-xp-insecure-behaviors";
 /* Seconds a change may take, and this program waits for it: up to 120 s in the
  * permission prompt's queue, 120 s for the prompt without input, and the time
  * for typing and three attempts. The provider (linuxaccounts.c) waits longer. */
@@ -171,7 +171,7 @@ static char **arguments(GHashTable *request, const char **input, Refusal *why)
     else if (!g_strcmp0(op, "nopassword")) {
         /* The helper refuses it too; this saves the permission prompt. XP's page
          * says for this code that the password policy requires a password. */
-        if (access(ALLOW_NO_PASSWORD, F_OK))
+        if (access(RETAIN_XP_INSECURE, F_OK))
             refuse(why, PASSWORD_TOO_SHORT, "An account needs a password here");
         else
             argv = strv_new("nopassword", name, NULL);
@@ -732,7 +732,7 @@ int main(int argc, char **argv)
     if (helper && *helper)
         HELPER = helper;
     if (g_getenv("WIN4WINE_ACCOUNT_ALLOW"))
-        ALLOW_NO_PASSWORD = g_getenv("WIN4WINE_ACCOUNT_ALLOW");
+        RETAIN_XP_INSECURE = g_getenv("WIN4WINE_ACCOUNT_ALLOW");
     TIMEOUT = seconds_of("WIN4WINE_ACCOUNT_TIMEOUT", TIMEOUT);
     KEEP_IDLE = seconds_of("WIN4WINE_ACCOUNT_KEEP_IDLE", KEEP_IDLE);
     KEEP_MOST = seconds_of("WIN4WINE_ACCOUNT_KEEP_MOST", KEEP_MOST);

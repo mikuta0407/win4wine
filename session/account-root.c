@@ -8,7 +8,7 @@
  *   win4wine-account delete NAME [files]     with "files" the home folder goes too
  *   win4wine-account password NAME           the password on stdin, one line
  *   win4wine-account nopassword NAME         take the password away; refused
- *                                            unless ALLOW_NO_PASSWORD is there
+ *                                            unless RETAIN_XP_INSECURE is there
  *   win4wine-account fullname NAME FULLNAME
  *   win4wine-account group add|remove sudo|users NAME
  *   win4wine-account picture NAME FILE       the logon screen's picture of NAME: FILE is
@@ -26,7 +26,7 @@
  * or nologin's. A new one gets bash and can log on to Linux. (Those made by
  * earlier versions have nologin's: they are for sharing only.) One made without
  * a password stays locked, as useradd leaves it, until it gets one, and no
- * password can be taken away. With ALLOW_NO_PASSWORD it is as on XP: an account
+ * password can be taken away. With RETAIN_XP_INSECURE it is as on XP: an account
  * without a password logs on with none where PAM allows it (pam_unix's nullok,
  * as Debian, Arch and Fedora have it). Neither has a Samba entry, so that they
  * open no shared folder: XP takes no blank password over the network either. To
@@ -67,9 +67,10 @@
 #include <unistd.h>
 
 #define INSTALLED "/usr/local/libexec/win4wine-account"
-/* Accounts may log on without a password, as XP's do: session/account-setup.c
- * makes this file for scripts/setup.sh --insecure-allow-no-password. */
-#define ALLOW_NO_PASSWORD "/etc/win4wine/allow-no-password"
+/* Keep XP behaviour that is insecure: accounts without a password can log on.
+ * session/account-setup.c makes this file for scripts/setup.sh
+ * --retain-xp-insecure-behaviors. */
+#define RETAIN_XP_INSECURE "/etc/win4wine/retain-xp-insecure-behaviors"
 /* The names of the accounts that are locked until they get their first password,
  * for the logon screens (greeter/greeter.c), which cannot read /etc/shadow (SHADOW). */
 #define LOCKED_LIST "/etc/win4wine/no-password-yet"
@@ -556,7 +557,7 @@ static bool allows_no_password(void)
 {
     char path[PATH_MAX];
     struct stat st;
-    path_on(path, ALLOW_NO_PASSWORD);
+    path_on(path, RETAIN_XP_INSECURE);
     return !lstat(path, &st) && S_ISREG(st.st_mode);
 }
 

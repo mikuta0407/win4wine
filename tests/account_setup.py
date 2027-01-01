@@ -23,7 +23,7 @@ NETWORK_HELPER = 'usr/local/libexec/win4wine-network'
 NETWORK_ACTION = 'usr/share/polkit-1/actions/org.win4wine.network.policy'
 SETUP_HELPER = 'usr/local/libexec/win4wine-setup-root'
 SETUP_ACTION = 'usr/share/polkit-1/actions/org.win4wine.setup.policy'
-ALLOW = 'etc/win4wine/allow-no-password'
+RETAIN = 'etc/win4wine/retain-xp-insecure-behaviors'
 LOCKED_LIST = 'etc/win4wine/no-password-yet'
 USER = pwd.getpwuid(os.getuid() or 65534).pw_name
 
@@ -136,29 +136,29 @@ class Accounts(unittest.TestCase):
         self.assertTrue(self.needed())
         self.assertEqual(self.run_setup('--undo', user=None).returncode, 0)  # nothing there to take back
 
-    def test_allow_no_password(self):
+    def test_retain_xp_insecure_behaviors(self):
         self.apply()
-        self.assertFalse(self.path(ALLOW).exists())
-        self.assertEqual(self.run_setup('--check', '--allow-no-password').returncode, 1)
-        self.assertFalse(self.path(ALLOW).exists(), '--check changes nothing')
-        done = self.run_setup('--allow-no-password')
+        self.assertFalse(self.path(RETAIN).exists())
+        self.assertEqual(self.run_setup('--check', '--retain-xp-insecure-behaviors').returncode, 1)
+        self.assertFalse(self.path(RETAIN).exists(), '--check changes nothing')
+        done = self.run_setup('--retain-xp-insecure-behaviors')
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertIn('/' + ALLOW, done.stdout)
-        self.assertEqual(self.path(ALLOW).stat().st_mode & 0o777, 0o644)
-        self.assertEqual(self.run_setup('--check', '--allow-no-password').returncode, 0)
+        self.assertIn('/' + RETAIN, done.stdout)
+        self.assertEqual(self.path(RETAIN).stat().st_mode & 0o777, 0o644)
+        self.assertEqual(self.run_setup('--check', '--retain-xp-insecure-behaviors').returncode, 0)
         # An update, which runs without the option, keeps it.
         self.source.write_bytes(b'changed')
         self.assertTrue(self.apply())
         self.assertFalse(self.needed())
-        self.assertTrue(self.path(ALLOW).exists())
+        self.assertTrue(self.path(RETAIN).exists())
         # Without the file it is over.
-        self.path(ALLOW).unlink()
+        self.path(RETAIN).unlink()
         self.assertFalse(self.needed())
-        self.run_setup('--allow-no-password')
+        self.run_setup('--retain-xp-insecure-behaviors')
         self.path(LOCKED_LIST).write_text('anna\n')
         self.assertEqual(self.run_setup('--undo', user=None).returncode, 0)
-        self.assertFalse(self.path(ALLOW).exists() or self.path(LOCKED_LIST).exists())
-        self.assertEqual(self.run_setup('--undo', '--allow-no-password').returncode, 2)
+        self.assertFalse(self.path(RETAIN).exists() or self.path(LOCKED_LIST).exists())
+        self.assertEqual(self.run_setup('--undo', '--retain-xp-insecure-behaviors').returncode, 2)
 
     def test_user_names(self):
         for name in ('Bad Name', 'no-such-user-win4wine', 'root'):
