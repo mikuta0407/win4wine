@@ -84,6 +84,23 @@ func TestSystemTemplate(t *testing.T) {
 			}
 		}
 	}
+	// The Linux home as the profile, for a new user.
+	p := Prefix{filepath.Join(root, "profile")}
+	for range 2 {
+		if err := p.Prepare("xp", template); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.Readlink(filepath.Join(p.Dir, "drive_c/users/"+me)); got != home {
+			t.Errorf("the profile is %q", got)
+		}
+		if _, err := os.Lstat(filepath.Join(p.Dir, "dosdevices/h:")); err == nil {
+			t.Error("H: is there")
+		}
+		check(t, p.Dir, "drive_c/users/"+me+".WIN4WINE/AppData/a", big)
+		if got, _ := os.Readlink(filepath.Join(p.Dir, "drive_c/users/"+me+".WIN4WINE/Pictures")); got != filepath.Join(home, "Bilder") {
+			t.Errorf("Pictures is %q", got)
+		}
+	}
 	check(t, home, "Bilder/mine/cat.png", "cat")
 	check(t, copied.Dir, "drive_c/windows/system32/new.dll", big)
 	check(t, home, "Bilder/desktop.ini", "Owner="+me+"\r\n")

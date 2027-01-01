@@ -1,7 +1,6 @@
 package shared
 
 import (
-	"bufio"
 	"bytes"
 	"fmt"
 	"io/fs"
@@ -30,6 +29,7 @@ type system struct {
 	Dir  string `json:"dir"` // the template by the name that stays when it is updated
 
 	login, home string
+	profile     bool // the Linux home is the profile (home.go), which has the folders
 }
 
 // linkFrom is the size above which a file is linked. What programs write in
@@ -93,49 +93,17 @@ func (s *system) links(rel string, size int64) bool {
 			strings.HasPrefix(low, "drive_c/program files/") || strings.HasPrefix(low, "drive_c/program files (x86)/"))
 }
 
-// folders are the user's Linux folders by their names in the Windows profile:
-// what ~/.config/user-dirs.dirs says, or the usual names.
-func (s *system) folders() map[string]string {
-	keys := map[string]string{"DESKTOP": "Desktop", "DOCUMENTS": "Documents", "PICTURES": "Pictures",
-		"MUSIC": "Music", "VIDEOS": "Videos", "DOWNLOAD": "Downloads"}
-	found := map[string]string{}
-	for _, name := range keys {
-		found[name] = filepath.Join(s.home, name)
-	}
-	config := os.Getenv("XDG_CONFIG_HOME")
-	if config == "" {
-		config = filepath.Join(s.home, ".config")
-	}
-	f, err := os.Open(filepath.Join(config, "user-dirs.dirs"))
-	if err != nil {
-		return found
-	}
-	defer f.Close()
-	line := regexp.MustCompile(`^\s*XDG_([A-Z]+)_DIR="(.*)"\s*$`)
-	for lines := bufio.NewScanner(f); lines.Scan(); {
-		m := line.FindStringSubmatch(lines.Text())
-		if m == nil || keys[m[1]] == "" {
-			continue
-		}
-		dir := m[2]
-		if rest, ok := strings.CutPrefix(dir, "$HOME"); ok {
-			dir = s.home + rest
-		}
-		// The home folder itself means that there is none.
-		if dir = filepath.Clean(dir); filepath.IsAbs(dir) && dir != filepath.Clean(s.home) {
-			found[keys[m[1]]] = dir
-		}
-	}
-	return found
-}
-
 // personal puts the links to the user's folders into the manifest M; KNOWN is
 // the last one.
 func (s *system) personal(template string, known, m Manifest) error {
 	add := func(path, target string) {
 		m[strings.ToLower(path)] = Entry{Path: path, ID: "link:" + target}
 	}
-	for name, dir := range s.folders() {
+	folders := linuxFolders(s.home)
+	if s.profile {
+		folders = nil
+	}
+	for name, dir := range folders {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
@@ -176,12 +144,18 @@ func (s *system) dress(source, target string) {
 // the shell whose part is in DIR.
 func (s *system) moveOut(dir string, was Manifest) error {
 	places := map[string]string{}
-	for name, target := range s.folders() {
+	for name, target := range linuxFolders(s.home) {
 		places["drive_c/users/"+s.login+"/"+name] = target
 	}
 	if info, err := os.Stat(SharedDocuments); err == nil && info.IsDir() {
 		places["drive_c/users/Public/Documents"] = SharedDocuments
 	}
+	return moveFolders(dir, places, was)
+}
+
+// moveFolders moves what is in the folders of the prefix DIR, the keys of
+// PLACES, to the folders outside that take their place.
+func moveFolders(dir string, places map[string]string, was Manifest) error {
 	for rel, target := range places {
 		source := find(dir, rel)
 		if info, err := os.Lstat(source); err != nil || !info.IsDir() {

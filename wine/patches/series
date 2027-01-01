@@ -577,3 +577,4 @@ window/winex11-win32u-external-minimized-menu-keys.patch
 window/user32-external-taskbar-restore-animation.patch
 shell-base/wineboot-no-update-window.patch
 display/riched20-external-repaint.patch
+shell-base/ntdll-personal-folder-ini.patch

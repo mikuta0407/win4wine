@@ -38,6 +38,10 @@ Wine 自身の管理のプロセスや復旧の経路まで XP の DLL に頼る
   （`.local/shared`）で動かします。シェルごとの prefix（`.local/shells`）はひな形で、その中ではセッションを動かしません。
   シェルを替えるログインで、二つのひな形の違うところだけを入れ替えます（`w4w shared`、[architecture.md](architecture.md)）。
   Windows の版も、シェルのプログラムにだけそのシェルのものを答えます（パッチ `ntdll-program-windows-version`）。
+- デスクトップ環境なので、利用者のフォルダーは一つであるべきです。新しい prefix では `C:\users\名前` を Linux のホームへのリンクにし、
+  シェルとアプリがそこに置くもの（`AppData` など）は隣の `名前.WIN4WINE` に分けます（`w4w/internal/shared/home.go`）。w4w はこのリンクの
+  先を読み書きせず、切り替えの計画がその中を指したら何もせずに止まります。シェルごとに違う `desktop.ini` と、`%USERPROFILE%\AppData` を
+  直接使うプログラムは、Wine が prefix の中へ導きます（パッチ `ntdll-personal-folder-ini`）。
 - XP のシェルのための専用のひな形を作ります。COM の登録やレジストリの値は、必要と確かめたものだけを自分で書き
   （`w4w/internal/registry` の registry profile）、実際の XP のレジストリを丸ごと移すことはしません（調査 6）。
 - Wine は自分の版が変わると prefix を更新して登録を書き戻すので、`w4w stage` が更新の印を見て、XP の DLL と登録を

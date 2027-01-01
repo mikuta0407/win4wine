@@ -202,7 +202,7 @@ scripts/setup.sh --shell reactos --theme lautus        # ReactOS のテーマを
    sudo rm -f /usr/local/bin/win4wine-wine
    ```
 
-3. `~/win4wine` を削除します。**インストールした Windows アプリとその設定、Windows 側だけに保存したファイルも消えます。** 必要なデータは先に移してください。すべてのユーザー用にインストールした場合、これらは各ユーザーの `~/.local/share/win4wine` にあります。これも削除します。
+3. `~/win4wine` を削除します。**インストールした Windows アプリとその設定、Windows 側だけに保存したファイルも消えます。**（ホームのファイルは残ります。[Windows のユーザーフォルダー](docs/setup.md#windows-のユーザーフォルダー)） 必要なデータは先に移してください。すべてのユーザー用にインストールした場合、これらは各ユーザーの `~/.local/share/win4wine` にあります。これも削除します。
 
 次のものは残ります。不要なら手動で戻してください。
 

@@ -73,6 +73,9 @@
 #                  /opt/win4wine; later runs without this option keep it so
 #   --this-user-only
 #                  go back from --all-users to the session of this checkout
+#   --linux-home   make your Linux home the folder %USERPROFILE% of the Windows programs
+#                  also where win4wine was installed before this was the default. Files
+#                  of the old folder move to your home; none is written over or deleted
 #   --no-shadowfb  on a virtual machine whose graphics card X draws into directly
 #                  (QEMU's standard VGA, Hyper-V, VirtualBox's VBoxVGA/VBoxSVGA),
 #                  do not make X draw in memory first (see "Virtual machines" below)
@@ -103,6 +106,7 @@ prebuilt=
 build_wine=no
 box64_libs=
 shadowfb=yes
+linux_home=no
 system=
 kept=no
 while (($#)); do
@@ -118,6 +122,7 @@ while (($#)); do
         --dpi) dpi=${2:?--dpi needs a number}; shift 2 ;;
         --font-smoothing) smoothing=${2:?--font-smoothing needs standard or cleartype}; shift 2 ;;
         --wayland) wayland=yes; shift ;;
+        --linux-home) linux_home=yes; shift ;;
         --no-shadowfb) shadowfb=no; shift ;;
         --all-users) system=yes; shift ;;
         --this-user-only) system=no; shift ;;
@@ -1502,7 +1507,27 @@ if [[ $system == yes && -z $template ]]; then
     exit 1
 fi
 personal=${XDG_DATA_HOME:-$HOME/.local/share}/win4wine/prefix
+# A new prefix has the Linux home as its Windows profile (w4w shared); one from
+# before is asked for, once.
+linux_home() {
+    local answer=
+    [[ ! -f $1/.win4wine/home ]] || return 0
+    if [[ $linux_home == no && -f $1/system.reg && ! -f $1/.win4wine/home.asked && -t 0 && -t 1 ]]; then
+        cat <<'TEXT'
+New: your Linux home can be the user folder (%USERPROFILE%) of the Windows programs.
+  - My Documents is then your Documents folder, not the whole home.
+  - Files in the old user folder move to your home. None is written over or deleted.
+  - There is no command to go back. You can also do this later, with --linux-home.
+TEXT
+        read -r -p 'Change it now? [y/N] ' answer || true
+        mkdir -p "$1/.win4wine"
+        touch "$1/.win4wine/home.asked"
+        [[ $answer != [Yy]* ]] || linux_home=yes
+    fi
+    [[ $linux_home == no ]] || "$w4w" shared home "$1"
+}
 if [[ $system == yes && ( -f $personal/system.reg || ( ! -f $old/system.reg && ! -f $shared/system.reg ) ) ]]; then
+    linux_home "$personal"
     if [[ -f $personal/system.reg && $theme_asked$dpi$smoothing != no ]]; then
         if in_use "$personal"; then
             printf 'A session is running: log off, and the next login takes the changes\n'
@@ -1525,6 +1550,7 @@ elif [[ -n $template ]]; then
         [[ -f $shared/.win4wine/import.json ]] && grep -qF "\"$old\"" "$shared/.win4wine/import.json" || moved=yes
         "$w4w" shared later "$shared" "$shell" "$template" "$old"
     fi
+    linux_home "$shared"
     # What was asked for, also where the user has changed it since
     set_shared() {
         WINEPREFIX=$shared WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" "$@" >> "$prefix_log" 2>&1 ||

@@ -70,6 +70,9 @@ func (p Prefix) Later(shell, template, old string) error {
 // that cannot be imported now (it is in use, or the disk is full) stays noted:
 // the session starts without its programs.
 func (p Prefix) Prepare(shell, template string) error {
+	if err := p.fresh(); err != nil {
+		return err
+	}
 	var list []pending
 	if err := readJSON(p.in("import.json"), &list); err != nil {
 		return err
@@ -218,9 +221,19 @@ func (p Prefix) Use(shell, template string) error {
 	if err := drives(template, p.Dir); err != nil {
 		return err
 	}
+	if err := p.convert(active); err != nil {
+		return err
+	}
+	h, err := p.home()
+	if err != nil {
+		return err
+	}
 	if sys != nil {
-		if err := sys.homeDrive(p.Dir); err != nil {
-			return err
+		sys.profile = h != nil
+		if h == nil || h.drive {
+			if err := sys.homeDrive(p.Dir); err != nil {
+				return err
+			}
 		}
 	}
 	var last Manifest
@@ -243,7 +256,7 @@ func (p Prefix) Use(shell, template string) error {
 	moves, links := layout(registries["system.reg"], registries["user.reg"])
 	if sys != nil {
 		moves = append(sys.moves(), moves...)
-		if active != "" {
+		if active != "" && h == nil {
 			// Another shell's part can be there: the prefix comes from an
 			// installation for one user, which the shells share.
 			var there Manifest
@@ -253,6 +266,15 @@ func (p Prefix) Use(shell, template string) error {
 			if err := sys.moveOut(p.Dir, there); err != nil {
 				return err
 			}
+		}
+	}
+	if h != nil {
+		if err := h.link(p.Dir); err != nil {
+			return err
+		}
+		moves = h.moves(moves)
+		for i := range links {
+			links[i].Path = h.stored(links[i].Path)
 		}
 	}
 	manifest, err := scan(template, last, moves, linuxApps(template, registries["system.reg"]), sys)
@@ -267,12 +289,24 @@ func (p Prefix) Use(shell, template string) error {
 			manifest[k] = Entry{Path: m.To, ID: "dir", Mtime: sticky} // a link leads there
 		}
 	}
+	var looks map[string]Entry
+	if h != nil {
+		looks = h.looks(manifest)
+		h.files(manifest)
+		h.registry(registries["user.reg"])
+		h.registry(registries["system.reg"])
+	}
 	programVersion(registries["user.reg"], manifest)
 	if err := p.change(active, shell, template, registries, last, manifest); err != nil {
 		return err
 	}
 	if err := p.spell(manifest); err != nil {
 		return err
+	}
+	if h != nil {
+		if err := h.dress(p, shell, template, looks); err != nil {
+			return err
+		}
 	}
 	return p.record(template)
 }
@@ -382,6 +416,13 @@ func (p Prefix) change(active, shell, template string, next map[string]*Registry
 	files, err := p.plan(active, shell, template, old, last, manifest, deleted, !had.Clean)
 	if err != nil {
 		return err
+	}
+	if h, err := p.home(); err != nil {
+		return err
+	} else if h != nil {
+		if err := h.outsideHome(files); err != nil {
+			return err
+		}
 	}
 	// The registry: everything new is written beside the old before the plan
 	// is, which is what makes the change happen.
@@ -989,6 +1030,7 @@ func (p Prefix) ready(shell string, err error) error {
 const usage = `usage: w4w shared use PREFIX SHELL TEMPLATE       make SHELL the active one
        w4w shared prepare PREFIX SHELL TEMPLATE   the same, after the imports that wait
        w4w shared later PREFIX SHELL TEMPLATE OLD let the next "prepare" import OLD
+       w4w shared home PREFIX                     let the next "use" make the Linux home its Windows profile
        w4w shared active PREFIX                   the active shell
        w4w shared personal DEFAULTS CONFIG        the user's session.json with an install for all users`
 
@@ -1019,6 +1061,10 @@ func Main(args []string) int {
 		fmt.Println(active)
 		return 0
 	}
+	if args[0] == "home" && len(args) == 2 {
+		check(p.WantHome())
+		return 0
+	}
 	if len(args) < 4 {
 		bad()
 	}
@@ -1029,6 +1075,7 @@ func Main(args []string) int {
 	forgetAssociations(dataHome(), filepath.Dir(p.Dir))
 	switch {
 	case args[0] == "use" && len(args) == 4:
+		check(p.fresh()) // the first login of an install for all users starts with this
 		check(p.ready(shell, p.Use(shell, template)))
 	case args[0] == "prepare" && len(args) == 4:
 		check(p.ready(shell, p.Prepare(shell, template)))
