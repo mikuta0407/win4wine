@@ -15,6 +15,10 @@
  * (session/settings.c, scroll), which also applies the values at logon and says
  * what the devices do now (scroll-status).
  *
+ * Its pages are asked for before the window shows, so this also gives Windows the
+ * pointer speed, precision and button swap that the Linux system has now: the
+ * other pages read them from Windows, and Cancel sets them again.
+ *
  * w4w extras registers it for the XP shell and session/shell-verbs.c for the
  * others. The texts are in linuxscroll.rc. Public Win32 APIs only. */
 #ifndef UNICODE
@@ -112,7 +116,7 @@ static int status_value(const char *status, const char *name)
 /* The boxes as they were filled or applied last: a bit each, in DWLP_USER. */
 static void fill(HWND page)
 {
-    char status[64];
+    char status[128];
     LONG_PTR checked = 0;
     HCURSOR cursor = SetCursor(LoadCursorW(NULL, (LPCWSTR)IDC_WAIT));
     int i;
@@ -262,12 +266,47 @@ static HRESULT WINAPI sheet_QueryInterface(IShellPropSheetExt *iface, REFIID rii
     return object_query(riid, out);
 }
 
+/* The number of NAME in STATUS, or -1. */
+static int status_number(const char *status, const char *name)
+{
+    const char *line = strstr(status, name);
+    int value;
+
+    return line && sscanf(line + strlen(name), "%d", &value) == 1 ? value : -1;
+}
+
+/* Windows' pointer settings follow the Linux system's, where those were changed
+ * outside Windows. Not written to the registry: nobody has chosen them here. The
+ * helper is told too, and leaves the devices as they are. */
+static void read_pointer(void)
+{
+    static const int precise[3] = {6, 10, 1};
+    int speed, accel, swap, old_speed = 0, mouse[3] = {0};
+    char status[128];
+
+    if (!GetEnvironmentVariableW(L"WIN4WINE_SETTINGS", NULL, 0)) return;
+    read_status(status, sizeof(status));
+    speed = status_number(status, "speed=");
+    accel = status_number(status, "accel=");
+    swap = status_number(status, "swap=");
+    if (speed > 0 && SystemParametersInfoW(SPI_GETMOUSESPEED, 0, &old_speed, 0) && speed != old_speed)
+        SystemParametersInfoW(SPI_SETMOUSESPEED, 0, (void *)(LONG_PTR)speed, 0);
+    if (accel >= 0 && SystemParametersInfoW(SPI_GETMOUSE, 0, mouse, 0) && accel != (mouse[2] != 0))
+    {
+        memset(mouse, 0, sizeof(mouse));
+        SystemParametersInfoW(SPI_SETMOUSE, 0, accel ? (void *)precise : mouse, 0);
+    }
+    if (swap >= 0 && swap != (GetSystemMetrics(SM_SWAPBUTTON) != 0))
+        SystemParametersInfoW(SPI_SETMOUSEBUTTONSWAP, swap, NULL, 0);
+}
+
 static HRESULT WINAPI sheet_AddPages(IShellPropSheetExt *iface, LPFNSVADDPROPSHEETPAGE add, LPARAM lparam)
 {
     PROPSHEETPAGEW page = {.dwSize = PROPSHEETPAGEW_V1_SIZE, .hInstance = module, .pfnDlgProc = page_proc};
     HPROPSHEETPAGE handle;
 
     (void)iface;
+    read_pointer();
     page.pszTemplate = MAKEINTRESOURCEW(IDD_SCROLL);
     handle = CreatePropertySheetPageW(&page);
     if (handle && !add(handle, lparam)) DestroyPropertySheetPage(handle);

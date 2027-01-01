@@ -398,7 +398,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   XP に無いタイムゾーンには、UTC との差が同じ XP のタイムゾーンのものを使います。
 - マウスとキーボード（XP の main.cpl。「ハードウェア」タブのために XP の devmgr.dll も）: ポインタの速さ、
   「ポインタの精度を高める」、左右のボタンの入れ替え、キーのリピートの待ち時間と間隔を、Wine（パッチ `dlls-mouse-keyboard-to-linux`）が設定の補助に
-  渡します。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
+  渡します（変わった値だけ。キーのリピートは 2 つ一緒に）。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
   X で後からつないだデバイスには、セッション（`session/supervisor.c`、XInput 2 の HierarchyChanged）が、最後に当てた値
   （`$XDG_RUNTIME_DIR/win4wine-input-UID.last`）を `settings input-again` で当て直します。Wayland では labwc が rc.xml から当てます。
@@ -412,6 +412,9 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   「タップでクリックする」は同じキーの `TapToClick`（DWORD）で、X では `libinput Tapping Enabled`、Wayland では rc.xml の `touchpad` の `tap` に
   書きます。値が無いときは有効です（labwc の既定は有効。libinput の既定は無効なので、X ではログオンのときと `input-again` で有効にします）。
   X で synaptics ドライバーを使うタッチパッドは、libinput のプロパティが無いので対象外です。
+  X では、「マウス」を開くときに `linuxscroll.dll` が、Linux の側の今の速さ、精度、左右の入れ替えも `settings scroll-status` で読み、
+  Windows の値をそれに合わせます（レジストリには書きません）。デバイスごとに違う値は合わせません。XP と
+  Windows 7 のつまみは 11 段階なので、間の値は近い段階で表し、libinput の値はそのままにします。
   「ポインタ」タブのデザインは XP の ACCESSOR.INF の「マウス ポインタ」の部品（配色とカーソルのファイル）で、選ぶと
   起動中のプログラムのポインタもすぐ変わります（パッチ `user32-win7-pointer-scheme`。Windows 7 と Windows 2000 も同じ。ReactOS は ReactOS の
   ただ 1 つの配色「ReactOS Default」で、「参照」で選んだカーソルが同じく効きます）。
