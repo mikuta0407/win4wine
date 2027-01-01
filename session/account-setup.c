@@ -32,9 +32,9 @@
  * With --retain-xp-insecure-behaviors (the same option of scripts/setup.sh) it
  * also makes /etc/win4wine/retain-xp-insecure-behaviors, which keeps XP behaviour
  * that is insecure: with it win4wine-account lets a new account log on without a
- * password and takes a password away. It stays when
- * this runs again without the option, as an update does; deleting the file, or
- * --undo, ends it.
+ * password and takes a password away, and greeter/textedit.c undoes changes to a
+ * password. It stays when this runs again without the option, as an update does;
+ * deleting the file, or --undo, ends it.
  *
  * An earlier version also wrote
  * /etc/polkit-1/rules.d/50-win4wine-accounts.rules, which let USER change
@@ -72,7 +72,8 @@
 #define SETUP_ACTION "usr/share/polkit-1/actions/org.win4wine.setup.policy"
 /* Keep XP behaviour that is insecure (session/account-root.c RETAIN_XP_INSECURE). */
 #define RETAIN "etc/win4wine/retain-xp-insecure-behaviors"
-#define RETAIN_TEXT "Keep XP behaviour that is insecure: accounts without a password can log on.\n" \
+#define RETAIN_TEXT "Keep XP behaviour that is insecure: accounts without a password can log on,\n" \
+    "and Ctrl+Z brings back a password that was cleared on the logon and lock screens.\n" \
     "Delete this file to end that.\n"
 /* What win4wine-account writes for the logon screens. */
 #define LOCKED_LIST "etc/win4wine/no-password-yet"

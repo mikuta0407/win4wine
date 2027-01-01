@@ -3,6 +3,12 @@
 #include "textedit.h"
 
 #include <string.h>
+#include <unistd.h>
+
+/* scripts/setup.sh --retain-xp-insecure-behaviors makes it (session/account-setup.c). */
+#ifndef RETAIN_XP_INSECURE
+#define RETAIN_XP_INSECURE "/etc/win4wine/retain-xp-insecure-behaviors"
+#endif
 
 /* What was cut or copied here: winlogon's desktop does not share the user's clipboard either. */
 static char *clipboard;
@@ -186,8 +192,8 @@ static gboolean is(const char *name, const char *a, const char *b)
     return !strcmp(name, a) || !strcmp(name, b);
 }
 
-gboolean text_edit_key(TextEdit *e, GString *text, const char *name, gunichar character, gboolean ctrl,
-                       gboolean shift, int longest, gboolean secret)
+static gboolean edit_key(TextEdit *e, GString *text, const char *name, gunichar character, gboolean ctrl,
+                         gboolean shift, int longest, gboolean secret)
 {
     int from, to, target;
     gboolean selected = text_edit_selection(e, text, &from, &to);
@@ -245,6 +251,20 @@ gboolean text_edit_key(TextEdit *e, GString *text, const char *name, gunichar ch
     if (!shift)
         e->anchor = target;
     return TRUE;
+}
+
+gboolean text_edit_key(TextEdit *e, GString *text, const char *name, gunichar character, gboolean ctrl,
+                       gboolean shift, int longest, gboolean secret)
+{
+    /* XP brings back a password that was cleared, for anyone who comes to the keyboard next. Here it does
+     * only if asked for, and is not even remembered otherwise. */
+    gboolean forget = secret && access(RETAIN_XP_INSECURE, F_OK);
+    if (forget)
+        text_edit_forget(e);
+    gboolean taken = edit_key(e, text, name, character, ctrl, shift, longest, secret);
+    if (forget)
+        text_edit_forget(e);
+    return taken;
 }
 
 void text_edit_press(TextEdit *e, const GString *text, int at, gboolean shift, int clicks, gboolean secret)

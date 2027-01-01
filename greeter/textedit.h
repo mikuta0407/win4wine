@@ -24,7 +24,8 @@ void text_edit_forget(TextEdit *edit);
 /* The caret after the last character. */
 void text_edit_to_end(TextEdit *edit, const GString *text);
 /* A key by its X keysym name, with the character it types (0 for none). TEXT holds at most LONGEST
- * characters; a SECRET one is neither copied nor has words. Whether the key was the field's. */
+ * characters; a SECRET one is neither copied nor has words, and Ctrl+Z does nothing there unless
+ * --retain-xp-insecure-behaviors was given. Whether the key was the field's. */
 gboolean text_edit_key(TextEdit *edit, GString *text, const char *name, gunichar character, gboolean ctrl,
                        gboolean shift, int longest, gboolean secret);
 /* The pointer's button goes down before character AT, the CLICKS-th time in a row; moves there; goes up. */

@@ -94,10 +94,11 @@
 #                  do not make X draw in memory first (see "Virtual machines" below)
 #   --retain-xp-insecure-behaviors
 #                  keep XP behaviour that is insecure: accounts without a password can
-#                  log on. Accounts made in User Accounts log on without one until they
-#                  get one, and "Remove the password" works: anyone at the computer can
-#                  then log on to them, to Linux too. Without it a new account cannot
-#                  log on until it has a password. Later runs keep it;
+#                  log on, and Ctrl+Z brings back a password that was cleared on the
+#                  logon and lock screens. Accounts made in User Accounts log on without
+#                  one until they get one, and "Remove the password" works: anyone at the
+#                  computer can then log on to them, to Linux too. Without it a new
+#                  account cannot log on until it has a password. Later runs keep it;
 #                  sudo rm /etc/win4wine/retain-xp-insecure-behaviors ends it
 #
 # Run it as the user who will log in to the XP shell (not as root); it uses sudo

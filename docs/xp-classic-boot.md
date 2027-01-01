@@ -85,6 +85,7 @@ cursor. `greeter/last-picture.c` keeps the last picture on the frame buffer ther
 runs it as `session-cleanup-script` and `display-stopped-script`, and systemd as `ExecStop` of `lightdm.service`, and as
 `ExecStartPre` between the boot screen and the logon screen, where it shows XP's "Windows is starting up..."
 (`/etc/systemd/system/lightdm.service.d/win4wine.conf`). With several monitors of different sizes only the cursor is hidden.
+Without a Plymouth screen at shutdown, the picture goes after a second and a half, so that the computer does not wait for it.
 
 "Windows is starting up..." is winlogon.exe's line 1690, in msgina's dialog with its moving strip, or on the
 Welcome screen when that is on. `greeter/install.sh` makes both from your XP files
@@ -110,7 +111,8 @@ dragged, as on XP. A dialog that another one
 opened stays behind it, with an inactive title bar.
 
 The fields are edited as on XP: Shift with the arrows, Home and End, Ctrl with the arrows, a double click for a
-word (or the whole password), Tab selects a field's text, Ctrl+C, X and V, and Ctrl+Z for the last change and back.
+word (or the whole password), Tab selects a field's text, Ctrl+C, X and V, and Ctrl+Z for the last change and back
+(in a password only with `--retain-xp-insecure-behaviors`: XP brings a cleared one back for anybody).
 A password is not copied. What is copied there stays there: the session's clipboard is another.
 
 **Help** in "Welcome to Windows" opens "Logon Help" with msgina's animation of the three keys
