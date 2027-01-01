@@ -47,17 +47,17 @@ var copies = []struct {
 	},
 	{
 		name:  "the root helper for accounts",
-		item:  `"/?(usr/local/libexec/win4wine-account)"`,
+		item:  `"/?(usr/local/libexec/win4wine-a[^"]*)"`,
 		files: []string{"session/account-root.c", "session/account.c", "session/account-setup.c"},
 	},
 	{
 		name:  "the root helper for the network",
-		item:  `"/?(usr/local/libexec/win4wine-network)"`,
+		item:  `"/?(usr/local/libexec/win4wine-n[^"]*)"`,
 		files: []string{"session/network-root.c", "session/settings.c", "session/account-setup.c"},
 	},
 	{
 		name:  "the root helper for win4wine Settings",
-		item:  `"/?(usr/local/libexec/win4wine-setup-root)"`,
+		item:  `"/?(usr/local/libexec/win4wine-s[^"]*)"`,
 		files: []string{"w4w/internal/setuptool/setuptool.go", "session/account-setup.c"},
 	},
 	{
@@ -72,7 +72,7 @@ var copies = []struct {
 	},
 	{
 		name:  "the login screen's session",
-		item:  `[" ](/etc/win4wine/login-session)\b`,
+		item:  `[" ](/etc/win4wine/login-[\w-]+)`,
 		files: []string{"session/setup-root.c", "greeter/ldm.c", "greeter/install.sh", "w4w/internal/setuptool/setuptool.go"},
 	},
 	{
