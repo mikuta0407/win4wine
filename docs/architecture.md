@@ -601,7 +601,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   「パスワードを削除する」は `NERR_PasswordTooShort` で断り、XP のページがパスワードのポリシーのメッセージを出します。
   root の補助プログラムは、ロックされたままのアカウントを `/etc/win4wine/no-password-yet` に書き、ログオン画面は失敗のときに
   「まだパスワードがありません」と出します（`/etc/shadow` のほうが新しければ、一覧を使いません）。
-  `scripts/setup.sh --insecure-allow-no-password`（`account-setup` が `/etc/win4wine/allow-no-password` を作り、root の補助プログラムが
+  `scripts/setup.sh --retain-xp-insecure-behaviors`（`account-setup` が `/etc/win4wine/retain-xp-insecure-behaviors` を作り、root の補助プログラムが
   それを見ます）では XP と同じく、PAM が許せば（pam_unix の `nullok`）パスワードなしでログオンします。どちらも Samba の共有は開けません。
   「ファイルの削除」はホームフォルダごと消し、「ファイルの保持」はホームフォルダをその場所に残します（デスクトップには写しません）。
   残したフォルダは root のもの（0700）にします。Linux は同じ uid を次のアカウントに使うからです。同じ名前のアカウントを
