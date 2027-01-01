@@ -26,31 +26,25 @@ type home struct {
 	user    string
 	dir     string            // the Linux home folder
 	folders map[string]string // the Linux folders by their names in a Windows profile
-	drive   bool              // H: stays
 }
 
 // homeFile in the state folder turns it on: fresh makes it for a new prefix,
-// convert for one from before. With the text keepDrive, drive H: stays, which
-// programs of a converted prefix may have in their settings. wishFile asks for
-// the conversion, which waits for the end of the sessions.
+// convert for one from before. wishFile asks for the conversion, which waits for
+// the end of the sessions.
 const (
-	homeFile  = "home"
-	wishFile  = "home.wanted"
-	keepDrive = "H:"
+	homeFile = "home"
+	wishFile = "home.wanted"
 )
 
 const users = "drive_c/users/"
 
 func (p Prefix) home() (*home, error) {
-	text, err := os.ReadFile(p.in(homeFile))
-	if os.IsNotExist(err) {
+	if _, err := os.Lstat(p.in(homeFile)); os.IsNotExist(err) {
 		return nil, nil
 	} else if err != nil {
 		return nil, err
 	}
-	h := newHome()
-	h.drive = string(text) == keepDrive
-	return h, nil
+	return newHome(), nil
 }
 
 func newHome() *home {
@@ -180,7 +174,7 @@ func (p Prefix) convert(active string) error {
 	if err := h.loose(store, shells); err != nil {
 		return err
 	}
-	if err := writeState(p.in(homeFile), keepDrive); err != nil {
+	if err := writeState(p.in(homeFile), ""); err != nil {
 		return err
 	}
 	return os.Remove(p.in(wishFile))
@@ -267,7 +261,7 @@ func (h *home) link(prefix string) error {
 	}
 	// Without a drive of its own: the shells would keep a recycle bin in it.
 	drive := filepath.Join(prefix, "dosdevices/h:")
-	if to, err := os.Readlink(drive); err == nil && !h.drive && filepath.Clean(to) == h.dir {
+	if to, err := os.Readlink(drive); err == nil && filepath.Clean(to) == h.dir {
 		if err := os.Remove(drive); err != nil {
 			return err
 		}

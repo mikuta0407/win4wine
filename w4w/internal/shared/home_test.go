@@ -155,8 +155,8 @@ func TestConvert(t *testing.T) {
 			check(t, p.Dir, name, want)
 		}
 	}
-	if to, _ := os.Readlink(filepath.Join(p.Dir, "dosdevices/h:")); to != dir {
-		t.Errorf("H: is %q", to)
+	if _, err := os.Lstat(filepath.Join(p.Dir, "dosdevices/h:")); !os.IsNotExist(err) {
+		t.Errorf("H: is there: %v", err)
 	}
 	before := contents(t, dir)
 	use(t, p, "b", b)
@@ -178,7 +178,7 @@ func TestFresh(t *testing.T) {
 		if err := p.Prepare("a", a); err != nil {
 			t.Fatal(err)
 		}
-		if h, err := p.home(); err != nil || h == nil || h.drive {
+		if h, err := p.home(); err != nil || h == nil {
 			t.Fatalf("%v, %v", h, err)
 		}
 	}

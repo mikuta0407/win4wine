@@ -230,7 +230,7 @@ func (p Prefix) Use(shell, template string) error {
 	}
 	if sys != nil {
 		sys.profile = h != nil
-		if h == nil || h.drive {
+		if h == nil {
 			if err := sys.homeDrive(p.Dir); err != nil {
 				return err
 			}

@@ -1516,6 +1516,7 @@ linux_home() {
         cat <<'TEXT'
 New: your Linux home can be the user folder (%USERPROFILE%) of the Windows programs.
   - My Documents is then your Documents folder, not the whole home.
+  - Drive H: goes away. Shortcuts and settings with a path in H:\ need the new one.
   - Files in the old user folder move to your home. None is written over or deleted.
   - There is no command to go back. You can also do this later, with --linux-home.
 TEXT

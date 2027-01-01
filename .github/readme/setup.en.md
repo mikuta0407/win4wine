@@ -158,7 +158,7 @@ While a session runs, the change waits for the next login.
 - Files that were only in the old Desktop, Pictures and so on move to the Linux folders. One whose name is taken becomes `name (2)`.
 - Files and programs' settings right in the old user folder move to your home. Those whose name is taken there stay in `C:\users\you.WIN4WINE`.
 - My Documents is then your Linux documents folder, not the whole home.
-- Drive `H:` stays, as programs may have its paths in their settings.
+- Drive `H:` goes away. If a program's settings or a shortcut have a path in `H:\`, change it to `C:\users\you\`.
 - **There is no command to go back.** If the installation matters to you, copy `.local/shared` first.
 
 ### Files and sessions
