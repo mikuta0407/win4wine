@@ -1,5 +1,5 @@
 #!/bin/bash
-# The tests that need neither Wine nor a Windows medium, each on an X server and
+# The tests (tests/*.py) that need neither Wine nor a Windows medium, each on an X server and
 # a session bus of its own, one after another:
 #
 #   tests/run.sh [NAME...]     e.g. tests/run.sh wm_steps tray_host (default: all)
@@ -11,16 +11,22 @@ set -uo pipefail
 cd -- "$(dirname -- "$0")/.." || exit 1
 bridge=$PWD/.local/bridge
 reactos=$PWD/.local/assets-reactos
-tests=(
-    account account_root account_setup all_users box64_wine brightness dacl_backup
-    dpi_settings greeter_session idle_watch input_method_wake iso_mount keyboard
-    linux_apps linuxcols logind_watch logoff netdrive_watch network_places
-    notifications polkit_agent posix_acl release_tag removable samba_setup
-    screen_guard session_wine settings_helper setup_tool shell_verbs smb_connect
-    smb_share tray_host tray_takeover update_media wifi_connect wine_dacl
-    wm_integration wm_monitors wm_random wm_steps xsettings
-    cursor_theme permission_drive permission_prompt reactos_greeter
+# Every tests/*.py runs, so that a new one is not forgotten, except:
+not_here=(
+    c_build c_screen  # parts of other tests
+    # These need Wine, or a session that runs
+    bridge_integration file_acl font_parser native_frames nc-activate-flash reactos_session
+    recovery_integration wine_restore wm_latency workarea xterm_redraw
+    wayland_compositor  # needs the patched labwc
+    # These need files of Windows
+    extraction_integration greeter_layout shell_lock win2k_greeter win2k_looks win7_cursors
+    win7_greeter win7_sounds xp_greeter xp_language xp_splash
 )
+tests=()
+for file in tests/*.py; do
+    name=$(basename "$file" .py)
+    [[ " ${not_here[*]} " == *" $name "* ]] || tests+=("$name")
+done
 (($# == 0)) || tests=("$@")
 logs=$(mktemp -d)
 trap 'rm -rf -- "$logs"' EXIT
