@@ -28,6 +28,7 @@ compile "$out/file-acl-test.exe" -municode "$root/tests/file-acl.c" -ladvapi32
 compile "$out/accounts-test.exe" -municode "$root/tests/accounts.c" -ladvapi32 -lnetapi32
 compile "$out/accounts-provider-test.exe" -municode "$root/tests/accounts-provider.c" -ladvapi32 -lnetapi32
 compile "$out/computer-name-test.exe" -municode "$root/tests/computer-name.c" -lnetapi32
+compile "$out/dwm-colorization-color-test.exe" "$root/tests/dwm-colorization-color.c" -ldwmapi -ladvapi32 -luser32
 compile "$out/toolbar-layout-test.exe" -municode "$root/tests/toolbar-layout.c" -luser32 -lgdi32
 compile "$out/stretch-map-test.exe" -municode "$root/tests/stretch-map.c" -lgdi32 -lmsimg32
 compile "$out/stretch-centres-test.exe" "$root/tests/stretch-centres.c" -lgdi32

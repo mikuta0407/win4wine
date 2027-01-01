@@ -1,0 +1,30 @@
+Not part of the series: a stand-in to repeat how the data of dwmapi ordinal 107
+(DwmpGetGlobalState) was first seen. It logs what the caller passes, in Wine.
+
+1. Take a Wine source with win4wine's whole series applied.
+2. patch -p1 < tests/dwm-global-state-standin.patch
+3. Build and install Wine, set "aero": true in the Windows 7 session, and open
+   Personalization, then Window Color.
+4. The log has "err:dwmapi:DwmpGetGlobalState word N: ..." lines. Windows 7
+   SP1's page passes a size of 20, a mask of 7 and three zero words.
+
+tests/dwm-global-state.c then asks real Windows 7 what the function does.
+
+--- a/dlls/dwmapi/dwmapi_main.c	2026-12-31 19:51:26.758329273 -0700
++++ b/dlls/dwmapi/dwmapi_main.c	2026-12-31 19:51:26.798329022 -0700
+@@ -855,6 +855,15 @@
+ 
+     TRACE("(%p)\n", state);
+ 
++    /* stand-in: show what the caller passed, before anything is written */
++    if (state)
++    {
++        const DWORD *word = (const DWORD *)state;
++        unsigned int n = min( word[0] / sizeof(DWORD), 8u ), w;
++
++        for (w = 0; w < n; w++) ERR( "word %u: %#lx\n", w, word[w] );
++    }
++
+     if (!colorization_composited())
+         return DWM_E_COMPOSITIONDISABLED;
+     if (!state || state->size != sizeof(*state))

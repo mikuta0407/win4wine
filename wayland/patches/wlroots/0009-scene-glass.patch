@@ -1,0 +1,493 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] scene: glass under a surface (GLES2)
+
+win4wine: Windows 7's Aero glass. A scene surface may carry struct wlr_glass:
+before it is drawn, the GLES2 renderer replaces what lies under it with a
+blurred (sigma about 3.4 px), tinted copy. Damage near glass redraws all of
+it, as the blur reads around each pixel. Other renderers draw no glass.
+---
+ include/render/gles2.h        |  10 ++
+ include/wlr/render/gles2.h    |  12 +++
+ include/wlr/types/wlr_scene.h |  16 +++
+ render/gles2/pass.c           | 220 ++++++++++++++++++++++++++++++++++++++++++
+ types/scene/surface.c         |  14 +++
+ types/scene/wlr_scene.c       |  74 ++++++++++++++
+ 6 files changed, 346 insertions(+)
+
+diff --git a/include/render/gles2.h b/include/render/gles2.h
+index a472ee9..49b4fe8 100644
+--- a/include/render/gles2.h
++++ b/include/render/gles2.h
+@@ -38,6 +38,15 @@ struct wlr_gles2_tex_shader {
+ 	GLint pos_attrib;
+ };
+ 
++/* win4wine: what drawing glass needs (pass.c), made at the first glass */
++struct wlr_gles2_glass {
++	GLuint program[2];
++	GLint pos[2], dst[2], src[2], limit[2], step[2], blur, color, glow;
++	GLuint copy, half, fbo;
++	int copy_width, copy_height, half_width, half_height;
++	bool failed;
++};
++
+ struct wlr_gles2_renderer {
+ 	struct wlr_renderer wlr_renderer;
+ 
+@@ -88,6 +97,7 @@ struct wlr_gles2_renderer {
+ 
+ 	struct wl_list buffers; // wlr_gles2_buffer.link
+ 	struct wl_list textures; // wlr_gles2_texture.link
++	struct wlr_gles2_glass glass; // win4wine
+ };
+ 
+ struct wlr_gles2_render_timer {
+diff --git a/include/wlr/render/gles2.h b/include/wlr/render/gles2.h
+index 454e7eb..24f99bc 100644
+--- a/include/wlr/render/gles2.h
++++ b/include/wlr/render/gles2.h
+@@ -11,7 +11,9 @@
+ 
+ #include <GLES2/gl2.h>
+ 
++#include <pixman.h>
+ #include <wlr/render/wlr_renderer.h>
++#include <wlr/util/box.h>
+ 
+ struct wlr_egl;
+ 
+@@ -42,6 +44,16 @@ struct wlr_gles2_texture_attribs {
+ 	bool has_alpha;
+ };
+ 
++struct wlr_glass;
++struct wlr_render_pass;
++/**
++ * win4wine: replace what the pass has drawn in BOX (within CLIP) with its
++ * blurred and tinted picture. BOX is in buffer coordinates.
++ */
++void wlr_gles2_render_pass_add_glass(struct wlr_render_pass *pass,
++	const struct wlr_box *box, const pixman_region32_t *clip,
++	const struct wlr_glass *glass);
++
+ bool wlr_renderer_is_gles2(struct wlr_renderer *wlr_renderer);
+ bool wlr_render_timer_is_gles2(struct wlr_render_timer *timer);
+ bool wlr_texture_is_gles2(struct wlr_texture *texture);
+diff --git a/include/wlr/types/wlr_scene.h b/include/wlr/types/wlr_scene.h
+index 728750b..192eeef 100644
+--- a/include/wlr/types/wlr_scene.h
++++ b/include/wlr/types/wlr_scene.h
+@@ -111,6 +111,16 @@ struct wlr_scene {
+ 	bool highlight_transparent_region;
+ };
+ 
++/**
++ * win4wine: how the desktop behind a glass surface shows through it: blurred,
++ * scaled by BLUR, plus COLOR, plus GLOW scaled by the blurred luminance.
++ */
++struct wlr_glass {
++	float blur;
++	float color[3];
++	float glow[3];
++};
++
+ /** A scene-graph node displaying a single surface. */
+ struct wlr_scene_surface {
+ 	struct wlr_scene_buffer *buffer;
+@@ -124,6 +134,9 @@ struct wlr_scene_surface {
+ 	// win4wine: only this part of the surface shows (an X window's shape)
+ 	bool has_shape;
+ 	pixman_region32_t shape;
++	// win4wine: what is behind shows blurred and tinted through it
++	bool has_glass;
++	struct wlr_glass glass;
+ 	// win4wine: its exact place on this output, in the output's pixels
+ 	struct wlr_output *pixel_output;
+ 	int pixel_x, pixel_y;
+@@ -379,6 +392,9 @@ void wlr_scene_surface_set_crop(struct wlr_scene_surface *scene_surface,
+  */
+ void wlr_scene_surface_set_shape(struct wlr_scene_surface *scene_surface,
+ 	const pixman_region32_t *shape);
++/** win4wine: draw glass under the surface (GLES2 renderer only); NULL: none. */
++void wlr_scene_surface_set_glass(struct wlr_scene_surface *scene_surface,
++	const struct wlr_glass *glass);
+ /**
+  * win4wine: on OUTPUT, when shown one to one (wlr_scene_surface_set_dest_scale
+  * with the output's scale), draw the surface with its top left corner at X, Y
+diff --git a/render/gles2/pass.c b/render/gles2/pass.c
+index 9177b0a..9e434f2 100644
+--- a/render/gles2/pass.c
++++ b/render/gles2/pass.c
+@@ -2,7 +2,9 @@
+ #include <assert.h>
+ #include <pixman.h>
+ #include <time.h>
++#include <wlr/render/gles2.h>
+ #include <wlr/types/wlr_matrix.h>
++#include <wlr/types/wlr_scene.h>
+ #include <wlr/util/transform.h>
+ #include "render/gles2.h"
+ #include "types/wlr_matrix.h"
+@@ -233,6 +235,224 @@ static const struct wlr_render_pass_impl render_pass_impl = {
+ 	.add_rect = render_pass_add_rect,
+ };
+ 
++/*
++ * win4wine: glass. What the pass has drawn around the box is copied, blurred
++ * in two Gaussian passes (across at half size, then down while drawing back)
++ * and tinted. The blur is Windows 7's as measured from its pixels: a standard
++ * deviation of about 3.4 px.
++ */
++#define GLASS_REACH 12
++
++static const char glass_vert_src[] =
++	"attribute vec2 pos;\n"
++	"uniform vec4 dst;\n"
++	"uniform vec4 src;\n"
++	"varying vec2 v;\n"
++	"void main() {\n"
++	"	gl_Position = vec4(dst.xy + pos * dst.zw, 0.0, 1.0);\n"
++	"	v = src.xy + pos * src.zw;\n"
++	"}\n";
++
++#define GLASS_BLUR_SRC \
++	"#ifdef GL_FRAGMENT_PRECISION_HIGH\n" \
++	"precision highp float;\n" \
++	"#else\n" \
++	"precision mediump float;\n" \
++	"#endif\n" \
++	"varying vec2 v;\n" \
++	"uniform sampler2D tex;\n" \
++	"uniform vec4 limit;\n" \
++	"uniform vec2 step;\n" \
++	"vec3 at(float k) {\n" \
++	"	return texture2D(tex, clamp(v + step * k, limit.xy, limit.zw)).rgb;\n" \
++	"}\n" \
++	"vec3 blurred() {\n" \
++	"	return at(0.0) * 0.2461 + (at(-1.0) + at(1.0)) * 0.2038 +\n" \
++	"		(at(-2.0) + at(2.0)) * 0.1159 + (at(-3.0) + at(3.0)) * 0.0452 +\n" \
++	"		(at(-4.0) + at(4.0)) * 0.0121;\n" \
++	"}\n"
++
++static const char glass_across_src[] = GLASS_BLUR_SRC
++	"void main() {\n"
++	"	gl_FragColor = vec4(blurred(), 1.0);\n"
++	"}\n";
++
++static const char glass_down_src[] = GLASS_BLUR_SRC
++	"uniform float blur;\n"
++	"uniform vec3 color;\n"
++	"uniform vec3 glow;\n"
++	"void main() {\n"
++	"	vec3 b = blurred();\n"
++	"	float light = dot(b, vec3(0.2126, 0.7152, 0.0722));\n"
++	"	gl_FragColor = vec4(min(b * blur + color + glow * light, 1.0), 1.0);\n"
++	"}\n";
++
++static GLuint glass_shader(GLenum type, const char *src) {
++	GLuint shader = glCreateShader(type);
++	glShaderSource(shader, 1, &src, NULL);
++	glCompileShader(shader);
++	GLint ok = GL_FALSE;
++	glGetShaderiv(shader, GL_COMPILE_STATUS, &ok);
++	if (!ok) {
++		char log[512] = "";
++		glGetShaderInfoLog(shader, sizeof(log), NULL, log);
++		wlr_log(WLR_ERROR, "glass shader: %s", log);
++	}
++	return shader;
++}
++
++static void glass_texture(GLuint *tex, int *have_width, int *have_height,
++		int width, int height, GLenum format) {
++	if (*tex && *have_width >= width && *have_height >= height) {
++		glBindTexture(GL_TEXTURE_2D, *tex);
++		return;
++	}
++	if (!*tex) {
++		glGenTextures(1, tex);
++	}
++	*have_width = width > *have_width ? width : *have_width;
++	*have_height = height > *have_height ? height : *have_height;
++	glBindTexture(GL_TEXTURE_2D, *tex);
++	glTexImage2D(GL_TEXTURE_2D, 0, format, *have_width, *have_height, 0,
++		format, GL_UNSIGNED_BYTE, NULL);
++	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
++	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
++	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
++	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
++}
++
++static bool glass_init(struct wlr_gles2_glass *glass) {
++	if (glass->failed || glass->program[0]) {
++		return !glass->failed;
++	}
++	const char *frag[2] = { glass_across_src, glass_down_src };
++	for (int i = 0; i < 2; i++) {
++		GLuint vs = glass_shader(GL_VERTEX_SHADER, glass_vert_src);
++		GLuint fs = glass_shader(GL_FRAGMENT_SHADER, frag[i]);
++		GLuint program = glCreateProgram();
++		glAttachShader(program, vs);
++		glAttachShader(program, fs);
++		glLinkProgram(program);
++		glDeleteShader(vs);
++		glDeleteShader(fs);
++		GLint ok = GL_FALSE;
++		glGetProgramiv(program, GL_LINK_STATUS, &ok);
++		if (!ok) {
++			wlr_log(WLR_ERROR, "glass shaders did not link");
++			glDeleteProgram(program);
++			glass->failed = true;
++			return false;
++		}
++		glass->program[i] = program;
++		glass->pos[i] = glGetAttribLocation(program, "pos");
++		glass->dst[i] = glGetUniformLocation(program, "dst");
++		glass->src[i] = glGetUniformLocation(program, "src");
++		glass->limit[i] = glGetUniformLocation(program, "limit");
++		glass->step[i] = glGetUniformLocation(program, "step");
++	}
++	glass->blur = glGetUniformLocation(glass->program[1], "blur");
++	glass->color = glGetUniformLocation(glass->program[1], "color");
++	glass->glow = glGetUniformLocation(glass->program[1], "glow");
++	return true;
++}
++
++static void glass_quad(GLint attrib) {
++	static const GLfloat quad[] = { 0, 0, 1, 0, 0, 1, 1, 1 };
++	glVertexAttribPointer(attrib, 2, GL_FLOAT, GL_FALSE, 0, quad);
++	glEnableVertexAttribArray(attrib);
++	glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
++	glDisableVertexAttribArray(attrib);
++}
++
++void wlr_gles2_render_pass_add_glass(struct wlr_render_pass *wlr_pass,
++		const struct wlr_box *box, const pixman_region32_t *clip,
++		const struct wlr_glass *values) {
++	struct wlr_gles2_render_pass *pass = get_render_pass(wlr_pass);
++	struct wlr_gles2_renderer *renderer = pass->buffer->renderer;
++	struct wlr_gles2_glass *glass = &renderer->glass;
++	int width = pass->buffer->buffer->width, height = pass->buffer->buffer->height;
++
++	pixman_region32_t region;
++	pixman_region32_init_rect(&region, box->x, box->y, box->width, box->height);
++	pixman_region32_intersect_rect(&region, &region, 0, 0, width, height);
++	if (clip) {
++		pixman_region32_intersect(&region, &region, clip);
++	}
++	int rects_len;
++	const pixman_box32_t *rects = pixman_region32_rectangles(&region, &rects_len);
++	if (!rects_len) {
++		pixman_region32_fini(&region);
++		return;
++	}
++
++	/* what is copied: the box and the blur's reach around it */
++	int x0 = box->x - GLASS_REACH < 0 ? 0 : box->x - GLASS_REACH;
++	int y0 = box->y - GLASS_REACH < 0 ? 0 : box->y - GLASS_REACH;
++	int x1 = box->x + box->width + GLASS_REACH, y1 = box->y + box->height + GLASS_REACH;
++	x1 = x1 > width ? width : x1;
++	y1 = y1 > height ? height : y1;
++	int cw = x1 - x0, ch = y1 - y0, hw = (cw + 1) / 2, hh = (ch + 1) / 2;
++
++	push_gles2_debug(renderer);
++	if (cw <= 0 || ch <= 0 || !glass_init(glass)) {
++		goto out;
++	}
++	glActiveTexture(GL_TEXTURE0);
++	glDisable(GL_BLEND);
++	glDisable(GL_SCISSOR_TEST);
++
++	GLint fbo = 0;
++	glGetIntegerv(GL_FRAMEBUFFER_BINDING, &fbo);
++	glass_texture(&glass->copy, &glass->copy_width, &glass->copy_height, cw, ch, GL_RGB);
++	glCopyTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, x0, y0, cw, ch);
++
++	/* across, at half the size */
++	glass_texture(&glass->half, &glass->half_width, &glass->half_height, hw, hh, GL_RGBA);
++	if (!glass->fbo) {
++		glGenFramebuffers(1, &glass->fbo);
++	}
++	glBindFramebuffer(GL_FRAMEBUFFER, glass->fbo);
++	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D,
++		glass->half, 0);
++	glViewport(0, 0, hw, hh);
++	glBindTexture(GL_TEXTURE_2D, glass->copy);
++	glUseProgram(glass->program[0]);
++	float tw = glass->copy_width, th = glass->copy_height;
++	glUniform4f(glass->dst[0], -1, -1, 2, 2);
++	glUniform4f(glass->src[0], 0, 0, 2 * hw / tw, 2 * hh / th);
++	glUniform4f(glass->limit[0], 0.5f / tw, 0.5f / th, (cw - 0.5f) / tw, (ch - 0.5f) / th);
++	glUniform2f(glass->step[0], 2 / tw, 0);
++	glass_quad(glass->pos[0]);
++
++	/* down, into the pass's buffer, with the tint */
++	glBindFramebuffer(GL_FRAMEBUFFER, fbo);
++	glViewport(0, 0, width, height);
++	glBindTexture(GL_TEXTURE_2D, glass->half);
++	glUseProgram(glass->program[1]);
++	tw = glass->half_width;
++	th = glass->half_height;
++	glUniform4f(glass->dst[1], 2.f * x0 / width - 1, 2.f * y0 / height - 1,
++		2.f * cw / width, 2.f * ch / height);
++	glUniform4f(glass->src[1], 0, 0, cw / 2.f / tw, ch / 2.f / th);
++	glUniform4f(glass->limit[1], 0.5f / tw, 0.5f / th, (hw - 0.5f) / tw, (hh - 0.5f) / th);
++	glUniform2f(glass->step[1], 0, 1 / th);
++	glUniform1f(glass->blur, values->blur);
++	glUniform3fv(glass->color, 1, values->color);
++	glUniform3fv(glass->glow, 1, values->glow);
++	glEnable(GL_SCISSOR_TEST);
++	for (int i = 0; i < rects_len; i++) {
++		glScissor(rects[i].x1, rects[i].y1, rects[i].x2 - rects[i].x1,
++			rects[i].y2 - rects[i].y1);
++		glass_quad(glass->pos[1]);
++	}
++	glDisable(GL_SCISSOR_TEST);
++	glBindTexture(GL_TEXTURE_2D, 0);
++	glUseProgram(0);
++out:
++	pop_gles2_debug(renderer);
++	pixman_region32_fini(&region);
++}
++
+ static const char *reset_status_str(GLenum status) {
+ 	switch (status) {
+ 	case GL_GUILTY_CONTEXT_RESET_KHR:
+diff --git a/types/scene/surface.c b/types/scene/surface.c
+index d9a7ed7..e4cb7d0 100644
+--- a/types/scene/surface.c
++++ b/types/scene/surface.c
+@@ -1,6 +1,7 @@
+ #include <assert.h>
+ #include <math.h>
+ #include <stdlib.h>
++#include <string.h>
+ #include <wlr/types/wlr_alpha_modifier_v1.h>
+ #include <wlr/types/wlr_compositor.h>
+ #include <wlr/types/wlr_scene.h>
+@@ -278,6 +279,19 @@ void wlr_scene_surface_set_shape(struct wlr_scene_surface *scene_surface,
+ 	scene_node_update_whole(&scene_surface->buffer->node);
+ }
+ 
++void wlr_scene_surface_set_glass(struct wlr_scene_surface *scene_surface,
++		const struct wlr_glass *glass) {
++	if (!glass ? !scene_surface->has_glass : scene_surface->has_glass &&
++			memcmp(&scene_surface->glass, glass, sizeof(*glass)) == 0) {
++		return;
++	}
++	scene_surface->has_glass = glass != NULL;
++	if (glass) {
++		scene_surface->glass = *glass;
++	}
++	scene_node_update_whole(&scene_surface->buffer->node);
++}
++
+ void wlr_scene_surface_set_output_pixels(struct wlr_scene_surface *scene_surface,
+ 		struct wlr_output *output, int x, int y) {
+ 	if (scene_surface->pixel_output == output && (!output ||
+diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
+index 576c925..5621f75 100644
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -6,6 +6,10 @@
+ #include <wlr/render/swapchain.h>
+ #include <wlr/render/wlr_renderer.h>
+ #include <wlr/types/wlr_compositor.h>
++#include <wlr/config.h>
++#if WLR_HAS_GLES2_RENDERER
++#include <wlr/render/gles2.h>
++#endif
+ #include <wlr/types/wlr_damage_ring.h>
+ #include <wlr/types/wlr_linux_dmabuf_v1.h>
+ #include <wlr/types/wlr_presentation_time.h>
+@@ -1327,6 +1331,17 @@ static void scene_entry_render(struct render_list_entry *entry, const struct ren
+ 			wlr_output_transform_invert(scene_buffer->transform);
+ 		transform = wlr_output_transform_compose(transform, data->transform);
+ 
++#if WLR_HAS_GLES2_RENDERER
++		/* win4wine: glass is drawn first, the surface over it */
++		struct wlr_scene_surface *glassy =
++			wlr_scene_surface_try_from_buffer(scene_buffer);
++		if (glassy && glassy->has_glass &&
++				wlr_renderer_is_gles2(data->output->output->renderer)) {
++			wlr_gles2_render_pass_add_glass(data->render_pass, &dst_box,
++				&render_region, &glassy->glass);
++		}
++#endif
++
+ 		wlr_render_pass_add_texture(data->render_pass, &(struct wlr_render_texture_options) {
+ 			.texture = texture,
+ 			.src_box = scene_buffer->src_box,
+@@ -1789,6 +1804,63 @@ out:
+ 	return ok;
+ }
+ 
++/*
++ * win4wine: a glass surface shows a blur of what is behind it and around it,
++ * so when anything there changes, all of it (with that margin) is drawn again.
++ */
++#define GLASS_MARGIN 16
++
++static void scene_output_damage_glass(struct wlr_scene_output *scene_output,
++		const struct render_data *data) {
++	struct render_list_entry *list = scene_output->render_list.data;
++	int len = scene_output->render_list.size / sizeof(*list);
++	bool grown = true;
++
++	/* twice where one glass lies over another */
++	for (int pass = 0; grown && pass < 3; pass++) {
++		grown = false;
++		for (int i = 0; i < len; i++) {
++			if (list[i].node->type != WLR_SCENE_NODE_BUFFER) {
++				continue;
++			}
++			struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(
++				wlr_scene_buffer_from_node(list[i].node));
++			if (!scene_surface || !scene_surface->has_glass) {
++				continue;
++			}
++			struct wlr_box box = {
++				.x = list[i].x - data->logical.x,
++				.y = list[i].y - data->logical.y,
++			};
++			scene_node_get_size(list[i].node, &box.width, &box.height);
++			scale_box(&box, data->scale);
++			box.x -= GLASS_MARGIN;
++			box.y -= GLASS_MARGIN;
++			box.width += 2 * GLASS_MARGIN;
++			box.height += 2 * GLASS_MARGIN;
++
++			pixman_region32_t region, part;
++			pixman_region32_init_rect(&region, box.x, box.y, box.width, box.height);
++			pixman_region32_intersect_rect(&region, &region, 0, 0,
++				data->trans_width, data->trans_height);
++			pixman_region32_init(&part);
++			pixman_region32_intersect(&part, &scene_output->pending_commit_damage, &region);
++			if (pixman_region32_not_empty(&part)) {
++				pixman_region32_subtract(&part, &region,
++					&scene_output->pending_commit_damage);
++				if (pixman_region32_not_empty(&part)) {
++					grown = true;
++					wlr_damage_ring_add(&scene_output->damage_ring, &region);
++					pixman_region32_union(&scene_output->pending_commit_damage,
++						&scene_output->pending_commit_damage, &region);
++				}
++			}
++			pixman_region32_fini(&part);
++			pixman_region32_fini(&region);
++		}
++	}
++}
++
+ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 		struct wlr_output_state *state, const struct wlr_scene_output_state_options *options) {
+ 	struct wlr_scene_output_state_options default_options = {0};
+@@ -1908,6 +1980,8 @@ bool wlr_scene_output_build_state(struct wlr_scene_output *scene_output,
+ 		pixman_region32_fini(&acc_damage);
+ 	}
+ 
++	scene_output_damage_glass(scene_output, &render_data);
++
+ 	wlr_output_state_set_damage(state, &scene_output->pending_commit_damage);
+ 
+ 	// We only want to try direct scanout if:

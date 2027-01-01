@@ -2624,8 +2624,13 @@ static void setup(const char *config_path)
     S.env = terminal_defaults(S.env);
     /* Under the compositor, layered windows' translucent pixels are blended by
      * it; Wine leaves them as they are (Windows 7's Start button, patch dlls-external-win7-start-button). */
-    if (S.compositor)
+    if (S.compositor) {
         S.env = env_set(S.env, "WIN4WINE_COMPOSITED", "1");
+        /* session.json "aero": glass for Windows 7's explorer (patch
+         * dwmapi-external-win7-glass), which needs the compositor to blend it. */
+        if (json_truthy(S.config, "aero", false))
+            S.env = env_set(S.env, "WIN4WINE_AERO", "1");
+    }
     /* The proxy snaps windows to half of the screen (Win+arrows, dragging to an
      * edge), as Windows 7 does: on by default in every shell, "window_snap": false turns it off. */
     if (window_snap(S.config))

@@ -172,6 +172,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `urlmon-filter-release` | urlmon: 読み込みが終わったら MIME フィルターを解放する。前はフィルターと読み込みのオブジェクトが互いを参照したまま残り、ファイルも開いたままだった。XP はアイコンを隠したデスクトップの壁紙を変えるとき、Desktop.htt を共有なしで開いて書き直すので、失敗して前の壁紙のままだった（`tests/mime-filter.c`） | すべて（MIME フィルターを通す読み込みだけ） |
 | `urlmon-read-reference` | urlmon: 読み込みの途中で別のスレッドが Terminate を呼んでも、参照の数を合わせる。前は Read が持っていない参照を 1 つ解放し、使用中のオブジェクトが消えた。XP の「画面のプロパティ」で JPEG の壁紙を選ぶと、ときどき落ちた（`tests/read-terminate.c`） | すべて |
 | `ole32-drag-scroll-effect` | ole32: ドラッグ中にドロップ先が返す `DROPEFFECT_SCROLL` を、許されない効果と一緒に消さない。実 XP SP3 で測った挙動と同じ。XP のデスクトップは「移動＋スクロール」を返し、ごみ箱は「リンク」だけを許すので、前はごみ箱だけデスクトップの上で動かせなかった（`tests/drop-effects.c`） | すべて（ドロップ先がスクロールを返すドラッグだけ） |
+| `uxtheme-get-theme-stream` | uxtheme: 形式 4 のテーマの GetThemeStream（`TMT_DISKSTREAM`、`STREAM` リソース） | なし（stub だった関数） |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -460,6 +461,11 @@ Windows 7 のシェルのセッション、見た目（Windows 7 SP1 の実機�
 | `comctl32-win7-shell-controls-in-programs` | comctl32: Common Controls 6 を使うプログラムの中でも、Windows 7 の DLL のダイアログに Wine の Static やボタンを渡す（win4wine-controls.dll が、読み込み済みの Wine の comctl32 と同じモジュールになるため登録を断っていた）。「バージョン情報」で、メモ帳は何も出さず、電卓は落ちていた | あり（`WIN4WINE_SHELL=win7`） |
 | `kernelbase-win7-about-version` | kernelbase: shell32.dll から呼ばれた GetVersionExW は 6.1.7601 を返す。「バージョン情報」が 6.2（ビルド 9200）と出していた | あり（`WIN4WINE_SHELL=win7`） |
 | `user32-win7-window-activation-context` | user32: ウィンドウの処理を、そのウィンドウを作ったときのアクティブ化コンテキスト（コモン コントロール 6 の指定）で実行する。Windows 7 の mmc.exe はメイン ウィンドウを作る間だけコンテキストを有効にするので、前は中のツリーや一覧が Wine のバージョン 5 になり、「新しいドキュメントを作成できません」で止まった | Windows 7 のシェル。.exe の中のマニフェストから作ったコンテキストだけ |
+| `dwmapi-external-win7-colorization-parameters` | dwmapi: 「ウィンドウの色」の値を読み書きする非公開の序数 127 / 131 と `DwmGetColorizationColor`。色の計算、上限、通知は Windows 7 SP1 の Aero で測った通り（`tests/dwm-colorization-color.c`）。Windows 7 のプログラム（8.1 以降への対応を宣言しないもの）に合成が有効と返すときだけ働き（今はどれにも無効を返すので、変わりません）、それ以外は今までどおり E_NOTIMPL（131 は落ちずに DWM_E_COMPOSITIONDISABLED） | あり（`WIN4WINE_SHELL=win7`） |
+| `dwmapi-external-win7-glass` | dwmapi、uxtheme: Wayland のセッションで `WIN4WINE_AERO` があるとき、Windows 7 の explorer にデスクトップの合成があると答える（タスクバーとスタートメニューが Aero の見た目になる）。DwmEnableBlurBehindWindow、DwmExtendFrameIntoClientArea、uxtheme の窓枠で、窓にガラスの場所と色合いを付ける。色合いは Windows 7 SP1 の画素を測った式で、アクティブな窓（とタスクバー）と非アクティブな窓で違う。色の設定を変えると付け直す。DWM_BB_BLURREGION の領域が 1 画素以下か窓の外なら、ぼかさず透けるだけにする（壁紙を変えた後の explorer のアイコンの窓）。ほかの領域なら窓全体をぼかす。DwmpGetGlobalState（序数 107）は Windows 7 で見た値を返す（無いと「ウィンドウの色」を開くと explorer が終了した） | あり（`WIN4WINE_SHELL=win7` と `WIN4WINE_AERO`） |
+| `winex11-external-glass-alpha` | winex11: 上の印を付けた窓を透明度のある visual にして、透明度のまま X に送る（compositor が下の絵と混ぜる）。窓枠、伸ばした枠、ぼかしの窓だけがガラスで、ほかは不透明にする。色合いは `_WIN4WINE_GLASS` のプロパティで compositor に渡す | あり（印の付いた窓だけ） |
+| `uxtheme-external-win7-glass-frames` | uxtheme: Windows 7 までのプログラムのタイトルバーのある窓に、テーマの `DWMWindow` クラスの絵で Aero の窓枠（枠、アクティブな窓の横の光、ボタン、タイトルの光）を透明度つきで描く。ボタンの当たり判定も DWM の位置。タイトルバーのない太い枠の窓（タスクバーのジャンプリストなど）にも同じガラスの縁を描く。DrawThemeTextEx は DTT_COMPOSITED がなくても、もともと不透明な画素は不透明のままにする（ジャンプリストの文字が透けないように）。影と画面に固定の反射は描かない | あり（`WIN4WINE_SHELL=win7` と `WIN4WINE_AERO`） |
+| `win32u-external-win7-shell-window-bottom` | win32u: Aero のセッションの explorer で、窓を HWND_BOTTOM に送った後、シェルの窓（Progman）を一番下に戻す（Windows と同じ）。合成があると explorer は壁紙を変えた後アイコンを別の WorkerW に移すので、Progman がその上にならないようにする | あり（`WIN4WINE_SHELL=win7` と `WIN4WINE_AERO`） |
 
 ### `win7-control-panel`: Windows 7 のコントロール パネルとユーザー アカウント
 
