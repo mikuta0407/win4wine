@@ -1,0 +1,27 @@
+From: PastorCatto <pastorcatto@users.noreply.github.com>
+Subject: [PATCH] win4wine: read X replies another call has already taken in
+
+Purpose: every X window shows only its shape.
+Before: a blocking call on the same X connection (RandR, a property) could
+read a pending shape reply into libxcb's queue without the descriptor
+becoming readable, so the reply waited for the next event. Until then a
+shaped popup showed its whole buffer, parts never painted included.
+Change: wl_event_source_check() on the connection, so the queue is looked at
+after every turn of the event loop.
+Written with AI assistance (Claude).
+---
+diff --git a/src/win4wine.c b/src/win4wine.c
+index 94ecb7f..4daa23d 100644
+--- a/src/win4wine.c
++++ b/src/win4wine.c
+@@ -945,6 +945,10 @@ win4wine_xwayland_ready(struct server *server)
+ 	xcb_change_window_attributes(w.x, w.root, XCB_CW_EVENT_MASK, &focus_mask);
+ 	w.x_source = wl_event_loop_add_fd(server->wl_event_loop, xcb_get_file_descriptor(w.x),
+ 		WL_EVENT_READABLE, handle_x_events, NULL);
++	/* other calls on this connection (RandR, properties) may read events and
++	 * replies into its queue without the descriptor becoming readable: a
++	 * popup's shape then waited there while the whole window showed */
++	wl_event_source_check(w.x_source);
+ 	set_randr_primary();
+ 	update_origin();
+ 	if (w.workareas) {

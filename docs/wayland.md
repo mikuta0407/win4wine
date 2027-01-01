@@ -39,6 +39,7 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 | `wayland/patches/wlroots/0004` | XWM が `_NET_ACTIVE_WINDOW` に、活性化した窓をいつも書きます（その窓のクライアントが先に X のフォーカスを移していたときも） |
 | `wayland/patches/wlroots/0007` | XWM が、窓をマップする前に `_NET_WM_STATE` を読みます。前は、クライアントが窓を作ってすぐに書いた状態を見落とし、マップのときに空で上書きすることがありました（XP のログオフの暗い画面が最前面でなくなり、タスクバーだけ暗くならない） |
 | `wayland/patches/labwc/0001` | `xwayland-scale.c`（Xwayland を出力の画素で動かす）と `win4wine.c`（bridge-wm の役） |
+| `wayland/patches/labwc/0002` | X の返事がほかの呼び出しで読み込まれても、イベントループが回るたびに処理します。形のあるウィンドウが、次のイベントまで全体を表示することがありました |
 | `wayland/labwc/` | labwc の設定（Alt+F4 だけのキー、空のメニュー、XP の Luna に近い色の枠） |
 | `wayland/session.sh` | IPC の場所（`WIN4WINE_IPC`）を決めて labwc を起動し、その中で supervisor を動かします。supervisor が終わるとセッションも終わります |
 | `session/supervisor.c` | labwc の中では bridge-wm を起動せず、`wlr-randr` で出力を設定し、主モニターの名前を IPC の `primary` に書きます。Wine には `WIN4WINE_COMPOSITED` を渡します（下の「Windows 7 のシェル」） |
@@ -200,4 +201,4 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 - GTK のアプリの文字の間隔は、X11 のセッションと少し違います（GTK 自身の Wayland と X11 の描き方の違いです）。
 - Linux のアプリのダイアログ（親のある窓）には XP の枠が付かず、labwc の枠（XP の Luna に近い色。
   `wayland/labwc/themerc-override`）になります（X11 のセッションでは枠が付きません）。
-- labwc のパッチは 1 つの大きなパッチ（`wayland/patches/labwc/0001`）です。Wine のパッチのように目的ごとには分けていません。
+- labwc のパッチは、ほとんどが 1 つの大きなパッチ（`wayland/patches/labwc/0001`）です。Wine のパッチのように目的ごとには分けていません。
