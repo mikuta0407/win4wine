@@ -1029,7 +1029,6 @@ static void bus_acquired(GDBusConnection *bus, const char *name, gpointer data)
     static const GDBusInterfaceVTable vtable = {method_call, NULL, NULL, {0}};
     (void)name, (void)data;
     node = g_dbus_node_info_new_for_xml(XML, NULL);
-    host.bus = g_object_ref(bus);
     if (!g_dbus_connection_register_object(bus, OBJECT, node->interfaces[0], &vtable, NULL, NULL, &error))
     {
         fprintf(stderr, "%s\n", error->message);
@@ -1041,13 +1040,13 @@ static void bus_acquired(GDBusConnection *bus, const char *name, gpointer data)
 
 static void name_lost(GDBusConnection *bus, const char *name, gpointer data)
 {
-    (void)bus, (void)name, (void)data;
+    (void)name, (void)data;
     if (host.taking_over)
     {
         fprintf(stderr, "waiting for the stale notification host to release the name\n");
         return;
     }
-    if (host.bus)
+    if (bus)
         fprintf(stderr, "another notification daemon owns %s; exiting\n", NOTIFICATIONS);
     else
         fprintf(stderr, "the session bus is not available\n");
@@ -1273,6 +1272,12 @@ int main(int argc, char **argv)
     host.notifications = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, notification_free);
     host.icon_paths = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     host.loop = g_main_loop_new(NULL, FALSE);
+    /* Before previous_notify_host(), which asks it for the name's owner. */
+    if (!(host.bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error)))
+    {
+        fprintf(stderr, "the session bus is not available: %s\n", error->message);
+        return 0;
+    }
     {
         pid_t stale = 0;
         char *stale_ipc = NULL;
