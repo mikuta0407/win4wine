@@ -16,7 +16,7 @@ import (
 )
 
 // Version is the profile's version: a prefix that has another is updated.
-const Version = 31
+const Version = 32
 
 // FontProfile is the key of our opt-in Japanese XP Luna font profile.
 const FontProfile = `HKCU\Software\Win4Wine\ThemeProfiles\JapaneseXPLuna`
@@ -332,6 +332,10 @@ func Install(run RunFunc, exists ExistsFunc, language string) (err error) {
 	// has a separate name so Wine's explorer.exe can remain the desktop manager.
 	r("reg", "add", `HKCR\CLSID\{20D04FE0-3AEA-1069-A2D8-08002B30309D}\DefaultIcon`,
 		"/ve", "/t", "REG_SZ", "/d", `C:\xp\xp-explorer.exe,0`, "/f")
+	// The icon of Printers and Faxes, as XP's setup registers it (hivecls.inf).
+	// Wine registers the folder without one.
+	r("reg", "add", `HKCR\CLSID\{2227A280-3AEA-1069-A2DE-08002B30309D}\DefaultIcon`,
+		"/ve", "/t", "REG_EXPAND_SZ", "/d", `%SystemRoot%\system32\shell32.dll,-138`, "/f")
 	// Wine's Unix root folder ("/") is registered as an item of the desktop, which
 	// XP does not have: empty to XP's shell, it showed in the Folders tree, in a
 	// folder window of the desktop and in file dialogs (HideDesktopIcons above

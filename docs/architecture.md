@@ -120,6 +120,7 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 
 セッションごとに、本人だけが読める（0700）ディレクトリを `$XDG_RUNTIME_DIR` の下に作ります。ファイルは同じディレクトリで
 一時ファイルを書いてから rename するので、読み手は書きかけのファイルを見ません。どれも内容が変わったときだけ書きます。
+ファイルを使う理由と、ほかの方法との比較は [ipc-design.md](ipc-design.md)（英語）にあります。
 
 | ファイル | 書く側 → 読む側 | 中身 |
 |---|---|---|
@@ -133,7 +134,7 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 | `frames.tsv` | proxy → WM | `HWND XID 左 右 上 下 最大化 最小化 枠の幅x 枠の幅y`（枠の余白の大きさ） |
 | `PID-番号.cmd` | proxy → WM | `activate`・`minimize`・`close`・`maximize`・`restore` と XID、または `geometry XID x y 幅 高さ`、`switch XID`、`kill XID PID`（「プログラムの終了」の「すぐに終了」。Linux の窓のプロセスに SIGKILL を送ります。その窓のプロセスを調べ直し、PID と同じときだけ。Wine の窓、PID 1、WM 自身とその親には送りません）。WM はプロセスごとに番号の順に読みます |
 | `switch.tsv` | WM → proxy | Alt+Tab の状態。`番号 Tab の回数 状態`（状態は o=表示中、c=確定、x=取り消し） |
-| `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc、デスクトップとタスクバーの上の Alt+F4。`番号 windows VK...`（Shift を押していれば VK に 100 を足す）、`番号 ctrl-escape` または `番号 alt-f4` |
+| `shellkeys.tsv` | WM → proxy | Linux の窓の上で押された Windows キーと Ctrl+Esc、デスクトップとタスクバーの上の Alt+F4。1 回に 1 行を足し、proxy はまだ読んでいない行を順に読みます。`windows VK...`（Shift を押していれば VK に 100 を足す）、`ctrl-escape` または `alt-f4` |
 | `icon-XID.argb` | WM → proxy | Linux の窓のアイコン（下の「アイコン」） |
 | `tray.tsv`、`tray-ID.argb`、`menu-ID.tsv`、`tray-ids.tsv` | tray → proxy | トレイアイコンと、通知を対応させるアプリの PID・Id・IconName（下の「トレイアイコン」） |
 | `*.tray` | proxy → tray | トレイアイコンのクリックとメニューの選択 |
@@ -339,7 +340,9 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   `session/shells.c` が組み立て、supervisor と `win4wine-wine`（`session/wine.c`、`~/.local/bin` に入れます。すべてのユーザー用のインストールでは `/usr/local/bin` にも）が使います。
   `win4wine-wine` は、
   セッションの外から起動した Windows のプログラムもセッションと同じ見た目と動きにします（opt-in が無いと Wine の標準の
-  見た目になります）。セッションの中ではそのまま `wine` を起動します。シェルの Wine が別のインストール（`/opt/win4wine` かチェックアウト）の
+  見た目になります）。セッションの中では、環境を変えずに、そのシェルの `session.json` の
+  Wine をフルパスで起動します。端末の profile が `PATH` を作り直すディストリビューション（Solus）では、`PATH` の先頭が別の Wine になるためです。
+  シェルの Wine が別のインストール（`/opt/win4wine` かチェックアウト）の
   ものなら、そのインストールの `win4wine-wine` に渡します。
   `WIN4WINE_FOLDER_SHELL` はシェルの explorer の名前で、Wine の `explorer.exe`（`explorer C:\パス` など）が開くフォルダを
   シェルの窓に渡します（`explorer-external-folder-shell`。XP、ReactOS、Windows 7 のどのシェルでも）。`control` と `control printers` もシェルの
@@ -397,7 +400,7 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   XP に無いタイムゾーンには、UTC との差が同じ XP のタイムゾーンのものを使います。
 - マウスとキーボード（XP の main.cpl。「ハードウェア」タブのために XP の devmgr.dll も）: ポインタの速さ、
   「ポインタの精度を高める」、左右のボタンの入れ替え、キーのリピートの待ち時間と間隔を、Wine（パッチ `dlls-mouse-keyboard-to-linux`）が設定の補助に
-  渡します。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
+  渡します（変わった値だけ。キーのリピートは 2 つ一緒に）。X では libinput のプロパティ（xinput）と xset、Wayland では labwc の rc.xml を書き換えて SIGHUP します。
   Linux のアプリにも同じく効きます。ログオンのときは、prefix のレジストリの値を同じように当てます。
   X で後からつないだデバイスには、セッション（`session/supervisor.c`、XInput 2 の HierarchyChanged）が、最後に当てた値
   （`$XDG_RUNTIME_DIR/win4wine-input-UID.last`）を `settings input-again` で当て直します。Wayland では labwc が rc.xml から当てます。
@@ -411,6 +414,9 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   「タップでクリックする」は同じキーの `TapToClick`（DWORD）で、X では `libinput Tapping Enabled`、Wayland では rc.xml の `touchpad` の `tap` に
   書きます。値が無いときは有効です（labwc の既定は有効。libinput の既定は無効なので、X ではログオンのときと `input-again` で有効にします）。
   X で synaptics ドライバーを使うタッチパッドは、libinput のプロパティが無いので対象外です。
+  X では、「マウス」を開くときに `linuxscroll.dll` が、Linux の側の今の速さ、精度、左右の入れ替えも `settings scroll-status` で読み、
+  Windows の値をそれに合わせます（レジストリには書きません）。デバイスごとに違う値は合わせません。XP と
+  Windows 7 のつまみは 11 段階なので、間の値は近い段階で表し、libinput の値はそのままにします。
   「ポインタ」タブのデザインは XP の ACCESSOR.INF の「マウス ポインタ」の部品（配色とカーソルのファイル）で、選ぶと
   起動中のプログラムのポインタもすぐ変わります（パッチ `user32-win7-pointer-scheme`。Windows 7 と Windows 2000 も同じ。ReactOS は ReactOS の
   ただ 1 つの配色「ReactOS Default」で、「参照」で選んだカーソルが同じく効きます）。

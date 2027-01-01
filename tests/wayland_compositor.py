@@ -11,6 +11,7 @@ applications):
   below its window, in the scene and in X's order (Xwayland picks by it)
 - no restacking for each key and click, and X's order after random changes
 - maximizing a framed window into the work area less its frame
+- commands that wait together, run in the order the proxy wrote them (9 before 10)
 - the work area following the taskbar's size (Windows 7's small icons), with
   Wine's windows left where Wine put them and maximized windows fitted
 - a Linux window without a position in Windows' next default-window slot
@@ -86,7 +87,7 @@ def main():
         xdisplay = wait(lambda: started.exists() and started.read_text().strip(), 'compositor started', 30)
         time.sleep(1)  # the scale applies
         d = display.Display(xdisplay)
-        run(d, ipc)
+        run(d, ipc, labwc.pid)
         print('ok')
         return 0
     finally:
@@ -99,7 +100,7 @@ def main():
             shutil.rmtree(work, ignore_errors=True)
 
 
-def run(d, ipc):
+def run(d, ipc, compositor):
     root = d.screen().root
     atom = d.intern_atom
 
@@ -231,6 +232,14 @@ def run(d, ipc):
     wait(lambda: f'{native.id:x} 0 39 {WIDTH} {HEIGHT - 45 - 39} 1 ' in read('geometry.tsv'), 'maximized flag')
     command(f'restore {native.id:x}')
     wait(lambda: geometry(native) == (100, 120, 500, 250), 'restored')
+    # The same two as the proxy's 9th and 10th commands, both there when labwc looks
+    os.kill(compositor, signal.SIGSTOP)
+    (ipc / '32-9.cmd').write_text(f'maximize {native.id:x}\n')
+    (ipc / '32-10.cmd').write_text(f'restore {native.id:x}\n')
+    os.kill(compositor, signal.SIGCONT)
+    wait(lambda: not list(ipc.glob('*.cmd')), 'commands taken')
+    time.sleep(.3)
+    assert geometry(native) == (100, 120, 500, 250), ('command 9 before 10', geometry(native))
 
     command(f'minimize {native.id:x}')
     wait(lambda: f'{native.id:x}\t1\t' in read('windows.tsv'), 'minimized')

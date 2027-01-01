@@ -68,11 +68,11 @@ try:
         path = ipc / 'shellkeys.tsv'
         return lambda: path.exists() and path.read_text() == text
     subprocess.run(['xdotool', 'key', 'super+r'], check=True)
-    wait(shell_keys('1 windows 52\n'), 'Win+R passed to the proxy')
+    wait(shell_keys('windows 52\n'), 'Win+R passed to the proxy')
     subprocess.run(['xdotool', 'key', 'super'], check=True)
-    wait(shell_keys('2 windows\n'), 'Windows key passed to the proxy')
+    wait(shell_keys('windows 52\nwindows\n'), 'Windows key passed to the proxy')
     subprocess.run(['xdotool', 'key', 'ctrl+Escape'], check=True)
-    wait(shell_keys('3 ctrl-escape\n'), 'Ctrl+Esc passed to the proxy')
+    wait(shell_keys('windows 52\nwindows\nctrl-escape\n'), 'Ctrl+Esc passed to the proxy')
     assert d.get_input_focus().focus.id == second.id, 'native client keeps the keyboard'
     # A click on the desktop gives it the keyboard, and no task stays active.
     subprocess.run(['xdotool', 'mousemove', str(g.width - 100), str(g.height - 100), 'click', '1'], check=True)
@@ -80,11 +80,11 @@ try:
     wait(lambda: prop(root, '_NET_ACTIVE_WINDOW') == [0], 'no active task on the desktop')
     subprocess.run(['xdotool', 'key', 'super'], check=True)
     time.sleep(.3)
-    assert (ipc / 'shellkeys.tsv').read_text() == '3 ctrl-escape\n', 'Wine windows get the Windows key themselves'
+    assert (ipc / 'shellkeys.tsv').read_text().endswith('\nctrl-escape\n'), 'Wine windows get the Windows key themselves'
     # Alt+F4 with only the desktop holding the keyboard: XP's "Turn off
     # computer", which the proxy asks the desktop for.
     subprocess.run(['xdotool', 'key', 'alt+F4'], check=True)
-    wait(shell_keys('4 alt-f4\n'), 'Alt+F4 on the desktop passed to the proxy')
+    wait(shell_keys('windows 52\nwindows\nctrl-escape\nalt-f4\n'), 'Alt+F4 on the desktop passed to the proxy')
     # XP's Show Desktop raises a WorkerW as large as the screen, which Wine
     # puts in full screen: it stays below the taskbar, and Alt+F4 on it is
     # the desktop's, as closing it would take the icons with it.
@@ -101,7 +101,7 @@ try:
         return order.index(upper.id) > order.index(lower.id)
     wait(lambda: above(dock, worker) and above(worker, desktop), 'taskbar above the Show Desktop window')
     subprocess.run(['xdotool', 'key', 'alt+F4'], check=True)
-    wait(shell_keys('5 alt-f4\n'), 'Alt+F4 on Show Desktop passed to the proxy')
+    wait(shell_keys('windows 52\nwindows\nctrl-escape\nalt-f4\nalt-f4\n'), 'Alt+F4 on Show Desktop passed to the proxy')
     worker.destroy()
     windows.remove(worker)
     d.flush()

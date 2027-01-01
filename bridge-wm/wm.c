@@ -1,4 +1,5 @@
 /* Small single-screen X11 WM and file IPC endpoint for the Win32 shell bridge.
+ * Why the bridge talks through files: docs/ipc-design.md.
  *
  * Written with libxcb in place of an earlier Python WM (python-xlib), whose
  * every step of a window drag took about 5 ms of an Atom N550's CPU (38% of
@@ -252,7 +253,6 @@ static int volume_count;
 static struct { xcb_keycode_t code; const char *argument; } brightness_codes[ARRAY_SIZE(brightness_keys)];
 static int brightness_count;
 
-static int shell_keys;
 static int shell_combo_active, shell_combo[64], shell_combo_count, shell_combo_locks;
 static int switching, switch_value, switch_session;
 
@@ -2950,12 +2950,15 @@ static void write_switch(char state)
 
 static void write_shell_keys(const char *kind, const int *keys, int count)
 {
-    struct text t = {0};
-    text_printf(&t, "%d %s", ++shell_keys, kind);
-    for (int i = 0; i < count; i++) text_printf(&t, " %x", keys[i]);
-    text_add(&t, "\n", 1);
-    write_ipc("shellkeys.tmp", "shellkeys.tsv", t.data, t.length);
-    free(t.data);
+    /* A line for each: the proxy reads all it has not read yet. */
+    char path[PATH_MAX];
+    FILE *file;
+    ipc_path(path, sizeof(path), "shellkeys.tsv");
+    if (!(file = fopen(path, "a"))) return;
+    fputs(kind, file);
+    for (int i = 0; i < count; i++) fprintf(file, " %x", keys[i]);
+    fputc('\n', file);
+    fclose(file);
 }
 
 static void cycle(int reverse)

@@ -13,11 +13,11 @@
 | `w4w/` | Go で書いた道具の `w4w`（`w4w/build.sh` が `.local/bin/w4w` にビルド）: ISO から必要なファイルだけを取り出す（`w4w extract` など）、XP の言語の判断（`w4w media`）、prefix の作成（`w4w create`）、更新（`w4w stage`）、見た目と DPI（`w4w display`）、レジストリの設定（registry profile）、パッチの適用（`w4w patch-state`）、手で使う道具（保存された DACL の保存と復元の `w4w dacl-backup`、パスの権限の表示の `w4w show-rights`、前からある共有の権限の直しの `w4w share-rights`）。詳しくは [w4w/README.md](../w4w/README.md) |
 | `prefix/` | prefix の中で動かす補助プログラム（`theme-settings.c` など。`bridge-wm/build.sh` がビルド）と、XP の prefix の DLL の組み合わせの切り替え（`profile.sh`） |
 | `greeter/` | LightDM の XP のようこそ画面、ログオン・ログオフの画面、XP のカーソル |
-| `scripts/` | まとめて入れる（`setup.sh`）、開発用の chroot（`debian.sh`）、ARM64 で Box64 を通す Wine（`box64-wine.sh`）と、それに要る x86-64 のライブラリ（`box64-libs.sh`） |
+| `scripts/` | まとめて入れる（`setup.sh`）、開発用の chroot（`debian.sh`）、ARM64 で Box64 を通す Wine（`box64-wine.sh`）と、それに要る x86-64 のライブラリ（`box64-libs.sh`）、Wine と bridge のビルドに要る Debian のパッケージ（`packages/`。CI、`Dockerfile`、`setup.sh`、`debian.sh` が読む） |
 | `flake.nix`、`nix/` | NixOS のパッケージとモジュール（[nixos.md](nixos.md)）。`setup.sh` や `build.sh` に必要なものが増えたら、ここにも足す |
 | `tests/` | 統合試験と、Wine と実際の XP の両方で動かす公開 API のプローブ（C） |
 | `xp-explorer/helpers/` | XP のシェルの補助プログラム: 通知領域（`xptray.c`）、自動再生（`autoplay.c`）、Linux の列と「Linux の端末で開く」（`linuxcols.c`）、「ファイル名を指定して実行」の Linux のコマンド（`linuxrun.c`）、「マウスのプロパティ」の「スクロール」タブ（`linuxscroll.c`）、ReactOS の入力候補（`roscomplete.c`）、ネットワーク プロバイダー（`linuxnp.c`）、共有とアカウントのプロバイダー（`linuxshare.c`、`linuxaccounts.c`）、「ユーザー アカウント」の入口（`linuxusers.c`） |
-| `Dockerfile`, `docker/` | Docker でのビルドと、ブラウザーで使うセッション（`desktop.sh`）。[setup.md](setup.md#docker) を参照。パッケージの一覧は `.github/workflows/wine.yml` と `setup.sh` の写しなので、変えるときは両方を直します |
+| `Dockerfile`, `docker/` | Docker でのビルドと、ブラウザーで使うセッション（`desktop.sh`）。[setup.md](setup.md#docker) を参照。セッションに要るパッケージの一覧は `setup.sh` の写しなので、変えるときは両方を直します |
 | `resources/` | 自前のアイコン（.iso のアイコンなど）。描き方はリポジトリの直下の `XP-Style Icon Guide.md` |
 | `localres/`, `.local/` | ISO、取り出したファイル、prefix、ビルド、ログ、画面。**Git の管理外です** |
 
@@ -91,6 +91,12 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/wizard-title.c` | PSH_PROPTITLE のウィザードと題の無いページの窓の題（`comctl32-wizard-proptitle`。PASS/FAIL） |
 | `tests/richedit-face.c [riched20]` | 空の RichEdit の EM_GETCHARFORMAT と、空の書体名の EM_SETCHARFORMAT（`riched20-empty-face-name`。XP と同じく Arial なら PASS。XP でも動きます） |
 | `tests/richedit-lines.c` | RichEdit の行間と、日本語の折り返し位置（`riched20-line-spacing`、`riched20-cjk-line-breaks`）。結果は `richedit-lines.txt` にも書く。MS Gothic と 96 DPI が前提。XP でも動きます |
+| `tests/track-mouse-leave.c` | 子の窓の HTTRANSPARENT の部分へマウスが移ったときの WM_MOUSELEAVE（`win32u-track-mouse-leave-transparent-child`。PASS/FAIL）。マウスを動かす。Windows 7 でも動きます |
+| `tests/win2k-looks.c [フォルダー]` と `tests/win2k_looks.py Windows の結果 Wine の結果` | クラシックの見た目（メニュー、題名の帯、押されたボタン、ステータス バー、MDI）を場面ごとに BMP に書き、2 つの結果を画素で比べる（`win32u-user32-external-menu-details` など）。配色とメニューのフォントを一時的に変える。Windows 2000、XP、7（クラシック）でも動きます |
+| `tests/menu-owner-draw.c` | オーナードローの項目が混ざるメニューの幅（`win32u-external-owner-draw-menu-width`）と、動いたステータス バーの元の場所の描き直し（`comctl32-status-bar-move-repaint`）。PASS/FAIL（7 のシェルでは、ショートカットの項目は FAIL）。Windows 2000、XP、7 でも動きます |
+| `tests/minimized-menu.c` | 窓が普通、最大化、最小化のときの、システム メニューの既定の項目と選べる項目（`win32u-external-minimized-system-menu`）。PASS/FAIL。Windows 2000、XP、7 でも動きます |
+| `tests/system-menu-hook.c` | タスクバーの頼み（0x0313）でシステム メニューが開いたとき、シェルに HSHELL_SYSMENU が届くか（`win32u-external-shell-hook-system-menu`）。PASS/FAIL。Windows 2000、XP、7 でも動きます |
+| `tests/richedit-repaint.c` | リッチ エディットの EM_SETRECT と位置の変更で、どこが塗り直しになるか（`riched20-external-repaint`）。PASS/FAIL。Windows 2000、XP、7 でも動きます |
 | `tests/context-help.c [--hold 秒]` | 部品の説明の吹き出し（`user32-winhlp32-context-popups`）: F1・「?」・右クリックでの表示、位置、Esc とクリックで閉じること。`windows\help\windows.hlp` が必要。キーとマウスを動かすので、ほかの操作をしない。XP でも動きます |
 | `tests/msxml-load-dispatch.c` | DOMDocument を VT_DISPATCH で渡した `load`（`msxml3-load-dispatch`。XP でも動きます。終了コード 0 で PASS） |
 | `tests/msxml-dtd-defaults.c` | DTD が既定値を宣言する属性を、`getAttribute`・`getAttributeNode`・`getQualifiedItem` で取れるか（`msxml3-dtd-default-attributes`。項目ごとに PASS/FAIL） |
@@ -143,6 +149,8 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/win7_cursors.py ASSETS` | Windows 7 の取り出しに、「マウスのプロパティ」が並べる 12 のポインターの配色（`registry-cursors.reg` の `Control Panel\Cursors\Schemes`）と、それが指す `cursors/` のファイルがある |
 | `tests/path-valid-char.c` | `PathIsValidCharA`・`PathIsValidCharW` の答えを、文字 0〜126 と 127・128・200・255・256・65535 について、クラス 0 と全部のビットで書き出す（`kernelbase-PathIsValidChar-letters`。Windows でも動きます。Windows 8.1 の出力と同じなら正常） |
 | `tests/safe-boot-mode.c [null]` | `GetOsSafeBootMode` を kernel32 と kernelbase のどちらが持つかと、12345 を入れた変数で呼んだ答えを書き出す（`kernelbase-GetOsSafeBootMode`。Windows でも動きます。`null` を付けると NULL で呼ぶ（Windows 8.1 では落ちる）。Windows 8.1 の出力と同じなら正常） |
+| `tests/property-bag-read-dword.c` | 自前のプロパティ バッグで `PSPropertyBag_ReadDWORD` を 12 通りの答えで呼び、`Read` に渡された名前、VARIANT の型、エラー ログと、返り値と値を書き出す（`propsys-PSPropertyBag_ReadDWORD`。Windows でも動きます。Windows 8.1 の出力と同じなら正常） |
+| `tests/property-bag-dword-types.c` | 30 通りの VARIANT について、`PSPropertyBag_ReadDWORD`、`VariantToUInt32`、`PropVariantToUInt32`、`VariantChangeType` の答えを並べて書き出す（`propsys-PSPropertyBag_ReadDWORD`。Windows でも動きます。Wine の `VariantToUInt32` はスタブなので、Wine では呼ばない。ReadDWORD と VariantChangeType の列が Windows 8.1 と同じなら正常） |
 | `tests/release_tag.py` | 導入の手順（README.md、INSTALL.md と英語版）が、すべて同じ、最新か出すところのリリースのタグを指す |
 | `tests/bridge_integration.py` | WM と proxy と XP のシェル |
 | `tests/native_frames.py` | Linux のウィンドウの XP の枠（Luna とクラシック） |
@@ -164,6 +172,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/shell_lock.py WIN7_ASSETS REACTOS_ASSETS` | Windows 7 と ReactOS のロック画面（`greeter/shell-lock.c`）の各状態の絵（X なし）と、ファイルや PAM の設定がないときの終了コード |
 | `tests/greeter_layout.py ASSETS`, `tests/cursor_theme.py ASSETS` | ようこそ画面の配置（96・120・144 DPI）、カーソル（32 と 64） |
 | `xvfb-run -a python3 tests/xsettings.py` | セッションの XSETTINGS（カーソルテーマ、GTK の倍率）。GTK 3 の Python バインディングがあれば、settings.ini より XSETTINGS が優先されること。`session/xsettings.c` をその場でライブラリにビルドして ctypes で呼びます（`tests/c_build.py`。gcc、pkg-config と開発用のファイルが要ります）。`tests/screen_guard.py`（`screen.c`）、`tests/logoff.py`（`logoff.c`）、`tests/dpi_settings.py`（`dpi.c`）も同じです |
+| `tests/session_wine.py` | セッションの端末からの `win4wine-wine` が、`PATH` の先頭に別の `wine` があっても、セッションの Wine を環境を変えずに起動する（仮の Wine と設定で） |
 | `tests/font_parser.py`, `tests/workarea.py`, `tests/dpi_settings.py`, `tests/box64_wine.py` | 単体の試験 |
 | `cd w4w && go test ./...` | `w4w` の単体の試験。Wine は使わず、偽の `wine`（`internal/testkit`）が受けた引数と .reg を確かめます: registry profile の言語ごとの値（`internal/registry`）、取り出したファイルの言語の判断（`internal/media`）、新しい prefix のフォントの設定と `w4w display`（`internal/create`、`internal/display`）、ReactOS の DLL のバイトの直しと設定画面の初めの値（`internal/reactos`。リリースのファイルを使う試験は `.local/assets-reactos` か `W4W_REACTOS_ASSETS` が無ければ飛ばします）、Windows 7 のインターフェイスのプロキシ（`internal/win7`）、パッチの適用と、`wine/patches` の `series`・ファイル・`docs/patches.md` の表の食い違い（`internal/patchstate`）、共有の権限（`internal/sharerights`）、変わっていないファイルの記録（`internal/samefile`）など |
 | `tests/xp_language.py [ja=ASSETS] [en=ASSETS] [de=ASSETS]` | 取り出したファイルの言語を `w4w media` が正しく判断するか。ASSETS が無ければ飛ばします |

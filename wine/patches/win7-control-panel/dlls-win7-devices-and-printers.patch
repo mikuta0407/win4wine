@@ -3,7 +3,7 @@ Subject: [PATCH] dlls: Windows 7's Devices and Printers
 
 Purpose: the Windows 7 shell's Devices and Printers (DeviceCenter.dll, with
 Windows 7's Function Discovery, its device display object provider and
-printers folder that prefix/win7.py adds) lists the computer, its devices
+printers folder that w4w win7 adds) lists the computer, its devices
 and the printers, as on Windows 7.
 Windows behavior: read on the Windows 7 reference machine with probes: the
 device tree's root HTREE\ROOT\0 has no class and the computer's container

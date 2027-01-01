@@ -10,8 +10,8 @@ Windows 7's: "コンピューター").
 Wine before: for zones 0 to 4 the names are Wine's own translations,
 whatever the registry has.
 Change: in the Windows 2000, XP and Windows 7 sessions, whose prefixes
-write their media's names (prefix/win2k.py, prefix/extras.py,
-prefix/win7.py), the standard zones' names and descriptions come from
+write their media's names (w4w win2k, w4w extras,
+w4w win7), the standard zones' names and descriptions come from
 the registry, as on Windows.
 Scope: IInternetZoneManager::GetZoneAttributes for zones 0 to 4 in
 those sessions; ReactOS's session and plain Wine keep Wine's.
