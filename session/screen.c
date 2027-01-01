@@ -750,7 +750,7 @@ void screen_handle(Screen *s)
         handle_agent(s);
 }
 
-/* SIGTERM, then SIGKILL after three seconds (screen.py's halting). */
+/* SIGTERM, then SIGKILL after three seconds. */
 static void halting(Proc *p)
 {
     if (proc_poll(p))

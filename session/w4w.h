@@ -122,6 +122,10 @@ const char *checkout_root(void);
  * for an install for all users the one it was copied from, where that is this
  * user's; else checkout_root(). To be freed. */
 char *settings_root(void);
+/* Whether both files can be read and have the same bytes. */
+bool same_contents(const char *a, const char *b);
+/* ARGS as one Windows command line (Python's subprocess.list2cmdline). */
+char *list2cmdline(char **args);
 /* A NULL-terminated argv of the given strings (copied). */
 char **strv_new(const char *first, ...) G_GNUC_NULL_TERMINATED;
 void strv_append(char ***strv, const char *item);

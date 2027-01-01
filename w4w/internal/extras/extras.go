@@ -76,7 +76,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "71"
+const Version = "74"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -122,7 +122,10 @@ const (
 	linuxRun = "{3BD1F6A4-52C7-4E0B-8D5E-961A7C40E2B8}"
 	// linuxscroll.dll's page in Mouse Properties (xp-explorer/helpers/linuxscroll.c).
 	linuxScroll = "{7C2E5B90-1D4A-4F63-B807-5AE931C64D72}"
-	comProxy    = "{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
+	// The filter for the desktop's page (XP's shell32) and the HTML engine (mshtml).
+	webViewFilter = "{733AC4CB-F1A4-11D0-B951-00A0C90312E1}"
+	htmlDocument  = "{25336920-03F9-11CF-8FD0-00AA00686F13}"
+	comProxy      = "{B8DA6310-E19B-11D0-933C-00A0C90DCAA9}"
 	// The class of .iso files, whose "Mount" starts linux-launch.exe --mount-iso.
 	isoClass = "win4wine.isoimage"
 	// The class of .desktop files, which linux-launch.exe --desktop starts.
@@ -262,7 +265,8 @@ func concat(lists ...[]string) []string {
 // language (xp-shell.json), English when it has none of these.
 var words = map[string]map[string]string{
 	"ja": {"Open in Linux Terminal": "Linux の端末で開く", "Disc Image File": "ディスク イメージ ファイル",
-		"&Mount": "マウント(&M)", "Linux Application": "Linux アプリケーション"},
+		"HyperText Template": "HyperText テンプレート",
+		"&Mount":             "マウント(&M)", "Linux Application": "Linux アプリケーション"},
 }
 
 const def = xpprefix.Default
@@ -385,6 +389,20 @@ func registry(language string) *xpprefix.Reg {
 	open := `HKCR\Folder\shell\open\ddeexec`
 	r.Add(open, def, `[ViewFolder("%l", %I, %S)]`)
 	r.Add(open+`\topic`, def, "AppProperties")
+	// The page that the desktop shows while its icons are hidden (Active Desktop's
+	// Desktop.htt), as XP's shell32 and mshtml register it: the filter that fills in a
+	// template, and the engine for its result. Without them the shell said that Internet
+	// Explorer cannot find the file.
+	r.Add(`HKCR\.htt`, def, "HTTfile")
+	r.Add(`HKCR\.htt`, "Content Type", "text/webviewhtml")
+	r.Add(`HKCR\HTTfile`, def, word("HyperText Template"))
+	r.Add(`HKCR\HTTfile`, "EditFlags", "65536", "REG_DWORD")
+	r.Add(`HKCR\PROTOCOLS\Filter\text/webviewhtml`, def, "WebView MIME Filter")
+	r.Add(`HKCR\PROTOCOLS\Filter\text/webviewhtml`, "CLSID", webViewFilter)
+	for mime, extension := range map[string]string{"text/webviewhtml": ".htt", "text/html": ".htm"} {
+		r.Add(`HKCR\MIME\Database\Content Type\`+mime, "CLSID", htmlDocument)
+		r.Add(`HKCR\MIME\Database\Content Type\`+mime, "Extension", extension)
+	}
 	// Where XP lists its own extensions (checked with EnforceShellExtensionSecurity).
 	r.Add(`HKLM\Software\Microsoft\Windows\CurrentVersion\Shell Extensions\Approved`, linuxColumns, "Linux columns")
 	// XP's setup gives these keys no Details list in this prefix, and a file

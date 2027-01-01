@@ -35,7 +35,7 @@ with Notepad and the Mouse dialog open, switching between Windows Aero
 and Windows Black changes the pointers over the desktop, the taskbar,
 Notepad (also its text and its border) and the dialog at once, and back.
 Windows 2000: its Mouse dialog's schemes name the files of the
-Accessibility component (prefix/win2k.py places them); its default scheme
+Accessibility component (w4w win2k places them); its default scheme
 has empty values, so user32's cursors stay as before.
 tests/scheme-cursors.c failed in its session too and passes with this;
 choosing "Windows Black" in its Mouse dialog turns the pointer over the

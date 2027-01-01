@@ -10,8 +10,8 @@ HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\CLSID\
 %SystemRoot%\explorer.exe,0, and XP's shell32 registers the same in HKCR.
 Wine before: C:\windows\explorer.exe is Wine's desktop manager, and XP's
 shell is C:\xp\xp-explorer.exe (kernelbase-xp-shell-module-alias), so the
-icon was Wine's explorer's: a blank document. The prefix scripts rewrite the
-HKCR value (prefix/registry.py, prefix/extras.py), but the theme's HKCU
+icon was Wine's explorer's: a blank document. The prefix commands rewrite the
+HKCR value (w4w create, w4w extras), but the theme's HKCU
 value comes first.
 Change: PrivateExtractIcons and PrivateExtractIconEx (ICO_ExtractIconExW)
 read the icons of C:\windows\explorer.exe from C:\xp\xp-explorer.exe when

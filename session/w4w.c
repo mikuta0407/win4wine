@@ -931,6 +931,49 @@ char *settings_root(void)
     return root;
 }
 
+bool same_contents(const char *a, const char *b)
+{
+    char *x = NULL, *y = NULL;
+    gsize nx, ny;
+    bool same = g_file_get_contents(a, &x, &nx, NULL) && g_file_get_contents(b, &y, &ny, NULL) && nx == ny &&
+                !memcmp(x, y, nx);
+    g_free(x);
+    g_free(y);
+    return same;
+}
+
+char *list2cmdline(char **args)
+{
+    GString *out = g_string_new(NULL);
+    for (char **a = args; *a; a++) {
+        if (a != args)
+            g_string_append_c(out, ' ');
+        bool needquote = strchr(*a, ' ') || strchr(*a, '\t') || !**a;
+        if (needquote)
+            g_string_append_c(out, '"');
+        size_t backslashes = 0;
+        for (const char *c = *a; *c; c++) {
+            if (*c == '\\')
+                backslashes++;
+            else if (*c == '"') {
+                for (size_t i = 0; i < backslashes * 2; i++)
+                    g_string_append_c(out, '\\');
+                backslashes = 0;
+                g_string_append(out, "\\\"");
+            } else {
+                for (; backslashes; backslashes--)
+                    g_string_append_c(out, '\\');
+                g_string_append_c(out, *c);
+            }
+        }
+        for (size_t i = 0; i < backslashes * (needquote ? 2 : 1); i++)
+            g_string_append_c(out, '\\');
+        if (needquote)
+            g_string_append_c(out, '"');
+    }
+    return g_string_free(out, FALSE);
+}
+
 char **strv_new(const char *first, ...)
 {
     GPtrArray *a = g_ptr_array_new();

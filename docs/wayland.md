@@ -60,7 +60,7 @@ XP にはモニターごとの DPI が無いので、XP のシェルの DPI は 
 `WIN4WINE_IPC` があるときだけ動きます。
 
 - proxy.exe との IPC は bridge-wm と同じです（`windows.tsv`、`geometry.tsv`、`frames.tsv`、`*.cmd`、`switch.tsv`、
-  `shellkeys.tsv`、`icon-*.argb`。[architecture.md](architecture.md) の「IPC」）。IPC のファイルは inotify で読み、窓の変化は
+  `shellkeys.tsv`、`icon-*.argb`。[architecture.md](architecture.md) の「IPC」。ファイルを使う理由は [ipc-design.md](ipc-design.md)）。IPC のファイルは inotify で読み、窓の変化は
   labwc の中から受けて、まとめて次の idle で書きます。
 - Linux の窓（Wayland の窓と、Wine 以外の X11 の窓）に XP の枠を付けます。枠は窓のすぐ下に重ね、移動・大きさの変更・最大化・
   最小化・閉じる・ドラッグを窓に結び付けます。最大化の大きさは、枠の分を除いた作業領域です。アイコンは、Wayland の窓は

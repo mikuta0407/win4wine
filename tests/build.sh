@@ -57,6 +57,9 @@ compile "$out/task-manager-test.exe" "$root/tests/task-manager.c" -luser32
 compile "$out/task-manager-windows-test.exe" "$root/tests/task-manager-windows.c" -luser32
 compile "$out/button-base-class-test.exe" "$root/tests/button-base-class.c" -luser32
 compile "$out/list-view-classes-test.exe" "$root/tests/list-view-classes.c" -lcomdlg32 -luser32
+compile "$out/drop-effects-test.exe" "$root/tests/drop-effects.c" -lole32 -luuid
+compile "$out/mime-filter-test.exe" "$root/tests/mime-filter.c" -lurlmon -lole32 -luuid
+compile "$out/read-terminate-test.exe" "$root/tests/read-terminate.c" -lurlmon -lole32 -luuid
 compile "$out/console-link-test.exe" "$root/tests/console-link.c" -lole32 -luuid -lshell32 -lgdi32 -luser32
 compile "$out/nc-preview-test.exe" "$root/tests/nc-preview.c" -lgdi32 -luser32
 compile "$out/text-wrap-test.exe" -municode "$root/tests/text-wrap.c" -lgdi32 -luser32

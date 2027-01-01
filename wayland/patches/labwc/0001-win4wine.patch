@@ -41,7 +41,7 @@ As bridge-wm does, also for Windows 7's shell:
   such as the rounded corners of XP's and Windows 7's frames and the
   unused part of Windows 7's Start menu, were black.
 - A Linux window without a position of its own takes Windows' next
-  default-window slot (wm.py's cascade); one maximized before its frame's
+  default-window slot (wm.c's cascade); one maximized before its frame's
   borders were known is fitted again when they are.
 - The work area follows the taskbar's size and place (Windows 7's small
   icons); Wine's own windows are left out of labwc's rearranging, since
@@ -1500,12 +1500,12 @@ new file mode 100644
 index 0000000..1a3a9c1
 --- /dev/null
 +++ b/src/win4wine.c
-@@ -0,0 +1,3745 @@
+@@ -0,0 +1,3750 @@
 +// SPDX-License-Identifier: GPL-2.0-only
-+#define _POSIX_C_SOURCE 200809L
++#define _GNU_SOURCE /* strverscmp */
 +/*
 + * win4wine: bridge-wm's protocol with the session's proxy.exe (see
-+ * include/win4wine.h and win4wine's bridge-wm/wm.py, which does the same
++ * include/win4wine.h and win4wine's bridge-wm/wm.c, which does the same
 + * on X11).
 + *
 + * Files in the IPC directory (WIN4WINE_IPC):
@@ -1687,7 +1687,6 @@ index 0000000..1a3a9c1
 +	uint32_t switch_keys[8];    /* keys pressed while switching (consumed) */
 +	/* the Windows key under a native window (shellkeys.tsv) */
 +	bool shell_combo;
-+	unsigned int shell_seq;
 +	int combo_keys[16], combo_count;
 +	uint32_t combo_keycodes[16];
 +	int combo_keycode_count;
@@ -2764,7 +2763,7 @@ index 0000000..1a3a9c1
 +/*
 + * XP's desktop below everything, the taskbar and topmost Win32 windows
 + * above the others, the Start menu above them; each frame right below
-+ * its window (wm.py's restack). The active fullscreen window is above the
++ * its window (wm.c's restack). The active fullscreen window is above the
 + * taskbar and below the topmost windows.
 + */
 +static void
@@ -3568,7 +3567,7 @@ index 0000000..1a3a9c1
 +}
 +
 +/*
-+ * Windows' default-window slots, as wm.py: 22 pixels right (at 96 DPI,
++ * Windows' default-window slots, as wm.c: 22 pixels right (at 96 DPI,
 + * scaled by the frame's border) and the caption's height minus one down,
 + * again from the first after a quarter of the work area.
 + */
@@ -3638,7 +3637,7 @@ index 0000000..1a3a9c1
 +		if (frame && !data->placed && data->frame_ready) {
 +			/*
 +			 * The first frame: a window without a position of its own
-+			 * takes Windows' next default-window slot (wm.py's cascade);
++			 * takes Windows' next default-window slot (wm.c's cascade);
 +			 * one with a position keeps its caption inside the work area.
 +			 */
 +			struct border margin;
@@ -4103,9 +4102,9 @@ index 0000000..1a3a9c1
 +		}
 +	}
 +	closedir(dir);
-+	/* In order, as wm.py (sorted names) */
++	/* PID-SEQUENCE.cmd: in the order the proxy wrote them (9 before 10) */
 +	for (size_t i = 1; i < count; i++) {
-+		for (size_t j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; j--) {
++		for (size_t j = i; j > 0 && strverscmp(names[j - 1], names[j]) > 0; j--) {
 +			char *t = names[j];
 +			names[j] = names[j - 1];
 +			names[j - 1] = t;
@@ -4873,7 +4872,7 @@ index 0000000..1a3a9c1
 +	}
 +}
 +
-+/* Usable area: XP's taskbar sets no strut; take its edge as wm.py does */
++/* Usable area: XP's taskbar sets no strut; take its edge as wm.c does */
 +void
 +win4wine_adjust_usable_area(struct output *output, struct wlr_box *usable)
 +{
@@ -4996,16 +4995,22 @@ index 0000000..1a3a9c1
 +	}
 +}
 +
++/* A line for each: the proxy reads all it has not read yet */
 +static void
 +write_shell_keys(const char *kind)
 +{
-+	char text[256];
-+	int n = snprintf(text, sizeof(text), "%u %s", ++w.shell_seq, kind);
-+	for (int i = 0; i < w.combo_count && n < (int)sizeof(text) - 8; i++) {
-+		n += snprintf(text + n, sizeof(text) - n, " %x", w.combo_keys[i]);
++	char path[4096];
++	snprintf(path, sizeof(path), "%s/shellkeys.tsv", w.ipc);
++	FILE *f = fopen(path, "a");
++	if (!f) {
++		return;
 +	}
-+	n += snprintf(text + n, sizeof(text) - n, "\n");
-+	write_file("shellkeys.tsv", text, n);
++	fputs(kind, f);
++	for (int i = 0; i < w.combo_count; i++) {
++		fprintf(f, " %x", w.combo_keys[i]);
++	}
++	fputc('\n', f);
++	fclose(f);
 +}
 +
 +/* The window with the keyboard, if it is a native one */
