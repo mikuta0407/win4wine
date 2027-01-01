@@ -83,7 +83,7 @@ if ! pkg-config --exists $tray_libs; then
     exit 1
 fi
 # shellcheck disable=SC2046
-job native tray bridge-wm/tray.c "$root/bridge-wm/tray.c" "$root/bridge-wm/ipc-file.c" $(pkg-config --cflags --libs $tray_libs) -lm
+job native tray bridge-wm/tray.c "$root/bridge-wm/tray.c" "$root/bridge-wm/ipc-file.c" "$root/bridge-wm/ipc-host.c" $(pkg-config --cflags --libs $tray_libs) -lm
 # The session's resident helpers in C (session/*.c, greeter/xp-lock.c), each a
 # small program that the supervisor runs; not -Werror, as the WM.
 # Several share sources (greeter/res.c is in 19 of them), so each source is compiled
@@ -140,7 +140,7 @@ helper logind-watch session/logind-watch.c gio-unix-2.0
 helper brightness session/brightness.c gio-2.0
 # Linux applications' notifications (libnotify), shown by the proxy in the
 # shell's notification area; GIO and GdkPixbuf, as the tray bridge.
-helper notify session/notify.c "gio-2.0 gdk-pixbuf-2.0" -I"$root/bridge-wm" "$root/bridge-wm/ipc-file.c" -lm
+helper notify session/notify.c "gio-2.0 gdk-pixbuf-2.0" -I"$root/bridge-wm" "$root/bridge-wm/ipc-file.c" "$root/bridge-wm/ipc-host.c" -lm
 # XP's network drives taken off line while their server is away.
 helper netdrive-watch session/netdrive-watch.c glib-2.0
 # The Start menu's Linux applications (session/linux-apps.c), and the watch
