@@ -79,6 +79,10 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 
 ## 試験
 
+Wine も Windows のメディアも要らない試験は、`bridge-wm/build.sh` と `w4w/build.sh` の後に `tests/run.sh [名前...]` でまとめて動かせます。
+`tests/*.py` を足すと自動で対象になります。Wine や Windows のファイルが要るものは、`tests/run.sh` の `not_here` に書きます。
+PR と master では、CI（`.github/workflows/tests.yml`）がこれと、プローブのビルド（`tests/build.sh`）を実行します。
+
 | 試験 | 内容 |
 |---|---|
 | `tests/wm_integration.py` | WM 単体（Alt+Tab、フォーカス、最小化、Windows キーの受け渡し、モーダルのダイアログ、タスクバーから窓へのクリック）。どちらの WM にも使えます |
@@ -165,7 +169,8 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/setup_tool.py` | win4wine の設定の Linux 側: 更新、シェルの追加と切り替え（ログイン画面が入っていないシェルへの切り替えを含む）、中断、1 日 1 回の確認（仮のリポジトリと `setup.sh`、root の代わりの `WIN4WINE_TEST_ROOT`） |
 | `tests/account_setup.py` | root の補助プログラムと polkit のアクションの導入と削除 |
 | `tests/recovery_integration.py CONFIG.json` | シェルが落ちたときの切り替え |
-| `tests/reactos_session.py CONFIG.json` | ReactOS のシェルのセッション: タスクバーとデスクトップ、`explorer.exe` で開くフォルダ（`explorer-external-folder-shell`）、ログオフ（`user32-external-session-request`） |
+| `tests/reactos_session.py CONFIG.json` | ReactOS のシェルのセッション: タスクバーとデスクトップ、スタート メニュー、ファイル名を指定して実行、種類の分からないファイル、デスクトップの表示、`explorer.exe` で開くフォルダ（`explorer-external-folder-shell`）、ログオフ（`user32-external-session-request`）。PR と master では、CI（`.github/workflows/session.yml`）が `Dockerfile` のデスクトップで実行します |
+| `tests/reactos_probes.py CONFIG.json [名前...]` | ReactOS のシェルのセッションで、そこで PASS になるはずのプローブ（`tests/*.c`）。これも CI が同じセッションで実行します。ReactOS で判定できるプローブを足したら、一覧に加えてください |
 | `tests/greeter_session.py` | ログイン画面が始めるセッション: 画面のシェルのもの。X11 と Wayland は前に使った方（python3-gi-cairo が要ります） |
 | `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）、ロック画面の長い名前（枠と欄の外に描かないこと）、起動・ログオフの画面（`greeter/ros-splash.c`）と、Xvfb と LightDM の代わり（`WIN4WINE_GREETER_FAKE`）で動かしたグリーター（`greeter/reactos-greeter.c`）のキーボード・マウス・パスワード・シャットダウン。ASSETS は `w4w extract-reactos` が取り出したもの |
 | `tests/win7_greeter.py ASSETS [OUTDIR]` | Windows 7 のログオン画面の配置（`greeter/w7logon.c`、1024x768 と 1280x800 の実測値）、起動・ログオフの画面（`greeter/w7-splash.c`）、Xvfb と LightDM の代わりで動かしたグリーター（`greeter/win7-greeter.c`）の利用者の一覧（多いときのスクロールも）・キーボード・マウス・パスワード・ユーザーの切り替え・シャットダウンのメニュー。ASSETS は `w4w extract-win7` が取り出したもの |

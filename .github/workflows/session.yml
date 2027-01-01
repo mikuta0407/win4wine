@@ -1,0 +1,93 @@
+# A ReactOS session (Dockerfile's desktop) used as a person would use it:
+# tests/reactos_session.py, and the probes of the Wine patches that hold there:
+# tests/reactos_probes.py. ReactOS is free; the other shells need a Windows
+# medium, which CI must not have.
+#
+# Wine is built from wine/ and cached, so only a change of wine/ builds it (long;
+# a pull request's build stays its own, master's is for all).
+name: Session
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: session-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  reactos:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Wine from the cache
+        id: wine
+        uses: actions/cache/restore@v4
+        with:
+          path: .local/wine-stage
+          key: wine-${{ hashFiles('wine/**', 'scripts/packages/wine.txt') }}
+
+      # In .local/, which .dockerignore keeps out of the image
+      - name: Wine
+        if: steps.wine.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p .local # docker makes it 0700, and the session's user reads .local/bridge
+          docker build --target dist --output .local/dist .
+          mkdir -p .local/wine-stage/src/.local
+          mv .local/dist/wine-install .local/wine-stage/src/.local/
+
+      - name: Wine into the cache
+        if: steps.wine.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .local/wine-stage
+          key: ${{ steps.wine.outputs.cache-primary-key }}
+
+      # .local/wine-stage stands for the Dockerfile's stage "wine"
+      - name: Image
+        run: |
+          docker build --build-context wine=.local/wine-stage -t win4wine .
+          docker build --target toolchain -t toolchain .
+
+      - name: Probes' build
+        run: docker run --rm -v "$PWD:/src" toolchain tests/build.sh
+
+      - name: Session
+        run: |
+          docker run -d --name session --entrypoint sleep -v "$PWD:/src:ro" win4wine infinity
+          docker exec -u root session sh -c 'apt-get update && apt-get install -y --no-install-recommends \
+            python3-xlib xdotool imagemagick'
+          docker exec -d session sh -c '/opt/win4wine/docker/desktop.sh reactos > ~/session.log 2>&1'
+          docker exec session timeout 600 sh -c \
+            'until grep -qs xp-shell ~/.local/state/win4wine/status.json; do sleep 1; done'
+
+      - name: Probes
+        run: |
+          docker exec -e DISPLAY=:0 session \
+            python3 -u /src/tests/reactos_probes.py /home/user/.config/win4wine/reactos-session.json
+
+      - name: Use and log off
+        if: success() || failure()
+        run: |
+          docker exec -e DISPLAY=:0 session \
+            python3 -u /src/tests/reactos_session.py /home/user/.config/win4wine/reactos-session.json
+
+      - name: Logs
+        if: failure()
+        run: |
+          docker exec -e DISPLAY=:0 session import -window root /home/user/.local/state/win4wine/screen.png || true
+          docker exec session cat /home/user/session.log || true
+          docker cp session:/home/user/.local/state/win4wine .local/session-logs
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: session-logs
+          path: .local/session-logs
+          retention-days: 14

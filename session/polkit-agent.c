@@ -893,5 +893,6 @@ int main(int argc, char **argv)
     g_unix_signal_add(SIGINT, on_signal, NULL);
     g_unix_signal_add(SIGHUP, on_signal, NULL);
     g_main_loop_run(loop);
+    g_dbus_connection_flush_sync(bus, NULL, NULL); /* the answers to what was cancelled */
     return status;
 }
