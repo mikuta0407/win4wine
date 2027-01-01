@@ -168,6 +168,10 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `user32-mdi-title-created-maximized` | user32: 最大化した状態で作られた MDI の子の窓の題も、親の窓の題に入れる（「プログラム - [文書]」）。Windows 2000、XP、7 と同じ | `tests/win2k-looks.c` |
 | `comctl32-status-bar-move-repaint` | comctl32: 窓の大きさに合わせて動いたステータス バーの、元の場所を描き直す（前はタスク マネージャーなどで、窓を広げると跡が残った）。Windows 2000 と XP と同じ | `tests/menu-owner-draw.c` |
 | `propsys-PSPropertyBag_ReadDWORD` | propsys: `PSPropertyBag_ReadDWORD` を足す。`IPropertyBag::Read` を VT_UI4 で 1 回呼び、文字列は 10 進か 0x の数として読んで下位 32 ビットを返し、ほかの型は `VariantChangeType` で VT_UI4 にする。失敗したら値は変えない（Windows 8.1 で測った。`tests/property-bag-read-dword.c`、`tests/property-bag-dword-types.c`）。前は無く、Windows 8.1 の shell32 がユーザーのフォルダーの中のフォルダーを開くときに呼んで止まっていた | すべて |
+| `urlmon-filter-mime-type` | urlmon: MIME フィルターが知らせる出力の種類（`BINDSTATUS_FILTERREPORTMIMETYPE`。記載あり）を、入力の種類の代わりにプログラムへ伝える。XP でデスクトップのアイコンを隠すと、デスクトップは Desktop.htt のページになり、shell32 のフィルターが text/webviewhtml を text/html に変える。前は text/webviewhtml のまま伝わり、ページがデスクトップでなく別のウィンドウに開いた（`tests/mime-filter.c`） | すべて（別の種類を知らせるフィルターだけ） |
+| `urlmon-filter-release` | urlmon: 読み込みが終わったら MIME フィルターを解放する。前はフィルターと読み込みのオブジェクトが互いを参照したまま残り、ファイルも開いたままだった。XP はアイコンを隠したデスクトップの壁紙を変えるとき、Desktop.htt を共有なしで開いて書き直すので、失敗して前の壁紙のままだった（`tests/mime-filter.c`） | すべて（MIME フィルターを通す読み込みだけ） |
+| `urlmon-read-reference` | urlmon: 読み込みの途中で別のスレッドが Terminate を呼んでも、参照の数を合わせる。前は Read が持っていない参照を 1 つ解放し、使用中のオブジェクトが消えた。XP の「画面のプロパティ」で JPEG の壁紙を選ぶと、ときどき落ちた（`tests/read-terminate.c`） | すべて |
+| `ole32-drag-scroll-effect` | ole32: ドラッグ中にドロップ先が返す `DROPEFFECT_SCROLL` を、許されない効果と一緒に消さない。実 XP SP3 で測った挙動と同じ。XP のデスクトップは「移動＋スクロール」を返し、ごみ箱は「リンク」だけを許すので、前はごみ箱だけデスクトップの上で動かせなかった（`tests/drop-effects.c`） | すべて（ドロップ先がスクロールを返すドラッグだけ） |
 
 ### `shell-base`: 外部シェルの基盤
 

@@ -578,3 +578,7 @@ window/user32-external-taskbar-restore-animation.patch
 shell-base/wineboot-no-update-window.patch
 display/riched20-external-repaint.patch
 wine-fixes/propsys-PSPropertyBag_ReadDWORD.patch
+wine-fixes/urlmon-filter-mime-type.patch
+wine-fixes/urlmon-filter-release.patch
+wine-fixes/urlmon-read-reference.patch
+wine-fixes/ole32-drag-scroll-effect.patch
