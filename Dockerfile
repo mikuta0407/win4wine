@@ -25,16 +25,12 @@
 # the first time; its source and objects stay in BuildKit's cache, so a changed
 # patch compiles only what it touches. --build-arg JOBS=N limits its parallel jobs.
 
-# The packages of .github/workflows/wine.yml, so that this Wine is configured
-# as a release's is
+# scripts/packages, as in .github/workflows/wine.yml, so that this Wine is
+# configured as a release's is
 FROM debian:trixie AS toolchain
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        build-essential flex bison pkg-config git ca-certificates gettext \
-        gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 golang-go \
-        libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev \
-        libxcb-randr0-dev libxcb-present-dev libxcb-render0-dev libxcb-xfixes0-dev \
-        libx11-dev libxcursor-dev \
-        libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev libwayland-dev \
+RUN --mount=type=bind,source=scripts/packages/bridge.txt,target=/packages.txt \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        $(grep -v '^#' /packages.txt) git ca-certificates golang-go \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 
@@ -46,13 +42,9 @@ RUN git config --global --add safe.directory /src && w4w/build.sh && bridge-wm/b
 
 # Wine is x86-64 whatever the target is (wine/build.sh)
 FROM --platform=linux/amd64 debian:trixie AS wine
-RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        build-essential flex bison pkg-config git ca-certificates gettext \
-        gcc-mingw-w64-i686 gcc-mingw-w64-x86-64 golang-go \
-        libx11-dev libxext-dev libxrender-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
-        libxcomposite-dev libfreetype-dev libfontconfig-dev libgnutls28-dev libgl-dev libasound2-dev \
-        libpulse-dev libdbus-1-dev libudev-dev libcups2-dev \
-        libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+RUN --mount=type=bind,source=scripts/packages/wine.txt,target=/packages.txt \
+    apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        $(grep -v '^#' /packages.txt) git ca-certificates golang-go \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 # Only what the build reads, so that other changes do not build Wine again
