@@ -340,9 +340,7 @@ class Security(screens.Display):
         self.start()
         self.xdo('key', 'alt+t')
         self.ended()
-        number, kind = (self.ipc / 'shellkeys.tsv').read_text().split()
-        self.assertEqual(kind, 'task-manager')
-        self.assertGreaterEqual(int(number), 1 << 30)
+        self.assertEqual((self.ipc / 'shellkeys.tsv').read_text(), 'task-manager\n')
         (self.ipc / 'shellkeys.tsv').unlink()
         self.dir, self.ipc = self.dir / 'again', None
         self.dir.mkdir()
@@ -359,14 +357,14 @@ class Security(screens.Display):
         self.xdo('key', 'Down')    # Restart
         self.xdo('key', 'Return')
         self.ended()
-        self.assertEqual((self.ipc / 'shellkeys.tsv').read_text().split()[1], 'reboot')
+        self.assertEqual((self.ipc / 'shellkeys.tsv').read_text(), 'reboot\n')
         self.dir = self.dir / 'again'
         self.dir.mkdir()
         self.start()
         self.xdo('key', 'alt+l')
         self.xdo('key', 'Return')  # Yes
         self.ended()
-        self.assertEqual((self.ipc / 'shellkeys.tsv').read_text().split()[1], 'logoff')
+        self.assertEqual((self.ipc / 'shellkeys.tsv').read_text(), 'logoff\n')
 
 
 if __name__ == '__main__':

@@ -558,13 +558,13 @@ static void notify(UINT event, HWND window)
     for (i = 0; i < shell_hook_count; ++i) PostMessageW(shell_hooks[i], shell_message, event, (LPARAM)window);
 }
 
-/* The WM writes shellkeys.tsv when the Windows key or Ctrl+Esc is pressed
- * under a native client: "NUMBER windows VK..." with the keys pressed while
- * the Windows key was down, or "NUMBER ctrl-escape". Enter them into Wine as
+/* The WM adds a line to shellkeys.tsv when the Windows key or Ctrl+Esc is pressed
+ * under a native client: "windows VK..." with the keys pressed while
+ * the Windows key was down, or "ctrl-escape". Enter them into Wine as
  * the keyboard would; Wine's foreground then handles XP's hotkeys and the
- * Start menu keys as for its own windows. "NUMBER task-manager" (Ctrl+Alt+Del
+ * Start menu keys as for its own windows. "task-manager" (Ctrl+Alt+Del
  * or Ctrl+Shift+Esc) comes whatever has the keyboard, as nothing in Wine does
- * what Windows does for those keys. "NUMBER logoff", "shutdown" and "reboot"
+ * what Windows does for those keys. "logoff", "shutdown" and "reboot"
  * come from Windows 2000's security dialog. */
 static void key_input(INPUT *input, WORD vk, BOOL up)
 {
@@ -666,24 +666,14 @@ static BOOL windows7_shell(void)
     return shell_named(L"win7");
 }
 
-static void shell_key_events(BOOL start)
+static void shell_key_event(const char *line)
 {
-    static unsigned seen;
-    WCHAR path[MAX_PATH + 32];
-    char kind[16] = "";
-    unsigned number = 0, vk, count = 0;
+    char kind[16];
+    unsigned vk, count = 0;
+    int used;
     INPUT inputs[KEYS + 2 + 4 * 16 + 2];
-    FILE *file;
-    swprintf(path, MAX_PATH + 32, L"%ls\\shellkeys.tsv", directory);
-    if (!(file = _wfopen(path, L"rb"))) return;
-    if (fscanf(file, "%u %15s", &number, kind) != 2) number = seen;
-    if (start || number == seen)
-    {
-        seen = number;
-        fclose(file);
-        return;
-    }
-    seen = number;
+    if (sscanf(line, "%15s%n", kind, &used) != 1) return;
+    line += used;
     if (!strcmp(kind, "alt-f4"))
     {
         /* Alt+F4 while the desktop or the taskbar has the keyboard (the WM
@@ -718,9 +708,10 @@ static void shell_key_events(BOOL start)
     {
         count = release_held_keys(inputs, ARRAYSIZE(inputs) - 2 - 4 * 16);
         key_input(&inputs[count++], VK_LWIN, FALSE);
-        while (count < ARRAYSIZE(inputs) - 5 && fscanf(file, "%x", &vk) == 1 && (vk & 0xff) && (vk & 0xff) != 0xff && vk < 0x200)
+        while (count < ARRAYSIZE(inputs) - 5 && sscanf(line, "%x%n", &vk, &used) == 1 && (vk & 0xff) && (vk & 0xff) != 0xff && vk < 0x200)
         {
             BOOL shift = !!(vk & 0x100); /* the WM's SHELL_KEY_SHIFT */
+            line += used;
             if (shift) key_input(&inputs[count++], VK_SHIFT, FALSE);
             key_input(&inputs[count++], (WORD)(vk & 0xff), FALSE);
             key_input(&inputs[count++], (WORD)(vk & 0xff), TRUE);
@@ -728,8 +719,25 @@ static void shell_key_events(BOOL start)
         }
         key_input(&inputs[count++], VK_LWIN, TRUE);
     }
-    fclose(file);
     if (count) SendInput(count, inputs, sizeof(INPUT));
+}
+
+/* The lines added to shellkeys.tsv since the last call; at the START, those there are old. */
+static void shell_key_events(BOOL start)
+{
+    static long done;
+    WCHAR path[MAX_PATH + 32];
+    char line[512];
+    FILE *file;
+    swprintf(path, MAX_PATH + 32, L"%ls\\shellkeys.tsv", directory);
+    if (!(file = _wfopen(path, L"rb"))) return;
+    fseek(file, done, SEEK_SET);
+    while (fgets(line, sizeof(line), file) && strchr(line, '\n'))
+    {
+        done = ftell(file);
+        if (!start) shell_key_event(line);
+    }
+    fclose(file);
 }
 
 /* Top-level windows by their last activation, newest first: Alt+Tab's
