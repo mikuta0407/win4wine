@@ -203,23 +203,30 @@ GArray *res_languages(const Resources *r, guint32 type)
     return found;
 }
 
-char *res_string(const Resources *r, guint32 number)
+char *res_string_in(const Resources *r, guint32 number, guint32 language)
 {
-    gsize size;
-    const guint8 *block = res_find(r, RT_STRING, number / 16 + 1, &size);
-    gsize position = 0;
-
+    gsize size, position = 0;
+    const guint8 *block = r ? res_find_in(r, RES_NUMBER(RT_STRING), RES_NUMBER(number / 16 + 1), language, &size)
+                            : NULL;
     if (!block)
         return g_strdup("");
-    for (guint32 i = 0; i < number % 16 && position + 2 <= size; i++)
-        position += 2 + 2 * (block[position] | block[position + 1] << 8);
+    for (guint32 i = 0; i < number % 16; i++) {
+        if (position + 2 > size)
+            return g_strdup("");
+        position += 2 + 2 * (gsize)(block[position] | block[position + 1] << 8);
+    }
     if (position + 2 > size)
         return g_strdup("");
-    guint16 length = block[position] | block[position + 1] << 8;
-    if (position + 2 + 2 * (gsize)length > size)
+    gsize length = 2 * (gsize)(block[position] | block[position + 1] << 8);
+    if (position + 2 + length > size)
         return g_strdup("");
-    char *text = g_convert((const char *)block + position + 2, 2 * length, "UTF-8", "UTF-16LE", NULL, NULL, NULL);
+    char *text = g_convert((const char *)block + position + 2, length, "UTF-8", "UTF-16LE", NULL, NULL, NULL);
     return text ? text : g_strdup("");
+}
+
+char *res_string(const Resources *r, guint32 number)
+{
+    return res_string_in(r, number, 0);
 }
 
 static guint32 le32(const guint8 *p)
