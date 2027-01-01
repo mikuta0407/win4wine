@@ -21,7 +21,8 @@
  *                                    xserver-command: X in its place. The console that LightDM chose
  *                                    ("vt8") would show its text and cursor until X is ready.
  *   win4wine-last-picture --hold     (its own) until something else draws, half a minute at most (while the
- *                                    computer starts, a minute and a half)
+ *                                    computer starts, a minute and a half; when it goes off without Plymouth,
+ *                                    a second and a half)
  *
  * The picture is on a console of its own (OWN_VT), and the next X server starts with it
  * ("-background none"), until the logon screen draws.
@@ -38,6 +39,7 @@
 #include <string.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
+#include <sys/param.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -59,7 +61,7 @@
 #define STRIP_PROPERTY "_WIN4WINE_STRIP"   /* xwin.h */
 #define CURSOR "/sys/module/vt/parameters/global_cursor_default"
 
-enum { HOLD_SECONDS = 30, STARTING_SECONDS = 90, SETTLE_MS = 400, HANDOVER_MS = 15000, FIRST_X_VT = 7, OWN_VT = 62 };
+enum { HOLD_SECONDS = 30, STARTING_SECONDS = 90, SETTLE_MS = 400, HANDOVER_MS = 15000, GOING_OFF_MS = 1500, FIRST_X_VT = 7, OWN_VT = 62 };
 #define OWN_VT_FILE "/dev/tty62"
 #define NEXT_VT_FILE "/dev/tty7"   /* FIRST_X_VT */
 
@@ -382,7 +384,7 @@ static int keep_next(const char *file)
 /* Nobody could leave that console if no X server took it. */
 static void leave_next(int tty)
 {
-    for (long until = now_ms() + 3000; now_ms() < until; nap(20))
+    for (long until = now_ms() + 3000; !ended && now_ms() < until; nap(20))
         if (in_use(tty)) {
             close(tty);
             return;
@@ -400,6 +402,36 @@ static void move_strip(Picture *p, int fb, unsigned int *frame)
         size_t at = p->strip_at + y * p->line;
         write_all(fb, p->pixels + at, (size_t)p->head.strip_w * 4, at);
     }
+}
+
+static int going_down(void)
+{
+    char state[32] = "";
+    FILE *in = popen("systemctl is-system-running 2>/dev/null", "re");
+    if (in) {
+        (void)!fgets(state, sizeof state, in);
+        pclose(in);
+    }
+    return !strncmp(state, "stopping", 8);
+}
+
+/* Whether Plymouth shows a screen when the computer goes off. */
+static int plymouth_comes(void)
+{
+    char line[4096] = "", *word, *rest = line;
+    FILE *in = fopen("/proc/cmdline", "re");
+    int splash = 0;
+    if (in) {
+        (void)!fgets(line, sizeof line, in);
+        fclose(in);
+    }
+    while ((word = strsep(&rest, " \n"))) {
+        if (!strcmp(word, "splash") || !strcmp(word, "rhgb"))
+            splash = 1;
+        else if (!strcmp(word, "nosplash") || !strcmp(word, "plymouth.enable=0") || !strcmp(word, "rd.plymouth=0"))
+            return 0;
+    }
+    return splash && (!access("/usr/sbin/plymouthd", X_OK) || !access("/usr/bin/plymouthd", X_OK));
 }
 
 /* PLACE: the strip's, or "starting", or NULL. */
@@ -451,8 +483,15 @@ static int hold(const char *place)
     long begun = now_ms(), until = begun + (starting ? STARTING_SECONDS : p.pixels ? HOLD_SECONDS : 3) * 1000,
          settled = 0, next = 0;
     int shown = 0;   /* the console that the picture is on */
+    /* When the computer goes off and no Plymouth takes over, nothing draws any more: it must not wait for this. */
+    long ask = starting || plymouth_comes() ? until : begun;
     unsigned int frame = 0;
     while (!ended && now_ms() < until && (mode = console_mode(&vt)) >= 0) {
+        if (now_ms() >= ask) {
+            ask = now_ms() + 1000;
+            if (going_down())
+                ask = until = MIN(until, now_ms() + GOING_OFF_MS);
+        }
         if (acquired) {
             acquired = 0;
             ioctl(own, VT_RELDISP, VT_ACKACQ);
@@ -517,17 +556,6 @@ static int wait_own_console(void)
         if (!unlink(SHOWN))
             return 1;
     return 0;
-}
-
-static int going_down(void)
-{
-    char state[32] = "";
-    FILE *in = popen("systemctl is-system-running 2>/dev/null", "re");
-    if (in) {
-        (void)!fgets(state, sizeof state, in);
-        pclose(in);
-    }
-    return !strncmp(state, "stopping", 8);
 }
 
 /* While the computer goes off, LightDM would start an X server for the next logon, which would take
@@ -667,8 +695,10 @@ int main(int argc, char **argv)
         return hold(argv[2]);
     if (n <= 0 || geteuid())
         return 0;
-    if (argc == 2 && !strcmp(argv[1], "--session"))
-        return !session(1);
+    if (argc == 2 && !strcmp(argv[1], "--session")) {
+        session(1);
+        return 0;   /* also on Wayland, without DISPLAY: LightDM starts no session after a 1 */
+    }
     if (argc == 2 && !strcmp(argv[1], "--display")) {
         on_display();
         return 0;
