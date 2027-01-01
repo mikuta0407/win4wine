@@ -12,8 +12,8 @@
  * runs). In a terminal of the session, plain "wine" has all
  * this already, unless the terminal's profile sets PATH anew (Solus); this runs
  * the session's Wine there, with the environment unchanged. A shell of another
- * install (XP's for all users in /opt/win4wine, the others' in a checkout) is
- * left to that install's win4wine-wine.
+ * install (one for all users in /opt/win4wine or one in a checkout) is left to
+ * that install's win4wine-wine.
  *
  * Built as .local/bridge/win4wine-wine; session/install.sh puts a wrapper
  * into ~/.local/bin, and scripts/system-install.sh one into /usr/local/bin. */
@@ -104,9 +104,9 @@ static const Shell *active_in(const char *prefix)
 }
 
 /* The last session's shell, where the sessions run in prefixes that shells share
- * (w4w shared): its part is there now. With XP installed for all users, XP has a
- * prefix beside that of the other shells; the one whose registry Wine wrote last
- * counts. */
+ * (w4w shared): its part is there now. With an install for all users, the shells
+ * can be in two prefixes, the user's own and a checkout's (a shell not logged on
+ * to since); the one whose registry Wine wrote last counts. */
 static const Shell *active_shell(const char *directory, const Shell **found, size_t count)
 {
     const Shell *last = NULL;

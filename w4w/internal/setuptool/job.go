@@ -165,8 +165,8 @@ func (t *Tool) progress(w words, a *answer) {
 		a.add("joberror", j.Error)
 	}
 	if j.Status == "done" && t.waits() {
-		a.add("notice", w.say("すべてのユーザー用の XP は、まだ前のバージョンです。ログオフしてからログオンし直し、もう一度更新してください。",
-			"XP for all users is still the version from before. Log off, log on again and update once more."))
+		a.add("notice", w.say("すべてのユーザー用のシェルは、まだ前のバージョンです。ログオフしてからログオンし直し、もう一度更新してください。",
+			"The shells for all users are still the version from before. Log off, log on again and update once more."))
 	}
 	a.add("log", t.state("job.log"))
 	wine := w.say("Wine を取得", "Get Wine")
@@ -423,16 +423,17 @@ func (t *Tool) setup(b *broker, j *Job, s *shell, k, n int) error {
 
 var logPixels = regexp.MustCompile(`(?i)^"LogPixels"=dword:([0-9a-f]{8})`)
 
-// dpi is the DPI of the shells' common prefix, or of XP's own where it is the
-// only shell and installed for all users; 0 when it says nothing.
+// dpi is the DPI of the prefix that the shells share, this user's own where they
+// are installed for all users; 0 when it says nothing.
 func (t *Tool) dpi() int {
 	f, err := os.Open(filepath.Join(t.Root, ".local/shared/user.reg"))
-	if err != nil && t.forAll() != nil {
-		var config struct {
-			Prefix string `json:"prefix"`
+	if t.forAll() != nil {
+		if own, e := os.Open(filepath.Join(t.personal(), "user.reg")); e == nil {
+			if err == nil {
+				f.Close()
+			}
+			f, err = own, nil
 		}
-		load(filepath.Join(t.Config, "session.json"), &config)
-		f, err = os.Open(filepath.Join(config.Prefix, "user.reg"))
 	}
 	if err != nil {
 		return 0

@@ -379,8 +379,8 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   `setup-tool` は答えの `notice` で、窓はメッセージで知らせます。ファイルのコピーは、パスワードなしのこの操作ではしません。
 - 更新とシェルの追加は、win4wine の LightDM の設定（`95-xp-greeter.conf`）があれば `setup.sh` に `--greeter-keep` を渡します。
   導入済みのシェルすべてのログイン画面のファイルが入り、表示する画面と既定のセッションは変わりません（`greeter/install.sh --keep`）。
-- すべてのユーザー用の XP（`/opt/win4wine`）では、`.local/session.json` の `checkout` が自分のものなら、そのチェックアウトを更新します。ほかのユーザーには答えの `managed` で、誰が更新するかを表示します。
-  ほかのシェルのセッション中で `/opt` へコピーできなかったときは、`setup.sh` が `.local/setup-tool/all-users-waits` を残し、窓がもう一度の更新を求めます。
+- すべてのユーザー用のインストール（`/opt/win4wine`）では、`.local/session.json`（ほかのシェルは `win7-session.json` など）の `checkout` が自分のものなら、そのチェックアウトを更新します。ほかのユーザーには答えの `managed` で、誰が更新するかを表示します。
+  チェックアウトから動くセッション中で `/opt` へコピーできなかったときは、`setup.sh` が `.local/setup-tool/all-users-waits` を残し、窓がもう一度の更新を求めます。
 - `supervisor.c` は、デスクトップが出て 60 秒後と、その後 1 時間ごとに `setup-tool daily` を起動します（問い合わせは 1 日 1 回）。
   ログオフのときに `job.lock` が使われていれば、ログオフの画面に「更新しています」と出して待ちます。
 

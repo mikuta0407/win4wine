@@ -66,6 +66,20 @@ func (p Prefix) Later(shell, template, old string) error {
 	return writeJSON(p.in("import.json"), append(list, pending{Shell: shell, Template: template, Old: old}))
 }
 
+// taken notes that all of OLD is in the prefix, so that Later leaves it out.
+func (p Prefix) taken(old string) error {
+	var list []pending
+	if err := readJSON(p.in("import.json"), &list); err != nil {
+		return err
+	}
+	for i := range list {
+		if list[i].Old == old {
+			return nil
+		}
+	}
+	return writeJSON(p.in("import.json"), append(list, pending{Old: old, Done: true, Looks: true}))
+}
+
 // Prepare imports what Later noted and makes SHELL the active one. A prefix
 // that cannot be imported now (it is in use, or the disk is full) stays noted:
 // the session starts without its programs.
@@ -242,6 +256,7 @@ func (p Prefix) Use(shell, template string) error {
 	}
 	moves, links := layout(registries["system.reg"], registries["user.reg"])
 	if sys != nil {
+		sys.sources(moves)
 		moves = append(sys.moves(), moves...)
 		if active != "" {
 			// Another shell's part can be there: the prefix comes from an
@@ -1029,7 +1044,11 @@ func Main(args []string) int {
 	forgetAssociations(dataHome(), filepath.Dir(p.Dir))
 	switch {
 	case args[0] == "use" && len(args) == 4:
-		check(p.ready(shell, p.Use(shell, template)))
+		use := p.Use
+		if files.IsFile(filepath.Join(template, systemFile)) {
+			use = p.Prepare // scripts/setup.sh could not: the prefix is each user's own
+		}
+		check(p.ready(shell, use(shell, template)))
 	case args[0] == "prepare" && len(args) == 4:
 		check(p.ready(shell, p.Prepare(shell, template)))
 	case args[0] == "later" && len(args) == 5:

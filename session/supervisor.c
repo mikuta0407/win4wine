@@ -2530,8 +2530,11 @@ static bool window_snap(Json *config)
  * once for a user who had a prefix in a checkout. */
 static void personal_config(const char *config_path)
 {
-    char *defaults = path(checkout_root(), SYSTEM_CONFIG, NULL);
-    if (is_file(defaults)) {
+    char *folder = g_path_get_dirname(config_path);
+    /* Another --config is the user's own matter. */
+    char *defaults = g_str_has_suffix(folder, "/win4wine") ? system_config(config_path) : NULL;
+    g_free(folder);
+    if (defaults) {
         char *w4w = path(checkout_root(), W4W, NULL);
         char **command = strv_new(w4w, "shared", "personal", defaults, config_path, NULL);
         if (run_command(command, NULL, NULL, false, -1))
@@ -2826,7 +2829,6 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    bool own_config = config_path;
     if (!config_path)
         config_path = path(g_get_home_dir(), ".config/win4wine/session.json", NULL);
     if (value) {
@@ -2845,8 +2847,7 @@ int main(int argc, char **argv)
     signal(SIGPIPE, SIG_IGN);
     if (setjmp(S.fatal))
         return 1; /* before the session was set up */
-    if (!own_config)
-        personal_config(config_path);
+    personal_config(config_path);
     setup(config_path);
     struct sigaction action = { 0 };
     action.sa_handler = on_signal;

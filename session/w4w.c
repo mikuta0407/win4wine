@@ -916,10 +916,26 @@ const char *checkout_root(void)
     return root;
 }
 
+char *system_config(const char *config)
+{
+    char *name = g_path_get_basename(config);
+    char *file = g_build_filename(checkout_root(), ".local", name, NULL);
+    g_free(name);
+    if (is_file(file))
+        return file;
+    g_free(file);
+    return NULL;
+}
+
 char *settings_root(void)
 {
-    char *file = g_build_filename(checkout_root(), SYSTEM_CONFIG, NULL), *problem = NULL;
-    Json *config = is_file(file) ? json_read_file(file, &problem) : NULL;
+    /* Each shell's names the same checkout. */
+    static const char *const configs[] = { "session.json", "win7-session.json", "win2k-session.json",
+                                           "reactos-session.json" };
+    char *file = NULL, *problem = NULL;
+    for (size_t i = 0; i < G_N_ELEMENTS(configs) && !file; i++)
+        file = system_config(configs[i]);
+    Json *config = file ? json_read_file(file, &problem) : NULL;
     const char *checkout = config ? json_str(config, "checkout", NULL) : NULL;
     char *w4w = checkout ? g_build_filename(checkout, ".local/bin/w4w", NULL) : NULL;
     struct stat st;

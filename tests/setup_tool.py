@@ -395,7 +395,7 @@ class SetupTool(unittest.TestCase):
             (self.system / 'usr/share/wayland-sessions/reactos-shell-wayland.desktop').unlink(missing_ok=True)
 
     def for_all(self, checkout):
-        """XP for all users, made from CHECKOUT: the tool of that installation."""
+        """An install for all users, made from CHECKOUT: the tool of that installation."""
         base = self.system / 'opt/win4wine'
         self.put(base / '.local/session.json', json.dumps({
             'locale': 'en_US.UTF-8', 'checkout': str(checkout), 'user': 'maker', 'version': 'v0.9.0'}))
@@ -416,12 +416,26 @@ class SetupTool(unittest.TestCase):
         self.assertEqual(self.tool('update', program=program), {})
         done = self.finish()
         self.assertEqual(done['jobstatus'], 'done')
-        self.assertIn('XP for all users is still the version from before', done['notice'])
+        self.assertIn('The shells for all users are still the version from before', done['notice'])
         self.assertEqual([run.split()[1] for run in self.runs()], ['xp', 'win2k'])
         self.assertEqual(self.tool('check')['available'], '1')
         waits.unlink()
         self.assertEqual(self.tool('check')['available'], '0')
         self.assertNotIn('notice', self.tool('progress'))
+
+    def test_all_users_shells(self):
+        """A shell of the install that this user has not logged on to, and the one used last."""
+        program = self.for_all(self.top / 'closed')
+        self.put(self.system / 'opt/win4wine/.local/win2k-session.json', json.dumps({
+            'shell': 'win2k', 'locale': 'en_US.UTF-8', 'checkout': str(self.top / 'closed'), 'user': 'maker'}))
+        (self.home / '.config/win4wine/win2k-session.json').unlink()
+        status = self.tool('status', program=program, WIN4WINE_SHELL='')
+        self.assertEqual(status['current'], 'xp')
+        self.assertIn('win2k|Windows 2000|English|Installed|', status['shell'])
+        self.put(self.home / '.local/share/win4wine/prefix/.win4wine/state.json', json.dumps({'active': 'win2k'}))
+        status = self.tool('status', program=program, WIN4WINE_SHELL='')
+        self.assertEqual(status['current'], 'win2k')
+        self.assertIn('win2k|Windows 2000|English|In use|', status['shell'])
 
     def test_all_users_others(self):
         program = self.for_all(self.top / 'closed')

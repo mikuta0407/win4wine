@@ -115,9 +115,10 @@ char *windows_path(const char *path);
 /* The checkout this program belongs to: its directory's parent, from
  * /proc/self/exe (.local/bridge/NAME -> the checkout). */
 const char *checkout_root(void);
-/* Below the root, only in an install for all users (scripts/system-install.sh):
- * what a new user's session.json is made from. */
-#define SYSTEM_CONFIG ".local/session.json"
+/* Whether CONFIG, a shell's session.json or NAME-session.json by any path, has
+ * its like in an install for all users (scripts/system-install.sh), what a new
+ * user's one is made from: that file below checkout_root(), to be freed, or NULL. */
+char *system_config(const char *config);
 /* The checkout that the settings tool updates (w4w setup-tool finds the same one):
  * for an install for all users the one it was copied from, where that is this
  * user's; else checkout_root(). To be freed. */

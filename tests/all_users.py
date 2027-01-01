@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""XP for all users of the computer (setup.sh --all-users): the copy that
-scripts/system-install.sh makes, the options, and win4wine-wine, which leaves
-each shell to the install that it belongs to. In temporary folders, without root.
+"""The shells for all users of the computer (setup.sh --all-users): the copy that
+scripts/system-install.sh makes, and win4wine-wine, which leaves each shell to
+the install that it belongs to. In temporary folders, without root.
 
     tests/all_users.py   (after bridge-wm/build.sh)"""
 import json
@@ -15,7 +15,10 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 PROGRAM = ROOT / '.local/bridge/win4wine-wine'
-MARKERS = {'xp': 'xp-shell.json', 'win7': 'win7-shell.json'}
+MARKERS = {'xp': 'xp-shell.json', 'win7': 'win7-shell.json', 'win2k': 'win2k-shell.json'}
+CONFIGS = {'xp': 'session.json', 'win7': 'win7-session.json', 'win2k': 'win2k-session.json'}
+LOCALES = {'xp': 'en_US.UTF-8', 'win2k': 'ja_JP.UTF-8'}
+ASSETS = {'xp': 'assets', 'win2k': 'assets-win2k'}
 
 
 class AllUsers(unittest.TestCase):
@@ -26,12 +29,14 @@ class AllUsers(unittest.TestCase):
         self.checkout, self.home, self.base = self.top / 'checkout', self.top / 'home', self.top / 'opt/win4wine'
         self.base.parent.mkdir()
         local = self.checkout / '.local'
-        self.put(local / 'shells/xp/xp-shell.json', json.dumps({'home': '/home/a', 'x': f'{local}/assets'}, indent=1))
-        self.put(local / 'shells/xp/.staged.json', '{}')
-        self.put(local / 'wine-install/bin/wine', '#!/bin/sh\necho "$0 $WINEPREFIX $*"\n', 0o755)
+        for shell in LOCALES:
+            marker = {'home': '/home/a', 'x': f'{local}/{ASSETS[shell]}'}
+            self.put(local / f'shells/{shell}' / MARKERS[shell], json.dumps(marker, indent=1))
+            self.put(local / f'shells/{shell}/.staged.json', '{}')
+            self.put(local / ASSETS[shell] / 'a', shell)
+        self.put(local / 'wine-install/bin/wine', '#!/bin/sh\necho "$0 $WINEPREFIX $*${WIN4WINE_SHELL:+ as $WIN4WINE_SHELL}"\n', 0o755)
         for name in ('bridge/supervisor', 'bin/w4w'):
             self.put(local / name, '#!/bin/sh\n', 0o755)
-        self.put(local / 'assets/a', 'a')
         self.put(self.checkout / 'scripts/system-install.sh', (ROOT / 'scripts/system-install.sh').read_text(), 0o755)
         self.env = {'HOME': str(self.home), 'PATH': os.environ['PATH'], 'LANG': 'C.UTF-8',
                     'WIN4WINE_SYSTEM_BASE': str(self.base)}
@@ -47,37 +52,63 @@ class AllUsers(unittest.TestCase):
                               text=True, timeout=60)
         return done.returncode, (done.stdout + done.stderr).strip()
 
+    def system_install(self, *shells):
+        return self.run_it(self.checkout / 'scripts/system-install.sh', *shells)
+
     def install(self):
-        code, said = self.run_it(self.checkout / 'scripts/system-install.sh', 'en_US.UTF-8')
+        code, said = self.system_install(*(f'{shell}={locale}' for shell, locale in LOCALES.items()))
         self.assertEqual(code, 0, said)
         return self.base.resolve()
 
     def test_copy(self):
         first = self.install()
-        template = self.base / '.local/shells/xp'
-        self.assertFalse((template / '.staged.json').exists())
-        settings = json.loads((self.base / '.local/session.json').read_text())
-        self.assertEqual((settings['checkout'], settings['locale']), (str(self.checkout), 'en_US.UTF-8'))
-        self.assertEqual(json.loads((template / 'xp-shell.json').read_text()), {'x': f'{self.base}/.local/assets'})
-        self.assertEqual(json.loads((template / '.win4wine-system.json').read_text())['dir'], str(template))
-        self.assertEqual(json.loads((self.base / '.local/session.json').read_text())['template'], str(template))
+        for shell, locale in LOCALES.items():
+            with self.subTest(shell=shell):
+                template = self.base / '.local/shells' / shell
+                self.assertFalse((template / '.staged.json').exists())
+                settings = json.loads((self.base / '.local' / CONFIGS[shell]).read_text())
+                self.assertEqual([settings[key] for key in ('shell', 'locale', 'template', 'checkout')],
+                                 [shell, locale, str(template), str(self.checkout)])
+                self.assertEqual((self.base / '.local' / ASSETS[shell] / 'a').read_text(), shell)
+                self.assertEqual(json.loads((template / MARKERS[shell]).read_text()),
+                                 {'x': f'{self.base}/.local/{ASSETS[shell]}'})
+                self.assertEqual(json.loads((template / '.win4wine-system.json').read_text())['dir'], str(template))
         time.sleep(1.1)  # the folder's name has the second
         self.assertNotEqual(self.install(), first)
         self.assertFalse(first.exists())
 
-    def test_options(self):
-        setup = ROOT / 'scripts/setup.sh'
-        self.assertEqual(self.run_it(setup, '--shell', 'win7', '--all-users'), (2, '--all-users is for the XP shell'))
+    def test_not_set_up(self):
+        for shell in ('nope', 'win7'):
+            with self.subTest(shell=shell):
+                code, said = self.system_install('xp=en_US.UTF-8', f'{shell}=en_US.UTF-8')
+                self.assertEqual((code, said), (1, f'Run scripts/setup.sh --shell {shell} first'))
+                self.assertFalse(self.base.exists())
 
     def session(self, shell, install, prefix, written):
         """SHELL is set up from INSTALL, and its programs in PREFIX were last used at WRITTEN."""
         self.put(prefix / MARKERS[shell], '{}')
         self.put(prefix / '.win4wine/state.json', json.dumps({'active': shell}))
         os.utime(self.put(prefix / 'user.reg', ''), (written, written))
-        name = 'session.json' if shell == 'xp' else f'{shell}-session.json'
-        self.put(self.home / '.config/win4wine' / name, json.dumps({
+        self.put(self.home / '.config/win4wine' / CONFIGS[shell], json.dumps({
             'wine': f'{install}/.local/wine-install/bin/wine', 'prefix': str(prefix), 'shell': shell,
             'locale': 'en_US.UTF-8', 'template': f'{install}/.local/shells/{shell}'}))
+
+    @unittest.skipUnless(PROGRAM.exists(), 'needs bridge-wm/build.sh')
+    def test_wine_shared(self):
+        """Two shells for all users, in the user's one prefix: the one whose part is there counts."""
+        shutil.copy2(PROGRAM, self.checkout / '.local/bridge/win4wine-wine')
+        new = self.install()
+        mine = self.home / '.local/share/win4wine/prefix'
+        for shell in LOCALES:
+            self.session(shell, self.base, mine, time.time())
+        for active in LOCALES:
+            self.put(mine / '.win4wine/state.json', json.dumps({'active': active}))
+            for install in (self.base, self.checkout):
+                with self.subTest(active=active, install=install):
+                    code, said = self.run_it(install / '.local/bridge/win4wine-wine', 'a')
+                    suffix = '' if active == 'xp' else f' as {active}'
+                    self.assertEqual((code, said.splitlines()[-1:]),
+                                     (0, [f'{new}/.local/wine-install/bin/wine {mine} a{suffix}']), said)
 
     @unittest.skipUnless(PROGRAM.exists(), 'needs bridge-wm/build.sh')
     def test_wine(self):
@@ -89,7 +120,7 @@ class AllUsers(unittest.TestCase):
             self.session('xp', self.base, mine, now - (last != 'xp') * 60)
             self.session('win7', self.checkout, shared, now - (last != 'win7') * 60)
             expected = {'xp': f'{new}/.local/wine-install/bin/wine {mine} a b',
-                        'win7': f'{self.checkout}/.local/wine-install/bin/wine {shared} a b'}
+                        'win7': f'{self.checkout}/.local/wine-install/bin/wine {shared} a b as win7'}
             for install in (self.base, self.checkout):  # /usr/local/bin's and ~/.local/bin's
                 program = install / '.local/bridge/win4wine-wine'
                 with self.subTest(last=last, install=install):

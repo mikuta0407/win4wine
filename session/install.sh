@@ -36,18 +36,20 @@ fi
 as_root() { if [[ $EUID -eq 0 ]]; then "$@"; else sudo "$@"; fi; }
 wrapper=$(mktemp)
 trap 'rm -f "$wrapper"' EXIT
-# /usr/local/bin/NAME-session: the X11 session of a shell, with CONFIG, if not session.json
+# /usr/local/bin/NAME-session: the X11 session of a shell
 x11_session() {
-    local name=$1 config=${2:-} root=$root
-    # The XP shell of all users (scripts/system-install.sh); the others run from the checkout.
-    [[ $name != xp-shell || -z ${WIN4WINE_SYSTEM_ROOT:-} ]] || root=$WIN4WINE_SYSTEM_ROOT
+    local name=$1 config='' shell=${1%-shell} root=$root
+    [[ $shell != windows7 ]] || shell=win7
+    [[ $shell == xp ]] || config=$shell-session.json
+    # An install for all users has its shells (scripts/system-install.sh); the others run from the checkout.
+    [[ -z ${WIN4WINE_SYSTEM_ROOT:-} || ! -d $WIN4WINE_SYSTEM_ROOT/.local/shells/$shell ]] || root=$WIN4WINE_SYSTEM_ROOT
     if [[ -n $config ]]; then
         printf '#!/bin/bash\nexec %q --config "${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/%s" "$@"\n' \
             "$root/.local/bridge/supervisor" "$config" > "$wrapper"
     else
         printf '#!/bin/bash\nexec %q "$@"\n' "$root/.local/bridge/supervisor" > "$wrapper"
     fi
-    as_root install -Dm755 "$wrapper" "/usr/local/bin/$name-session"
+    cmp -s "$wrapper" "/usr/local/bin/$name-session" || as_root install -Dm755 "$wrapper" "/usr/local/bin/$name-session"
 }
 # The XP shell's session only when that is the shell being set up: with
 # --reactos, --win7 or --win2k alone there is no session.json, and the login
@@ -63,17 +65,17 @@ printf '#!/bin/bash\nexec %q "$@"\n' "$root/.local/bridge/win4wine-wine" > "$wra
 install -Dm755 "$wrapper" "$HOME/.local/bin/win4wine-wine"
 printf 'Installed ~/.local/bin/win4wine-wine\n'
 if [[ $reactos == yes ]]; then
-    x11_session reactos-shell reactos-session.json
+    x11_session reactos-shell
     as_root install -Dm644 "$root/session/reactos-shell.desktop" /usr/share/xsessions/reactos-shell.desktop
     printf 'Installed the ReactOS shell Xsession. Configuration: ~/.config/win4wine/reactos-session.json\n'
 fi
 if [[ $win7 == yes ]]; then
-    x11_session windows7-shell win7-session.json
+    x11_session windows7-shell
     as_root install -Dm644 "$root/session/windows7-shell.desktop" /usr/share/xsessions/windows7-shell.desktop
     printf 'Installed the Windows 7 shell Xsession. Configuration: ~/.config/win4wine/win7-session.json\n'
 fi
 if [[ $win2k == yes ]]; then
-    x11_session win2k-shell win2k-session.json
+    x11_session win2k-shell
     as_root install -Dm644 "$root/session/win2k-shell.desktop" /usr/share/xsessions/win2k-shell.desktop
     printf 'Installed the Windows 2000 shell Xsession. Configuration: ~/.config/win4wine/win2k-session.json\n'
 fi
@@ -110,15 +112,11 @@ if [[ -n $labwc ]]; then
         printf 'Installed the Windows 2000 shell Wayland session\n'
     fi
 fi
-# Sessions of the other shells, set up earlier from this checkout with the
-# Python supervisor (session/supervisor.py, gone in 0.18): the login screen
-# lists them still, and they would end at once. (The Wayland sessions run
-# wayland/session.sh, which runs the C supervisor already.)
-old=$(printf %q "$root/session/supervisor.py")
-for shell in xp-shell:: reactos-shell:reactos-session.json windows7-shell:win7-session.json; do
-    name=${shell%%:*} config=${shell#*:}
-    config=${config#:}
-    grep -qF -- "$old" "/usr/local/bin/$name-session" 2>/dev/null || continue
-    x11_session "$name" "$config"
-    printf 'Updated /usr/local/bin/%s-session to the C supervisor\n' "$name"
+# Sessions of the other shells, set up earlier from this checkout: they move with
+# an install for all users (to it, or back), and those with the Python supervisor
+# (session/supervisor.py, gone in 0.18) would end at once. (The Wayland sessions
+# run wayland/session.sh, which runs the C supervisor of the checkout already.)
+for name in xp-shell reactos-shell windows7-shell win2k-shell; do
+    grep -qsF -e "exec $(printf %q "$root")/" -e 'exec /opt/win4wine/' "/usr/local/bin/$name-session" || continue
+    x11_session "$name"
 done
