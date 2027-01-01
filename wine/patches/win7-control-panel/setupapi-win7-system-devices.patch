@@ -1,0 +1,985 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] setupapi: The Linux USB devices and disks in Windows 7's Device Manager
+
+Purpose: Device Manager lists the machine's USB controllers, hubs and devices,
+its disks and its CD/DVD drives, to look at.
+Windows behavior: Plug and Play sets the devices up with the drivers that the
+INF files name for their hardware and compatible IDs. A disk's name is its
+model ("... ATA Device", "... USB Device").
+Wine before: only its own devices, the display adapters, the network adapters
+and (setupapi-input-devices) the mice and keyboards.
+Change: enumerating one of the classes writes the devices of
+/sys/bus/usb/devices and /sys/block to the registry (sysdevs.c), matched
+against Windows 7's own INF files in %windir%\inf\win4wine with the functions
+of inputdevs.c. One that no INF knows (a USB 3 controller) is a USB device with
+the name that Linux has for it. Those whose Linux device is gone are removed.
+They cannot be disabled. DEVPKEY_NAME also finds the friendly name that is in
+the registry, where Windows has the same one.
+Evidence: the IDs, classes, names, capabilities and locations of a USB stick,
+keyboard and tablet, an ATA disk and a CD-ROM on Windows 7 SP1, read with
+SetupDiGetDeviceRegistryProperty; "Standard USB Identifiers", "Identifiers for
+SCSI Devices" and "Identifiers for IDE Devices" in Microsoft's documentation.
+The names of NVMe, SD and VirtIO disks were not measured.
+Scope: the devices, the Windows 7 shell; the friendly name, every program.
+---
+diff --git a/dlls/setupapi/Makefile.in b/dlls/setupapi/Makefile.in
+--- a/dlls/setupapi/Makefile.in
++++ b/dlls/setupapi/Makefile.in
+@@ -20,4 +20,5 @@ SOURCES = \
+ 	setupapi.rc \
+ 	setupcab.c \
+ 	stringtable.c \
+-	stubs.c
++	stubs.c \
++	sysdevs.c
+diff --git a/dlls/setupapi/devinst.c b/dlls/setupapi/devinst.c
+--- a/dlls/setupapi/devinst.c
++++ b/dlls/setupapi/devinst.c
+@@ -2681,6 +2681,7 @@ HDEVINFO WINAPI SetupDiGetClassDevsExW(c
+         {
+             win4wine_net_adapters(class);
+             win4wine_input_devices(class);
++            win4wine_system_devices(class);
+             SETUPDI_EnumerateDevices(set, class, enumstr, flags);
+         }
+     }
+@@ -6036,6 +6037,21 @@ static DWORD get_device_property( struct
+         ret = get_device_property( device, devinfo, device_data, &DEVPKEY_Device_FriendlyName, prop_type, buf,
+                                     buf_size, req_size, flags );
+         if (ret == ERROR_NOT_FOUND)
++        {
++            DWORD size;
++
++            /* the one of the registry (SPDRP_FRIENDLYNAME), which is the same on Windows */
++            *prop_type = DEVPROP_TYPE_STRING;
++            if (SetupDiGetDeviceRegistryPropertyW( devinfo, device_data, SPDRP_FRIENDLYNAME, NULL, buf, buf_size, &size ))
++                ret = ERROR_SUCCESS;
++            else if (GetLastError() == ERROR_INSUFFICIENT_BUFFER) ret = ERROR_INSUFFICIENT_BUFFER;
++            if (ret != ERROR_NOT_FOUND)
++            {
++                if (req_size) *req_size = size;
++                return ret;
++            }
++        }
++        if (ret == ERROR_NOT_FOUND)
+             ret = get_device_property( device, devinfo, device_data, &DEVPKEY_Device_DeviceDesc, prop_type, buf,
+                                         buf_size, req_size, flags );
+     }
+diff --git a/dlls/setupapi/inputdevs.c b/dlls/setupapi/inputdevs.c
+--- a/dlls/setupapi/inputdevs.c
++++ b/dlls/setupapi/inputdevs.c
+@@ -58,13 +58,12 @@
+ #include "wine/win4wine.h"
+ 
+ #include "setupapi_private.h"
++#include "devinf.h"
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(setupapi);
+ 
+ #define MOUSE_CLASS    L"{4D36E96F-E325-11CE-BFC1-08002BE10318}"
+ #define KEYBOARD_CLASS L"{4D36E96B-E325-11CE-BFC1-08002BE10318}"
+-#define ENUM_KEY       L"System\\CurrentControlSet\\Enum"
+-#define CLASS_KEY      L"System\\CurrentControlSet\\Control\\Class"
+ /* the device keys' mark: written by this file, with what they were made from */
+ #define MARK           L"Win4WineInput"
+ 
+@@ -89,15 +88,6 @@ struct input_device
+     char  port[96];          /* a PS/2 device's port */
+ };
+ 
+-struct match
+-{
+-    WCHAR description[256];
+-    WCHAR manufacturer[256];
+-    WCHAR section[128];
+-    WCHAR id[128];
+-    int   rank;
+-};
+-
+ static CRITICAL_SECTION section;
+ static CRITICAL_SECTION_DEBUG section_debug =
+ {
+@@ -255,7 +245,7 @@ static BOOL section_exists( HINF hinf, c
+ }
+ 
+ /* A section with the decoration that a 64-bit or 32-bit Windows would use. */
+-static BOOL decorated( HINF hinf, const WCHAR *base, WCHAR *name, DWORD size )
++BOOL decorated( HINF hinf, const WCHAR *base, WCHAR *name, DWORD size )
+ {
+     static const WCHAR *decorations[] = {L".NTamd64", L".NTx86", L".NT", L""};
+     unsigned int i;
+@@ -271,7 +261,7 @@ static BOOL decorated( HINF hinf, const
+ /* The string of the user's language: a key the localized [Strings] lacks
+  * comes from [Strings] (ReactOS's INFs translate only some), and Windows 7's
+  * translations are in DriverStore\<language>\<inf>_loc (pSetupLoadIndirectString). */
+-static void localize( HINF hinf, const WCHAR *inf, WCHAR *text, DWORD size )
++void localize( HINF hinf, const WCHAR *inf, WCHAR *text, DWORD size )
+ {
+     WCHAR key[128], value[256], spec[512], result[256];
+     INFCONTEXT context;
+@@ -296,7 +286,7 @@ static void localize( HINF hinf, const W
+ 
+ /* The best model line of the INF for the device's hardware IDs (the earliest
+  * of them), as Windows' driver search ranks them. */
+-static BOOL match_driver( HINF hinf, const WCHAR *inf, const WCHAR *ids, struct match *best )
++BOOL match_driver( HINF hinf, const WCHAR *inf, const WCHAR *ids, struct driver_match *best )
+ {
+     WCHAR models[128], actual[160], id[128], manufacturer[256];
+     INFCONTEXT mfg, model;
+@@ -340,7 +330,7 @@ static BOOL match_driver( HINF hinf, con
+ }
+ 
+ /* HKR,,NAME,,value in the AddReg sections of the install section. */
+-static BOOL addreg_value( HINF hinf, const WCHAR *inf, const WCHAR *install, const WCHAR *name,
++BOOL addreg_value( HINF hinf, const WCHAR *inf, const WCHAR *install, const WCHAR *name,
+                           WCHAR *value, DWORD size )
+ {
+     WCHAR addreg[128], field[128];
+@@ -365,7 +355,7 @@ static BOOL addreg_value( HINF hinf, con
+     return FALSE;
+ }
+ 
+-static HINF open_inf( const WCHAR *name, WCHAR *path, DWORD size )
++HINF open_inf( const WCHAR *name, WCHAR *path, DWORD size )
+ {
+     WCHAR dir[MAX_PATH];
+ 
+@@ -374,12 +364,12 @@ static HINF open_inf( const WCHAR *name,
+     return SetupOpenInfFileW( path, NULL, INF_STYLE_WIN4, NULL );
+ }
+ 
+-static void set_string( HKEY key, const WCHAR *name, const WCHAR *value )
++void set_string( HKEY key, const WCHAR *name, const WCHAR *value )
+ {
+     RegSetValueExW( key, name, 0, REG_SZ, (const BYTE *)value, (wcslen( value ) + 1) * sizeof(WCHAR) );
+ }
+ 
+-static void set_dword( HKEY key, const WCHAR *name, DWORD value )
++void set_dword( HKEY key, const WCHAR *name, DWORD value )
+ {
+     RegSetValueExW( key, name, 0, REG_DWORD, (const BYTE *)&value, sizeof(value) );
+ }
+@@ -418,7 +408,7 @@ static void install_class( HINF hinf, co
+ }
+ 
+ /* "06/21/2006,6.1.7600.16385" */
+-static void write_driver_version( HINF hinf, HKEY key )
++void write_driver_version( HINF hinf, HKEY key )
+ {
+     WCHAR text[64], version[64], date[16];
+     INFCONTEXT context;
+@@ -439,7 +429,7 @@ static void write_driver_version( HINF h
+ }
+ 
+ /* The driver key's number: the device's own, or the first free one. */
+-static BOOL driver_key( HKEY device, const WCHAR *guid, WCHAR *driver, DWORD size )
++BOOL driver_key( HKEY device, const WCHAR *guid, WCHAR *driver, DWORD size )
+ {
+     WCHAR path[128];
+     DWORD len = size * sizeof(WCHAR);
+@@ -465,7 +455,7 @@ static void write_device( const struct i
+ {
+     const WCHAR *guid = device->keyboard ? KEYBOARD_CLASS : MOUSE_CLASS;
+     WCHAR path[256], driver[64], install[160], value[256], mark[160];
+-    struct match match;
++    struct driver_match match;
+     DWORD size = sizeof(mark);
+     HKEY key, drv;
+ 
+@@ -528,7 +518,7 @@ static void write_device( const struct i
+     if (device->usb && input != INVALID_HANDLE_VALUE)
+     {
+         static const WCHAR usb[] = L"USB\\Class_03&SubClass_01\0USB\\Class_03\0";
+-        struct match parent;
++        struct driver_match parent;
+ 
+         if (match_driver( input, L"input.inf", usb, &parent )) set_string( key, L"LocationInformation", parent.description );
+     }
+@@ -629,11 +619,12 @@ done:
+ }
+ 
+ /* Whether a device is one of these (Wine can't disable or stop them, so the
+- * device manager doesn't offer it). */
++ * device manager doesn't offer it), or of sysdevs.c. */
+ BOOL win4wine_input_device( const WCHAR *instance_id )
+ {
+     WCHAR path[MAX_PATH];
+ 
+     swprintf( path, ARRAY_SIZE(path), L"System\\CurrentControlSet\\Enum\\%s", instance_id );
+-    return !RegGetValueW( HKEY_LOCAL_MACHINE, path, MARK, RRF_RT_REG_SZ, NULL, NULL, NULL );
++    return !RegGetValueW( HKEY_LOCAL_MACHINE, path, MARK, RRF_RT_REG_SZ, NULL, NULL, NULL ) ||
++           !RegGetValueW( HKEY_LOCAL_MACHINE, path, SYSTEM_DEVICE_MARK, RRF_RT_REG_SZ, NULL, NULL, NULL );
+ }
+diff --git a/dlls/setupapi/setupapi_private.h b/dlls/setupapi/setupapi_private.h
+--- a/dlls/setupapi/setupapi_private.h
++++ b/dlls/setupapi/setupapi_private.h
+@@ -107,6 +107,8 @@ BOOL WINAPI pSetupLoadIndirectString( co
+ /* win4wine: the Linux mice and keyboards as mouse and keyboard devices (inputdevs.c) */
+ extern void win4wine_input_devices( const GUID *class_guid );
+ extern BOOL win4wine_input_device( const WCHAR *instance_id );
++/* win4wine: the Linux USB devices and disks (sysdevs.c) */
++extern void win4wine_system_devices( const GUID *class_guid );
+ 
+ extern BOOL create_fake_dll( const WCHAR *name, const WCHAR *source );
+ extern void cleanup_fake_dlls(void);
+diff --git a/dlls/setupapi/devinf.h b/dlls/setupapi/devinf.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/setupapi/devinf.h
+@@ -0,0 +1,50 @@
++/*
++ * win4wine: devices written to the registry with Windows' own INF files
++ * (inputdevs.c, sysdevs.c)
++ *
++ * Copyright 2026, 2027 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __SETUPAPI_DEVINF_H
++#define __SETUPAPI_DEVINF_H
++
++#define ENUM_KEY  L"System\\CurrentControlSet\\Enum"
++#define CLASS_KEY L"System\\CurrentControlSet\\Control\\Class"
++/* the mark of the device keys that sysdevs.c writes */
++#define SYSTEM_DEVICE_MARK L"Win4WineDevice"
++
++struct driver_match
++{
++    WCHAR description[256];
++    WCHAR manufacturer[256];
++    WCHAR section[128];
++    WCHAR id[128];
++    int   rank;
++};
++
++extern HINF open_inf( const WCHAR *name, WCHAR *path, DWORD size );
++extern BOOL match_driver( HINF hinf, const WCHAR *inf, const WCHAR *ids, struct driver_match *best );
++extern BOOL decorated( HINF hinf, const WCHAR *base, WCHAR *name, DWORD size );
++extern BOOL addreg_value( HINF hinf, const WCHAR *inf, const WCHAR *install, const WCHAR *name,
++                          WCHAR *value, DWORD size );
++extern void localize( HINF hinf, const WCHAR *inf, WCHAR *text, DWORD size );
++extern void write_driver_version( HINF hinf, HKEY key );
++extern BOOL driver_key( HKEY device, const WCHAR *guid, WCHAR *driver, DWORD size );
++extern void set_string( HKEY key, const WCHAR *name, const WCHAR *value );
++extern void set_dword( HKEY key, const WCHAR *name, DWORD value );
++
++#endif /* __SETUPAPI_DEVINF_H */
+diff --git a/dlls/setupapi/sysdevs.c b/dlls/setupapi/sysdevs.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/setupapi/sysdevs.c
+@@ -0,0 +1,701 @@
++/*
++ * win4wine: the Linux USB devices and disks as Windows' devices
++ *
++ * Windows 7's Device Manager lists the devices that Plug and Play set up.
++ * Wine has none for the machine's USB controllers, hubs and devices or for
++ * its disks. In the Windows 7 shell's session, enumerating their classes
++ * writes them from sysfs (/sys/bus/usb/devices, /sys/block), with the IDs
++ * that Windows gives them, matched against Windows 7's own INF files, which
++ * the prefix keeps in %windir%\inf\win4wine (inputdevs.c does the same for
++ * mice and keyboards). They are only to look at. One whose Linux device is
++ * gone is removed.
++ *
++ * The IDs are those of Microsoft's documentation ("Standard USB
++ * Identifiers", "Identifiers for SCSI Devices", "Identifiers for IDE
++ * Devices") and of Windows 7 SP1 with a USB stick, keyboard and tablet and an
++ * ATA disk and CD-ROM, read with SetupDiGetDeviceRegistryProperty.
++ *
++ * Copyright 2027 win4wine contributors
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "winreg.h"
++#include "wingdi.h"
++#include "winuser.h"
++#include "winnls.h"
++#include "setupapi.h"
++#include "wine/debug.h"
++#include "wine/win4wine.h"
++
++#include "setupapi_private.h"
++#include "devinf.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(setupapi);
++
++#define USB_DEVICES L"\\\\?\\unix\\sys\\bus\\usb\\devices\\"
++#define BLOCK       L"\\\\?\\unix\\sys\\block\\"
++
++#define USB_CLASS   L"{36FC9E60-C465-11CF-8056-444553540000}"
++
++#define MAX_DEVICES 128
++
++struct system_device
++{
++    WCHAR instance[256];     /* under Enum */
++    WCHAR ids[1024];         /* hardware IDs, a multi-string */
++    WCHAR compatible[512];   /* compatible IDs, a multi-string */
++    WCHAR name[256];         /* of the device itself, if Windows would show it */
++    WCHAR location[64];
++    WCHAR manufacturer[128]; /* when no INF knows the device */
++    DWORD capabilities;
++};
++
++static const WCHAR *infs[] =
++{
++    L"usb.inf", L"usbport.inf", L"usbstor.inf", L"input.inf", L"bth.inf", L"usbvideo.inf",
++    L"wdma_usb.inf", L"usbprint.inf", L"disk.inf", L"cdrom.inf"
++};
++
++static CRITICAL_SECTION section;
++static CRITICAL_SECTION_DEBUG section_debug =
++{
++    0, 0, &section,
++    { &section_debug.ProcessLocksList, &section_debug.ProcessLocksList },
++      0, 0, { (DWORD_PTR)(__FILE__ ": section") }
++};
++static CRITICAL_SECTION section = { &section_debug, -1, 0, 0, 0, 0 };
++
++/* A file of sysfs; its size, or 0. */
++static DWORD read_file( const WCHAR *dir, const WCHAR *name, char *buffer, DWORD size )
++{
++    WCHAR path[MAX_PATH];
++    HANDLE file;
++    DWORD got = 0;
++
++    if (swprintf( path, ARRAY_SIZE(path), L"%s\\%s", dir, name ) < 0) return 0;
++    file = CreateFileW( path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL );
++    if (file == INVALID_HANDLE_VALUE) return 0;
++    if (!ReadFile( file, buffer, size, &got, NULL )) got = 0;
++    CloseHandle( file );
++    return got;
++}
++
++static BOOL read_text( const WCHAR *dir, const WCHAR *name, WCHAR *text, DWORD size )
++{
++    char buffer[256];
++    DWORD len = read_file( dir, name, buffer, sizeof(buffer) - 1 );
++    char *start = buffer;
++
++    text[0] = 0;
++    while (len && (buffer[len - 1] == '\n' || buffer[len - 1] == ' ' || !buffer[len - 1])) len--;
++    buffer[len] = 0;
++    while (*start == ' ') start++;
++    return *start && MultiByteToWideChar( CP_UTF8, 0, start, -1, text, size );
++}
++
++static unsigned int read_hex( const WCHAR *dir, const WCHAR *name )
++{
++    WCHAR text[32];
++
++    return read_text( dir, name, text, ARRAY_SIZE(text) ) ? wcstoul( text, NULL, 16 ) : 0;
++}
++
++/* Windows writes the characters that an ID can't have as '_'. */
++static void id_text( WCHAR *text )
++{
++    for (; *text; text++) if (*text <= ' ' || *text > '~' || *text == ',' || *text == '\\' || *text == '/') *text = '_';
++}
++
++static void pad( WCHAR *text, unsigned int len )
++{
++    unsigned int i = wcslen( text );
++
++    while (i < len) text[i++] = '_';
++    text[len] = 0;
++}
++
++static void WINAPIV add_id( WCHAR *list, DWORD size, const WCHAR *format, ... )
++{
++    WCHAR id[256];
++    DWORD used = 0, len;
++    va_list args;
++
++    va_start( args, format );
++    vswprintf( id, ARRAY_SIZE(id), format, args );
++    va_end( args );
++    len = wcslen( id ) + 1;
++    while (list[used]) used += wcslen( list + used ) + 1;
++    if (used + len + 1 > size) return;
++    memcpy( list + used, id, len * sizeof(WCHAR) );
++    list[used + len] = 0;
++}
++
++static DWORD list_size( const WCHAR *list )
++{
++    DWORD used = 0;
++
++    while (list[used]) used += wcslen( list + used ) + 1;
++    return (max( used, 1 ) + 1) * sizeof(WCHAR);
++}
++
++
++/* The names in a directory of sysfs, sorted: links to devices. */
++static WCHAR (*list_dir( const WCHAR *dir, unsigned int *count ))[64]
++{
++    WCHAR path[MAX_PATH], (*names)[64] = NULL, (*bigger)[64];
++    WIN32_FIND_DATAW data;
++    HANDLE find;
++
++    *count = 0;
++    swprintf( path, ARRAY_SIZE(path), L"%s*", dir );
++    if ((find = FindFirstFileW( path, &data )) == INVALID_HANDLE_VALUE) return NULL;
++    do
++    {
++        if (data.cFileName[0] == '.' || wcslen( data.cFileName ) >= ARRAY_SIZE(*names)) continue;
++        if (!(bigger = realloc( names, (*count + 1) * sizeof(*names) ))) break;
++        names = bigger;
++        wcscpy( names[(*count)++], data.cFileName );
++    } while (FindNextFileW( find, &data ));
++    FindClose( find );
++    if (names) qsort( names, *count, sizeof(*names), (int (__cdecl *)(const void *, const void *))wcscmp );
++    return names;
++}
++
++static void add_usb_class( struct system_device *device, unsigned int class, unsigned int subclass, unsigned int protocol )
++{
++    add_id( device->compatible, ARRAY_SIZE(device->compatible), L"USB\\Class_%02X&SubClass_%02X&Prot_%02X",
++            class, subclass, protocol );
++    add_id( device->compatible, ARRAY_SIZE(device->compatible), L"USB\\Class_%02X&SubClass_%02X", class, subclass );
++    add_id( device->compatible, ARRAY_SIZE(device->compatible), L"USB\\Class_%02X", class );
++}
++
++/* Whether Windows' own name for the class says less than the device's. */
++static BOOL shows_product( unsigned int class )
++{
++    return class != 0x03 && class != 0x08 && class != 0x09;  /* HID, mass storage, hub */
++}
++
++/* A root hub and the controller that it belongs to. */
++static unsigned int add_controller( const WCHAR *dir, struct system_device *devices, unsigned int room )
++{
++    unsigned int speed = read_hex( dir, L"idProduct" ), vendor, product, class, subsystem, revision;
++    WCHAR pci[MAX_PATH], slot[64], usb[32];
++    unsigned int bus = 0, dev = 0, function = 0, count = 0;
++
++    if (speed > 2 || room < 2) return 0;  /* USB 3's second root hub, of the same controller */
++    swprintf( pci, ARRAY_SIZE(pci), L"%s\\..", dir );
++    vendor = read_hex( pci, L"vendor" );
++    product = read_hex( pci, L"device" );
++    class = read_hex( pci, L"class" );
++    revision = read_hex( pci, L"revision" );
++    subsystem = read_hex( pci, L"subsystem_device" ) << 16 | read_hex( pci, L"subsystem_vendor" );
++    read_text( dir, L"serial", slot, ARRAY_SIZE(slot) );  /* "0000:00:14.0" */
++    if (vendor && class >> 16 == 0x0c && swscanf( slot, L"%*x:%x:%x.%x", &bus, &dev, &function ) == 3)
++    {
++        struct system_device *device = &devices[count++];
++
++        memset( device, 0, sizeof(*device) );
++        swprintf( device->instance, ARRAY_SIZE(device->instance), L"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X&REV_%02X\\3&0&%X&%02X",
++                  vendor, product, subsystem, revision, bus, dev << 3 | function );
++        add_id( device->ids, ARRAY_SIZE(device->ids), L"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X&REV_%02X", vendor, product, subsystem, revision );
++        add_id( device->ids, ARRAY_SIZE(device->ids), L"PCI\\VEN_%04X&DEV_%04X&SUBSYS_%08X", vendor, product, subsystem );
++        add_id( device->ids, ARRAY_SIZE(device->ids), L"PCI\\VEN_%04X&DEV_%04X&CC_%06X", vendor, product, class );
++        add_id( device->ids, ARRAY_SIZE(device->ids), L"PCI\\VEN_%04X&DEV_%04X&CC_%04X", vendor, product, class >> 8 );
++        add_id( device->compatible, ARRAY_SIZE(device->compatible), L"PCI\\VEN_%04X&DEV_%04X", vendor, product );
++        add_id( device->compatible, ARRAY_SIZE(device->compatible), L"PCI\\CC_%06X", class );
++        add_id( device->compatible, ARRAY_SIZE(device->compatible), L"PCI\\CC_%04X", class >> 8 );
++        /* Windows 7 has no driver for USB 3: Linux' name of the controller */
++        if ((class & 0xff) == 0x30) read_text( dir, L"product", device->name, ARRAY_SIZE(device->name) );
++    }
++    wcscpy( usb, speed == 2 ? L"USB\\ROOT_HUB20" : L"USB\\ROOT_HUB" );
++    memset( &devices[count], 0, sizeof(*devices) );
++    swprintf( devices[count].instance, ARRAY_SIZE(devices[count].instance), L"%s\\4&0&%u", usb, read_hex( dir, L"busnum" ) );
++    add_id( devices[count].ids, ARRAY_SIZE(devices[count].ids), L"%s&VID%04X&PID%04X", usb, vendor, product );
++    add_id( devices[count].ids, ARRAY_SIZE(devices[count].ids), usb );
++    devices[count++].capabilities = 0x82;
++    return count;
++}
++
++/* The functions of a composite device: its interfaces, or groups of them (a
++ * camera's or a headset's), of which the first says what it is. */
++static unsigned int add_functions( const WCHAR *name, const WCHAR (*names)[64], unsigned int names_count,
++                                   const WCHAR *product_name, struct system_device *devices, unsigned int room )
++{
++    WCHAR parent[MAX_PATH], dir[MAX_PATH], first[16];
++    unsigned int i, count = 0, vendor, product, revision, len = wcslen( name );
++
++    swprintf( parent, ARRAY_SIZE(parent), USB_DEVICES L"%s", name );
++    vendor = read_hex( parent, L"idVendor" );
++    product = read_hex( parent, L"idProduct" );
++    revision = read_hex( parent, L"bcdDevice" );
++    for (i = 0; i < names_count && count < room; i++)
++    {
++        struct system_device *device = &devices[count];
++        unsigned int number, class;
++
++        if (wcsncmp( names[i], name, len ) || names[i][len] != ':') continue;
++        swprintf( dir, ARRAY_SIZE(dir), USB_DEVICES L"%s", names[i] );
++        number = read_hex( dir, L"bInterfaceNumber" );
++        if (read_text( dir, L"iad_bFirstInterface", first, ARRAY_SIZE(first) ) && wcstoul( first, NULL, 16 ) != number) continue;
++        class = read_hex( dir, L"bInterfaceClass" );
++        /* the streams of an audio device without such a group */
++        if (class == 0x01 && read_hex( dir, L"bInterfaceSubClass" ) == 0x02) continue;
++        memset( device, 0, sizeof(*device) );
++        swprintf( device->instance, ARRAY_SIZE(device->instance), L"USB\\VID_%04X&PID_%04X&MI_%02X\\6&0&%s&%04X",
++                  vendor, product, number, name, number );
++        add_id( device->ids, ARRAY_SIZE(device->ids), L"USB\\VID_%04X&PID_%04X&REV_%04X&MI_%02X", vendor, product, revision, number );
++        add_id( device->ids, ARRAY_SIZE(device->ids), L"USB\\VID_%04X&PID_%04X&MI_%02X", vendor, product, number );
++        add_usb_class( device, class, read_hex( dir, L"bInterfaceSubClass" ), read_hex( dir, L"bInterfaceProtocol" ) );
++        if (shows_product( class ) && !read_text( dir, L"interface", device->name, ARRAY_SIZE(device->name) ))
++            lstrcpynW( device->name, product_name, ARRAY_SIZE(device->name) );
++        device->capabilities = 0x80;
++        count++;
++    }
++    return count;
++}
++
++/* "Port_#0002.Hub_#0001", the hubs numbered in the order of their names */
++static void usb_location( const WCHAR *name, const WCHAR (*names)[64], unsigned int count, WCHAR *location, DWORD size )
++{
++    WCHAR parent[64], dir[MAX_PATH], *end;
++    unsigned int i, hub = 0, port;
++
++    wcscpy( parent, name );
++    if ((end = wcsrchr( parent, '.' ))) *end = 0;
++    else if ((end = wcschr( parent, '-' )))
++    {
++        *end = 0;
++        swprintf( parent, ARRAY_SIZE(parent), L"usb%.*s", (int)(end - parent), name );
++    }
++    else return;
++    port = wcstoul( name + (end - parent) + 1, NULL, 10 );
++    if (parent[0] == 'u') port = wcstoul( wcschr( name, '-' ) + 1, NULL, 10 );
++    for (i = 0; i < count; i++)
++    {
++        if (wcschr( names[i], ':' )) continue;
++        swprintf( dir, ARRAY_SIZE(dir), USB_DEVICES L"%s", names[i] );
++        if (read_hex( dir, L"bDeviceClass" ) != 0x09) continue;
++        hub++;
++        if (!wcscmp( names[i], parent )) break;
++    }
++    swprintf( location, size, L"Port_#%04u.Hub_#%04u", port, hub );
++}
++
++static unsigned int read_usb_devices( struct system_device *devices, unsigned int room )
++{
++    unsigned int names_count, count = 0, i, vendor, product, revision, class, subclass, protocol, interfaces;
++    WCHAR (*names)[64] = list_dir( USB_DEVICES, &names_count );
++    WCHAR dir[MAX_PATH], text[256], serial[128];
++
++    for (i = 0; i < names_count && count < room; i++)
++    {
++        struct system_device *device = &devices[count];
++        BOOL composite;
++
++        if (wcschr( names[i], ':' )) continue;  /* an interface */
++        swprintf( dir, ARRAY_SIZE(dir), USB_DEVICES L"%s", names[i] );
++        if (!wcsncmp( names[i], L"usb", 3 ))
++        {
++            count += add_controller( dir, device, room - count );
++            continue;
++        }
++        if (!(vendor = read_hex( dir, L"idVendor" ))) continue;
++        product = read_hex( dir, L"idProduct" );
++        revision = read_hex( dir, L"bcdDevice" );
++        class = read_hex( dir, L"bDeviceClass" );
++        subclass = read_hex( dir, L"bDeviceSubClass" );
++        protocol = read_hex( dir, L"bDeviceProtocol" );
++        interfaces = read_text( dir, L"bNumInterfaces", text, ARRAY_SIZE(text) ) ? wcstoul( text, NULL, 10 ) : 1;
++        composite = interfaces > 1 && (!class || (class == 0xef && subclass == 0x02 && protocol == 0x01));
++
++        memset( device, 0, sizeof(*device) );
++        if (read_text( dir, L"serial", serial, ARRAY_SIZE(serial) )) id_text( serial );
++        else swprintf( serial, ARRAY_SIZE(serial), L"5&0&%s", names[i] );
++        swprintf( device->instance, ARRAY_SIZE(device->instance), L"USB\\VID_%04X&PID_%04X\\%s", vendor, product, serial );
++        add_id( device->ids, ARRAY_SIZE(device->ids), L"USB\\VID_%04X&PID_%04X&REV_%04X", vendor, product, revision );
++        add_id( device->ids, ARRAY_SIZE(device->ids), L"USB\\VID_%04X&PID_%04X", vendor, product );
++        usb_location( names[i], names, names_count, device->location, ARRAY_SIZE(device->location) );
++        read_text( dir, L"manufacturer", device->manufacturer, ARRAY_SIZE(device->manufacturer) );
++        read_text( dir, L"product", text, ARRAY_SIZE(text) );
++        device->capabilities = serial[1] == '&' ? 0x84 : 0x94;
++        count++;
++        if (composite)
++        {
++            add_id( device->compatible, ARRAY_SIZE(device->compatible), L"USB\\DevClass_%02X&SubClass_%02X&Prot_%02X", class, subclass, protocol );
++            add_id( device->compatible, ARRAY_SIZE(device->compatible), L"USB\\DevClass_%02X&SubClass_%02X", class, subclass );
++            add_id( device->compatible, ARRAY_SIZE(device->compatible), L"USB\\DevClass_%02X", class );
++            add_id( device->compatible, ARRAY_SIZE(device->compatible), L"USB\\COMPOSITE" );
++            count += add_functions( names[i], names, names_count, text, devices + count, room - count );
++            continue;
++        }
++        if (!class)  /* its interface says */
++        {
++            unsigned int j, len = wcslen( names[i] );
++
++            for (j = 0; j < names_count; j++)
++            {
++                if (wcsncmp( names[j], names[i], len ) || names[j][len] != ':') continue;
++                swprintf( dir, ARRAY_SIZE(dir), USB_DEVICES L"%s", names[j] );
++                class = read_hex( dir, L"bInterfaceClass" );
++                subclass = read_hex( dir, L"bInterfaceSubClass" );
++                protocol = read_hex( dir, L"bInterfaceProtocol" );
++                break;
++            }
++        }
++        add_usb_class( device, class, subclass, protocol );
++        if (shows_product( class )) lstrcpynW( device->name, text, ARRAY_SIZE(device->name) );
++    }
++    free( names );
++    return count;
++}
++
++/* An ATA disk's model and serial number: sysfs' "model" has 16 characters of
++ * 40, the device's identification page all ("ATA     ", model, serial number). */
++static BOOL ata_model( const WCHAR *dir, WCHAR *model, WCHAR *serial )
++{
++    char page[256], text[41];
++    DWORD size = read_file( dir, L"vpd_pg83", page, sizeof(page) ), i;
++    int len;
++
++    for (i = 0; i + 68 <= size; i++)
++    {
++        if (memcmp( page + i, "ATA     ", 8 )) continue;
++        memcpy( text, page + i + 8, 40 );
++        for (len = 40; len && text[len - 1] == ' '; len--) {}
++        text[len] = 0;
++        MultiByteToWideChar( CP_ACP, 0, text, -1, model, 64 );
++        memcpy( text, page + i + 48, 20 );
++        for (len = 20; len && text[len - 1] == ' '; len--) {}
++        text[len] = 0;
++        MultiByteToWideChar( CP_ACP, 0, text + strspn( text, " " ), -1, serial, 64 );
++        return TRUE;
++    }
++    return FALSE;
++}
++
++static unsigned int read_disks( struct system_device *devices, unsigned int room )
++{
++    unsigned int names_count, count = 0, i;
++    WCHAR (*names)[64] = list_dir( BLOCK, &names_count );
++    WCHAR dir[MAX_PATH], up[MAX_PATH], vendor[128], model[128], revision[64], serial[128], friendly[256];
++
++    for (i = 0; i < names_count && count < room; i++)
++    {
++        struct system_device *device = &devices[count];
++        BOOL cdrom = !wcsncmp( names[i], L"sr", 2 );
++        const WCHAR *kind = cdrom ? L"CdRom" : L"Disk", *generic = cdrom ? L"GenCdRom" : L"GenDisk";
++
++        if (!cdrom && wcsncmp( names[i], L"sd", 2 ) && wcsncmp( names[i], L"nvme", 4 ) &&
++            wcsncmp( names[i], L"vd", 2 ) && wcsncmp( names[i], L"mmcblk", 6 )) continue;  /* loop, dm, fd... */
++        if (wcsstr( names[i], L"boot" ) || wcsstr( names[i], L"rpmb" )) continue;  /* parts of an eMMC */
++        swprintf( dir, ARRAY_SIZE(dir), BLOCK L"%s\\device", names[i] );
++        if (GetFileAttributesW( dir ) == INVALID_FILE_ATTRIBUTES) continue;
++        memset( device, 0, sizeof(*device) );
++        read_text( dir, L"vendor", vendor, ARRAY_SIZE(vendor) );
++        read_text( dir, L"model", model, ARRAY_SIZE(model) );
++        if (!read_text( dir, L"rev", revision, ARRAY_SIZE(revision) ))
++            read_text( dir, L"firmware_rev", revision, ARRAY_SIZE(revision) );
++        read_text( dir, L"serial", serial, ARRAY_SIZE(serial) );
++
++        /* the SCSI device, its target and host, and what the host belongs to:
++         * a USB device's interface or an ATA port */
++        swprintf( up, ARRAY_SIZE(up), L"%s\\..\\..\\..\\..", dir );
++        if (!wcsncmp( names[i], L"nvme", 4 ))
++        {
++            lstrcpynW( friendly, model, ARRAY_SIZE(friendly) );
++            wcscpy( vendor, L"NVMe" );
++        }
++        else if (!wcsncmp( names[i], L"mmcblk", 6 ))
++        {
++            read_text( dir, L"name", model, ARRAY_SIZE(model) );
++            lstrcpynW( friendly, model, ARRAY_SIZE(friendly) );
++            wcscpy( vendor, L"Generic" );
++        }
++        else if (!wcsncmp( names[i], L"vd", 2 ))
++        {
++            wcscpy( vendor, L"Red_Hat" );
++            wcscpy( model, L"VirtIO" );
++            wcscpy( friendly, L"Red Hat VirtIO SCSI Disk Device" );
++        }
++        else if (read_hex( up, L"idVendor" ))
++        {
++            read_text( up, L"serial", serial, ARRAY_SIZE(serial) );
++            swprintf( friendly, ARRAY_SIZE(friendly), L"%s %s USB Device", vendor, model );
++            id_text( vendor );
++            id_text( model );
++            id_text( revision );
++            id_text( serial );
++            if (!serial[0]) swprintf( serial, ARRAY_SIZE(serial), L"6&0&%s", names[i] );
++            swprintf( device->instance, ARRAY_SIZE(device->instance), L"USBSTOR\\%s&Ven_%s&Prod_%s&Rev_%s\\%s&0",
++                      kind, vendor, model, revision, serial );
++            pad( vendor, 8 );
++            pad( model, 16 );
++            pad( revision, 4 );
++            add_id( device->ids, ARRAY_SIZE(device->ids), L"USBSTOR\\%s%s%s%s", kind, vendor, model, revision );
++            add_id( device->ids, ARRAY_SIZE(device->ids), L"USBSTOR\\%s%s%s", kind, vendor, model );
++            add_id( device->ids, ARRAY_SIZE(device->ids), L"USBSTOR\\%s%s", kind, vendor );
++            add_id( device->ids, ARRAY_SIZE(device->ids), L"USBSTOR\\%s", generic );
++            add_id( device->ids, ARRAY_SIZE(device->ids), generic );
++            add_id( device->compatible, ARRAY_SIZE(device->compatible), L"USBSTOR\\%s", kind );
++            add_id( device->compatible, ARRAY_SIZE(device->compatible), L"USBSTOR\\RAW" );
++            device->capabilities = 0x10;
++        }
++        else
++        {
++            swprintf( up, ARRAY_SIZE(up), L"%s\\..\\..\\..\\ata_port", dir );
++            if (!wcscmp( vendor, L"ATA" ) || GetFileAttributesW( up ) != INVALID_FILE_ATTRIBUTES)
++            {
++                if (wcscmp( vendor, L"ATA" ))
++                {
++                    WCHAR full[256];
++
++                    swprintf( full, ARRAY_SIZE(full), L"%s %s", vendor, model );
++                    lstrcpynW( model, full, ARRAY_SIZE(model) );
++                }
++                else ata_model( dir, model, serial );
++                swprintf( friendly, ARRAY_SIZE(friendly), L"%s ATA Device", model );
++                id_text( model );
++                id_text( revision );
++                id_text( serial );
++                pad( model, 40 );
++                pad( revision, 8 );
++                swprintf( device->instance, ARRAY_SIZE(device->instance), L"IDE\\%s%s%s\\5&0&%s", kind, model, revision,
++                          serial[0] ? serial : names[i] );
++                add_id( device->ids, ARRAY_SIZE(device->ids), L"IDE\\%s%s%s", kind, model, revision );
++                add_id( device->ids, ARRAY_SIZE(device->ids), L"IDE\\%s%s", model, revision );
++                add_id( device->ids, ARRAY_SIZE(device->ids), L"IDE\\%s%s", kind, model );
++                add_id( device->ids, ARRAY_SIZE(device->ids), L"%s%s", model, revision );
++                add_id( device->ids, ARRAY_SIZE(device->ids), generic );
++                add_id( device->compatible, ARRAY_SIZE(device->compatible), generic );
++            }
++            else swprintf( friendly, ARRAY_SIZE(friendly), L"%s %s SCSI %s Device", vendor, model, cdrom ? L"CdRom" : L"Disk" );
++        }
++        if (!device->instance[0])  /* neither USB nor ATA: as a SCSI disk */
++        {
++            id_text( vendor );
++            id_text( model );
++            id_text( revision );
++            swprintf( device->instance, ARRAY_SIZE(device->instance), L"SCSI\\%s&Ven_%s&Prod_%s\\4&0&%s", kind, vendor, model, names[i] );
++            pad( vendor, 8 );
++            pad( model, 16 );
++            pad( revision, 4 );
++            add_id( device->ids, ARRAY_SIZE(device->ids), L"SCSI\\%s%s%s%s", kind, vendor, model, revision );
++            add_id( device->ids, ARRAY_SIZE(device->ids), L"SCSI\\%s%s%s", kind, vendor, model );
++            add_id( device->ids, ARRAY_SIZE(device->ids), L"SCSI\\%s%s", kind, vendor );
++            add_id( device->ids, ARRAY_SIZE(device->ids), generic );
++            add_id( device->compatible, ARRAY_SIZE(device->compatible), L"SCSI\\%s", kind );
++            add_id( device->compatible, ARRAY_SIZE(device->compatible), L"SCSI\\RAW" );
++        }
++        lstrcpynW( device->name, friendly, ARRAY_SIZE(device->name) );
++        count++;
++    }
++    free( names );
++    return count;
++}
++
++/* The best driver among the INFs: by hardware ID, then by compatible ID. */
++static int find_driver( HINF *hinf, const struct system_device *device, struct driver_match *best )
++{
++    const WCHAR *lists[] = {device->ids, device->compatible};
++    struct driver_match match;
++    int found = -1;
++    unsigned int i, j;
++
++    for (i = 0; i < ARRAY_SIZE(lists) && found < 0; i++)
++    {
++        for (j = 0; j < ARRAY_SIZE(infs); j++)
++        {
++            if (hinf[j] == INVALID_HANDLE_VALUE || !match_driver( hinf[j], infs[j], lists[i], &match )) continue;
++            if (found >= 0 && match.rank >= best->rank) continue;
++            *best = match;
++            found = j;
++        }
++    }
++    return found;
++}
++
++static void write_driver_key( const WCHAR *driver, HINF hinf, const WCHAR *inf, const struct driver_match *match )
++{
++    WCHAR path[256], value[256], install[160];
++    INFCONTEXT context;
++    HKEY key;
++
++    swprintf( path, ARRAY_SIZE(path), L"%s\\%s", CLASS_KEY, driver );
++    if (RegCreateKeyExW( HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL )) return;
++    set_string( key, L"DriverDesc", match->description );
++    set_string( key, L"InfPath", inf );
++    set_string( key, L"InfSection", match->section );
++    set_string( key, L"MatchingDeviceId", match->id );
++    if (decorated( hinf, match->section, install, ARRAY_SIZE(install) ) && wcslen( install ) > wcslen( match->section ))
++        set_string( key, L"InfSectionExt", install + wcslen( match->section ) );
++    if (SetupFindFirstLineW( hinf, L"Version", L"Provider", &context ) &&
++        SetupGetStringFieldW( &context, 1, value, ARRAY_SIZE(value), NULL ))
++    {
++        localize( hinf, inf, value, ARRAY_SIZE(value) );
++        set_string( key, L"ProviderName", value );
++    }
++    write_driver_version( hinf, key );
++    RegCloseKey( key );
++}
++
++static void write_device( HKEY key, const struct system_device *device, HINF *hinf )
++{
++    WCHAR guid[64] = USB_CLASS, class[64] = L"USB", driver[96];
++    struct driver_match match;
++    INFCONTEXT context;
++    int inf = find_driver( hinf, device, &match );
++
++    RegSetValueExW( key, L"HardwareID", 0, REG_MULTI_SZ, (const BYTE *)device->ids, list_size( device->ids ) );
++    if (device->compatible[0])
++        RegSetValueExW( key, L"CompatibleIDs", 0, REG_MULTI_SZ, (const BYTE *)device->compatible, list_size( device->compatible ) );
++    if (inf >= 0)
++    {
++        if (SetupFindFirstLineW( hinf[inf], L"Version", L"ClassGUID", &context ))
++            SetupGetStringFieldW( &context, 1, guid, ARRAY_SIZE(guid), NULL );
++        if (SetupFindFirstLineW( hinf[inf], L"Version", L"Class", &context ))
++            SetupGetStringFieldW( &context, 1, class, ARRAY_SIZE(class), NULL );
++    }
++    set_string( key, L"ClassGUID", guid );
++    set_string( key, L"Class", class );
++    if (inf >= 0)
++    {
++        set_string( key, L"DeviceDesc", match.description );
++        set_string( key, L"Mfg", match.manufacturer );
++        if (driver_key( key, guid, driver, ARRAY_SIZE(driver) ))
++        {
++            set_string( key, L"Driver", driver );
++            write_driver_key( driver, hinf[inf], infs[inf], &match );
++        }
++    }
++    else  /* one that Windows 7 has no driver for; Linux may well have */
++    {
++        set_string( key, L"DeviceDesc", device->name[0] ? device->name : device->ids );
++        if (device->manufacturer[0]) set_string( key, L"Mfg", device->manufacturer );
++    }
++    if (device->name[0]) set_string( key, L"FriendlyName", device->name );
++    if (device->location[0]) set_string( key, L"LocationInformation", device->location );
++    set_dword( key, L"ConfigFlags", 0 );
++    set_dword( key, L"Capabilities", device->capabilities );
++    set_string( key, SYSTEM_DEVICE_MARK, device->name );
++}
++
++/* The devices this file wrote whose Linux device is gone. */
++static void remove_devices( const struct system_device *devices, unsigned int count )
++{
++    static const WCHAR *enumerators[] = {L"PCI", L"USB", L"USBSTOR", L"IDE", L"SCSI"};
++    WCHAR path[256], name[128], instance[128], driver[96];
++    unsigned int e, i, j, k;
++    DWORD len, size;
++    HKEY parent, child;
++
++    for (e = 0; e < ARRAY_SIZE(enumerators); e++)
++    {
++        swprintf( path, ARRAY_SIZE(path), L"%s\\%s", ENUM_KEY, enumerators[e] );
++        if (RegOpenKeyExW( HKEY_LOCAL_MACHINE, path, 0, KEY_ALL_ACCESS, &parent )) continue;
++        for (i = 0; len = ARRAY_SIZE(name), !RegEnumKeyExW( parent, i, name, &len, NULL, NULL, NULL, NULL ); i++)
++        {
++            if (RegOpenKeyExW( parent, name, 0, KEY_ALL_ACCESS, &child )) continue;
++            for (j = 0; len = ARRAY_SIZE(instance), !RegEnumKeyExW( child, j, instance, &len, NULL, NULL, NULL, NULL ); )
++            {
++                swprintf( path, ARRAY_SIZE(path), L"%s\\%s\\%s", enumerators[e], name, instance );
++                for (k = 0; k < count && wcsicmp( devices[k].instance, path ); k++) {}
++                if (k < count || RegGetValueW( child, instance, SYSTEM_DEVICE_MARK, RRF_RT_REG_SZ, NULL, NULL, NULL ))
++                {
++                    j++;
++                    continue;
++                }
++                TRACE( "removing %s\n", debugstr_w(path) );
++                size = sizeof(driver);
++                if (!RegGetValueW( child, instance, L"Driver", RRF_RT_REG_SZ, NULL, driver, &size ))
++                {
++                    swprintf( path, ARRAY_SIZE(path), L"%s\\%s", CLASS_KEY, driver );
++                    RegDeleteTreeW( HKEY_LOCAL_MACHINE, path );
++                }
++                if (RegDeleteTreeW( child, instance )) j++;
++            }
++            RegCloseKey( child );
++        }
++        RegCloseKey( parent );
++    }
++}
++
++void win4wine_system_devices( const GUID *class_guid )
++{
++    /* the classes of the INFs above */
++    static const GUID classes[] =
++    {
++        {0x36fc9e60, 0xc465, 0x11cf, {0x80, 0x56, 0x44, 0x45, 0x53, 0x54, 0x00, 0x00}},  /* USB */
++        {0x4d36e965, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}},  /* CDROM */
++        {0x4d36e967, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}},  /* DiskDrive */
++        {0x4d36e96c, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}},  /* MEDIA */
++        {0x6bdd1fc6, 0x810f, 0x11d0, {0xbe, 0xc7, 0x08, 0x00, 0x2b, 0xe2, 0x09, 0x2f}},  /* Image */
++        {0x745a17a0, 0x74d3, 0x11d0, {0xb6, 0xfe, 0x00, 0xa0, 0xc9, 0x0f, 0x57, 0xda}},  /* HIDClass */
++        {0xe0cbf06c, 0xcd8b, 0x4647, {0xbb, 0x8a, 0x26, 0x3b, 0x43, 0xf0, 0xf9, 0x74}},  /* Bluetooth */
++    };
++    struct system_device *devices;
++    HINF hinf[ARRAY_SIZE(infs)];
++    WCHAR path[MAX_PATH], mark[256];
++    unsigned int count, i, j;
++    BOOL opened = FALSE;
++    DWORD size;
++    HKEY key;
++
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return;
++    if (class_guid)
++    {
++        for (i = 0; i < ARRAY_SIZE(classes) && !IsEqualGUID( class_guid, &classes[i] ); i++) {}
++        if (i == ARRAY_SIZE(classes)) return;
++    }
++    if (!(devices = calloc( MAX_DEVICES, sizeof(*devices) ))) return;
++    count = read_usb_devices( devices, MAX_DEVICES );
++    count += read_disks( devices + count, MAX_DEVICES - count );
++
++    EnterCriticalSection( &section );
++    for (i = 0; i < count; i++)
++    {
++        TRACE( "%s %s\n", debugstr_w(devices[i].instance), debugstr_w(devices[i].name) );
++        swprintf( path, ARRAY_SIZE(path), L"%s\\%s", ENUM_KEY, devices[i].instance );
++        size = sizeof(mark);
++        if (!RegGetValueW( HKEY_LOCAL_MACHINE, path, SYSTEM_DEVICE_MARK, RRF_RT_REG_SZ, NULL, mark, &size ) &&
++            !wcscmp( mark, devices[i].name )) continue;  /* as it was written */
++        if (!opened)
++        {
++            for (j = 0; j < ARRAY_SIZE(infs); j++)
++            {
++                WCHAR file[MAX_PATH];
++
++                hinf[j] = open_inf( infs[j], file, ARRAY_SIZE(file) );
++            }
++            opened = TRUE;
++        }
++        /* a prefix from before the INFs were kept there: nothing to name them with */
++        if (hinf[0] == INVALID_HANDLE_VALUE) break;
++        if (RegCreateKeyExW( HKEY_LOCAL_MACHINE, path, 0, NULL, 0, KEY_ALL_ACCESS, NULL, &key, NULL )) continue;
++        write_device( key, &devices[i], hinf );
++        RegCloseKey( key );
++    }
++    remove_devices( devices, count );
++    LeaveCriticalSection( &section );
++    if (opened) for (j = 0; j < ARRAY_SIZE(infs); j++) if (hinf[j] != INVALID_HANDLE_VALUE) SetupCloseInfFile( hinf[j] );
++    free( devices );
++}

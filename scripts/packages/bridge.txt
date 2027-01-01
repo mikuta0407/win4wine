@@ -1,0 +1,7 @@
+# The Debian packages that building .local/bridge needs (bridge-wm/build.sh)
+build-essential pkg-config
+gcc-mingw-w64-i686 gcc-mingw-w64-x86-64
+libxcb1-dev libxcb-composite0-dev libxcb-damage0-dev libxcb-shape0-dev libxcb-xtest0-dev
+libxcb-randr0-dev libxcb-present-dev libxcb-render0-dev libxcb-xfixes0-dev
+libx11-dev libxcursor-dev
+libglib2.0-dev libgdk-pixbuf-2.0-dev libcairo2-dev libpango1.0-dev libwayland-dev

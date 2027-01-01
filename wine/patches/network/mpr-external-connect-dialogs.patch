@@ -9,9 +9,9 @@ WNetDisconnectDialog1W call the functions of mprui.dll of the same names
 and the Disconnect Network Drives dialog (its import tables).
 Wine before: stubs that failed with WN_NO_NETWORK, so XP's menu items did
 nothing.
-Change: with mprui.dll there (XP's, put in the prefix by prefix/extras.py),
+Change: with mprui.dll there (XP's, put in the prefix by w4w extras),
 these functions call it. Without it they stay stubs. Windows 2000's mprui.dll
-(prefix/win2k.py) exports them without the MPRUI_ prefix: those names are
+(w4w win2k) exports them without the MPRUI_ prefix: those names are
 taken when the prefixed ones are missing (it has WNetConnectionDialog1W and
 WNetDisconnectDialog1W, not WNetDisconnectDialog).
 Evidence: in the XP session on the bench: Map Network Drive and Disconnect

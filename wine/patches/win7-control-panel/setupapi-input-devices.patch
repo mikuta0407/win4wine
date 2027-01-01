@@ -1565,7 +1565,7 @@ index 0000000..b9c4579
 +}
 +
 +/* The class key as the class's INF installs it ([ClassInstall32]), when it
-+ * has no name yet (Windows 7's come from its setup, extract/win7.py). */
++ * has no name yet (Windows 7's come from its setup, w4w extract-win7). */
 +static void install_class( HINF hinf, const WCHAR *inf, const WCHAR *guid )
 +{
 +    WCHAR path[128], install[160], value[256], name[64];

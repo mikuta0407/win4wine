@@ -1,0 +1,65 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Tell the shell when the taskbar's request opens a system menu
+
+Purpose: the menu of a taskbar button stays in the Windows 2000 shell.
+Windows behavior (2000, XP and 7): windows registered with
+RegisterShellHookWindow get HSHELL_SYSMENU when WM_POPUPSYSTEMMENU (0x0313) opens
+a window's system menu, once, and not for Alt+Space.
+Wine before: no message. Windows 2000's taskbar sets a timer of two seconds when
+it asks for the menu, and then took the program for one that does not respond:
+it put a menu of its own over the right one, with other items grayed.
+Change: the message is posted.
+Evidence: tests/system-menu-hook.c; messages of the taskbar with
+WINEDEBUG=+msg,+message,+menu.
+Scope: WIN4WINE_EXTERNAL_SHELL.
+---
+diff --git a/dlls/win32u/defwnd.c b/dlls/win32u/defwnd.c
+--- a/dlls/win32u/defwnd.c
++++ b/dlls/win32u/defwnd.c
+@@ -3249,6 +3249,10 @@
+     case WM_POPUPSYSTEMMENU:
+         /* This is an undocumented message used by the windows taskbar to
+          * display the system menu of windows that belong to other processes. */
++        /* win4wine: as on Windows, the shell hears that the window answers.
++         * Without it Windows 2000's taskbar puts its own menu over this one
++         * after two seconds (tests/system-menu-hook.c). */
++        if (win4wine_external_shell()) post_shell_hook( HSHELL_SYSMENU, hwnd );
+         NtUserTrackPopupMenuEx( NtUserGetSystemMenu( hwnd, FALSE ), TPM_LEFTBUTTON | TPM_RIGHTBUTTON,
+                                 (short)LOWORD(lparam), (short)HIWORD(lparam), hwnd, NULL );
+         return 0;
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -2637,6 +2637,12 @@
+  * only when it draws a button (set_window_icon). */
+ void post_shell_redraw( HWND hwnd )
+ {
++    post_shell_hook( HSHELL_REDRAW, hwnd );
++}
++
++/* Tells the windows registered with RegisterShellHookWindow. */
++void post_shell_hook( UINT event, HWND hwnd )
++{
+     static const WCHAR shellhookW[] = {'S','H','E','L','L','H','O','O','K',0};
+     UNICODE_STRING name = RTL_CONSTANT_STRING( shellhookW );
+     UINT message = NtUserRegisterWindowMessage( &name );
+@@ -2644,7 +2650,7 @@
+     unsigned int i, count;
+ 
+     if (!message || !(count = get_shell_hooks( hooks, ARRAY_SIZE(hooks) ))) return;
+-    for (i = 0; i < count; i++) NtUserPostMessage( hooks[i], message, HSHELL_REDRAW, (LPARAM)hwnd );
++    for (i = 0; i < count; i++) NtUserPostMessage( hooks[i], message, event, (LPARAM)hwnd );
+ }
+ 
+ static void post_task_list( BOOL foreground )
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -153,6 +153,7 @@
+ 
+ /* message.c */
+ extern void post_shell_redraw( HWND hwnd );
++extern void post_shell_hook( UINT event, HWND hwnd );
+ extern NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARAM lparam );
+ extern LRESULT send_internal_message_timeout( DWORD dest_pid, DWORD dest_tid, UINT msg, WPARAM wparam,
+                                               LPARAM lparam, UINT flags, UINT timeout,

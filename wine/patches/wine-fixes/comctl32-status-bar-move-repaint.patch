@@ -1,0 +1,26 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] comctl32: A status bar that moves with its parent repaints the old place
+
+Purpose: no traces of the status bar in Task Manager and other programs whose
+window is made larger.
+Windows behavior (2000 and XP): on WM_SIZE the bar moves itself with only
+SWP_NOZORDER, and its old place is in the parent's update region.
+Wine before: moved it without repainting, so the old picture stayed.
+Change: the bar is moved with repainting.
+Evidence: tests/menu-owner-draw.c.
+Scope: all programs.
+---
+diff --git a/dlls/comctl32/status.c b/dlls/comctl32/status.c
+--- a/dlls/comctl32/status.c
++++ b/dlls/comctl32/status.c
+@@ -1122,7 +1122,9 @@
+     width = parent_rect.right - parent_rect.left;
+     x = parent_rect.left;
+     y = parent_rect.bottom - infoPtr->height;
+-    MoveWindow(infoPtr->Self, x, y, width, infoPtr->height, FALSE);
++    /* repaints, so that the parent erases the bar's old place (flags of
++     * WM_WINDOWPOSCHANGING on Windows 2000 and XP: SWP_NOZORDER) */
++    MoveWindow(infoPtr->Self, x, y, width, infoPtr->height, TRUE);
+     STATUSBAR_SetPartBounds (infoPtr);
+     InvalidateRect(infoPtr->Self, NULL, FALSE);
+     return TRUE;

@@ -8,7 +8,7 @@ returns without waiting.
 Wine before: a stub that failed with ERROR_CALL_NOT_IMPLEMENTED.
 Change: when WIN4WINE_LOCK_REQUEST names a file, write "lock" to it and
 return TRUE. The session supervisor watches the file and shows its lock
-screen (greeter/xp-lock.py). XP's explorer does not register Win+L (a
+screen (greeter/xp-lock.c). XP's explorer does not register Win+L (a
 +relay trace of RegisterHotKey and LockWorkStation: XP leaves it to
 Windows), so bridge-wm asks for the lock itself and passes the key on:
 win32u (in the XP session) delivers an L pressed with the Windows key to

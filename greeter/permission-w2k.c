@@ -168,18 +168,9 @@ static void draw(Dialog *dialog, cairo_t *cr, const Prompt *prompt)
     } buttons[] = {{PR_OK, T_OK, "OK"}, {PR_CANCEL, T_CANCEL, "Cancel"}};
     for (int i = 0; i < 2; i++) {
         gboolean ok = buttons[i].target == T_OK;
-        Rect b = r[buttons[i].rect], inner = b;
+        Rect b = r[buttons[i].rect];
         pushed = prompt->hover == buttons[i].target && prompt->pressed == buttons[i].target && !(ok && busy);
-        classic_fill(cr, CLASSIC_FACE, b.x, b.y, b.w, b.h);
-        if (ok) {
-            /* The default button's black line around its edges. */
-            classic_rgb(cr, CLASSIC_TEXT);
-            cairo_rectangle(cr, b.x + .5, b.y + .5, b.w - 1, b.h - 1);
-            cairo_set_line_width(cr, 1);
-            cairo_stroke(cr);
-            inner = (Rect){b.x + 1, b.y + 1, b.w - 2, b.h - 2};
-        }
-        edge(cr, inner, pushed ? &CLASSIC_PUSHED : &CLASSIC_RAISED);
+        classic_button(cr, b.x, b.y, b.w, b.h, ok, pushed ? &CLASSIC_PUSHED : &CLASSIC_RAISED);
         TextBox label = {.center = TRUE};
         if (ok && busy)
             for (int k = 0; k < 3; k++)

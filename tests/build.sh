@@ -57,6 +57,9 @@ compile "$out/task-manager-test.exe" "$root/tests/task-manager.c" -luser32
 compile "$out/task-manager-windows-test.exe" "$root/tests/task-manager-windows.c" -luser32
 compile "$out/button-base-class-test.exe" "$root/tests/button-base-class.c" -luser32
 compile "$out/list-view-classes-test.exe" "$root/tests/list-view-classes.c" -lcomdlg32 -luser32
+compile "$out/drop-effects-test.exe" "$root/tests/drop-effects.c" -lole32 -luuid
+compile "$out/mime-filter-test.exe" "$root/tests/mime-filter.c" -lurlmon -lole32 -luuid
+compile "$out/read-terminate-test.exe" "$root/tests/read-terminate.c" -lurlmon -lole32 -luuid
 compile "$out/console-link-test.exe" "$root/tests/console-link.c" -lole32 -luuid -lshell32 -lgdi32 -luser32
 compile "$out/nc-preview-test.exe" "$root/tests/nc-preview.c" -lgdi32 -luser32
 compile "$out/text-wrap-test.exe" -municode "$root/tests/text-wrap.c" -lgdi32 -luser32
@@ -109,6 +112,12 @@ compile "$out/sheet-button-pressed-test.exe" "$root/tests/sheet-button-pressed.c
     "$out/windows-folder-comctl32-res.o" -lcomctl32 -luser32
 compile "$out/list-add-items-test.exe" "$root/tests/list-add-items.c" \
     "$out/windows-folder-comctl32-res.o" -lcomctl32 -lgdi32 -luser32
+"${MINGW_WINDRES:-i686-w64-mingw32-windres}" -I "$root/tests" "$root/tests/win2k-looks.rc" "$out/win2k-looks-res.o"
+compile "$out/win2k-looks-test.exe" "$root/tests/win2k-looks.c" "$out/win2k-looks-res.o" -lcomctl32 -lgdi32 -luser32
+compile "$out/menu-owner-draw-test.exe" "$root/tests/menu-owner-draw.c" -lcomctl32 -lgdi32 -luser32
+compile "$out/minimized-menu-test.exe" "$root/tests/minimized-menu.c" -luser32
+compile "$out/system-menu-hook-test.exe" "$root/tests/system-menu-hook.c" -luser32
+compile "$out/richedit-repaint-test.exe" "$root/tests/richedit-repaint.c" -luser32 -lgdi32
 compile "$out/preview-temp-test.exe" -municode "$root/tests/preview-temp.c" -luser32 -lgdi32
 compile "$out/open-folders-test.exe" "$root/tests/open-folders.c" -lshell32 -lole32
 compile "$out/shown-file-system-test.exe" -municode "$root/tests/shown-file-system.c"

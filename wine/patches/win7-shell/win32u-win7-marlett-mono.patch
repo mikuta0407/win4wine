@@ -16,7 +16,7 @@ in black and white.
 Evidence: marlct.exe gives the same black pixel counts as the reference
 machine for '8' and 'r' at 12 to 24 pixels with every quality; the Start
 menu's arrows and the caption buttons match it pixel for pixel (with
-Windows 7's Marlett, which prefix/win7.py copies from the media).
+Windows 7's Marlett, which w4w win7 copies from the media).
 Scope: the Windows 7 shell's session.
 ---
  dlls/win32u/freetype.c | 11 +++++++++++

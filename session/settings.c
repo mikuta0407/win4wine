@@ -2,10 +2,11 @@
  *
  *   settings time SECONDS        set the clock (seconds since 1970, UTC)
  *   settings timezone KEY        set the time zone, by its Windows key name
- *   settings input NAME=VALUE... the mouse and the keyboard, as Windows has them
+ *   settings input NAME=VALUE... the mouse and the keyboard, as Windows has them (only those given)
  *   settings scroll touchpad=0|1 mouse=0|1 tap=0|1  the scrolling direction, 1 reversed, and
  *                                whether a touchpad's taps click (one or more)
- *   settings scroll-status FILE  the same now, touchpad=, mouse= and tap= (0, 1 or none) into FILE
+ *   settings scroll-status FILE  the same now, touchpad=, mouse= and tap= (0, 1 or none) into FILE,
+ *                                and the pointer's speed=, accel= and swap= (X; none on Wayland)
  *   settings input-prefix PREFIX all of these from the prefix's registry (at logon)
  *   settings input-again         all of these once more, for devices connected since (X)
  *   settings sleep ACTION        suspend or hibernate the system now
@@ -557,6 +558,7 @@ typedef struct {
 } Input;
 
 static const Input INPUT_DEFAULTS = { 10, 1, 0, 1, 31, 0 };
+static const Input INPUT_UNSET = { -1, -1, -1, -1, -1, 0 }; /* -1: it stays as it is */
 
 /* The Scrolling page. The scrolling direction of each kind of device: 1
  * reversed, 0 not, -1 not set (it stays as it is). And whether a touchpad's
@@ -583,10 +585,11 @@ static bool digits(const char *text)
     return *text && strspn(text, "0123456789") == strlen(text);
 }
 
-/* NAME=VALUE arguments, the defaults for the rest; false if one is wrong. */
+/* NAME=VALUE arguments, the rest unset; false if one is wrong. The keyboard's
+ * delay and rate go together, as xset takes them. */
 static bool input_values(char **arguments, int count, Input *values)
 {
-    *values = INPUT_DEFAULTS;
+    *values = INPUT_UNSET;
     for (int i = 0; i < count; i++) {
         char *eq = strchr(arguments[i], '=');
         char *name = eq ? g_strndup(arguments[i], eq - arguments[i]) : g_strdup(arguments[i]);
@@ -597,7 +600,7 @@ static bool input_values(char **arguments, int count, Input *values)
             return false;
         *field = strtol(value, NULL, 10);
     }
-    return true;
+    return (values->delay < 0) == (values->rate < 0);
 }
 
 /* touchpad=0|1, mouse=0|1 and tap=0|1, one or more; false if one is wrong. */
@@ -626,6 +629,17 @@ static long clamp(long value, long low, long high)
 static double pointer_speed(long speed)
 {
     return fmax(-1.0, fmin(1.0, (clamp(speed, 1, 20) - 10) / 10.0));
+}
+
+/* The other way round, for libinput's TEXT: LAST, what Windows had set, where it
+ * is that. Otherwise the nearest step of the slider of XP and Windows 7, which
+ * has 1 and the even ones: Cancel sets the slider's step, not the speed that it read. */
+static long windows_speed(const char *text, long last)
+{
+    double speed = g_ascii_strtod(text, NULL);
+    if (fabs(speed - pointer_speed(last)) < 0.05)
+        return clamp(last, 1, 20);
+    return speed < -0.85 ? 1 : clamp(2 * lround(speed * 5 + 5), 2, 20);
 }
 
 /* Windows' keyboard delay (0 to 3) and rate (0 to 31) as milliseconds and repeats a second. */
@@ -690,6 +704,8 @@ static GHashTable *x_properties(const char *device)
     return found;
 }
 
+static bool last_input(Input *v, Scroll *scroll);
+
 #define NATURAL "libinput Natural Scrolling Enabled"
 #define TAPPING "libinput Tapping Enabled"
 
@@ -702,8 +718,9 @@ static long *scroll_field(GHashTable *properties, Scroll *scroll)
 }
 
 /* libinput's properties of each pointer (xinput) and the autorepeat (xset);
- * V or SCROLL may be NULL. */
-static bool x_input(const Input *v, const Scroll *scroll)
+ * V or SCROLL may be NULL. LAST is the speed that Windows had before V, 0 to
+ * set V's in any case. */
+static bool x_input(const Input *v, const Scroll *scroll, long last)
 {
     if (!g_getenv("DISPLAY") || !*g_getenv("DISPLAY"))
         return false;
@@ -715,12 +732,14 @@ static bool x_input(const Input *v, const Scroll *scroll)
         GHashTable *found = x_properties(*d);
         GPtrArray *changes = g_ptr_array_new_with_free_func((GDestroyNotify)g_strfreev);
         /* A tablet (absolute) has no speed but buttons; a keyboard has neither. */
-        if (v && g_hash_table_contains(found, "libinput Accel Speed")) {
+        char **now = v && v->speed >= 0 ? g_hash_table_lookup(found, "libinput Accel Speed") : NULL;
+        /* One between two of Windows' speeds stays while Windows shows it as V's. */
+        if (now && (!last || windows_speed(now[0], last) != v->speed)) {
             char speed[32];
             snprintf(speed, sizeof(speed), "%.2f", pointer_speed(v->speed));
             g_ptr_array_add(changes, strv_new("libinput Accel Speed", speed, NULL));
         }
-        char **profile = v ? g_hash_table_lookup(found, "libinput Accel Profile Enabled") : NULL;
+        char **profile = v && v->accel >= 0 ? g_hash_table_lookup(found, "libinput Accel Profile Enabled") : NULL;
         if (profile && g_strv_length(profile) >= 2) {
             /* adaptive, flat (and custom on newer libinput) */
             char **change = strv_new("libinput Accel Profile Enabled", v->accel ? "1" : "0", v->accel ? "0" : "1",
@@ -729,7 +748,7 @@ static bool x_input(const Input *v, const Scroll *scroll)
                 strv_append(&change, "0");
             g_ptr_array_add(changes, change);
         }
-        if (v && g_hash_table_contains(found, "libinput Left Handed Enabled"))
+        if (v && v->swap >= 0 && g_hash_table_contains(found, "libinput Left Handed Enabled"))
             g_ptr_array_add(changes, strv_new("libinput Left Handed Enabled", v->swap ? "1" : "0", NULL));
         Scroll wanted = scroll ? *scroll : SCROLL_UNSET;
         const long *natural = scroll_field(found, &wanted);
@@ -754,7 +773,7 @@ static bool x_input(const Input *v, const Scroll *scroll)
         g_hash_table_destroy(found);
     }
     g_strfreev(devices);
-    if (!v)
+    if (!v || v->delay < 0)
         return ok;
     long delay, rate;
     repeat(v, &delay, &rate);
@@ -768,9 +787,19 @@ static bool x_input(const Input *v, const Scroll *scroll)
     return ok;
 }
 
-/* What the X server's devices have; -1 for a kind that is not there. */
-static Scroll x_scroll(void)
+/* FIELD is what every device has so far: -1 none yet, -2 they differ. */
+static void same(long *field, long value)
 {
+    *field = *field == -1 || *field == value ? value : -2;
+}
+
+/* What the X server's devices have; -1 for a kind that is not there. And the
+ * pointers' speed, precision and swap in POINTER, below 0 without one answer. */
+static Scroll x_scroll(Input *pointer)
+{
+    Input last;
+    Scroll unused;
+    last_input(&last, &unused);
     Scroll now = SCROLL_UNSET;
     char **devices = x_devices();
     for (char **d = devices; d && *d; d++) {
@@ -784,6 +813,15 @@ static Scroll x_scroll(void)
         char **tapping = g_hash_table_lookup(found, TAPPING);
         if (tapping && now.tap)
             now.tap = !g_strcmp0(tapping[0], "1");
+        char **speed = g_hash_table_lookup(found, "libinput Accel Speed");
+        char **profile = g_hash_table_lookup(found, "libinput Accel Profile Enabled");
+        char **left = g_hash_table_lookup(found, "libinput Left Handed Enabled");
+        if (speed)
+            same(&pointer->speed, windows_speed(speed[0], last.speed));
+        if (profile && g_strv_length(profile) >= 2) /* neither: custom, which Windows does not have */
+            same(&pointer->accel, !strcmp(profile[0], "1") ? 1 : !strcmp(profile[1], "1") ? 0 : -2);
+        if (left)
+            same(&pointer->swap, !strcmp(left[0], "1"));
         g_hash_table_destroy(found);
     }
     g_strfreev(devices);
@@ -1002,21 +1040,26 @@ static bool labwc_input(const Input *v, const Scroll *scroll, const char *rc)
     if (!document)
         return false;
     Node *libinput = child(root, "libinput", NULL, NULL);
-    if (v) {
+    char number[32];
+    if (v && v->delay >= 0) {
         long delay, rate;
         repeat(v, &delay, &rate);
-        char number[32];
         Node *keyboard = child(root, "keyboard", NULL, NULL);
         snprintf(number, sizeof(number), "%ld", rate);
         set_text(child(keyboard, "repeatRate", NULL, NULL), number);
         snprintf(number, sizeof(number), "%ld", delay);
         set_text(child(keyboard, "repeatDelay", NULL, NULL), number);
-        Node *device = child(libinput, "device", "category", "default");
-        snprintf(number, sizeof(number), "%.2f", pointer_speed(v->speed));
-        set_text(child(device, "pointerSpeed", NULL, NULL), number);
-        set_text(child(device, "accelProfile", NULL, NULL), v->accel ? "adaptive" : "flat");
-        set_text(child(device, "leftHanded", NULL, NULL), v->swap ? "yes" : "no");
     }
+    if (v && v->speed >= 0) {
+        snprintf(number, sizeof(number), "%.2f", pointer_speed(v->speed));
+        set_text(child(child(libinput, "device", "category", "default"), "pointerSpeed", NULL, NULL), number);
+    }
+    if (v && v->accel >= 0)
+        set_text(child(child(libinput, "device", "category", "default"), "accelProfile", NULL, NULL),
+                 v->accel ? "adaptive" : "flat");
+    if (v && v->swap >= 0)
+        set_text(child(child(libinput, "device", "category", "default"), "leftHanded", NULL, NULL),
+                 v->swap ? "yes" : "no");
     /* "no" is written too: labwc leaves what is not there as it was. */
     if (scroll && scroll->touchpad >= 0)
         set_text(child(child(libinput, "device", "category", LABWC_TOUCHPAD), "naturalScroll", NULL, NULL),
@@ -1101,10 +1144,20 @@ static Scroll labwc_scroll(const char *rc)
 static bool scroll_status(const char *path)
 {
     const char *rc = g_getenv("WIN4WINE_LABWC_RC");
-    Scroll now = rc && *rc ? labwc_scroll(rc) : x_scroll();
+    Input pointer = INPUT_UNSET;
+    Scroll now = rc && *rc ? labwc_scroll(rc) : x_scroll(&pointer);
     static const char *const words[] = { "none", "0", "1" };
-    char *text = g_strdup_printf("touchpad=%s\nmouse=%s\ntap=%s\n", words[now.touchpad + 1], words[now.mouse + 1],
-                                 words[now.tap + 1]);
+    GString *out = g_string_new(NULL);
+    g_string_printf(out, "touchpad=%s\nmouse=%s\ntap=%s\n", words[now.touchpad + 1], words[now.mouse + 1],
+                    words[now.tap + 1]);
+    const long values[] = { pointer.speed, pointer.accel, pointer.swap };
+    static const char *const names[] = { "speed", "accel", "swap" };
+    for (size_t i = 0; i < G_N_ELEMENTS(values); i++)
+        if (values[i] < 0)
+            g_string_append_printf(out, "%s=none\n", names[i]);
+        else
+            g_string_append_printf(out, "%s=%ld\n", names[i], values[i]);
+    char *text = g_string_free(out, FALSE);
     GError *error = NULL;
     bool ok = g_file_set_contents(path, text, -1, &error);
     if (!ok) {
@@ -1138,13 +1191,14 @@ static bool last_input(Input *v, Scroll *scroll)
 }
 
 /* V and SCROLL together are everything (at logon); one alone (the other NULL)
- * changes what is there. */
+ * changes what is there, V only what is set in it. */
 static void note_input(const Input *v, const Scroll *scroll)
 {
     Input all;
     Scroll both;
+    bool known = last_input(&all, &both);
     if (!v || !scroll) {
-        if (!last_input(&all, &both))
+        if (!known)
             both = SCROLL_UNSET;
         if (scroll && scroll->touchpad >= 0)
             both.touchpad = scroll->touchpad;
@@ -1154,8 +1208,16 @@ static void note_input(const Input *v, const Scroll *scroll)
             both.tap = scroll->tap;
     } else
         both = *scroll;
-    if (v)
-        all = *v;
+    if (v && v->speed >= 0)
+        all.speed = v->speed;
+    if (v && v->accel >= 0)
+        all.accel = v->accel;
+    if (v && v->swap >= 0)
+        all.swap = v->swap;
+    if (v && v->delay >= 0) {
+        all.delay = v->delay;
+        all.rate = v->rate;
+    }
     char *path = input_file("last");
     char *text = g_strdup_printf("speed=%ld accel=%ld swap=%ld delay=%ld rate=%ld touchpad=%ld mouse=%ld tap=%ld\n",
                                  all.speed, all.accel, all.swap, all.delay, all.rate, both.touchpad, both.mouse,
@@ -1166,9 +1228,9 @@ static void note_input(const Input *v, const Scroll *scroll)
     g_free(path);
 }
 
-/* Apply VALUES, unless they are older (seq, from Wine) than what was applied
- * last: Wine starts this in the background for each change. And SCROLL; either
- * may be NULL, and both are to apply the last ones again. */
+/* Apply VALUES, without those that are older (seq, from Wine) than what was
+ * applied last: Wine starts this in the background for each change. And SCROLL;
+ * either may be NULL, and both are to apply the last ones again. */
 static bool set_input(const Input *v, const Scroll *scroll)
 {
     char *path = input_file("lock");
@@ -1179,16 +1241,29 @@ static bool set_input(const Input *v, const Scroll *scroll)
         return false;
     }
     flock(fd, LOCK_EX);
-    char last[32] = "";
+    char last[96] = "";
     ssize_t n = pread(fd, last, sizeof(last) - 1, 0);
     last[n > 0 ? n : 0] = 0;
-    g_strstrip(last);
-    if (v && v->seq && digits(last) && strtol(last, NULL, 10) >= v->seq) {
-        close(fd);
-        return true;
+    long applied[4] = { 0 }; /* the seq of the last speed, accel, swap, and delay and rate */
+    (void)!sscanf(last, "%ld %ld %ld %ld", &applied[0], &applied[1], &applied[2], &applied[3]);
+    Input newer;
+    if (v && v->seq) {
+        newer = *v;
+        long *fields[] = { &newer.speed, &newer.accel, &newer.swap, &newer.delay };
+        for (size_t i = 0; i < G_N_ELEMENTS(fields); i++)
+            if (*fields[i] >= 0 && applied[i] >= v->seq)
+                *fields[i] = -1;
+            else if (*fields[i] >= 0)
+                applied[i] = v->seq;
+        v = &newer;
+        if (v->speed < 0 && v->accel < 0 && v->swap < 0 && v->delay < 0 && !scroll) {
+            close(fd);
+            return true;
+        }
     }
     Input last_values;
     Scroll last_scroll;
+    long before = v && v->seq && last_input(&last_values, &last_scroll) ? last_values.speed : 0;
     if (v || scroll)
         note_input(v, scroll);
     else if (last_input(&last_values, &last_scroll)) {
@@ -1199,10 +1274,10 @@ static bool set_input(const Input *v, const Scroll *scroll)
         return true;
     }
     const char *rc = g_getenv("WIN4WINE_LABWC_RC");
-    bool ok = rc && *rc ? labwc_input(v, scroll, rc) : x_input(v, scroll);
+    bool ok = rc && *rc ? labwc_input(v, scroll, rc) : x_input(v, scroll, before);
     if (v && v->seq) {
-        char text[32];
-        int length = snprintf(text, sizeof(text), "%ld", v->seq);
+        char text[96];
+        int length = snprintf(text, sizeof(text), "%ld %ld %ld %ld", applied[0], applied[1], applied[2], applied[3]);
         if (ftruncate(fd, 0) == 0)
             (void)!pwrite(fd, text, length, 0);
     }

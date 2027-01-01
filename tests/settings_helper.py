@@ -39,7 +39,8 @@ exit 0
 
 
 # xinput: a mouse (8), a tablet (9) without a speed or a wheel, a touchpad (10), whose
-# directions are in "natural-N" (0 without the file) and its taps in "tap", and a keyboard (11); notes set-prop.
+# directions are in "natural-N", speeds in "speed-N" (0 without the file) and its taps in "tap", and a
+# keyboard (11); notes set-prop.
 XINPUT = '''#!/bin/sh
 d=$(dirname "$0")
 natural() {
@@ -51,7 +52,7 @@ list) cat "$d/devices" 2>/dev/null || printf '8\\n9\\n10\\n11\\n' ;;
 list-props)
     case "$2" in
     8|10)
-        printf '\\tlibinput Accel Speed (259):\\t0.000000\\n'
+        printf '\\tlibinput Accel Speed (259):\\t%s\\n' "$(cat "$d/speed-$2" 2>/dev/null || echo 0.000000)"
         printf '\\tlibinput Accel Profile Enabled (262):\\t1, 0, 0\\n'
         natural "$2" ;;
     esac
@@ -377,6 +378,34 @@ HDMI-1 connected 1280x800+0+0 (normal left inverted right x axis y axis) 520mm x
             'xinput 10 libinput Accel Speed 0.60', 'xinput 10 libinput Accel Profile Enabled 0 1 0',
             'xinput 10 libinput Left Handed Enabled 1', 'xset r rate 1000 2'])
 
+    def test_input_one(self):
+        """Only what is given changes; the rest stays as the Linux system has it."""
+        self.assertEqual(self.run_settings('input', 'swap=1', 'seq=5').returncode, 0)
+        self.assertEqual(self.calls(), [f'xinput {n} libinput Left Handed Enabled 1' for n in (8, 9, 10)])
+        (self.dir / 'calls').unlink()
+        self.run_settings('input', 'delay=3', 'rate=0', 'seq=6')
+        self.assertEqual(self.calls(), ['xset r rate 1000 2'])
+        self.assertEqual(self.run_settings('input', 'delay=3').returncode, 2)
+        # An older change of another value is not lost.
+        (self.dir / 'calls').unlink()
+        self.run_settings('input', 'speed=16', 'seq=4')
+        self.assertEqual(self.calls(), [f'xinput {n} libinput Accel Speed 0.60' for n in (8, 10)])
+
+    def test_input_speed_between(self):
+        """A speed between two of Windows' stays when Windows has the nearest."""
+        (self.dir / 'speed-8').write_text('-0.370000')
+        self.run_settings('input', 'speed=16', 'seq=1')
+        (self.dir / 'calls').unlink()
+        for seq in (2, 3):  # read when Mouse Properties opens, and Cancel
+            self.run_settings('input', 'speed=6', f'seq={seq}')
+            self.assertEqual(self.calls(), ['xinput 10 libinput Accel Speed -0.40'] * (seq - 1))
+        # One step from what Windows had set is a change.
+        self.run_settings('input', 'speed=5', 'seq=4')
+        (self.dir / 'speed-8').write_text('-0.500000')
+        (self.dir / 'calls').unlink()
+        self.run_settings('input', 'speed=6', 'seq=5')
+        self.assertIn('xinput 8 libinput Accel Speed -0.40', self.calls())
+
     def test_input_order(self):
         """An older change that comes late is left out."""
         self.run_settings('input', 'swap=0', 'seq=20')
@@ -436,7 +465,23 @@ HDMI-1 connected 1280x800+0+0 (normal left inverted right x axis y axis) 520mm x
     def status(self, **extra):
         answer = self.dir / 'answer'
         self.assertEqual(self.run_settings('scroll-status', str(answer), **extra).returncode, 0)
-        return answer.read_text()
+        self.pointer = answer.read_text().split('tap=')[1].split('\n', 1)[1]
+        return answer.read_text().removesuffix(self.pointer)
+
+    def test_pointer_status(self):
+        """The speed, precision and swap, where all the devices agree."""
+        self.status()
+        self.assertEqual(self.pointer, 'speed=10\naccel=1\nswap=0\n')
+        (self.dir / 'speed-8').write_text('-0.500000')
+        self.status()
+        self.assertEqual(self.pointer, 'speed=none\naccel=1\nswap=0\n')
+        (self.dir / 'speed-10').write_text('-0.500000')
+        self.status()
+        self.assertEqual(self.pointer, 'speed=6\naccel=1\nswap=0\n')
+        # Windows' own, when that is what they have.
+        self.run_settings('input', 'speed=5', 'seq=1')
+        self.status()
+        self.assertEqual(self.pointer, 'speed=5\naccel=1\nswap=0\n')
 
     def test_scroll_status_x(self):
         self.assertEqual(self.status(), 'touchpad=0\nmouse=0\ntap=0\n')

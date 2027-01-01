@@ -42,6 +42,8 @@ GArray *res_languages(const Resources *r, guint32 type);
 
 /* String NUMBER of the string table as UTF-8; "" when there is none (never NULL). */
 char *res_string(const Resources *r, guint32 number);
+/* The same in LANGUAGE, as res_find_in takes it; R may be NULL. */
+char *res_string_in(const Resources *r, guint32 number, guint32 language);
 /* The 32-bit image of SIZE pixels in ICON group NAME, as an ARGB32 surface, or NULL. */
 cairo_surface_t *res_icon(const Resources *r, ResName name, int size);
 

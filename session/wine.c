@@ -10,9 +10,10 @@
  * The shell is the one set up with setup.sh (~/.config/win4wine); with more
  * than one, the one used last, or --shell's (not another's while a session
  * runs). In a terminal of the session, plain "wine" has all
- * this already; this runs it unchanged there. A shell of another install (XP's
- * for all users in /opt/win4wine, the others' in a checkout) is left to that
- * install's win4wine-wine.
+ * this already, unless the terminal's profile sets PATH anew (Solus); this runs
+ * the session's Wine there, with the environment unchanged. A shell of another
+ * install (XP's for all users in /opt/win4wine, the others' in a checkout) is
+ * left to that install's win4wine-wine.
  *
  * Built as .local/bridge/win4wine-wine; session/install.sh puts a wrapper
  * into ~/.local/bin, and scripts/system-install.sh one into /usr/local/bin. */
@@ -42,7 +43,8 @@ static const char HELP[] =
     "The shell is the one set up with setup.sh (~/.config/win4wine); with more\n"
     "than one, the one used last, or --shell's (not another's while a session\n"
     "runs). In a terminal of the session, plain \"wine\" has all\n"
-    "this already; this runs it unchanged there.\n";
+    "this already, unless the terminal's profile sets PATH anew (Solus); this runs\n"
+    "the session's Wine there, with the environment unchanged.\n";
 
 static int fail(const char *format, ...) G_GNUC_PRINTF(1, 2);
 static int fail(const char *format, ...)
@@ -178,6 +180,36 @@ static int hold_update(const char *wine, const char *prefix)
     return status;
 }
 
+/* The Wine of the session this was started from, whose prefix is PREFIX, by the
+ * configuration of its shell. Not by PATH: a terminal's profile may set it anew,
+ * and another Wine cannot run in the session's prefix. NULL if PREFIX is
+ * another prefix than the configuration's, or there is no configuration. */
+static char *session_wine(const char *prefix)
+{
+    const char *name = g_getenv("WIN4WINE_SHELL"); /* unset: XP's */
+    const Shell *shell = NULL;
+    for (size_t i = 0; i < SHELL_COUNT && !shell; i++)
+        if (!g_strcmp0(SHELLS[i].name, name))
+            shell = &SHELLS[i];
+    if (!shell)
+        return NULL;
+    char *directory = config_dir(), *file = g_build_filename(directory, shell->config, NULL), *problem = NULL;
+    Json *config = json_read_file(file, &problem);
+    char *wine = NULL;
+    if (config && config->type == J_OBJECT) {
+        char *own = resolve(json_str(config, "prefix", NULL)), *used = resolve(prefix);
+        if (own && used && !strcmp(own, used))
+            wine = resolve(json_str(config, "wine", NULL));
+        g_free(own);
+        g_free(used);
+    }
+    json_free(config);
+    g_free(problem);
+    g_free(file);
+    g_free(directory);
+    return wine;
+}
+
 int main(int argc, char **argv)
 {
     char **args = argv + 1;
@@ -208,11 +240,13 @@ int main(int argc, char **argv)
     const char *external = g_getenv("WIN4WINE_EXTERNAL_SHELL"), *prefix_env = g_getenv("WINEPREFIX");
     if (external && prefix_env && *prefix_env && !wanted) {
         /* Started from the session: its environment is the session's own. */
-        char **command = strv_new("wine", NULL);
+        char *own = session_wine(prefix_env);
+        const char *wine = own ? own : "wine";
+        char **command = strv_new(wine, NULL);
         for (int i = 0; i < count; i++)
             strv_append(&command, args[i]);
-        execvp("wine", command);
-        return fail("wine: %s", strerror(errno));
+        execvp(wine, command);
+        return fail("%s: %s", wine, strerror(errno));
     }
 
     char *directory = config_dir();

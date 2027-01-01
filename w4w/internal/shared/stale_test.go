@@ -58,7 +58,8 @@ func TestClean(t *testing.T) {
 		"drive_c/windows/syswow64/n.dll", "drive_c/windows/syswow64/only.cpl"
 	for _, active := range []string{"a", "b"} {
 		p, a, b := templates(t)
-		old := map[string]string{shell: "old", wine: wineModule("old"), native: "old", left: "old"}
+		// Files written in the same tick of the clock differ by their size only.
+		old := map[string]string{shell: "before", wine: wineModule("before"), native: "before", left: "before"}
 		put(t, a, old)
 		put(t, b, map[string]string{wine: wineModule("b"), native: "b"})
 		use(t, p, "a", a)

@@ -14,10 +14,11 @@ Wine before: the values were stored for Windows programs only. The speed
 was taken from uiParam, so Mouse Properties (which passes 0 there) set it
 to 0. Wine swaps no button messages itself, only the MK_ flags of the key
 state.
-Change: with WIN4WINE_SETTINGS user32 passes all five values, after any of
-them changes, to the session's settings helper ("input speed= accel= swap=
-delay= rate= seq=", in the background; seq, from the performance counter,
-lets the helper skip a change that arrives after a newer one). The helper
+Change: with WIN4WINE_SETTINGS user32 passes the value that changes (the
+keyboard's two together) to the session's settings helper ("input", then
+speed=, accel=, swap= or delay= rate=, and seq=, in the background; seq, from
+the performance counter, lets the helper skip a change that arrives after a
+newer one). The others may have been changed in Linux since. The helper
 sets libinput's properties (xinput) and the autorepeat (xset), or labwc's
 rc.xml. Then the X server swaps the buttons, and win32u's key state no
 longer swaps them a second time. SPI_SETMOUSESPEED takes pvParam where
@@ -26,63 +27,69 @@ Scope: only processes with WIN4WINE_SETTINGS (set by the session) pass the
 values on or leave the swap to the X server. The pvParam speed applies to
 every caller that passes 0 in uiParam, as on Windows.
 ---
- dlls/user32/sysparams.c | 41 +++++++++++++++++++++++++++++++++++++++++
+ dlls/user32/sysparams.c | 47 +++++++++++++++++++++++++++++++++++++++++
  dlls/win32u/input.c     |  4 +++-
  dlls/win32u/sysparams.c |  4 +++-
- 3 files changed, 47 insertions(+), 2 deletions(-)
+ 3 files changed, 53 insertions(+), 2 deletions(-)
 
 diff --git a/dlls/user32/sysparams.c b/dlls/user32/sysparams.c
 index a410895..83945f8 100644
 --- a/dlls/user32/sysparams.c
 +++ b/dlls/user32/sysparams.c
-@@ -303,6 +303,46 @@ static BOOL theme_button_width( BOOL is_small, int height, int *width )
+@@ -303,6 +303,52 @@ static BOOL theme_button_width( BOOL is_small, int height, int *width )
  /***********************************************************************
   *		SystemParametersInfoW (USER32.@)
   */
 +/* win4wine: the mouse and keyboard settings that the Linux system applies too
 + * (Mouse and Keyboard Properties), passed to the session's settings helper
 + * (WIN4WINE_SETTINGS, session/settings.c), which sets the X server's or the
-+ * compositor's input. It gets them all, whichever changed. */
++ * compositor's input. It gets the one that changed: the others may have been
++ * changed in Linux since. */
 +static void linux_input_settings( UINT action )
 +{
-+    char helper[1024], args[6][32], input[] = "input", *argv[9];
++    char helper[1024], args[3][32], input[] = "input", *argv[6];
 +    UINT speed = 10, delay = 1, rate = 31;
-+    int mouse[3] = { 0, 0, 0 };
++    int mouse[3] = { 0, 0, 0 }, count = 1;
 +    LARGE_INTEGER now;
 +
++    if (!GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) || !helper[0]) return;
 +    switch (action)
 +    {
-+    case SPI_SETMOUSE: case SPI_SETMOUSESPEED: case SPI_SETMOUSEBUTTONSWAP:
-+    case SPI_SETKEYBOARDDELAY: case SPI_SETKEYBOARDSPEED:
++    case SPI_SETMOUSESPEED:
++        NtUserSystemParametersInfo( SPI_GETMOUSESPEED, 0, &speed, 0 );
++        sprintf( args[0], "speed=%u", speed );
++        break;
++    case SPI_SETMOUSE:
++        NtUserSystemParametersInfo( SPI_GETMOUSE, 0, mouse, 0 );
++        sprintf( args[0], "accel=%d", mouse[2] ? 1 : 0 );
++        break;
++    case SPI_SETMOUSEBUTTONSWAP:
++        sprintf( args[0], "swap=%d", GetSystemMetrics( SM_SWAPBUTTON ) ? 1 : 0 );
++        break;
++    case SPI_SETKEYBOARDDELAY: case SPI_SETKEYBOARDSPEED:  /* the X server takes both together */
++        NtUserSystemParametersInfo( SPI_GETKEYBOARDDELAY, 0, &delay, 0 );
++        NtUserSystemParametersInfo( SPI_GETKEYBOARDSPEED, 0, &rate, 0 );
++        sprintf( args[0], "delay=%u", delay );
++        sprintf( args[count++], "rate=%u", rate );
 +        break;
 +    default:
 +        return;
 +    }
-+    if (!GetEnvironmentVariableA( "WIN4WINE_SETTINGS", helper, sizeof(helper) ) || !helper[0]) return;
-+    NtUserSystemParametersInfo( SPI_GETMOUSESPEED, 0, &speed, 0 );
-+    NtUserSystemParametersInfo( SPI_GETMOUSE, 0, mouse, 0 );
-+    NtUserSystemParametersInfo( SPI_GETKEYBOARDDELAY, 0, &delay, 0 );
-+    NtUserSystemParametersInfo( SPI_GETKEYBOARDSPEED, 0, &rate, 0 );
-+    sprintf( args[0], "speed=%u", speed );
-+    sprintf( args[1], "accel=%d", mouse[2] ? 1 : 0 );
-+    sprintf( args[2], "swap=%d", GetSystemMetrics( SM_SWAPBUTTON ) ? 1 : 0 );
-+    sprintf( args[3], "delay=%u", delay );
-+    sprintf( args[4], "rate=%u", rate );
 +    /* The helper runs in the background: it applies only what is newer than
 +     * what it applied last (the Mouse page swaps the buttons and back when it opens). */
 +    NtQueryPerformanceCounter( &now, NULL );
-+    sprintf( args[5], "seq=%I64u", (ULONGLONG)now.QuadPart );
++    sprintf( args[count++], "seq=%I64u", (ULONGLONG)now.QuadPart );
 +    argv[0] = helper;
 +    argv[1] = input;
-+    for (int i = 0; i < 6; i++) argv[2 + i] = args[i];
-+    argv[8] = NULL;
++    for (int i = 0; i < count; i++) argv[2 + i] = args[i];
++    argv[2 + count] = NULL;
 +    __wine_unix_spawnvp( argv, FALSE );
 +}
 +
  BOOL WINAPI SystemParametersInfoW( UINT action, UINT val, void *ptr, UINT winini )
  {
      BOOL ret = NtUserSystemParametersInfo( action, val, ptr, winini );
-@@ -313,6 +353,7 @@ BOOL WINAPI SystemParametersInfoW( UINT action, UINT val, void *ptr, UINT winini
+@@ -313,6 +359,7 @@ BOOL WINAPI SystemParametersInfoW( UINT action, UINT val, void *ptr, UINT winini
      }
      if (ret && (action == SPI_SETDESKWALLPAPER || action == SPI_SETDESKPATTERN))
          ret = update_desktop_wallpaper();

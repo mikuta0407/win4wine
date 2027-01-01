@@ -1,0 +1,50 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ole32: keep DROPEFFECT_SCROLL in the effect of a drag
+
+Purpose: XP's Recycle Bin could not be moved on the desktop, while the
+other icons could. The desktop answers DragOver with DROPEFFECT_MOVE |
+DROPEFFECT_SCROLL, and the Recycle Bin allows only DROPEFFECT_LINK.
+Windows behavior: DROPEFFECT_SCROLL is not one of the effects that the
+source allows, so it is kept. In a real XP SP3, with LINK allowed and
+MOVE | SCROLL answered, the source gets SCROLL as feedback and the target
+gets Drop. With MOVE alone it gets DragLeave.
+Wine before: the flag was masked out with the effects that are not
+allowed. Nothing was left, and the target got DragLeave.
+Change: add DROPEFFECT_SCROLL to the mask.
+Evidence: tests/drop-effects.c, run in Wine and in the real XP. (XP also
+returns the target's answer to Drop unmasked. This patch does not.)
+Scope: all drags in which the target reports scrolling.
+Upstream: good: small, with a probe.
+---
+ dlls/ole32/ole2.c | 6 +++---
+
+diff --git a/dlls/ole32/ole2.c b/dlls/ole32/ole2.c
+--- a/dlls/ole32/ole2.c
++++ b/dlls/ole32/ole2.c
+@@ -2185,7 +2185,7 @@
+         hr = IDropTarget_DragEnter( info->curDragTarget, info->dataObject,
+                                     info->dwKeyState, info->curMousePos,
+                                     info->pdwEffect );
+-        *info->pdwEffect &= info->dwOKEffect;
++        *info->pdwEffect &= info->dwOKEffect | DROPEFFECT_SCROLL;
+ 
+         /* failed DragEnter() means invalid target */
+         if (hr != S_OK)
+@@ -2212,7 +2212,7 @@
+             *info->pdwEffect = info->dwOKEffect;
+             hr = IDropTarget_Drop( info->curDragTarget, info->dataObject, info->dwKeyState,
+                                    info->curMousePos, info->pdwEffect );
+-            *info->pdwEffect &= info->dwOKEffect;
++            *info->pdwEffect &= info->dwOKEffect | DROPEFFECT_SCROLL;
+ 
+             if (FAILED( hr ))
+                 info->returnValue = hr;
+@@ -2319,7 +2319,7 @@
+                            trackerInfo->dwKeyState,
+                            trackerInfo->curMousePos,
+                            trackerInfo->pdwEffect);
+-      *trackerInfo->pdwEffect &= trackerInfo->dwOKEffect;
++      *trackerInfo->pdwEffect &= trackerInfo->dwOKEffect | DROPEFFECT_SCROLL;
+     }
+     give_feedback( trackerInfo );
+   }

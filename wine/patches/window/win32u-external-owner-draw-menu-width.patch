@@ -1,0 +1,57 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: Room for check marks and shortcuts in owner-drawn menu items
+
+Purpose: menus that mix owner-drawn and ordinary items are as wide as in Windows.
+Windows behavior (2000, XP and 7, three font and menu sizes): when a menu has an
+item that is not owner-drawn, separators included, an owner-drawn one gets the
+width of the check mark and of a character more, and the shortcuts' column.
+Wine before: only the ordinary items had that room; the menu was 18 pixels too
+narrow.
+Change: the same as Windows, but on the Windows 7 shell without the shortcuts'
+column: ordinary items next to owner-drawn ones have other sizes there. An
+owner-drawn item with HBMMENU_CALLBACK, which gets no extra room in Windows, is
+not changed.
+Evidence: tests/menu-owner-draw.c.
+Scope: WIN4WINE_EXTERNAL_SHELL.
+---
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -3579,7 +3579,7 @@
+ /* Calculate the size of a popup menu */
+ static void calc_popup_menu_size( struct menu *menu, UINT max_height )
+ {
+-    BOOL textandbmp = FALSE, multi_col = FALSE;
++    BOOL textandbmp = FALSE, multi_col = FALSE, mixed = FALSE;
+     int org_x, org_y, max_tab, max_tab_width;
+     struct menu_item *item;
+     UINT start, i;
+@@ -3609,6 +3609,8 @@
+             menu->textOffset = max( menu->textOffset, size.cx );
+         }
+     }
++    if (win4wine_external_shell())
++        for (i = 0; i < menu->nItems; i++) if (!(menu->items[i].fType & MF_OWNERDRAW)) mixed = TRUE;
+ 
+     while (start < menu->nItems)
+     {
+@@ -3639,6 +3641,19 @@
+             if (item->text && item->hbmpItem) textandbmp = TRUE;
+         }
+ 
++        /* Next to items that the menu draws itself, Windows 2000, XP and 7 give an
++         * owner-drawn one room for the check mark, and 2000 and XP for the shortcuts too
++         * (tests/menu-owner-draw.c) */
++        if (mixed)
++        {
++            int room = get_system_metrics( SM_CXMENUCHECK ) + menucharsize.cx;
++
++            if (max_tab_width && xp_popup_menus()) room += max( 0, max_tab_width - popup_arrow_width() - 2 );
++            for (item = &menu->items[start]; item < &menu->items[i]; item++)
++                if (item->fType & MF_OWNERDRAW)
++                    menu->items_rect.right = max( menu->items_rect.right, item->rect.right + room );
++        }
++
+         /* Finish the column (set all items to the largest width found) */
+         menu->items_rect.right = max( menu->items_rect.right, max_tab + max_tab_width );
+         for (item = &menu->items[start]; start < i; start++, item++)

@@ -1326,7 +1326,7 @@ Super_L+l lock request lock
 Super_L+Shift_L+l lock request None shell keys None
 Super_L+l lock request lock
  shell keys None
-Super_L+Shift_L+l lock request None shell keys '1 windows 14c\n'
+Super_L+Shift_L+l lock request None shell keys 'windows 14c\n'
 == more commands
 root active ['native-b'] workarea [0, 0, 1024, 560]
 root clients ['desktop', 'dock', 'native-a', 'native-b', 'owned-c', 'popup', 'wine-window']
@@ -1352,7 +1352,7 @@ classes.tsv 'native-a\tXTerm\nnative-b\t\nowned-c\t\n'
 pids.tsv 'native-a\tPID\nnative-b\tPID\nowned-c\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'native-a 60 70 320 240 0 0 0 1024 560\nnative-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 icon icon-native-a-small.argb 16 16 d358fd1601dd
 icon icon-native-a.argb 48 48 0f7a792e9e38
@@ -1385,7 +1385,7 @@ classes.tsv 'native-b\t\nowned-c\t\n'
 pids.tsv 'native-b\tPID\nowned-c\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'native-b 100 100 300 200 0 0 0 1024 560\nowned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 icon icon-native-b-small.argb 16 16 8dbbc0440d5b
 icon icon-native-b.argb 32 32 52a24a562316
@@ -1416,7 +1416,7 @@ classes.tsv 'owned-c\t\n'
 pids.tsv 'owned-c\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1448,7 +1448,7 @@ classes.tsv 'owned-c\t\n'
 pids.tsv 'owned-c\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t0\t0\n'
 commands left []
 received []
@@ -1480,7 +1480,7 @@ classes.tsv 'owned-c\t\n'
 pids.tsv 'owned-c\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t1\t0\n'
 commands left []
 received []
@@ -1513,7 +1513,7 @@ classes.tsv 'owned-c\t\n'
 pids.tsv 'owned-c\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t1\t1\n'
 commands left []
 received [('ghost', 'WM_PROTOCOLS', '_NET_WM_PING')]
@@ -1546,7 +1546,7 @@ classes.tsv 'owned-c\t\n'
 pids.tsv 'owned-c\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\nhung\t80\t1\t1\n'
 commands left []
 received [('ghost', 350, 310, 200, 120)]
@@ -1579,7 +1579,7 @@ classes.tsv 'owned-c\t\n'
 pids.tsv 'owned-c\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\nghost\t90\t0\t0\n'
 commands left []
 received []
@@ -1612,7 +1612,7 @@ classes.tsv 'owned-c\t\n'
 pids.tsv 'owned-c\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1645,7 +1645,7 @@ classes.tsv 'owned-c\t\n'
 pids.tsv 'owned-c\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1680,7 +1680,7 @@ classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nfocus-closing\t\n'
 pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nfocus-closing\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nfocus-closing 480 60 200 120 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1715,7 +1715,7 @@ classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\n'
 pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1750,7 +1750,7 @@ classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\n'
 pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1785,7 +1785,7 @@ classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\n'
 pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1820,7 +1820,7 @@ classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\nstopped\
 pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\nstopped\tSTOPPED\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\nstopped 500 300 200 120 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1855,7 +1855,7 @@ classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\nstopped\
 pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\nstopped\tSTOPPED\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\nstopped 500 300 200 120 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\nstopped\t0\t1\t0\n'
 commands left []
 received []
@@ -1892,7 +1892,7 @@ classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\n'
 pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1928,7 +1928,7 @@ classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\nown-titl
 pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\nown-title-bar\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\nown-title-bar 200 150 300 200 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received []
@@ -1999,7 +1999,7 @@ classes.tsv 'owned-c\t\nfocus-older\t\nfocus-newer\t\nno-decorations\t\nown-titl
 pids.tsv 'owned-c\tPID\nfocus-older\tPID\nfocus-newer\tPID\nno-decorations\tPID\nown-title-bar\tPID\n'
 owners.tsv 'owned-c\tnative-a\n'
 geometry.tsv 'owned-c 0 0 900 570 0 0 0 1024 560\nfocus-older 40 60 200 120 0 0 0 1024 560\nfocus-newer 260 60 200 120 0 0 0 1024 560\nno-decorations 40 200 240 140 0 0 0 1024 560\nown-title-bar 200 150 300 200 0 0 0 1024 560\n'
-shellkeys.tsv '1 windows 14c\n'
+shellkeys.tsv 'windows 14c\n'
 hung.tsv 'wine-window\t70\t0\t0\n'
 commands left []
 received [('own-title-bar', 230, 170, 300, 200), ('own-title-bar', 240, 200, 300, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 210, 160, 300, 200), ('own-title-bar', 240, 180, 300, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 549, 300, 200), ('own-title-bar', -50, -10, 300, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 190, 140, 310, 210), ('own-title-bar', 0, -50, 500, 400), ('own-title-bar', 380, 270, 120, 80), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 140, 300, 210), ('own-title-bar', 200, -50, 300, 400), ('own-title-bar', 200, 270, 300, 80), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 140, 290, 210), ('own-title-bar', 200, -50, 120, 400), ('own-title-bar', 200, 270, 500, 80), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 150, 290, 200), ('own-title-bar', 200, 150, 120, 200), ('own-title-bar', 200, 150, 500, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 150, 290, 190), ('own-title-bar', 200, 150, 120, 80), ('own-title-bar', 200, 150, 500, 400), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 150, 300, 190), ('own-title-bar', 200, 150, 300, 80), ('own-title-bar', 200, 150, 300, 400), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 190, 150, 310, 190), ('own-title-bar', 0, 150, 500, 80), ('own-title-bar', 380, 150, 120, 400), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 190, 150, 310, 200), ('own-title-bar', 0, 150, 500, 200), ('own-title-bar', 380, 150, 120, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 200, 140, 300, 210), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 210, 160, 300, 200), ('own-title-bar', 200, 150, 300, 200), ('own-title-bar', 0, 0, 1024, 560), ('own-title-bar', 200, 150, 300, 200)]

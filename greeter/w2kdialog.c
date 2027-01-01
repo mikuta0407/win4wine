@@ -166,32 +166,11 @@ W2kAssets *w2k_assets_open(const char *root, const char *lang, const char *cache
     return a;
 }
 
-static char *string_of(Resources *r, guint32 language, guint32 number)
-{
-    gsize size, position = 0;
-    const guint8 *block = r ? res_find_in(r, RES_NUMBER(RT_STRING), RES_NUMBER(number / 16 + 1), language, &size)
-                            : NULL;
-    if (!block)
-        return g_strdup("");
-    for (guint32 i = 0; i < number % 16; i++) {
-        if (position + 2 > size)
-            return g_strdup("");
-        position += 2 + 2 * (gsize)(block[position] | block[position + 1] << 8);
-    }
-    if (position + 2 > size)
-        return g_strdup("");
-    gsize length = 2 * (gsize)(block[position] | block[position + 1] << 8);
-    if (position + 2 + length > size)
-        return g_strdup("");
-    char *text = g_convert((const char *)block + position + 2, length, "UTF-8", "UTF-16LE", NULL, NULL, NULL);
-    return text ? text : g_strdup("");
-}
-
 const char *w2k_string(W2kAssets *a, guint32 number)
 {
     char *text = g_hash_table_lookup(a->strings, GUINT_TO_POINTER(number));
     if (!text) {
-        text = string_of(a->msgina, a->language, number);
+        text = res_string_in(a->msgina, number, a->language);
         g_hash_table_insert(a->strings, GUINT_TO_POINTER(number), text);
     }
     return text;
@@ -199,7 +178,7 @@ const char *w2k_string(W2kAssets *a, guint32 number)
 
 char *w2k_winlogon_string(W2kAssets *a, guint32 number)
 {
-    return string_of(a->winlogon, a->language, number);
+    return res_string_in(a->winlogon, number, a->language);
 }
 
 gboolean w2k_session_assets(char **root, char **lang)
@@ -253,57 +232,9 @@ static cairo_surface_t *icon_of(W2kAssets *a, guint32 number)
 
 /* ---- text --------------------------------------------------------------------------------------- */
 
-/* TEXT in FAMILY at PX pixels (the dialog font by default), unsmoothed as
- * Windows 2000 draws it, with the letter after its first "&" underlined. */
-static PangoLayout *layout_of(W2kScreen *s, cairo_t *cr, const char *text, gboolean bold, const char *family, int px)
-{
-    PangoLayout *layout = pango_cairo_create_layout(cr);
-    cairo_font_options_t *options = cairo_font_options_create();
-    cairo_font_options_set_antialias(options, CAIRO_ANTIALIAS_NONE);
-    cairo_font_options_set_hint_style(options, CAIRO_HINT_STYLE_FULL);
-    pango_cairo_context_set_font_options(pango_layout_get_context(layout), options);
-    cairo_font_options_destroy(options);
-    PangoFontDescription *font = pango_font_description_from_string(family ? family : s->family);
-    pango_font_description_set_absolute_size(font, (px ? px : s->px) * PANGO_SCALE);
-    if (bold)
-        pango_font_description_set_weight(font, PANGO_WEIGHT_BOLD);
-    pango_layout_set_font_description(layout, font);
-    pango_font_description_free(font);
-
-    int mnemonic = -1;
-    GString *plain = NULL;
-    if (strchr(text, '&')) {
-        plain = g_string_new(NULL);
-        for (const char *p = text; *p;) {
-            if (*p == '&' && p[1]) {
-                if (p[1] != '&' && mnemonic < 0)
-                    mnemonic = (int)plain->len;
-                p++;
-            }
-            const char *next = g_utf8_next_char(p);
-            g_string_append_len(plain, p, next - p);
-            p = next;
-        }
-        text = plain->str;
-    }
-    pango_layout_set_text(layout, text, -1);
-    if (mnemonic >= 0) {
-        PangoAttrList *attributes = pango_attr_list_new();
-        PangoAttribute *underline = pango_attr_underline_new(PANGO_UNDERLINE_SINGLE);
-        underline->start_index = (guint)mnemonic;
-        underline->end_index = (guint)(g_utf8_next_char(text + mnemonic) - text);
-        pango_attr_list_insert(attributes, underline);
-        pango_layout_set_attributes(layout, attributes);
-        pango_attr_list_unref(attributes);
-    }
-    if (plain)
-        g_string_free(plain, TRUE);
-    return layout;
-}
-
 static int text_width(W2kScreen *s, cairo_t *cr, const char *text)
 {
-    PangoLayout *layout = layout_of(s, cr, text, FALSE, NULL, 0);
+    PangoLayout *layout = classic_layout(cr, text, FALSE, s->family, s->px);
     PangoRectangle extent;
     pango_layout_get_pixel_extents(layout, NULL, &extent);
     g_object_unref(layout);
@@ -320,7 +251,7 @@ typedef struct {
 /* Draw TEXT; its width. */
 static int text_at(W2kScreen *s, cairo_t *cr, const char *text, int x, int y, Style style)
 {
-    PangoLayout *layout = layout_of(s, cr, text, style.bold, NULL, 0);
+    PangoLayout *layout = classic_layout(cr, text, style.bold, s->family, s->px);
     PangoRectangle extent;
     if (style.wrap && style.width > 0) {
         pango_layout_set_width(layout, style.width * PANGO_SCALE);
@@ -878,14 +809,6 @@ cairo_surface_t *w2k_background(int width, int height)
     return surface;
 }
 
-static void frame_line(cairo_t *cr, int x, int y, int w, int h)
-{
-    classic_rgb(cr, CLASSIC_TEXT);
-    cairo_rectangle(cr, x + 0.5, y + 0.5, w - 1, h - 1);
-    cairo_set_line_width(cr, 1);
-    cairo_stroke(cr);
-}
-
 /* A classic dialog window: raised frame, active caption, maybe the close button. */
 static void window(W2kScreen *s, cairo_t *cr, int x, int y, int w, int h, const char *caption, gboolean close)
 {
@@ -940,7 +863,7 @@ static void draw_tagline(W2kScreen *s, cairo_t *cr, int cx, int cy, int width)
             pango_attr_list_insert(attributes, italic);
         }
     }
-    PangoLayout *layout = layout_of(s, cr, "", FALSE, "Tahoma", s->base_y);
+    PangoLayout *layout = classic_layout(cr, "", FALSE, "Tahoma", s->base_y);
     pango_layout_set_text(layout, all->str, -1);
     pango_layout_set_width(layout, (width - left) * PANGO_SCALE);
     pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
@@ -1057,13 +980,8 @@ static void draw_button(W2kScreen *s, cairo_t *cr, const Control *c, int px, int
 {
     int pw = c->r.w, ph = c->r.h;
     gboolean pressed = s->pressed == c->id && !c->disabled;
-    const ClassicEdge *border = pressed ? &CLASSIC_PUSHED : &CLASSIC_RAISED;
-    classic_fill(cr, CLASSIC_FACE, px, py, pw, ph);
-    if ((is_default || focused) && !c->disabled) {
-        frame_line(cr, px, py, pw, ph);
-        classic_edge(cr, px + 1, py + 1, pw - 2, ph - 2, border);
-    } else
-        classic_edge(cr, px, py, pw, ph, border);
+    classic_button(cr, px, py, pw, ph, (is_default || focused) && !c->disabled,
+                   pressed ? &CLASSIC_PUSHED : &CLASSIC_RAISED);
     int shift = pressed ? 1 : 0;
     /* A caption's ink sits one pixel lower in Pango than in GDI centred the same way (measured). */
     int up = round_even(s->base_y / 12.0);
@@ -1192,7 +1110,7 @@ static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
 static void message_box(W2kScreen *s, cairo_t *cr, int width, int height, Rect *box, Rect *ok, int *text_h)
 {
     int w = 70 * s->base_x;
-    PangoLayout *probe = layout_of(s, cr, s->message, FALSE, NULL, 0);
+    PangoLayout *probe = classic_layout(cr, s->message, FALSE, s->family, s->px);
     PangoRectangle extent;
     pango_layout_set_width(probe, (w - 24) * PANGO_SCALE);
     pango_layout_set_wrap(probe, PANGO_WRAP_WORD_CHAR);
@@ -1229,10 +1147,8 @@ static void draw_message(W2kScreen *s, cairo_t *cr, int width, int height)
     Style style = STYLE;
     style.width = box.w - 24, style.wrap = TRUE;
     text_at(s, cr, s->message, box.x + 12, box.y + FRAME + CAPTION_HEIGHT + 1 + 12, style);
-    classic_fill(cr, CLASSIC_FACE, ok.x, ok.y, ok.w, ok.h);
-    frame_line(cr, ok.x, ok.y, ok.w, ok.h);
     int shift = s->message_pressed ? 1 : 0;
-    classic_edge(cr, ok.x + 1, ok.y + 1, ok.w - 2, ok.h - 2, shift ? &CLASSIC_SUNKEN : &CLASSIC_RAISED);
+    classic_button(cr, ok.x, ok.y, ok.w, ok.h, TRUE, shift ? &CLASSIC_SUNKEN : &CLASSIC_RAISED);
     style = STYLE;
     style.width = ok.w, style.height = ok.h, style.center = TRUE;
     text_at(s, cr, "OK", ok.x + shift, ok.y + shift, style);

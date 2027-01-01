@@ -23,7 +23,7 @@ adds it again, also under the same path, so a re-enabled font is read
 again. gdi32 forwards EnableEUDC and gains GetEUDCTimeStamp and
 GetEUDCTimeStampExW; wow64win thunks both. NtGdiEudcLoadUnloadLink
 stays a stub. The registry the editor needs (EUDCCodeRange, HKCU\EUDC)
-is the prefixes' (prefix/win2k.py, prefix/extras.py, prefix/win7.py).
+is the prefixes' (w4w win2k, w4w extras, w4w win7).
 Scope: every process; nothing changes without a registered EUDC font.
 ---
  dlls/gdi32/gdi32.spec       |  4 +-
