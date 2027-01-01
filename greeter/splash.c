@@ -17,7 +17,7 @@
 
 static const char *const WORDS[] = {"logon", "logoff", "saving", "shutdown", "updating", NULL};
 
-enum { MOVING_FRAMES = 60, STAY_SECONDS = 30 };
+enum { MOVING_FRAMES = 41, STAY_SECONDS = 30 };
 
 static const Splash *splash;
 static Display *d;
@@ -287,7 +287,7 @@ int splash_run(const Splash *given, int argc, char **argv)
         if (!render_word || !set_word(render_word))
             set_word(argv[1]);
         /* For the boot screen's theme (boot/install.sh): the moving part all the way round, in
-         * RENDER_MOVING-00.png to -59.png. Prints its place, or nothing when nothing moves. */
+         * RENDER_MOVING-00.png to -40.png. Prints its place, or nothing when nothing moves. */
         for (int i = 0; render_moving && splash->frame_ms && i < MOVING_FRAMES; i++) {
             int x, y;
             cairo_surface_t *part = splash->moving(0, &x, &y);

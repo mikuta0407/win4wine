@@ -66,6 +66,17 @@ with tempfile.TemporaryDirectory() as temporary:
         assert done.returncode == 0, (page, done.stderr)
         assert png_size(out) == (800, 600), page
 
+    # While the password is checked the fields are grey, not white (seen on XP SP3).
+    white = []
+    for checking in (False, True):
+        out = work / 'checking.png'
+        done = run(programs / 'w2k-render', assets, 'xp', out, '800x600',
+                   json.dumps({'page': 'logon', 'user': 'alex', 'authenticating': checking}), env=environment)
+        assert done.returncode == 0, done.stderr
+        below = json.loads(done.stdout)['client'][1] + 93   # the banner's height
+        white.append(sum(bytes([255] * 3 * 100) in row for row in pixels(out)[below:]))
+    assert white[0] - white[1] > 10, white   # the frame has a white line of its own
+
     # "Press Ctrl-Alt-Delete": only the template's lower half, moved up to the banner, is shown.
     out = work / 'welcome.png'
     done = run(programs / 'w2k-render', assets, 'xp', out, '800x600', '{"page":"welcome"}', env=environment)
@@ -74,8 +85,8 @@ with tempfile.TemporaryDirectory() as temporary:
     # 274 x 126 units and the banner, less the locked half's 68, in the classic scheme's frame.
     assert shown['base'] == [6, 13] and shown['outer'][2:] == [417, 212], shown
 
-    # The caption's close button: XP's Log Off and Change Password have it, Windows 2000's only Shut Down.
-    for language, pages in (('xp', {'shutdown', 'logoff', 'password'}), ('en', {'shutdown'})):
+    # The caption's close button: Shut Down and XP's Log Off have it (not Change Password: seen on SP3).
+    for language, pages in (('xp', {'shutdown', 'logoff'}), ('en', {'shutdown'})):
         for page in ('shutdown', 'logoff', 'password'):
             state = {'page': page}
             done = run(programs / 'w2k-render', assets, language, work / 'close.png', '800x600', json.dumps(state),

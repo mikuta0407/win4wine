@@ -11,7 +11,7 @@
 #define STARTING_UP_WELCOME "/usr/local/share/win4wine/greeter/starting-up-welcome"
 #define STARTING_UP_MAGIC 0x31555357u /* "WSU1" */
 
-enum { STARTING_UP_MS = 30 }; /* a frame, as in the session (W2K_STATUS_FRAME_MS) */
+enum { STARTING_UP_MS = 20 }; /* a frame, as in the session (W2K_STATUS_FRAME_MS) */
 
 struct starting_up {
     uint32_t magic, background, w, h, strip_x, strip_y, strip_w, strip_h, frames;

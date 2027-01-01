@@ -246,8 +246,8 @@ gboolean w2k_status_move(W2kScreen *screen, int x, int y);
 void w2k_status_place(W2kScreen *screen, int x, int y, int grip_x, int grip_y);
 /* The strip moved by PHASE pixels (it wraps around) at X, Y of CR. */
 void w2k_status_wave(W2kStatus *status, cairo_t *cr, int x, int y, int phase);
-/* msgina moves the strip 5 pixels every 30 ms. */
-enum { W2K_STATUS_FRAME_MS = 30, W2K_STATUS_STEP = 5 };
+/* msgina moves the strip 5 pixels every 20 ms (measured on XP SP3 and Windows 2000 SP4). */
+enum { W2K_STATUS_FRAME_MS = 20, W2K_STATUS_STEP = 5 };
 /* The phase at this moment. By the computer's clock, so that the strip goes on where the next program
  * (greeter/last-picture.c too) takes over. */
 int w2k_status_now(const W2kStatus *status);

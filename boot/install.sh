@@ -159,7 +159,7 @@ WIN4WINE_NO_CLASSIC=1 "$root/.local/bridge/xp-splash" logoff --assets "$assets" 
 cp "$root/boot/$name.script" "$work/$name.script"
 # The dialog's moving strip.
 if read -r strip_x strip_y <"$work/place"; then
-    sed -e "s/^strip_frames = 0;/strip_frames = 60;/" -e "s/^strip_x = 0;/strip_x = $strip_x;/" -e "s/^strip_y = 0;/strip_y = $strip_y;/" \
+    sed -e "s/^strip_frames = 0;/strip_frames = 41;/" -e "s/^strip_x = 0;/strip_x = $strip_x;/" -e "s/^strip_y = 0;/strip_y = $strip_y;/" \
         -e "s/^screen_width = 1;/screen_width = ${size%%x*};/" -e "s/^screen_height = 1;/screen_height = ${size#*x};/" \
         "$root/boot/$name.script" >"$work/$name.script"
 fi

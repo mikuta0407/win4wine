@@ -8,7 +8,7 @@
  *
  * msgina's status dialog (2450) on the winlogon desktop's colour, one third
  * down the screen, with Shut Down's banner and the strip under it moving, as
- * msgina moves it (5 pixels every 30 ms); its line is one of winlogon.exe's
+ * msgina moves it (5 pixels every 20 ms); its line is one of winlogon.exe's
  * status strings: "Applying personal settings..." while the shell starts,
  * "Running logoff scripts...", "Saving your settings..." and "Windows is
  * shutting down..." while the session ends. The files are the logon screen's

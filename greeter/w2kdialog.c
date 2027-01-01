@@ -1236,11 +1236,11 @@ static gboolean focusable(const Control *c)
                             c->id == W2K_IDC_HELP_LINK);
 }
 
-/* Windows 2000's Shut Down; on XP Log Off and Change Password too. */
+/* Shut Down, and on XP Log Off; not XP's Change Password (seen on SP3). */
 static gboolean has_close(const W2kScreen *s)
 {
     return s->page == W2K_SHUTDOWN || s->page == W2K_HELP ||
-           (s->assets->xp && (s->page == W2K_LOGOFF || s->page == W2K_PASSWORD));
+           (s->assets->xp && s->page == W2K_LOGOFF);
 }
 
 static Rect close_rect(W2kScreen *s, Rect outer)
@@ -1568,6 +1568,16 @@ static const guint8 *face_of(W2kScreen *s)
     return themed;
 }
 
+/* The text of what is disabled. */
+static const guint8 *gray_text(W2kScreen *s)
+{
+    static guint8 themed[3];
+    if (!s->assets->luna)
+        return CLASSIC_SHADOW;
+    theme_rgb(s, "SysMetrics", "GrayText", 172, 168, 153, themed);
+    return themed;
+}
+
 static const guint8 *selection_of(W2kScreen *s)
 {
     static const guint8 themed[3] = {49, 106, 197};
@@ -1789,6 +1799,13 @@ static void draw_edit(W2kScreen *s, cairo_t *cr, const Control *c, int px, int p
 {
     int pw = c->r.w, ph = c->r.h;
     field_box(s, cr, px, py, pw, ph);
+    /* While the password is checked a field is grey, with grey text (measured on XP and Windows 2000). XP's Change
+     * Password shows the name that cannot be changed here in a white one. */
+    gboolean gray = c->disabled && s->authenticating;
+    if (gray) {
+        int line = s->assets->luna ? 1 : 2;
+        classic_fill(cr, face_of(s), px + line, py + line, pw - 2 * line, ph - 2 * line);
+    }
     char *value = field_text(s, c->id);
     PangoLayout *text = layout_of(s, cr, value, FALSE, NULL, 0);
     /* The text starts below the 2-pixel border (measured: the ink top is the
@@ -1815,7 +1832,7 @@ static void draw_edit(W2kScreen *s, cairo_t *cr, const Control *c, int px, int p
     gboolean gothic = !s->assets->xp && !strcmp(s->family, "MS UI Gothic");
     int top = floor_div(ph - s->base_y, 2) - (gothic ? 1 : 0), ink = s->assets->xp ? top - 1 : 2;
     int left = px + inset - scroll;
-    classic_rgb(cr, CLASSIC_TEXT);
+    classic_rgb(cr, gray ? gray_text(s) : CLASSIC_TEXT);
     cairo_move_to(cr, left, py + ink);
     pango_cairo_show_layout(cr, text);
     if (from < to) {
@@ -2102,12 +2119,10 @@ static void draw_dialog(W2kScreen *s, cairo_t *cr, int width, int height)
             py -= c->wrap && !s->assets->xp ? round_even(2 * f) : round_even(f);
             Style style = STYLE;
             style.width = c->r.w, style.wrap = c->wrap, style.px = c->px, style.bold = c->bold;
-            if (c->disabled && s->assets->luna)
-                style.color = CLASSIC_SHADOW;
-            else if (c->disabled) {
+            if (c->disabled) {
                 style.color = CLASSIC_HIGHLIGHT;
                 text_at(s, cr, text, px + 1, py + 1, style);
-                style.color = CLASSIC_SHADOW;
+                style.color = gray_text(s);
             }
             text_at(s, cr, text, px, py, style);
             g_free(described);
