@@ -15,7 +15,7 @@ reactos=$PWD/.local/assets-reactos
 not_here=(
     c_build c_screen  # parts of other tests
     # These need Wine, or a session that runs
-    bridge_integration file_acl font_parser native_frames nc-activate-flash reactos_session
+    bridge_integration file_acl font_parser native_frames nc-activate-flash reactos_probes reactos_session
     recovery_integration wine_restore wm_latency workarea xterm_redraw
     wayland_compositor  # needs the patched labwc
     # These need files of Windows
