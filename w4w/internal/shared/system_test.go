@@ -311,3 +311,48 @@ func TestMoveOut(t *testing.T) {
 	}
 	login("second")
 }
+
+// Windows 2000 has no account pictures: XP's goes aside for it and comes back.
+func TestSystemPicture(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", filepath.Join(root, "home"))
+	t.Setenv("XDG_CONFIG_HOME", "")
+	SharedDocuments = filepath.Join(root, "srv")
+	const pictures = "drive_c/ProgramData/Microsoft/User Account Pictures/"
+	me := winerun.LoginName()
+	xp, win2k := filepath.Join(root, "xp"), filepath.Join(root, "win2k")
+	for _, template := range []string{xp, win2k} {
+		put(t, template, map[string]string{
+			systemFile:   `{"user": "maker", "home": "/home/maker", "dir": "` + template + `"}`,
+			"system.reg": hive(""), "user.reg": hive(""), "userdef.reg": hive(""),
+			"drive_c/users/maker/a": "a", "dosdevices/.keep": "",
+		})
+	}
+	put(t, xp, map[string]string{pictures + "maker.bmp": "beach"})
+	p := Prefix{filepath.Join(root, "prefix")}
+	picture := filepath.Join(p.Dir, pictures+me+".bmp")
+	use(t, p, "xp", xp)
+	check(t, p.Dir, pictures+me+".bmp", "beach")
+	put(t, p.Dir, map[string]string{pictures + me + ".bmp": "mine"})
+	use(t, p, "win2k", win2k)
+	if _, err := os.Lstat(picture); err == nil {
+		t.Error("something is in the picture's place")
+	}
+	// An empty folder there, from whatever made it, does not stop the switch.
+	if err := os.MkdirAll(picture, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	use(t, p, "xp", xp)
+	check(t, p.Dir, pictures+me+".bmp", "mine")
+	// One with files stays, and the picture waits until it is gone.
+	use(t, p, "win2k", win2k)
+	put(t, picture, map[string]string{"file": "user's"})
+	use(t, p, "xp", xp)
+	check(t, picture, "file", "user's")
+	use(t, p, "win2k", win2k)
+	if err := os.RemoveAll(picture); err != nil {
+		t.Fatal(err)
+	}
+	use(t, p, "xp", xp)
+	check(t, p.Dir, pictures+me+".bmp", "mine")
+}

@@ -257,7 +257,7 @@ func (p Prefix) Use(shell, template string) error {
 	moves, links := layout(registries["system.reg"], registries["user.reg"])
 	if sys != nil {
 		sys.sources(moves)
-		moves = append(sys.moves(), moves...)
+		moves = append(sys.moves(template), moves...)
 		if active != "" {
 			// Another shell's part can be there: the prefix comes from an
 			// installation for one user, which the shells share.
@@ -893,6 +893,9 @@ func (p Prefix) finish() error {
 		if s.Entry == nil {
 			continue
 		}
+		if info, err := os.Lstat(target); err == nil && info.IsDir() && s.Entry.ID != "dir" && os.Remove(target) != nil {
+			continue // a folder with the user's files is in its place
+		}
 		if s.In != "" {
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
@@ -907,9 +910,6 @@ func (p Prefix) finish() error {
 			if _, err := os.Lstat(target); err == nil {
 				continue // renamed before
 			}
-		}
-		if info, err := os.Lstat(target); err == nil && info.IsDir() && s.Entry.ID != "dir" {
-			continue // a folder with the user's files is in its place
 		}
 		if err := install(s.From, target, *s.Entry); err != nil {
 			return fmt.Errorf("%s: %w", s.Path, err)

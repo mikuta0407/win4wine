@@ -57,10 +57,13 @@ func readSystem(template string) (*system, error) {
 }
 
 // moves are the template's folders and files that have its user's name.
-func (s *system) moves() []Move {
+func (s *system) moves(template string) []Move {
 	const pictures = "drive_c/ProgramData/Microsoft/User Account Pictures/"
-	return []Move{{pictures + s.User + ".bmp", pictures + s.login + ".bmp"},
-		{"drive_c/users/" + s.User, "drive_c/users/" + s.login}}
+	moves := []Move{{"drive_c/users/" + s.User, "drive_c/users/" + s.login}}
+	if files.IsFile(filepath.Join(template, pictures+s.User+".bmp")) { // Windows 2000 has none
+		moves = append(moves, Move{pictures + s.User + ".bmp", pictures + s.login + ".bmp"})
+	}
+	return moves
 }
 
 // sources gives MOVES, from layout of a registry that has the login name
