@@ -1,0 +1,9 @@
+#!/bin/bash
+# The gcc of tests/coverage/run.sh, first in the PATH: it has a program count the lines
+# that run. The counts go to $COVERAGE, as the objects' folder is deleted after the build.
+options=(-O0 --coverage -fprofile-update=atomic -dumpdir "$COVERAGE/$$-")
+case " $* " in
+    *' -c '* | *' -shared '*) ;;
+    *) options+=("$COVERAGE/flush.o" -Wl,--wrap=_exit) ;;
+esac
+exec /usr/bin/gcc "$@" "${options[@]}"
