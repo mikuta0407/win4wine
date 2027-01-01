@@ -9,6 +9,7 @@
  *   op=list       the updates that PackageKit knows of
  *   op=check      the same, after it has read the package lists again
  *   test=FILE     read the updates from FILE instead, without PackageKit
+ *   seconds=N     give PackageKit so long instead of SECONDS, for tests
  *   debug=1       print the start of the answer; without it only what went wrong
  *
  * The answer after "ok" is:
@@ -33,6 +34,7 @@
 #include <gio/gio.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include "request.h"
@@ -49,8 +51,11 @@
 #define INFO_SECURITY 8
 #define INFO_CRITICAL 26
 
-/* The page waits longer (HELPER_WAIT there). */
+/* For all that PackageKit is asked, together. The page waits longer (HELPER_WAIT there). */
 #define SECONDS 280
+/* For the time of the last check, which the page can do without. */
+#define SINCE_SECONDS 5
+#define TOO_LONG "PackageKit took too long"
 
 typedef struct {
     bool important;
@@ -105,6 +110,14 @@ typedef struct {
     bool updates;   /* its packages are the updates */
 } Run;
 
+static gint64 deadline;     /* g_get_monotonic_time */
+
+/* The milliseconds until the deadline. */
+static int time_left(void)
+{
+    return (int)(MAX(deadline - g_get_monotonic_time(), 0) / 1000);
+}
+
 static void add_package(Answer *answer, guint32 info, const char *id, const char *summary)
 {
     /* NAME;VERSION;ARCHITECTURE;REPOSITORY */
@@ -157,7 +170,7 @@ static gboolean on_timeout(gpointer data)
 {
     Run *run = data;
 
-    fail(run->answer, "PackageKit took too long");
+    fail(run->answer, TOO_LONG);
     g_main_loop_quit(run->loop);
     return G_SOURCE_CONTINUE;   /* transact removes it */
 }
@@ -165,8 +178,18 @@ static gboolean on_timeout(gpointer data)
 static GVariant *call(GDBusConnection *bus, const char *path, const char *interface, const char *method,
                       GVariant *values, const char *type, GError **error)
 {
+    /* With no time left it fails at once. */
     return g_dbus_connection_call_sync(bus, PACKAGEKIT, path, interface, method, values,
-                                       type ? G_VARIANT_TYPE(type) : NULL, G_DBUS_CALL_FLAGS_NONE, 60000, NULL, error);
+                                       type ? G_VARIANT_TYPE(type) : NULL, G_DBUS_CALL_FLAGS_NONE, MAX(time_left(), 1),
+                                       NULL, error);
+}
+
+/* A call failed: what went wrong, in PackageKit's words. Takes ERROR. */
+static void fail_call(Answer *answer, GError *error)
+{
+    g_dbus_error_strip_remote_error(error);
+    fail(answer, g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ? TOO_LONG : error->message);
+    g_error_free(error);
 }
 
 /* Whether ERROR says that nobody has PackageKit's name on the bus, nor can be started for it. */
@@ -178,7 +201,7 @@ static bool no_service(const GError *error)
 }
 
 /* Run METHOD in a transaction of its own until it has finished. */
-static void transact(GDBusConnection *bus, Answer *answer, const char *method, GVariant *values, gint64 deadline)
+static void transact(GDBusConnection *bus, Answer *answer, const char *method, GVariant *values)
 {
     GError *error = NULL;
     GVariant *reply, *made = call(bus, "/org/freedesktop/PackageKit", PACKAGEKIT, "CreateTransaction", NULL, "(o)",
@@ -186,9 +209,7 @@ static void transact(GDBusConnection *bus, Answer *answer, const char *method, G
     g_variant_ref_sink(values);
     if (!made) {
         answer->missing = no_service(error);
-        g_dbus_error_strip_remote_error(error);
-        fail(answer, error->message);
-        g_error_free(error);
+        fail_call(answer, error);
         g_variant_unref(values);
         return;
     }
@@ -211,16 +232,12 @@ static void transact(GDBusConnection *bus, Answer *answer, const char *method, G
     }
     g_free(locale);
     if (reply) {
-        gint64 left = (deadline - g_get_monotonic_time()) / G_USEC_PER_SEC;
-        guint timer = g_timeout_add_seconds(MAX(left, 1), on_timeout, &run);
+        guint timer = g_timeout_add(time_left(), on_timeout, &run);
         g_variant_unref(reply);
         g_main_loop_run(run.loop);
         g_source_remove(timer);
-    } else {
-        g_dbus_error_strip_remote_error(error);
-        fail(answer, error->message);
-        g_error_free(error);
-    }
+    } else
+        fail_call(answer, error);
     g_bus_unwatch_name(watch);
     g_dbus_connection_signal_unsubscribe(bus, signals);
     g_main_loop_unref(run.loop);
@@ -228,9 +245,9 @@ static void transact(GDBusConnection *bus, Answer *answer, const char *method, G
     g_variant_unref(made);
 }
 
-static void ask_packagekit(Answer *answer, bool refresh)
+static void ask_packagekit(Answer *answer, bool refresh, int seconds)
 {
-    gint64 deadline = g_get_monotonic_time() + SECONDS * G_USEC_PER_SEC;
+    deadline = g_get_monotonic_time() + seconds * G_USEC_PER_SEC;
     GError *error = NULL;
     GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, &error);
     if (!bus) {
@@ -239,10 +256,11 @@ static void ask_packagekit(Answer *answer, bool refresh)
         return;
     }
     if (refresh)
-        transact(bus, answer, "RefreshCache", g_variant_new("(b)", FALSE), deadline);
+        transact(bus, answer, "RefreshCache", g_variant_new("(b)", FALSE));
     if (!answer->error)
-        transact(bus, answer, "GetUpdates", g_variant_new("(t)", (guint64)FILTER_NONE), deadline);
-    GVariant *reply = answer->missing ? NULL
+        transact(bus, answer, "GetUpdates", g_variant_new("(t)", (guint64)FILTER_NONE));
+    deadline = MIN(deadline, g_get_monotonic_time() + SINCE_SECONDS * G_USEC_PER_SEC);
+    GVariant *reply = answer->missing || !time_left() ? NULL
         : call(bus, "/org/freedesktop/PackageKit", PACKAGEKIT, "GetTimeSinceAction",
                g_variant_new("(u)", ROLE_REFRESH_CACHE), "(u)", NULL);
     if (reply) {
@@ -323,6 +341,7 @@ static int by_name(gconstpointer a, gconstpointer b)
 static bool answer_request(GHashTable *request, char **reply, Refusal *why)
 {
     const char *op = request_text(request, "op"), *test = request_get(request, "test");
+    const char *limit = request_get(request, "seconds");
     bool check = !strcmp(op, "check");
     if (!check && strcmp(op, "list"))
         return refuse(why, ERROR_INVALID_PARAMETER, "unknown operation: %s", op);
@@ -331,7 +350,7 @@ static bool answer_request(GHashTable *request, char **reply, Refusal *why)
     if (test)
         read_test(&answer, test);
     else
-        ask_packagekit(&answer, check);
+        ask_packagekit(&answer, check, limit ? CLAMP(atoi(limit), 1, SECONDS) : SECONDS);
     g_ptr_array_sort(answer.updates, by_name);
 
     GString *out = g_string_new(NULL);

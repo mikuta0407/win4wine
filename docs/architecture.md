@@ -392,9 +392,13 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   `linux-update --installed`（D-Bus に PackageKit の名前があるかだけを尋ね、起動はしません）で確かめ、あれば 2 つのファイルを
   `C:\w7\bin` に置いて項目を登録し、無ければ登録を消します（`w4w/internal/win7/parts.go` の `linuxUpdate`）。
   ログインの後で PackageKit を入れたときは、次のログインから出ます。ほかのシェルにはまだ入れていません。
+  すべてのユーザー用のインストール（`--all-users`）では、ログインのときに `stage` を動かさないので、項目の有無は `setup.sh` を実行したときに決まります
+  （今は XP のシェルだけのものなので、Windows 7 のこの項目にはまだ当てはまりません）。
 - explorer の中で動くので、ページは待ちません。別のスレッドが隣の `linux-update` を動かし、それが D-Bus で PackageKit に尋ねます
   （`GetUpdates`。「更新の確認」では先に `RefreshCache`）。やり取りは `linuxhelper.h` の依頼ファイルです。
   `interactive=false` を渡すので、パスワードは聞かれません。答えは 1 つで、開いているすべてのページが同じものを出します。
+  一覧を読んでいる間に「更新の確認」を押すと、読み終わってから 1 回だけ確認します。
+  PackageKit に待つのは全部で 280 秒までで、過ぎるとエラーのページになります。
 - explorer は、前のビューも同じ拡張のときにしか、ツールバーや詳細ペインを出すか（IExplorerPaneVisibility）を尋ねません。
   そのため、よそから開いたページは空のページへ行って戻ります（`linux-update-folder.c` の `step`）。履歴には残りません。
   開いた直後に、ツールバーが一瞬だけ見えます。

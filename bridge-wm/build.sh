@@ -12,6 +12,7 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 sources=(bridge-wm session greeter prefix xp-explorer/helpers wayland/protocols resources/iso-disc.ico
+         resources/linux-update.ico resources/linux-update-ok.ico resources/linux-update-available.ico
          tests/welcome-render.c tests/ros-render.c tests/w2k-render.c tests/w7-render.c)
 state() {
     [[ -z $(git -C "$root" status --porcelain -- "${sources[@]}" 2>&1) ]] || return 1

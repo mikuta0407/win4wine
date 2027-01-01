@@ -91,7 +91,9 @@ struct page {
 /* The last answer, for all the pages of all the windows. */
 static SRWLOCK lock = SRWLOCK_INIT;
 static struct answer *last;
-static BOOL asking;
+static BOOL asking;       /* a question is under way */
+static BOOL checking;     /* it is a check */
+static BOOL check_wanted; /* one comes after it */
 static struct page *pages;
 
 /* Asking the Linux side ------------------------------------------------------- */
@@ -162,11 +164,12 @@ static void linux_name(WCHAR *path, int size)
     HeapFree(GetProcessHeap(), 0, name);
 }
 
-static DWORD WINAPI asker(void *check)
+/* Ask the helper, and wait. NULL: no memory. */
+static struct answer *ask_helper(BOOL check)
 {
     static const WCHAR key[] = L"Software\\win4wine\\LinuxUpdate";
     struct request *request = calloc(1, sizeof(*request));
-    struct answer *answer = calloc(1, sizeof(*answer)), *old;
+    struct answer *answer = calloc(1, sizeof(*answer));
     char *text = calloc(1, ANSWER_BYTES);
     WCHAR file[MAX_PATH * 4] = L"";
     DWORD size = sizeof(file), debug = 0;
@@ -196,33 +199,53 @@ static DWORD WINAPI asker(void *check)
     }
     free(text);
     free(request);
-    AcquireSRWLockExclusive(&lock);
-    old = last;
-    if (answer) last = answer;
-    asking = FALSE;
-    tell_pages();
-    ReleaseSRWLockExclusive(&lock);
-    if (answer) release_answer(old);
+    return answer;
+}
+
+static DWORD WINAPI asker(void *unused)
+{
+    struct answer *answer, *old;
+    BOOL check, more;
+
+    (void)unused;
+    do
+    {
+        AcquireSRWLockShared(&lock);
+        check = checking;
+        ReleaseSRWLockShared(&lock);
+        answer = ask_helper(check);
+        AcquireSRWLockExclusive(&lock);
+        old = last;
+        if (answer) last = answer;
+        asking = checking = more = check_wanted;
+        check_wanted = FALSE;
+        tell_pages();
+        ReleaseSRWLockExclusive(&lock);
+        if (answer) release_answer(old);
+    } while (more);
     InterlockedDecrement(&objects);
     FreeLibraryAndExitThread(module, 0);
 }
 
 /* The updates PackageKit knows of, or after CHECK those it finds now. One
- * question at a time: its answer is for all pages. */
+ * question at a time: its answer is for all pages. A check that is wanted while
+ * the list is read comes after it, once. */
 static void ask(BOOL check)
 {
     HMODULE held;
     HANDLE thread = NULL;
 
     AcquireSRWLockExclusive(&lock);
-    if (!asking && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)asker, &held))
+    if (asking) check_wanted = check_wanted || (check && !checking);
+    else if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (const WCHAR *)asker, &held))
     {
         asking = TRUE;
+        checking = check;
         InterlockedIncrement(&objects);
-        if ((thread = CreateThread(NULL, 0, asker, (void *)(INT_PTR)check, 0, NULL))) CloseHandle(thread);
+        if ((thread = CreateThread(NULL, 0, asker, NULL, 0, NULL))) CloseHandle(thread);
         else
         {
-            asking = FALSE;
+            asking = checking = FALSE;
             InterlockedDecrement(&objects);
             FreeLibrary(held);
         }

@@ -32,6 +32,7 @@ XML = '''<node><interface name="org.freedesktop.PackageKit">
 <method name="GetUpdates"><arg type="t" direction="in"/></method></interface></node>'''
 LOW, NORMAL, IMPORTANT, SECURITY, CRITICAL = 3, 5, 7, 8, 26
 SUCCESS, FAILED = 1, 2
+NEVER = -1
 
 
 class PackageKit:
@@ -43,6 +44,7 @@ class PackageKit:
         self.single, self.plural = [], []
         self.errors = {}    # {method: what goes wrong}
         self.vanish = False
+        self.delays = {}    # {method, or 'Finished' after the method's name: seconds until the answer, or NEVER}
         self.bus = Gio.DBusConnection.new_for_address_sync(
             address, Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
             None, None)
@@ -55,10 +57,23 @@ class PackageKit:
         self.bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', method, values,
                            None, Gio.DBusCallFlags.NONE, -1, None)
 
+    def release(self):
+        self.name('ReleaseName', GLib.Variant('(s)', (NAME,)))
+
     def emit(self, signal, kind, *values):
         self.bus.emit_signal(None, TRANSACTION, NAME + '.Transaction', signal, GLib.Variant(kind, values))
 
+    def later(self, what, action, *values):
+        delay = self.delays.get(what, 0)
+        if delay > 0:
+            GLib.timeout_add(int(delay * 1000), lambda: action(*values))
+        elif delay != NEVER:
+            action(*values)
+
     def on_call(self, connection, sender, path, interface, method, values, invocation):
+        self.later(method, self.answer, method, values, invocation)
+
+    def answer(self, method, values, invocation):
         if method == 'CreateTransaction':
             invocation.return_value(GLib.Variant('(o)', (TRANSACTION,)))
         elif method == 'GetTimeSinceAction':
@@ -70,22 +85,27 @@ class PackageKit:
         else:
             self.calls.append(method)
             invocation.return_value(None)
-            if self.vanish:
-                self.name('ReleaseName', GLib.Variant('(s)', (NAME,)))
-                return
-            if method in self.errors:
-                self.emit('ErrorCode', '(us)', 1, self.errors[method])
-                self.emit('Finished', '(uu)', FAILED, 5)
-                return
-            if method == 'GetUpdates':
-                for package in self.single:
-                    self.emit('Package', '(uss)', *package)
-                if self.plural:
-                    self.emit('Packages', '(a(uss))', self.plural)
-            self.emit('Finished', '(uu)', SUCCESS, 5)
+            self.later(method + ' Finished', self.finish, method)
+
+    def finish(self, method):
+        if self.vanish:
+            self.release()
+            return
+        if method in self.errors:
+            self.emit('ErrorCode', '(us)', 1, self.errors[method])
+            self.emit('Finished', '(uu)', FAILED, 5)
+            return
+        if method == 'GetUpdates':
+            for package in self.single:
+                self.emit('Package', '(uss)', *package)
+            if self.plural:
+                self.emit('Packages', '(a(uss))', self.plural)
+        self.emit('Finished', '(uu)', SUCCESS, 5)
 
 
-class LinuxUpdate(unittest.TestCase):
+class Bus(unittest.TestCase):
+    """A private bus."""
+
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -108,6 +128,8 @@ class LinuxUpdate(unittest.TestCase):
         self.addCleanup(loop.quit)
         return PackageKit(self.address)
 
+
+class LinuxUpdate(Bus):
     def run_helper(self, *arguments):
         return subprocess.run([HELPER, *arguments], timeout=30, stderr=subprocess.PIPE, text=True,
                               env={**os.environ, 'DBUS_SYSTEM_BUS_ADDRESS': self.address})
@@ -166,6 +188,38 @@ class LinuxUpdate(unittest.TestCase):
         self.packagekit().vanish = True
         first, values, updates = self.ask('op=list')
         self.assertEqual((values['status'], values['error']), ('error', 'PackageKit stopped'))
+
+    def test_never_answers(self):
+        """Whatever it does not answer, the helper says so when the time is over."""
+        for what in ('CreateTransaction', 'SetHints', 'RefreshCache', 'RefreshCache Finished', 'GetUpdates',
+                     'GetUpdates Finished'):
+            with self.subTest(what):
+                service = self.packagekit()
+                service.delays[what] = NEVER
+                start = time.monotonic()
+                first, values, updates = self.ask('op=check', 'seconds=2')
+                self.assertLess(time.monotonic() - start, 3)
+                self.assertEqual((first, values['status'], values['error']), ('ok', 'error', 'PackageKit took too long'))
+                service.release()
+
+    def test_slow(self):
+        """The time is for all the calls together, not for each."""
+        service = self.packagekit()
+        service.delays = dict.fromkeys(['CreateTransaction', 'SetHints', 'RefreshCache', 'GetUpdates'], 0.8)
+        start = time.monotonic()
+        self.assertEqual(self.ask('op=check', 'seconds=3')[1]['error'], 'PackageKit took too long')
+        self.assertLess(time.monotonic() - start, 4)
+        self.assertEqual(self.ask('op=check', 'seconds=20')[1]['status'], 'ok')
+
+    def test_no_time_of_check(self):
+        """The updates are shown also when it does not say when it last looked."""
+        service = self.packagekit()
+        service.single = [(NORMAL, 'zlib;1.3-2;x86_64;Solus', '')]
+        service.delays['GetTimeSinceAction'] = NEVER
+        start = time.monotonic()
+        first, values, updates = self.ask('op=list')
+        self.assertLess(time.monotonic() - start, 7)
+        self.assertEqual((values['status'], values['checked'], updates), ('ok', '0', ['other|zlib|1.3-2|']))
 
     def test_missing(self):
         first, values, updates = self.ask('op=check')
