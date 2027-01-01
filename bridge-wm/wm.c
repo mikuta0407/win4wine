@@ -1,4 +1,5 @@
 /* Small single-screen X11 WM and file IPC endpoint for the Win32 shell bridge.
+ * Why the bridge talks through files: docs/ipc-design.md.
  *
  * Written with libxcb in place of an earlier Python WM (python-xlib), whose
  * every step of a window drag took about 5 ms of an Atom N550's CPU (38% of

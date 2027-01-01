@@ -8,7 +8,8 @@
  * NotificationClosed. On a desktop that already runs a notification daemon
  * this host steps aside, as the tray bridge does for its watcher.
  *
- * Files (all atomically renamed in the IPC directory):
+ * Files (all atomically renamed in the IPC directory; why files:
+ * docs/ipc-design.md):
  * - notify.tsv: one line per notification, oldest first:
  *   "ID TAB SEQ TAB TIMEOUT TAB FLAGS TAB PID TAB APP TAB TITLE TAB BODY TAB DESKTOP".
  *   FLAGS has any of a (actions), e (error), l (low urgency), s (silent).
