@@ -460,6 +460,7 @@ Windows 7 のシェルのセッション、見た目（Windows 7 SP1 の実機�
 | `comctl32-win7-shell-controls-in-programs` | comctl32: Common Controls 6 を使うプログラムの中でも、Windows 7 の DLL のダイアログに Wine の Static やボタンを渡す（win4wine-controls.dll が、読み込み済みの Wine の comctl32 と同じモジュールになるため登録を断っていた）。「バージョン情報」で、メモ帳は何も出さず、電卓は落ちていた | あり（`WIN4WINE_SHELL=win7`） |
 | `kernelbase-win7-about-version` | kernelbase: shell32.dll から呼ばれた GetVersionExW は 6.1.7601 を返す。「バージョン情報」が 6.2（ビルド 9200）と出していた | あり（`WIN4WINE_SHELL=win7`） |
 | `user32-win7-window-activation-context` | user32: ウィンドウの処理を、そのウィンドウを作ったときのアクティブ化コンテキスト（コモン コントロール 6 の指定）で実行する。Windows 7 の mmc.exe はメイン ウィンドウを作る間だけコンテキストを有効にするので、前は中のツリーや一覧が Wine のバージョン 5 になり、「新しいドキュメントを作成できません」で止まった | Windows 7 のシェル。.exe の中のマニフェストから作ったコンテキストだけ |
+| `dwmapi-external-win7-colorization-parameters` | dwmapi: 「ウィンドウの色」の値を読み書きする非公開の序数 127 / 131 と `DwmGetColorizationColor`。色の計算、上限、通知は Windows 7 SP1 の Aero で測った通り（`tests/dwm-colorization-color.c`）。Windows 7 のプログラム（8.1 以降への対応を宣言しないもの）に合成が有効と返すときだけ働き（今はどれにも無効を返すので、変わりません）、それ以外は今までどおり E_NOTIMPL（131 は落ちずに DWM_E_COMPOSITIONDISABLED） | あり（`WIN4WINE_SHELL=win7`） |
 
 ### `win7-control-panel`: Windows 7 のコントロール パネルとユーザー アカウント
 
