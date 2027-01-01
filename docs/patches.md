@@ -166,6 +166,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-track-mouse-leave-transparent-child` | win32u: WM_NCHITTEST に HTTRANSPARENT を返す部分へマウスが移ったとき、子の窓に WM_MOUSELEAVE を送る。親の窓が TrackMouseEvent を頼んでも、子の追跡を黙って消さない。XP のタスクバーのボタンから空いた所を通って素早く離れると、ボタンが光ったままになり、その後も毎回残っていた | `tests/track-mouse-leave.c` |
 | `win32u-caption-icon-and-pushed-colors` | win32u: 大きいアイコンだけを設定した窓の題名の帯に、そのアイコンの 16x16 の絵を使う（前は大きい絵を縮めていた。タスク マネージャーなど）。DrawCaptionTemp の押されたボタンは、面とハイライトの色を 1 ピクセルずつ交互に塗る（前は 2 つの色の OR で、暗い配色で違う色になった）。窓もアイコンも無ければアイコンを描かない。Windows 2000、XP、7 で測った | `tests/win2k-looks.c` |
 | `user32-mdi-title-created-maximized` | user32: 最大化した状態で作られた MDI の子の窓の題も、親の窓の題に入れる（「プログラム - [文書]」）。Windows 2000、XP、7 と同じ | `tests/win2k-looks.c` |
+| `comctl32-status-bar-move-repaint` | comctl32: 窓の大きさに合わせて動いたステータス バーの、元の場所を描き直す（前はタスク マネージャーなどで、窓を広げると跡が残った）。Windows 2000 と XP と同じ | `tests/menu-owner-draw.c` |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -217,6 +218,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `win32u-external-foreground-event` | win32u: スレッドのアクティブな窓のままだった窓が前面に戻ったときも、EVENT_SYSTEM_FOREGROUND を送る。セッションのプロキシがクリックを知らず、Win+D で古い順に戻すことがあった | 外部シェル |
 | `server-external-last-press-foreground` | server: シェルのセッションで、最後のキーかボタンを受け取ったプロセスは、その後 10 秒間、前面の窓を変えられる（Windows の SetForegroundWindow の決まり）。もう開いているフォルダーを「ファイル名を指定して実行」やスタート メニューから開き直しても、前に出てこなかった。デスクトップの窓は除く（LunaticOS L0057） | あり |
 | `user32-wineboot-external-ask-before-session-end` | user32、wineboot: ログオフ・終了・再起動の前に、画面を残したままアプリに `WM_QUERYENDSESSION` で尋ねる。保存の確認が前に出て（最小化した窓は戻す）、「キャンセル」でセッションが続く。全部のアプリが応じてから、要求をセッションに知らせる。応答しないプログラムには「待機中」を窓の題名つきで出す。シェルとセッション自身の道具には尋ねない。前はすぐにログオフの画面で覆い、保存していない文書が確認なしで失われた | `WIN4WINE_SESSION_REQUEST` |
+| `wineboot-no-update-window` | wineboot: 環境変数 `WIN4WINE_NO_UPDATE_WINDOW` があると「Wine 設定を更新しています」の窓を出さない。更新後の最初のログインで「ようこそ」の上に出ていた。待ち受け画面のあるセッションが設定する | 環境変数があるとき |
 
 ### `display`: bridge、X11、Wayland、複数モニター
 
@@ -279,6 +281,11 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `winex11-external-own-move-loop` | winex11: X11 のセッションでは、WM が `_NET_WM_MOVERESIZE` に応じるときも、Windows のプログラムの窓は Win32 の処理で動かし、大きさを変える（端への吸着と、枠と中身を一緒に動かす処理のため）。WM は、Firefox のように自分でタイトル バーを描く Linux のプログラムのために応じる（LunaticOS L0056） | あり |
 | `win32u-user32-external-menu-details` | user32, win32u: クラシックのメニューを Windows と同じに描く。チェック、丸、サブメニューの矢印は Marlett の字。選べない項目は配色の影とハイライトの色（前は白と灰色で固定。暗い配色で浮いていた）。項目の位置、ショートカットの位置、最大化した MDI の子の窓のボタンの大きさも同じ。Windows 2000、XP、7（クラシック）で `tests/win2k-looks.c` で測った | あり（テーマがメニューを描くときを除く） |
 | `comctl32-external-status-bar-details` | comctl32: ステータス バーのサイズ グリップを枠の内側に描き、文字を枠から 1 ピクセルにし、浮き出した区画の縁を細くする（Windows 2000、XP、7 の Common Controls 5 と同じ。`tests/win2k-looks.c`） | あり（テーマが描くときを除く） |
+| `win32u-external-owner-draw-menu-width` | win32u: オーナードローの項目と普通の項目が混ざるメニューで、オーナードローの項目にもチェックとショートカットの分の幅を足す（前は 18 px 狭かった）。Windows 2000、XP、7 と同じ（7 のシェルではショートカットの分は足さない。`tests/menu-owner-draw.c`） | あり |
+| `win32u-external-minimized-system-menu` | win32u: 最小化した窓のシステム メニューは「元のサイズに戻す」を既定（太字）にし、「移動」を選べなくする。Windows 2000、XP、7 と同じ（`tests/minimized-menu.c`） | あり |
+| `win32u-external-shell-hook-system-menu` | win32u: タスクバーの頼みで窓のシステム メニューを開いたとき、シェルに HSHELL_SYSMENU を送る。Windows 2000 のタスクバーは、これが無いと 2 秒後に「応答なし」とみなして、別のメニューを重ねていた。Windows 2000、XP、7 と同じ（`tests/system-menu-hook.c`） | あり |
+| `winex11-win32u-external-minimized-menu-keys` | winex11, win32u: 最小化した窓のタスクバーのメニューで、Esc や矢印キーを使えるようにする。メニューの間は前面の窓を変えず、キーを前面の窓に送る。最小化した窓にはフォーカスを渡さない（Windows と同じ） | あり |
+| `user32-external-taskbar-restore-animation` | user32: タスクバーのボタンで窓を元に戻すときも、タイトルバーのアニメーションを出す（XP と同じく WM_SYSCOMMAND を送る） | あり（XP と Windows 2000） |
 
 ### `text-gdi`: 文字と GDI の画素
 
