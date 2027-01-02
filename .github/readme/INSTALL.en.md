@@ -163,7 +163,7 @@ scripts/setup.sh --shell reactos --theme lautus        # another ReactOS theme
 | `--dpi N` | the screen's DPI: 96 (normal), 120 and so on, from 19 to 480 |
 | `--font-smoothing NAME` | font smoothing (XP only): `standard` (default), `cleartype` |
 | `--classic-logon` / `--no-classic-logon` | the classic logon in place of the Welcome screen / the Welcome screen again (XP only; [details](../../docs/xp-classic-boot.md)) |
-| `--boot-screen` / `--no-boot-screen` | install XP's startup and shutdown screens for Plymouth / go back (XP only; rebuilds the initramfs) |
+| `--boot-screen` / `--no-boot-screen` | install the startup and shutdown screens of XP and Windows 2000 for Plymouth / go back (installed with the XP or Windows 2000 shell; rebuilds the initramfs). Afterwards they follow the shell chosen in win4wine Settings ([details](../../docs/xp-classic-boot.md#boot-and-shutdown-screens)). If Windows 2000 was set up earlier, give `--media` once |
 | `--all-users` | install XP's X11 session for all users ([details](setup.en.md#installing-for-all-users-xp)). Later runs without it keep it so |
 | `--this-user-only` | go back from `--all-users` to an installation for yourself |
 | `--lang ja\|en` | ReactOS's language (your system's without this option) |

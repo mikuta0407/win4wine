@@ -1,16 +1,22 @@
-/* Cut XP's boot screen out of the user's own ntoskrnl.exe into the pictures of
+/* Cut XP's or Windows 2000's boot screen out of the user's own ntoskrnl.exe into the pictures of
  * a Plymouth theme (boot/install.sh runs it). It reads the bitmap resources
  * and, for the colors (below), looks through the file's bytes for a table of 16
  * colors. Nothing in the file is run or disassembled.
  *
- *   boot-art [--home] [--palette OFFSET] NTOSKRNL.EXE OUTDIR
+ *   boot-art [--home] [--palette OFFSET] [--prefix TEXT] NTOSKRNL.EXE OUTDIR
+ *   boot-art --win2k [--prefix TEXT] NTOSKRNL.EXE OUTDIR
  *   boot-art --palettes NTOSKRNL.EXE OUTDIR
  *   boot-art --dump NTOSKRNL.EXE OUTDIR
  *
  * OUTDIR gets background.png (RT_BITMAP 1, 640x480) and bar-00.png to
  * bar-17.png, the frames of the progress bar's inside: the block (bitmap 8, or
  * 9 with --home for Home Edition) stepping 8 pixels at a time. --dump writes
- * every bitmap as bitmap-N.png, to see what a kernel holds.
+ * every bitmap as bitmap-N.png, to see what a kernel holds. --prefix comes before
+ * the pictures' names.
+ *
+ * With --win2k: background.png (also RT_BITMAP 1, in its own colors), band.png,
+ * the blue band of it that goes round, and cell.png, a cell of the progress bar.
+ * Their places are measured on Windows 2000 SP4 running in a virtual machine.
  *
  * XP's bitmaps have all-black color tables: the kernel holds the screen's 16
  * colors apart from them, as plain data. Without a full-screen bitmap that has
@@ -32,6 +38,8 @@
 
 enum { LOGO = 1, BAR_PROFESSIONAL = 8, BAR_HOME = 9 };
 enum { WIDTH = 640, HEIGHT = 480 };
+/* Windows 2000's band, and the size of a cell. boot/win4wine-xp.script has the same. */
+enum { BAND_TOP = 416, BAND_HEIGHT = 10, CELL = 8 };
 /* The bar's inside is at (261, 354) of the screen; boot/win4wine-xp.script has the same. */
 enum { BAR_WIDTH = 118, BAR_STEP = 8, BAR_FRAMES = 18 };
 
@@ -244,9 +252,12 @@ static const guint8 *pick_colors(const Resources *r, const char *chosen, gboolea
     return colors;
 }
 
+static const char *prefix = "";
+
 static gboolean save(cairo_surface_t *surface, const char *directory, const char *name)
 {
-    char *path = g_build_filename(directory, name, NULL);
+    char *file = g_strconcat(prefix, name, NULL), *path = g_build_filename(directory, file, NULL);
+    g_free(file);
     gboolean ok = cairo_surface_write_to_png(surface, path) == CAIRO_STATUS_SUCCESS;
     if (!ok)
         fprintf(stderr, "boot-art: cannot write %s\n", path);
@@ -301,9 +312,35 @@ static int previews(const Resources *r, const char *directory)
     return written ? 0 : 1;
 }
 
+static int win2k_screen(const Resources *r, const char *directory)
+{
+    Bitmap *screen = load(r, LOGO, NULL);
+    if (!screen)
+        return 1;
+    if (screen->width != WIDTH || screen->height != HEIGHT) {
+        fprintf(stderr, "boot-art: not Windows 2000's boot screen (%dx%d)\n", screen->width, screen->height);
+        return 1;
+    }
+    cairo_surface_t *band = cairo_image_surface_create(CAIRO_FORMAT_RGB24, WIDTH, BAND_HEIGHT),
+                    *cell = cairo_image_surface_create(CAIRO_FORMAT_RGB24, CELL, CELL);
+    cairo_t *cr = cairo_create(band);
+    cairo_set_source_surface(cr, screen->surface, 0, -BAND_TOP);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    /* A cell has the color of the band's ends. */
+    cairo_surface_flush(band);
+    guint32 color = *(const guint32 *)cairo_image_surface_get_data(band);
+    cr = cairo_create(cell);
+    cairo_set_source_rgb(cr, (color >> 16 & 0xff) / 255., (color >> 8 & 0xff) / 255., (color & 0xff) / 255.);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    return save(screen->surface, directory, "background.png") && save(band, directory, "band.png") &&
+           save(cell, directory, "cell.png") ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
-    gboolean home = FALSE, all = FALSE, list = FALSE;
+    gboolean win2k = FALSE, home = FALSE, all = FALSE, list = FALSE;
     const char *chosen = NULL;
     int i = 1;
     for (; i < argc && g_str_has_prefix(argv[i], "--"); i++) {
@@ -315,11 +352,15 @@ int main(int argc, char **argv)
             list = TRUE;
         else if (!strcmp(argv[i], "--palette") && i + 1 < argc)
             chosen = argv[++i];
+        else if (!strcmp(argv[i], "--win2k"))
+            win2k = TRUE;
+        else if (!strcmp(argv[i], "--prefix") && i + 1 < argc)
+            prefix = argv[++i];
         else
             break;
     }
     if (argc - i != 2) {
-        fputs("usage: boot-art [--home] [--palette OFFSET | --palettes | --dump] NTOSKRNL.EXE OUTDIR\n", stderr);
+        fputs("usage: boot-art [--win2k | --home] [--palette OFFSET | --palettes | --dump] [--prefix TEXT] NTOSKRNL.EXE OUTDIR\n", stderr);
         return 2;
     }
     const char *kernel = argv[i], *directory = argv[i + 1];
@@ -336,6 +377,8 @@ int main(int argc, char **argv)
         return dump(r, directory);
     if (list)
         return previews(r, directory);
+    if (win2k)
+        return win2k_screen(r, directory);
 
     gboolean failed;
     const guint8 *colors = pick_colors(r, chosen, &failed);

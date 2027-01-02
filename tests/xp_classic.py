@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""XP's classic logon and boot screens, from synthetic resource files
+"""XP's classic logon and the boot screens (also Windows 2000's), from synthetic resource files
 (tests/lib/fake_xp.py): no Windows files are needed.
 
   tests/xp_classic.py      after bridge-wm/build.sh
@@ -173,5 +173,27 @@ with tempfile.TemporaryDirectory() as temporary:
 
     done = run(programs / 'boot-art', assets / 'system32/msgina.dll', work / 'none')
     assert done.returncode == 1 and 'no bitmap' in done.stderr, done.stderr
+
+    # Windows 2000's: the screen, its band (rows 416 to 425) and a cell of the bar, in the band's first color.
+    kernel, out = work / 'win2k.exe', work / 'win2k'
+    fake_xp.ntoskrnl_win2k(kernel)
+    out.mkdir()
+    done = run(programs / 'boot-art', '--win2k', '--prefix', 'win2k-', kernel, out)
+    assert done.returncode == 0, done.stderr
+    assert sorted(p.name for p in out.iterdir()) == ['win2k-background.png', 'win2k-band.png', 'win2k-cell.png']
+    screen, band, cell = (pixels(out / f'win2k-{name}.png') for name in ('background', 'band', 'cell'))
+    assert (len(screen), len(screen[0])) == (480, 640 * 3)
+    assert band == screen[416:426]
+    assert band[0][:3] != screen[415][:3] and band[0][:3] != band[0][200 * 3:201 * 3]
+    assert cell == [band[0][:3] * 8] * 8
+    fake_xp.ntoskrnl_win2k(kernel, 800)
+    done = run(programs / 'boot-art', '--win2k', kernel, work / 'wide-screen')
+    assert done.returncode == 1 and "not Windows 2000's boot screen" in done.stderr, done.stderr
+
+    # --prefix goes before XP's names too.
+    done = run(programs / 'boot-art', '--prefix', 'xp-', work / 'ntoskrnl-False.exe', work / 'prefixed')
+    assert done.returncode == 0, done.stderr
+    assert (work / 'prefixed/xp-background.png').read_bytes() == (work / 'boot-False/background.png').read_bytes()
+    assert len(list((work / 'prefixed').glob('xp-bar-*.png'))) == 18
 
 print('ok')

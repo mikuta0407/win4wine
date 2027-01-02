@@ -215,6 +215,19 @@ def classic_assets(root):
         shutil.copy(FONT, root / 'fonts' / name)
 
 
+def ntoskrnl_win2k(path, width=640):
+    """A kernel with bitmap 1 only, as boot-art --win2k reads it: 16 colors of its own,
+    and across rows 416 to 425 a band, blue at its ends and lighter in the middle."""
+    colors = [(255, 255, 255), (0, 0, 160), (80, 140, 230), (200, 0, 0)]
+
+    def screen(x, y):
+        if 416 <= y < 426:
+            return 2 if width // 4 <= x < width // 2 else 1
+        return 3 if 100 <= x < 200 and 100 <= y < 150 else 0
+
+    pe(path, {(RT_BITMAP, 1): bitmap(width, 480, colors, screen)})
+
+
 def ntoskrnl(path, black_logo_table=False, data_tables=0, screen_at=0):
     """A kernel with a boot screen: bitmap 1 (640x480: a word, a flag, and a
     red frame at the bar's place) and the blue progress block, bitmap 8 (22x9). With BLACK_LOGO_TABLE,

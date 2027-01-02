@@ -9,8 +9,8 @@
  *   win4wine-last-picture --stopped  display-stopped-script: after the logon screen's X
  *                                    server, no picture; only the cursor goes.
  *   win4wine-last-picture --starting ExecStartPre of lightdm.service: between Plymouth's boot
- *                                    screen and the first X server. With XP's logon screens
- *                                    "Windows is starting up..." (starting-up.h), otherwise
+ *                                    screen and the first X server. With XP's logon screens and
+ *                                    Windows 2000's "Windows is starting up..." (starting-up.h), otherwise
  *                                    only the cursor and the boot's messages go.
  *   win4wine-last-picture --session  session-setup-script: a session starts on this display. LightDM runs
  *                                    session-cleanup-script also after a wrong password, when there
@@ -219,18 +219,18 @@ static char *read_file(const char *name, size_t *size)
     return data;
 }
 
-/* The one of the logon screen that LightDM is about to show: XP's two have one. */
+/* The one of the logon screen that LightDM is about to show: XP's two and Windows 2000's have one. */
 static const char *starting_up_file(void)
 {
     size_t size;
     char *greeter = read_file("/usr/share/xgreeters/win4wine-greeter.desktop", &size),
          *config = read_file("/etc/win4wine/greeter.json", &size), *flag;
-    int xp = greeter && strstr(greeter, "win4wine-xp-greeter"),
+    int xp = greeter && strstr(greeter, "win4wine-xp-greeter"), win2k = greeter && strstr(greeter, "win4wine-win2k-greeter"),
         classic = config && (flag = strstr(config, "\"classic_logon\"")) && (flag = strchr(flag, ':')) &&
              !strncmp(flag + 1 + strspn(flag + 1, " \t\r\n"), "true", 4);
     free(greeter);
     free(config);
-    return !xp ? NULL : classic ? STARTING_UP_CLASSIC : STARTING_UP_WELCOME;
+    return win2k ? STARTING_UP_WIN2K : !xp ? NULL : classic ? STARTING_UP_CLASSIC : STARTING_UP_WELCOME;
 }
 
 static void next_strip(Picture *p, unsigned int frame)

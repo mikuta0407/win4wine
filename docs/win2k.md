@@ -128,6 +128,11 @@ Windows のセキュリティ、ログオフの各ダイアログは PR の Pyth
   「ログオフ スクリプトを実行しています...」「設定を保存しています...」「Windows をシャットダウンしています...」を出します。設定を保存し終わるまで、後ろには
   ユーザーの壁紙が見えます（ログオンとログオフを Windows 2000 SP4 で確認。シャットダウンの行の後ろが青い画面なのは XP と同じにしたもので、
   Windows 2000 では速すぎて見られませんでした）。X サーバーが終わってからの帯は `greeter/last-picture.c` が動かします。
+- **コンピュータの起動と終了の画面**（`boot/`、`setup.sh --shell win2k --boot-screen`、Plymouth）: `ntoskrnl.exe` のビットマップから作る
+  起動画面と、終了時のダイアログです。起動画面は Windows 2000 SP4 を仮想マシンで測りました。640x480 の絵をモニターと同じく
+  画面全体に引き伸ばし、帯（416〜425 行目）が 4 ピクセルずつ右へ流れ、進行状況のバーは 18 個のマスです（ここではバーは
+  Plymouth の起動の進み具合で伸びます）。起動画面の後、ログオン画面が出るまでは起動中の状態ダイアログを
+  出します（`greeter/last-picture.c`）。[詳細](xp-classic-boot.md#boot-and-shutdown-screens)（英語）。
 - **画面のロック**（`greeter/shell-lock.c --shell win2k`）: Win+L、スクリーン セーバー、スリープからの復帰で
   「コンピュータのロック」、Ctrl+Alt+Del で「コンピュータのロックの解除」になります。パスワードは Linux のものです。
 - **Ctrl+Alt+Del**（`greeter/win2k-security.c`）: セッションの中では「Windows のセキュリティ」が出ます。

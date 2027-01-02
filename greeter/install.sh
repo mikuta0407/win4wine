@@ -91,6 +91,8 @@ use_greeter() {
     done
     printf '%s\n' "$2" | sudo install -Dm644 /dev/stdin /etc/win4wine/login-session
     printf '[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=%s\n' "$2" | sudo install -Dm644 /dev/stdin "$seat"
+    # The boot and shutdown screens, if they are there, are that shell's too (boot/install.sh).
+    [[ ! -x $root/.local/bridge/win4wine-setup-root ]] || sudo "$root/.local/bridge/win4wine-setup-root" boot-screen >/dev/null || true
     install_last_picture
 }
 # The session's last picture stays until the next screen draws, in place of the text
@@ -118,6 +120,15 @@ install_starting_up() {
     fi
     if [[ -n $size ]] && "$bin/xp-splash" starting-up "$assets" "$size" "$work/welcome"; then
         sudo install -Dm644 "$work/welcome" "$share/starting-up-welcome"
+    fi
+    rm -rf "$work"
+}
+# Windows 2000's. LANG: of its media.
+install_starting_up_win2k() {
+    local work
+    work=$(mktemp -d)
+    if [[ -x $root/.local/bridge/w2k-splash ]] && "$root/.local/bridge/w2k-splash" starting-up "$assets" "$work/win2k" "$1"; then
+        sudo install -Dm644 "$work/win2k" "$share/starting-up-win2k"
     fi
     rm -rf "$work"
 }
@@ -202,7 +213,7 @@ if [[ ${1:-} == --ctrl-alt-del ]]; then
 fi
 if [[ ${1:-} == --remove ]]; then
     sudo rm -f "$seat" /etc/pam.d/win4wine-lock /etc/win4wine/login-session /usr/share/xgreeters/win4wine-greeter.desktop
-    sudo rm -f "$stopping" "$share"/starting-up-{classic,welcome}
+    sudo rm -f "$stopping" "$share"/starting-up-{classic,welcome,win2k}
     if [[ -x $last_picture ]] && pgrep -x lightdm >/dev/null; then
         # The running LightDM has read its settings: its next X server starts with this command still.
         printf '#!/bin/sh\n# Left by greeter/install.sh --remove for the LightDM that ran then; not needed after a restart.\n[ "$1" = --x-server ] || exit 0\nshift\nexec X "$@"\n' |
@@ -295,6 +306,7 @@ if [[ ${1:-} == --win2k ]]; then
     printf '{"assets": "%s/win2k", "lang": "%s", "ctrl_alt_del": %s, "fallback": "lightdm-gtk-greeter"}\n' \
         "$share" "$lang" "$cad" | sudo install -Dm644 /dev/stdin /etc/win4wine/win2k-greeter.json
     sudo install -Dm644 "$root/greeter/win2k-greeter.desktop" /usr/share/xgreeters/win2k-greeter.desktop
+    install_starting_up_win2k "$lang"
     use_greeter win2k "${3:-win2k-shell}"
     installed 'the Windows 2000 logon screen' /etc/win4wine/win2k-greeter.json
     exit 0

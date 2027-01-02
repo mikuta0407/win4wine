@@ -390,6 +390,61 @@ class SetupTool(unittest.TestCase):
             self.assertEqual(done.returncode, 2, name)
         self.assertFalse((self.system / 'etc/win4wine/login-session').exists())
 
+    def helper(self, *args):
+        done = subprocess.run([HELPER, *args], env=self.env, capture_output=True, text=True)
+        return done.returncode, done.stdout
+
+    def marks(self):
+        return sorted(p.name for p in (self.system / 'etc/win4wine/boot-screen').iterdir())
+
+    def test_boot_screen_not_installed(self):
+        self.greeters()
+        self.put(self.system / 'boot/win4wine-shell', 'xp\n')
+        self.assertEqual(self.helper('login-screen', 'win2k-shell'), (0, ''))
+        self.assertEqual(self.helper('boot-screen'), (0, 'win2k\n'))
+        self.assertFalse((self.system / 'etc/win4wine/boot-screen').exists())
+        self.assertEqual((self.system / 'boot/win4wine-shell').read_text(), 'xp\n')
+
+    def test_boot_screen_follows_the_login_screen(self):
+        self.greeters()
+        self.put(self.system / 'usr/share/wayland-sessions/xp-shell-wayland.desktop', '')
+        self.put(self.system / 'usr/share/xsessions/reactos-shell.desktop', '')
+        (self.system / 'etc/win4wine/boot-screen').mkdir(parents=True)
+        # Without /boot's file none is made.
+        self.assertEqual(self.helper('login-screen', 'win2k-shell')[0], 0)
+        self.assertEqual(self.marks(), ['win2k.png'])
+        self.assertTrue((self.system / 'etc/win4wine/boot-screen/win2k.png').read_bytes().startswith(b'\x89PNG'))
+        self.assertFalse((self.system / 'boot/win4wine-shell').exists())
+        shell = self.put(self.system / 'boot/win4wine-shell', '')
+        self.assertEqual(self.helper('login-screen', 'xp-shell-wayland')[0], 0)
+        self.assertEqual((self.marks(), shell.read_text()), (['xp.png'], 'xp\n'))
+        # Also for a shell without a login screen.
+        self.assertEqual(self.helper('login-screen', 'reactos-shell')[0], 3)
+        self.assertEqual((self.marks(), shell.read_text()), (['reactos.png'], 'reactos\n'))
+        # A session that is not there changes nothing.
+        self.assertEqual(self.helper('login-screen', 'windows7-shell')[0], 2)
+        self.assertEqual((self.marks(), shell.read_text()), (['reactos.png'], 'reactos\n'))
+
+    def test_boot_screen_command(self):
+        (self.system / 'etc/win4wine/boot-screen').mkdir(parents=True)
+        shell = self.put(self.system / 'boot/win4wine-shell', '')
+        # Without login-session: SHELL.
+        for arguments in ((), ('nonsense',), ('win2k-shell',)):
+            self.assertEqual(self.helper('boot-screen', *arguments), (2, ''), arguments)
+        self.assertEqual((self.marks(), shell.read_text()), ([], ''))
+        self.assertEqual(self.helper('boot-screen', 'win2k'), (0, 'win2k\n'))
+        self.assertEqual((self.marks(), shell.read_text()), (['win2k.png'], 'win2k\n'))
+        # With it: its shell, whatever SHELL says.
+        session = self.system / 'etc/win4wine/login-session'
+        for name, expected in (('xp-shell', 'xp'), ('xp-shell-wayland', 'xp'), ('windows7-shell-wayland', 'win7'),
+                               ('win2k-shell', 'win2k'), ('reactos-shell-wayland', 'reactos')):
+            session.write_text(name + '\n')
+            for arguments in ((), ('win2k',)):
+                self.assertEqual(self.helper('boot-screen', *arguments), (0, expected + '\n'), name)
+            self.assertEqual((self.marks(), shell.read_text()), ([expected + '.png'], expected + '\n'), name)
+        session.write_text('gnome\n')
+        self.assertEqual(self.helper('boot-screen', 'xp'), (0, 'xp\n'))
+
     def test_add(self):
         self.greeters()
         self.put(self.checkout / '.local/shared/user.reg',

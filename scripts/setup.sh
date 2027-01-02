@@ -46,9 +46,11 @@
 #                  Ctrl+Alt+Delete before logging on (and unlocking XP), or not
 #                  (the default). One setting for both
 #   --boot-screen, --no-boot-screen
-#                  XP only: XP's startup and shutdown screens for Plymouth
-#                  (boot/install.sh; installs Plymouth and rebuilds the initramfs),
-#                  or remove them. With neither, they stay as they are
+#                  the startup and shutdown screens of XP and Windows 2000 for
+#                  Plymouth (boot/install.sh; installs Plymouth and rebuilds the
+#                  initramfs), or remove them. Once installed, they follow the
+#                  shell chosen in win4wine Settings. With neither, they stay as
+#                  they are
 #   --boot-palettes, --boot-palette N
 #                  if the boot screen asks for a color table: --boot-palettes draws
 #                  the logo with each into ~/xp-palettes (and installs no screen),
@@ -171,7 +173,8 @@ done
 [[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
     { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
 [[ -z $classic || $shell == xp ]] || { printf -- '--classic-logon is for the XP shell\n' >&2; exit 2; }
-[[ -z $boot_screen || $shell == xp ]] || { printf -- '--boot-screen is for the XP shell\n' >&2; exit 2; }
+[[ $boot_screen != on || $shell == xp || $shell == win2k ]] ||
+    { printf -- '--boot-screen is for the XP and Windows 2000 shells\n' >&2; exit 2; }
 [[ -z $cad || $shell == xp || $shell == win2k ]] ||
     { printf -- '--ctrl-alt-del is for the XP and Windows 2000 shells\n' >&2; exit 2; }
 [[ -z $cad || $greeter == yes || -f /etc/win4wine/greeter.json || -f /etc/win4wine/win2k-greeter.json ]] ||
@@ -195,13 +198,15 @@ if [[ -z $system && $shell == xp ]] && [[ -L /opt/win4wine ]] &&
 fi
 # lacks_media SHELL: this version wants more files from SHELL's medium than were
 # extracted, and the medium is not where it was; prints that place, or an empty
-# line. (Without the help files of Windows 2000's dialogs, 50, the shell does.)
+# line. (Without the help files of Windows 2000's dialogs, 50, and its boot
+# screen's, 51, the shell does.)
 lacks_media() {
     local files=$local/assets-$1 wanted have was=
     [[ -f $files/manifest.json ]] || return 1
     wanted=$(sed -n 's/^const ExtractVersion = //p' "$root/w4w/internal/extract$1/extract$1.go")
     have=$(grep -o '"extract_version": *[0-9]*' "$files/media.json" | grep -o '[0-9]*$') || have=1
-    [[ $have != "$wanted" && $1/$have/$wanted != win2k/49/50 ]] || return 1
+    [[ $have != "$wanted" ]] || return 1
+    [[ $1/$have/$wanted != win2k/@(49|50)/51 || $boot_screen == on ]] || return 1
     [[ ! -f $local/media/$1 ]] || was=$(cat "$local/media/$1")
     [[ ! -e $was ]] || return 1
     printf '%s\n' "$was"
@@ -1453,9 +1458,10 @@ elif [[ $shell == win2k ]]; then
     have=$("$w4w" json-get "$assets/media.json" extract_version 1 2>/dev/null || echo 0)
     if [[ -f $assets/manifest.json && $have == "$wanted" ]]; then
         printf 'Extracted already: %s\n' "$assets"
-    elif [[ -f $assets/manifest.json && -z $media && $have == 49 && $wanted == 50 ]]; then
-        # 50 only added the help files.
-        printf 'The help of the dialogs ("What'"'"'s This?") needs the ISO: give it with --media to add it\n'
+    elif [[ -f $assets/manifest.json && -z $media && $have == @(49|50) && $wanted == 51 && $boot_screen != on ]]; then
+        # 50 only added the help files, and 51 the kernel for the boot screens.
+        [[ $have != 49 ]] ||
+            printf 'The help of the dialogs ("What'"'"'s This?") needs the ISO: give it with --media to add it\n'
     else
         need_media
         rm -rf "$assets.new"
@@ -1790,7 +1796,7 @@ if [[ $boot_palettes == yes ]]; then
 elif [[ $boot_screen == on ]]; then
     step 'Startup and shutdown screens'
     # The rest is set up either way, so a failure here does not end the setup.
-    "$root/boot/install.sh" ${boot_palette:+--palette "$boot_palette"} "$assets" || boot_failed=yes
+    "$root/boot/install.sh" --shell "$shell" ${boot_palette:+--palette "$boot_palette"} "$local/assets" || boot_failed=yes
 elif [[ $boot_screen == off && -d $boot_theme ]]; then
     step 'Startup and shutdown screens'
     "$root/boot/install.sh" --remove || boot_failed=yes

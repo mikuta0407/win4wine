@@ -60,10 +60,10 @@ class UpdateMedia(unittest.TestCase):
         if iso:
             self.put(self.checkout / f'.local/media/{shell}', f'{iso}\n')
 
-    def run_setup(self, shell, tool=False, **env):
+    def run_setup(self, shell, tool=False, args=(), **env):
         if tool:
             env['WIN4WINE_ROOT_FD'] = '9'
-        done = subprocess.run(['bash', str(self.checkout / 'scripts/setup.sh'), '--shell', shell], timeout=60,
+        done = subprocess.run(['bash', str(self.checkout / 'scripts/setup.sh'), '--shell', shell, *args], timeout=60,
                               env={**self.env, **env}, stdin=subprocess.DEVNULL, capture_output=True, text=True)
         return done.returncode, (done.stdout + done.stderr).strip()
 
@@ -92,7 +92,8 @@ class UpdateMedia(unittest.TestCase):
 
     def test_goes_on(self):
         iso = self.put(self.top / 'here.iso', '')
-        for shell, version, path in (('win7', self.version, None), ('win7', self.version - 1, iso), ('win2k', 49, None)):
+        for shell, version, path in (('win7', self.version, None), ('win7', self.version - 1, iso), ('win2k', 49, None),
+                                     ('win2k', 50, None)):
             with self.subTest(shell=shell, version=version):
                 shutil.rmtree(self.checkout / '.local/assets-win7', ignore_errors=True)
                 self.extracted(shell, version, path)
@@ -101,6 +102,21 @@ class UpdateMedia(unittest.TestCase):
                     self.assertNotIn('ISO', said)
                     self.assertIn('=== Packages', said)
                 self.assertEqual(self.git('rev-parse', 'HEAD'), self.new)
+
+    def test_boot_screen_needs_the_kernel(self):
+        """Windows 2000's boot screen is drawn from a file that 51 added."""
+        for version in (49, 50):
+            self.extracted('win2k', version, self.top / 'gone.iso')
+            code, said = self.run_setup('win2k', args=['--boot-screen'])
+            self.assertEqual((code, said), (2, f'This version needs more files from the ISO (it was {self.top}/gone.iso): '
+                                            'give it with --media. Nothing was changed.'), version)
+
+    def test_boot_screen_shells(self):
+        for shell in ('win7', 'reactos'):
+            code, said = self.run_setup(shell, args=['--boot-screen'])
+            self.assertEqual((code, said), (2, '--boot-screen is for the XP and Windows 2000 shells'), shell)
+        # Removing them is for any shell.
+        self.assertIn('=== Packages', self.run_setup('reactos', args=['--no-boot-screen'])[1])
 
 
 if __name__ == '__main__':

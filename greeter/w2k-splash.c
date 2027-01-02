@@ -178,12 +178,13 @@ static gboolean open_files(gboolean logoff, int dpi)
     return TRUE;
 }
 
-/* "starting-up ASSETS FILE": the dialog while the computer starts (starting-up.h). */
-static int write_starting_up(const char *assets, const char *file)
+/* "starting-up ASSETS FILE [LANG]": the dialog while the computer starts (starting-up.h). Windows 2000's with LANG,
+ * otherwise XP's. */
+static int write_starting_up(const char *assets, const char *file, const char *lang)
 {
     enum { W = 1280, H = 1024 };
     char *problem = NULL, *cache = g_build_filename(g_get_user_cache_dir(), "win4wine", "w2k-splash", NULL);
-    W2kAssets *a = w2k_assets_open_xp(assets, cache, &problem);
+    W2kAssets *a = lang ? w2k_assets_open(assets, lang, cache, &problem) : w2k_assets_open_xp(assets, cache, &problem);
     if (!a || !a->winlogon) {
         fprintf(stderr, "w2k-splash: %s\n", problem ? problem : "missing system32/winlogon.exe");
         return 1;
@@ -208,8 +209,8 @@ static int write_starting_up(const char *assets, const char *file)
 
 int main(int argc, char **argv)
 {
-    if (argc == 4 && !strcmp(argv[1], "starting-up"))
-        return write_starting_up(argv[2], argv[3]);
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "starting-up"))
+        return write_starting_up(argv[2], argv[3], argv[4]);
     static const GOptionEntry options[] = {
         {"assets", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &assets_option, NULL, NULL},
         {"xp", 0, 0, G_OPTION_ARG_NONE, &xp, "XP's, with the Welcome screen turned off", NULL},

@@ -378,6 +378,9 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   窓は、`status` の答えの `current`、`display`（今の方式）、`wayland`（Wayland のセッションがあるシェル。シェルごとに 1 行）で選べるものを決めます。
   切り替え先のシェルのログイン画面が入っていない（シェルごとの desktop ファイルが無い）ときは、`login-session` だけを書いて終了コード 3 で終わり、
   `setup-tool` は答えの `notice` で、窓はメッセージで知らせます。ファイルのコピーは、パスワードなしのこの操作ではしません。
+- 起動画面（`boot/win4wine-xp.script`）が出すシェルは、`/etc/win4wine/boot-screen/` のシェル名の付いた画像（テーマは文字を読めないため）と、
+  `/boot/win4wine-shell`（ディスクの暗号を解く前に `boot/initramfs/init-top` が読みます）で決まります。どちらも `win4wine-setup-root` の
+  `login-screen` と `boot-screen [SHELL]`（`boot/install.sh` と `greeter/install.sh` が呼びます。`login-session` のシェル、無ければ SHELL）が書きます。
 - 更新とシェルの追加は、win4wine の LightDM の設定（`95-xp-greeter.conf`）があれば `setup.sh` に `--greeter-keep` を渡します。
   導入済みのシェルすべてのログイン画面のファイルが入り、表示する画面と既定のセッションは変わりません（`greeter/install.sh --keep`）。
 - すべてのユーザー用の XP（`/opt/win4wine`）では、`.local/session.json` の `checkout` が自分のものなら、そのチェックアウトを更新します。ほかのユーザーには答えの `managed` で、誰が更新するかを表示します。

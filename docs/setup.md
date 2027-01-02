@@ -22,7 +22,7 @@
 |---|---|
 | ログイン画面 | `--greeter` を付けると LightDM に切り替わります。ログイン画面が無い環境では、付けなくても LightDM をインストールします |
 | セッション | `/usr/share/xsessions` などに各シェルのセッションを登録します |
-| 起動画面（XP） | `--boot-screen` を付けると、Plymouth のテーマを変更し、initramfs を作り直します |
+| 起動画面（XP、2000） | `--boot-screen` を付けると、Plymouth のテーマを `win4wine-xp` に変更し、initramfs を作り直します。使うシェルの印を `/etc/win4wine/boot-screen/` に置きます。Debian 系（initramfs-tools）では `/boot/win4wine-shell` と、`/etc/initramfs-tools/hooks/` と `scripts/init-top/` の `win4wine-boot-screen` も追加します |
 | ログイン画面の画像（XP） | `/var/lib/win4wine/pictures` を作ります。どのユーザーも自分の画像を置けます |
 | すべてのユーザー用のインストール（XP） | `--all-users` を付けると `/opt/win4wine` にコピーします（[下記](#すべてのユーザー用のインストールxp)） |
 | Samba（XP） | 共有用に `/etc/samba/smb.conf` を変更します（下記） |
@@ -47,7 +47,7 @@
 | ファイル | 用途 |
 |---|---|
 | `/usr/local/libexec/win4wine-account` | ユーザーアカウントの変更 |
-| `/usr/local/libexec/win4wine-setup-root` | アップデート、シェルの追加、ログイン画面の切り替え |
+| `/usr/local/libexec/win4wine-setup-root` | アップデート、シェルの追加、ログイン画面と起動画面の切り替え |
 | `/usr/share/polkit-1/actions/org.win4wine.*.policy` | 上の 2 つを実行するための認証の設定 |
 
 どちらも管理者のパスワードが必要です。ただし、インストール済みのシェルのログイン画面に切り替える操作だけは、パスワードなしで行えます。

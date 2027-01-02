@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -157,6 +158,17 @@ class Programs(unittest.TestCase):
                 keep(path, f'{LANG}-{path.name}')
             # The splash's lines differ; the dialogs around them do not.
             self.assertEqual(len({p.read_bytes() for p in pictures[:4]}), 4)
+
+    def test_starting_up(self):
+        """The file that greeter/last-picture.c shows between the boot screen and the logon screen."""
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'starting-up'
+            self.run_program('w2k-splash', 'starting-up', str(ASSETS), str(path), LANG)
+            data = path.read_bytes()
+        magic, _, w, h, x, y, strip_w, strip_h, frames = struct.unpack_from('=9I', data)
+        self.assertEqual(magic.to_bytes(4, 'little'), b'WSU1')
+        self.assertEqual(len(data), 36 + 4 * (w * h + strip_w * strip_h * frames))
+        self.assertTrue(frames > 1 and x + strip_w <= w and y + strip_h <= h)
 
     def test_the_users_desktop(self):
         """It is behind the status dialog until the settings are saved (seen on Windows 2000 SP4)."""

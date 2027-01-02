@@ -48,7 +48,7 @@ const (
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 50
+const ExtractVersion = 51
 
 type bitmap struct{ stem, ja, en string }
 
@@ -107,6 +107,8 @@ var shellFiles = concat(
 	// The Hardware tab's mice and keyboards (`w4w win2k`).
 	group("setup", "msmouse.inf"), group("setup", "keyboard.inf"), group("setup", "input.inf"),
 	group("windows", "explorer.exe"),
+	// The boot screen's bitmaps are read from the kernel (boot/boot-art.c).
+	group("boot", "ntoskrnl.exe"),
 	// The Getting Started program the Start menu names;
 	// setup installs it beside explorer.exe.
 	group("windows", "welcome.exe"),
