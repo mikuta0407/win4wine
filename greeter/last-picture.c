@@ -10,7 +10,8 @@
  *                                    server, no picture; only the cursor goes.
  *   win4wine-last-picture --starting ExecStartPre of lightdm.service: between Plymouth's boot
  *                                    screen and the first X server. With XP's logon screens and
- *                                    Windows 2000's "Windows is starting up..." (starting-up.h), otherwise
+ *                                    Windows 2000's "Windows is starting up...", and ReactOS's
+ *                                    "ReactOS is starting up..." (starting-up.h), otherwise
  *                                    only the cursor and the boot's messages go.
  *   win4wine-last-picture --session  session-setup-script: a session starts on this display. LightDM runs
  *                                    session-cleanup-script also after a wrong password, when there
@@ -54,7 +55,7 @@
 #define LOCK PICTURE ".lock"
 #define SHOWN PICTURE ".shown"
 #define TURN PICTURE ".turn"
-#define PLACE PICTURE ".strip"       /* the strip of the picture shown: a struct strip and its pixels */
+#define PLACE PICTURE ".strip"       /* the strip of the picture shown: a struct strip and its frames' pixels */
 #define NEXT PICTURE ".next"         /* the next X server has the screen */
 #define CLASSIC "/run/win4wine-classic.png"   /* for Plymouth's theme (boot/win4wine-xp.script) */
 /* The shell of the session, from a switch of shells to its end (session/setup-root.c). */
@@ -188,9 +189,9 @@ static void on_signal(int number)
 
 /* ---- "Windows is starting up..." -------------------------------------------------------------- */
 
-/* A strip on the screen as it is at the frame FIRST; it goes round by STRIP_STEP pixels a frame. */
+/* A moving part of the screen: FRAMES pictures, the first of them at the frame FIRST. */
 struct strip {
-    unsigned int x, y, w, h, first;
+    unsigned int x, y, w, h, first, frames;
 };
 
 typedef struct {
@@ -221,18 +222,20 @@ static char *read_file(const char *name, size_t *size)
     return data;
 }
 
-/* The one of the logon screen that LightDM is about to show: XP's two and Windows 2000's have one. */
+/* The one of the logon screen that LightDM is about to show: all but Windows 7's have one. */
 static const char *starting_up_file(void)
 {
     size_t size;
     char *greeter = read_file("/usr/share/xgreeters/win4wine-greeter.desktop", &size),
          *config = read_file("/etc/win4wine/greeter.json", &size), *flag;
     int xp = greeter && strstr(greeter, "win4wine-xp-greeter"), win2k = greeter && strstr(greeter, "win4wine-win2k-greeter"),
+        reactos = greeter && strstr(greeter, "win4wine-reactos-greeter"),
         classic = config && (flag = strstr(config, "\"classic_logon\"")) && (flag = strchr(flag, ':')) &&
              !strncmp(flag + 1 + strspn(flag + 1, " \t\r\n"), "true", 4);
     free(greeter);
     free(config);
-    return win2k ? STARTING_UP_WIN2K : !xp ? NULL : classic ? STARTING_UP_CLASSIC : STARTING_UP_WELCOME;
+    return win2k ? STARTING_UP_WIN2K : reactos ? STARTING_UP_REACTOS : !xp ? NULL :
+           classic ? STARTING_UP_CLASSIC : STARTING_UP_WELCOME;
 }
 
 static void next_strip(Picture *p, unsigned int frame)
@@ -259,7 +262,8 @@ static int read_starting_up(const char *name, char **data, struct starting_up *h
     return 0;
 }
 
-/* All frames of the strip S from its pixels ONE; their number in FRAMES. As w2k_status_now has them. */
+/* All frames of the strip S from its pixels ONE, which goes round by STRIP_STEP pixels a frame; their number in
+ * FRAMES. As w2k_status_now has them. */
 static char *strip_frames(const struct strip *s, const char *one, unsigned int *frames)
 {
     size_t row = (size_t)s->w * 4;
@@ -303,24 +307,24 @@ static void session_strip(Picture *p, int fb, const char *place)
 static void leave_strip(const Picture *p)
 {
     struct strip s = {.x = p->strip_at % p->line / 4, .y = p->strip_at / p->line, .w = p->head.strip_w,
-                      .h = p->head.strip_h, .first = p->first};
+                      .h = p->head.strip_h, .first = p->first, .frames = p->head.frames};
     int out = open(PLACE, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (out >= 0 && (!write_all(out, (const char *)&s, sizeof s, 0) ||
-                     !write_all(out, p->strips, (size_t)s.w * s.h * 4, sizeof s)))
+                     !write_all(out, p->strips, (size_t)s.w * s.h * 4 * s.frames, sizeof s)))
         unlink(PLACE);
     if (out >= 0)
         close(out);
 }
 
-/* The dialog where msgina has it (w2k_status_new), on a screen of the frame buffer's size. */
+/* The dialog where msgina has it (w2k_status_new; ReactOS's is in the middle), on a screen of the frame buffer's size. */
 static void starting_picture(Picture *p, int fb)
 {
     struct fb_var_screeninfo v;
     struct fb_fix_screeninfo f;
     struct starting_up h;
+    const char *file = starting_up_file();
     char *data;
-    if (ioctl(fb, FBIOGET_VSCREENINFO, &v) || ioctl(fb, FBIOGET_FSCREENINFO, &f) ||
-        !read_starting_up(starting_up_file(), &data, &h))
+    if (ioctl(fb, FBIOGET_VSCREENINFO, &v) || ioctl(fb, FBIOGET_FSCREENINFO, &f) || !read_starting_up(file, &data, &h))
         return;
     if (v.bits_per_pixel != 32 || v.red.offset != 16 || v.green.offset != 8 || v.blue.offset || h.w > v.xres ||
         h.h > v.yres || (!h.frames && (h.w != v.xres || h.h != v.yres)) || f.line_length < v.xres * 4 ||
@@ -329,7 +333,7 @@ static void starting_picture(Picture *p, int fb)
         return;
     }
     const char *dialog = data + sizeof h;
-    unsigned int left = (v.xres - h.w) / 2, top = (v.yres - h.h) / 3;
+    unsigned int left = (v.xres - h.w) / 2, top = (v.yres - h.h) / (strcmp(file, STARTING_UP_REACTOS) ? 3 : 2);
     for (unsigned int y = 0; y < v.yres; y++)
         for (unsigned int x = 0; x < v.xres; x++)
             memcpy(p->pixels + (size_t)y * f.line_length + x * 4, &h.background, 4);
@@ -630,7 +634,6 @@ static void on_display(void)
     char *data;
     struct strip s;
     size_t size;
-    unsigned int frames;
     int null, made = open(NEXT, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
     if (made >= 0)
         close(made);
@@ -640,7 +643,8 @@ static void on_display(void)
     if (size < sizeof s)
         return;
     memcpy(&s, data, sizeof s);
-    if (!s.w || !s.h || s.w > 16384 || s.h > 16384 || size != sizeof s + (size_t)s.w * s.h * 4)
+    if (!s.w || !s.h || s.w > 16384 || s.h > 16384 || !s.frames || s.frames > 4096 ||
+        size != sizeof s + (size_t)s.w * s.h * 4 * s.frames)
         return;
     Display *d = XOpenDisplay(NULL);
     if (!d || fork())   /* LightDM waits for this program */
@@ -652,12 +656,12 @@ static void on_display(void)
     XSetErrorHandler(ignore_error);
     int screen = DefaultScreen(d), width = DisplayWidth(d, screen), height = DisplayHeight(d, screen);
     Window root = DefaultRootWindow(d);
-    char *strips = strip_frames(&s, data + sizeof s, &frames);
+    char *strips = data + sizeof s;
     XImage *there = s.x + s.w <= (unsigned int)width && s.y + s.h <= (unsigned int)height
                         ? XGetImage(d, root, s.x, s.y, s.w, s.h, AllPlanes, ZPixmap) : NULL,
            *image = XCreateImage(d, DefaultVisual(d, screen), DefaultDepth(d, screen), ZPixmap, 0, NULL, s.w, s.h, 32, 0);
     /* Not on a black screen, where the X server did not take the picture over. */
-    if (!strips || !there || !image || image->bits_per_pixel != 32 || !(XGetPixel(there, 0, 0) & 0xffffff))
+    if (!there || !image || image->bits_per_pixel != 32 || !(XGetPixel(there, 0, 0) & 0xffffff))
         return;
     XSelectInput(d, root, SubstructureNotifyMask);
     for (long until = now_ms() + HOLD_SECONDS * 1000; now_ms() < until; nap(STARTING_UP_MS)) {
@@ -668,7 +672,7 @@ static void on_display(void)
             if (e.type == MapNotify && XGetWindowAttributes(d, e.xmap.window, &a) && a.width >= width && a.height >= height)
                 return;
         }
-        image->data = strips + (size_t)((frame_now() - s.first) % frames) * s.w * s.h * 4;
+        image->data = strips + (size_t)((frame_now() - s.first) % s.frames) * s.w * s.h * 4;
         XPutImage(d, root, DefaultGC(d, screen), image, 0, 0, s.x, s.y, s.w, s.h);
         XFlush(d);
     }

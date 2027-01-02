@@ -132,6 +132,16 @@ install_starting_up_win2k() {
     fi
     rm -rf "$work"
 }
+# ReactOS's, in the language $1.
+install_starting_up_reactos() {
+    local work
+    [[ -x $root/.local/bridge/ros-splash ]] || return 0
+    work=$(mktemp -d)
+    if "$root/.local/bridge/ros-splash" starting-up "$assets" "$work/reactos" "$1"; then
+        sudo install -Dm644 "$work/reactos" "$share/starting-up-reactos"
+    fi
+    rm -rf "$work"
+}
 # installed WHAT SETTINGS: the last line.
 installed() {
     if [[ -n $kept ]]; then
@@ -213,7 +223,7 @@ if [[ ${1:-} == --ctrl-alt-del ]]; then
 fi
 if [[ ${1:-} == --remove ]]; then
     sudo rm -f "$seat" /etc/pam.d/win4wine-lock /etc/win4wine/login-session /usr/share/xgreeters/win4wine-greeter.desktop
-    sudo rm -f "$stopping" "$share"/starting-up-{classic,welcome,win2k}
+    sudo rm -f "$stopping" "$share"/starting-up-{classic,welcome,win2k,reactos}
     if [[ -x $last_picture ]] && pgrep -x lightdm >/dev/null; then
         # The running LightDM has read its settings: its next X server starts with this command still.
         printf '#!/bin/sh\n# Left by greeter/install.sh --remove for the LightDM that ran then; not needed after a restart.\n[ "$1" = --x-server ] || exit 0\nshift\nexec X "$@"\n' |
@@ -331,6 +341,7 @@ if [[ ${1:-} == --reactos ]]; then
         sudo install -Dm644 /dev/stdin /etc/win4wine/reactos-greeter.json
     sudo install -Dm644 "$root/greeter/reactos-greeter.desktop" /usr/share/xgreeters/reactos-greeter.desktop
     use_greeter reactos "${4:-reactos-shell}"
+    install_starting_up_reactos "$lang"
     installed 'the ReactOS logon screen' /etc/win4wine/reactos-greeter.json
     exit 0
 fi

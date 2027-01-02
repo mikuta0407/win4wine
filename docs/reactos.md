@@ -79,7 +79,8 @@ GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、
 ## 起動と終了の画面
 
 `scripts/setup.sh --shell reactos --boot-screen` で、ReactOS の起動画面と終了画面（Plymouth）を入れます。終了画面は
-`ros-splash` の状態ダイアログ（"Shutting down..." の行）で、ログオン画面の言語で出ます。起動画面とログオン画面の間は黒のままです
+`ros-splash` の状態ダイアログ（"Shutting down..." の行）で、ログオン画面の言語で出ます。起動画面とログオン画面の間は、
+同じダイアログに「ReactOS を起動しています...」の行が出ます（win4wine の ReactOS のログオン画面が必要です）
 （[詳細](xp-classic-boot.md#boot-and-shutdown-screens)、英語）。
 
 ## セッション

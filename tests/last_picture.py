@@ -67,8 +67,10 @@ class Strip(unittest.TestCase):
         self.rows = [[numbers.randrange(1 << 24) for _ in range(W)] for _ in range(H)]
 
     def leave(self, rows, first):
-        PLACE.write_bytes(struct.pack('=5I', X, Y, W, H, first) +
-                          b''.join(struct.pack(f'={W}I', *row) for row in rows))
+        """The strip as --hold leaves it: its head, then all the frames."""
+        turned = [row[W - W * i // FRAMES:] + row[:W - W * i // FRAMES] for i in range(FRAMES) for row in rows]
+        PLACE.write_bytes(struct.pack('=6I', X, Y, W, H, first, FRAMES) +
+                          b''.join(struct.pack(f'={W}I', *row) for row in turned))
 
     def run_it(self):
         subprocess.run([PROGRAM, '--display'], env=self.env, check=True, timeout=10)
@@ -108,7 +110,8 @@ class Strip(unittest.TestCase):
         self.assertEqual({p for row in around for p in row}, {GREY})
 
     def test_nothing_without_a_strip(self):
-        for data in (None, b'30 40\n', struct.pack('=5I', X, Y, W, H, 0)):
+        # Nothing, not a head, a head without its frames, and one of no frames.
+        for data in (None, b'30 40\n', struct.pack('=6I', X, Y, W, H, 0, 1), struct.pack('=6I', X, Y, W, H, 0, 0)):
             if data is not None:
                 PLACE.write_bytes(data)
             self.run_it()

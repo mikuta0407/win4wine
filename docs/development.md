@@ -169,7 +169,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/recovery_integration.py CONFIG.json` | シェルが落ちたときの切り替え |
 | `tests/reactos_session.py CONFIG.json` | ReactOS のシェルのセッション: タスクバーとデスクトップ、`explorer.exe` で開くフォルダ（`explorer-external-folder-shell`）、ログオフ（`user32-external-session-request`） |
 | `tests/greeter_session.py` | ログイン画面が始めるセッション: 画面のシェルのもの。X11 と Wayland は前に使った方（python3-gi-cairo が要ります） |
-| `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）、ロック画面の長い名前（枠と欄の外に描かないこと）、起動・ログオフの画面（`greeter/ros-splash.c`。起動画面のテーマに渡すバーの絵も）と、Xvfb と LightDM の代わり（`WIN4WINE_GREETER_FAKE`）で動かしたグリーター（`greeter/reactos-greeter.c`）のキーボード・マウス・パスワード・シャットダウン。ASSETS は `w4w extract-reactos` が取り出したもの |
+| `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）、ロック画面の長い名前（枠と欄の外に描かないこと）、起動・ログオフの画面（`greeter/ros-splash.c`。起動画面のテーマに渡すバーの絵と、ログオン画面の前に出すダイアログも）と、Xvfb と LightDM の代わり（`WIN4WINE_GREETER_FAKE`）で動かしたグリーター（`greeter/reactos-greeter.c`）のキーボード・マウス・パスワード・シャットダウン。ASSETS は `w4w extract-reactos` が取り出したもの |
 | `tests/passwd.py` | クラシック ログオンの「パスワードの変更」が `passwd` の質問に答える順（`greeter/passwd.c`。今のパスワードがないアカウント、やり直しの質問）を、`passwd` の代わりを使って |
 | `tests/textedit.py` | ログオン画面とロック画面の入力欄の Ctrl+Z（`greeter/textedit.c`）: パスワード欄では、`--retain-xp-insecure-behaviors` のときだけ元に戻ること |
 | `tests/last_picture.py` | X サーバーの切り替えの間に残す絵の帯（`greeter/last-picture.c --display`）: 渡された帯そのものを、ほかのプログラムと同じ時計で流すこと。Xvfb と python-xlib とユーザー名前空間が要ります |

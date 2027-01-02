@@ -86,7 +86,8 @@ Between two X servers (log off), and between X and Plymouth (shutdown), the kern
 cursor. `greeter/last-picture.c` keeps the last picture on the frame buffer there, with its strip moving (it turns the picture's
 own strip, so Windows 2000's dialog keeps its colours): LightDM
 runs it as `session-cleanup-script` and `display-stopped-script`, and systemd as `ExecStop` of `lightdm.service`, and as
-`ExecStartPre` between the boot screen and the logon screen, where it shows XP's or Windows 2000's "Windows is starting up..."
+`ExecStartPre` between the boot screen and the logon screen, where it shows XP's or Windows 2000's "Windows is starting up...",
+or ReactOS's
 (`/etc/systemd/system/lightdm.service.d/win4wine.conf`). With several monitors of different sizes only the cursor is hidden.
 Without a Plymouth screen at shutdown, the picture goes after a second and a half, so that the computer does not wait for it.
 It also removes `/run/win4wine-shutdown-SHELL.png` when a session starts, or ends without the computer going off.
@@ -94,7 +95,8 @@ It also removes `/run/win4wine-shutdown-SHELL.png` when a session starts, or end
 "Windows is starting up..." is winlogon.exe's line 1690, in msgina's dialog with its moving strip, or on the
 Welcome screen when that is on. `greeter/install.sh` makes both from your XP files
 (`/usr/local/share/win4wine/greeter/starting-up-classic`, `-welcome`; the latter for the screen's present size).
-With Windows 2000's logon screen it makes `starting-up-win2k` from your Windows 2000 files.
+With Windows 2000's logon screen it makes `starting-up-win2k` from your Windows 2000 files, and with ReactOS's,
+`starting-up-reactos`.
 The picture is on virtual console 62, so that the screen does not go off when the X server ends, and the next X
 server starts with it (`xserver-command=win4wine-last-picture --x-server -background none`, unless LightDM's configuration has a command
 already). `--x-server` starts X, but first sets the console that LightDM chose to
@@ -226,7 +228,11 @@ The picture is stretched to the full screen; the band (rows 474 to 479) goes rig
 (the source waits 60 ms between steps plus the drawing, so a real PC may be faster); the bar fills with Plymouth's
 boot progress. ReactOS's fade in of 0.2 seconds is left out. The shutdown screen is `ros-splash`'s
 "Shutting down..." dialog with its moving bar (round in 1.2 seconds), in the logon screen's language (English
-without that screen). Between the boot screen and the logon screen the screen stays black.
+without that screen).
+
+Between the boot screen and the logon screen comes the same dialog with "ReactOS is starting up..." (winlogon.exe's line
+1690, which its `winlogon.c` shows at the start), in the middle of the desktop's plain blue, as on ReactOS 0.4.16. Its
+version text in the corner is left out. It needs win4wine's ReactOS logon screen.
 
 ## Encrypted disks
 

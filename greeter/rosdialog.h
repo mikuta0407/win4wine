@@ -34,6 +34,7 @@ enum {
     ROS_IDOK = 1, ROS_IDCANCEL = 2,
     /* winlogon.exe's lines for the status dialog */
     ROS_IDS_PERSONAL = 1679, ROS_IDS_SHUTTINGDOWN = 1684, ROS_IDS_SAVING = 1687, ROS_IDS_LOGGINGOFF = 1691,
+    ROS_IDS_STARTINGUP = 1690,
     /* msgina moves the status dialog's bar this many pixels each time */
     ROS_BAR_STEP = 7, ROS_BAR_MS = 20,
 };
