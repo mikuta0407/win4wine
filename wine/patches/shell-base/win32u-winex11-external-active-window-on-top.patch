@@ -170,12 +170,3 @@ index 611e9af..bee6e8b 100644
      return TRUE;
  }
  
-@@ -1682,7 +1684,7 @@ BOOL X11DRV_LeaveNotify( HWND hwnd, XEvent *xev )
-     input.mi.dwExtraInfo = 0;
- 
-     map_event_coords( hwnd, event->window, event->root, event->x_root, event->y_root, &input );
--    send_mouse_input( hwnd, event->window, event->state, &input );
-+    send_mouse_input( hwnd, event->window, event->state, &input, FALSE );
-     return TRUE;
- }
- 
