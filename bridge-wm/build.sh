@@ -11,7 +11,7 @@
 # .local/bridge/win4wine-sources has the digest that it was built from.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
-sources=(bridge-wm session greeter prefix xp-explorer/helpers wayland/protocols resources/iso-disc.ico
+sources=(bridge-wm session greeter boot prefix xp-explorer/helpers wayland/protocols resources/iso-disc.ico
          tests/welcome-render.c tests/ros-render.c tests/w2k-render.c tests/w7-render.c)
 state() {
     [[ -z $(git -C "$root" status --porcelain -- "${sources[@]}" 2>&1) ]] || return 1
@@ -191,6 +191,9 @@ helper xp-lock greeter/xp-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$roo
 # session ends (the supervisor runs it).
 helper xp-splash greeter/xp-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
     "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/splash.c" -ldl -lm
+# XP's boot screen out of ntoskrnl.exe (boot/install.sh runs it).
+helper boot-art boot/boot-art.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" \
+    "$root/greeter/welcome.c" "$root/greeter/res.c" -ldl -lm
 # LightDM's greeter that looks like XP's Welcome screen (greeter/install.sh installs it).
 helper xp-greeter greeter/xp-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
     "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" "$root/greeter/greeter.c" \

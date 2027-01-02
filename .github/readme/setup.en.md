@@ -22,6 +22,7 @@ Besides installing packages, `setup.sh` makes these changes.
 |---|---|
 | Login screen | `--greeter` switches to LightDM. Where there is no login screen at all, LightDM is installed without it too |
 | Sessions | each shell's session is registered in `/usr/share/xsessions` and the like |
+| Boot screen (XP) | `--boot-screen` changes the Plymouth theme and rebuilds the initramfs |
 | Installation for all users (XP) | with `--all-users`, copied to `/opt/win4wine` ([below](#installing-for-all-users-xp)) |
 | Samba (XP) | `/etc/samba/smb.conf` is changed for shared folders (below) |
 | User accounts (XP, 7) | a helper is added with which Windows' windows change Linux accounts |
@@ -156,6 +157,7 @@ When you switch shells, the next login exchanges only the shell's own part of th
 | `--wine-install DIR` | use a Wine built on another machine |
 | `--build-wine` | build Wine also from a release |
 | `--jobs N` | parallel jobs of the build (the number of CPUs by default) |
+| `--boot-palettes`, `--boot-palette N` | choose the boot screen's color table ([details](../../docs/xp-classic-boot.md)) |
 | `--no-shadowfb` | leave a virtual machine's screen setting alone |
 | `--box64-libs DIR` | on ARM64, x86-64 libraries to use instead of the downloaded ones |
 

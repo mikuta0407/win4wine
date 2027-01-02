@@ -162,6 +162,7 @@ scripts/setup.sh --shell reactos --theme lautus        # another ReactOS theme
 | `--theme NAME` | the theme<br>XP: `luna` (default), `classic`<br>Windows 7: `basic` (default), `classic`<br>ReactOS: `classic` (default), `lautus`, `lunar`, `mizu` |
 | `--dpi N` | the screen's DPI: 96 (normal), 120 and so on, from 19 to 480 |
 | `--font-smoothing NAME` | font smoothing (XP only): `standard` (default), `cleartype` |
+| `--boot-screen` / `--no-boot-screen` | install XP's startup and shutdown screens for Plymouth / go back (XP only; rebuilds the initramfs) |
 | `--all-users` | install XP's X11 session for all users ([details](setup.en.md#installing-for-all-users-xp)). Later runs without it keep it so |
 | `--this-user-only` | go back from `--all-users` to an installation for yourself |
 | `--lang ja\|en` | ReactOS's language (your system's without this option) |
@@ -186,6 +187,8 @@ If that does not help, please open an [issue](https://github.com/win4wine/win4wi
 
    ```sh
    cd ~/win4wine
+   # Put the boot screen back (if you used --boot-screen)
+   boot/install.sh --remove
    # Put the login screen back
    greeter/install.sh --remove
    # Remove the sessions

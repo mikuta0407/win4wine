@@ -46,7 +46,8 @@ void dim_color(const guint8 in[3], guint8 out[3])
     memcpy(out, result, 3);
 }
 
-static void rle8(const guint8 *data, gsize size, int width, int height, guint8 *out)
+/* BI_RLE8, or BI_RLE4 with FOUR: two pixels a byte, the high one first. */
+static void rle(const guint8 *data, gsize size, int width, int height, guint8 *out, gboolean four)
 {
     int x = 0, y = 0;
     gsize i = 0;
@@ -58,7 +59,7 @@ static void rle8(const guint8 *data, gsize size, int width, int height, guint8 *
         if (count) {
             for (int k = 0; k < count; k++, x++)
                 if (x < width)
-                    out[y * width + x] = value;
+                    out[y * width + x] = !four ? value : k & 1 ? value & 0xf : value >> 4;
         } else if (value == 0) {
             y++;
             x = 0;
@@ -76,10 +77,11 @@ static void rle8(const guint8 *data, gsize size, int width, int height, guint8 *
             }
             i += 2;
         } else {
-            for (int k = 0; k < value && i + k < size; k++, x++)
+            int bytes = four ? (value + 1) / 2 : value;
+            for (int k = 0; k < value && i + (four ? k / 2 : k) < size; k++, x++)
                 if (x < width && y < height)
-                    out[y * width + x] = data[i + k];
-            i += value + (value & 1);
+                    out[y * width + x] = !four ? data[i + k] : k & 1 ? data[i + k / 2] & 0xf : data[i + k / 2] >> 4;
+            i += bytes + (bytes & 1);
         }
     }
 }
@@ -124,16 +126,24 @@ Bitmap *bitmap_decode(const guint8 *data, gsize size, int key, gboolean alpha, g
         return NULL;
     stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, width);
     buffer = g_malloc0((gsize)stride * height);
-    if (compression == 1) {
+    if (compression == 1 || compression == 2) {
         indices = g_malloc((gsize)width * height);
-        rle8(pixels, data + size - pixels, width, height, indices);
+        rle(pixels, data + size - pixels, width, height, indices, compression == 2);
+    } else if (bits == 1 || bits == 4) {
+        gsize line = (gsize)(width * bits + 31) / 32 * 4;
+        indices = g_malloc0((gsize)width * height);
+        for (int row = 0; row < height && pixels + (gsize)(row + 1) * line <= data + size; row++)
+            for (int x = 0; x < width; x++) {
+                guint8 byte = pixels[(gsize)row * line + x * bits / 8];
+                indices[row * width + x] = byte >> (8 - bits - x * bits % 8) & ((1 << bits) - 1);
+            }
     }
     /* First as it is stored, not premultiplied: R, G, B, A. */
     for (int row = 0; row < height; row++) {
         int y = bottom_up ? height - 1 - row : row; /* the row as stored, top-down in the surface */
         for (int x = 0; x < width; x++) {
             guint8 r, g, bl, a = 255;
-            if (compression == 1) {
+            if (indices) {
                 guint8 i = indices[row * width + x];
                 r = palette[i][0], g = palette[i][1], bl = palette[i][2];
             } else {
