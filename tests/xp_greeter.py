@@ -120,6 +120,32 @@ class Greeter(screens.Greeter):
         # The same shell's Wayland session, as the user last chose.
         self.assertEqual(self.log(), ['session anna xp-shell-wayland'])
 
+    def test_one_account(self):
+        """XP SP3 with one account: the password box is open from the start; a click elsewhere closes it."""
+        self.users = self.users[:1]
+        self.xdo('mousemove', 5, 5)
+        self.start(users=self.fake['users'][:1])
+        self.check('open', selected=0)
+        self.xdo('click', 1)
+        self.check('closed', prompt=False)
+        self.xdo('key', 'Return')
+        self.xdo('type', 'apw')
+        self.check('typed', selected=0, password='apw')
+        self.xdo('key', 'Return')
+        self.assertEqual(self.greeter.wait(timeout=10), 0)
+        self.assertEqual(self.log(), ['session anna xp-shell-wayland'])
+
+    def test_one_account_without_a_password(self):
+        """Nobody is logged on before they click."""
+        self.users = self.users[:1]
+        self.xdo('mousemove', 5, 5)
+        self.start(users=[{'name': 'anna', 'display': 'Anna Lee', 'password': ''}])
+        self.check('list', prompt=False)
+        self.assertEqual(self.log(), [])
+        self.xdo('key', 'Return')
+        self.assertEqual(self.greeter.wait(timeout=10), 0)
+        self.assertEqual(self.log(), ['session anna xp-shell'])
+
     def test_many_accounts(self):
         """More than fit: they scroll, as XP's do (measured at 800x600; 1252 pixels of 15 accounts in 592 here)."""
         names = [f'user{i:02}' for i in range(13)] + ['w' * 60, 'zoe']

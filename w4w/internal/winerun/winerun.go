@@ -160,17 +160,38 @@ const wineTries = 3
 // A Wine program that SIGKILL or SIGSEGV ends is started again. wineserver
 // kills a program that is not gone half a second after its last thread, which
 // a slow disk or Box64 (ARM64) can take: its work was done, but not its exit
-// status. Programs whose input or output is kept here are not run again.
+// status. So is an import into the registry ("regedit /s") that fails: it once
+// did at a login on ARM64, and ended the session, while the same import
+// worked at the next login. Doing it twice changes nothing.
+// Programs whose input or output is kept here are not run again.
 func Run(o Opts, cmd ...string) (int, error) {
 	kept := o.Stdin != nil || o.Stdout != nil && o.Stdout != io.Discard || o.Stderr != nil && o.Stderr != io.Discard
 	for try := 1; ; try++ {
 		status, err := runOnce(o, cmd...)
 		killed := status == -int(syscall.SIGKILL) || status == -int(syscall.SIGSEGV)
-		if !killed || kept || filepath.Base(cmd[0]) != "wine" || try == wineTries {
+		failed := status > 0 && imports(cmd)
+		if !killed && !failed || kept || filepath.Base(cmd[0]) != "wine" || try == wineTries {
 			return status, err
+		}
+		if failed {
+			fmt.Fprintf(os.Stderr, "Status %d from %s; running it again\n", status, fmt.Sprintf("%q", cmd))
+			time.Sleep(importPause)
+			continue
 		}
 		fmt.Fprintf(os.Stderr, "Signal %d ended %s; running it again\n", -status, fmt.Sprintf("%q", cmd))
 	}
+}
+
+// importPause is the time before a failed import is run again.
+var importPause = time.Second
+
+// imports tells whether CMD is "wine regedit /s FILE": regedit by any path.
+func imports(cmd []string) bool {
+	if len(cmd) < 4 || !strings.EqualFold(cmd[2], "/s") {
+		return false
+	}
+	program := strings.ToLower(cmd[1][strings.LastIndex(cmd[1], `\`)+1:])
+	return program == "regedit" || program == "regedit.exe"
 }
 
 // withoutMenuBuilder is ENV (nil: os.Environ()) without winemenubuilder, which

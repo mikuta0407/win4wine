@@ -1,0 +1,462 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] jscript: Implement IActiveScriptParse::AddScriptlet
+
+Purpose: the buttons and views of Windows Media Player 12 (Windows 7) work. Its
+window is a skin whose controls have handlers in JScript, added with AddScriptlet.
+Wine before: a stub that returned E_NOTIMPL.
+Change: compile the code as a function with the parameters that the event names, and
+connect it to the item's event when the engine is in the connected state: the default
+source interface of the item's class, or else an interface with that event among the
+item's connection points. "this" is the item.
+Evidence: the documentation of IActiveScriptParse::AddScriptlet and of SCRIPTSTATE;
+the jscript tests have no new failures.
+Scope: hosts that call AddScriptlet, which failed before.
+---
+ dlls/jscript/jscript.c | 384 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 381 insertions(+), 3 deletions(-)
+
+diff --git a/dlls/jscript/jscript.c b/dlls/jscript/jscript.c
+--- a/dlls/jscript/jscript.c
++++ b/dlls/jscript/jscript.c
+@@ -64,8 +64,25 @@ typedef struct {
+ 
+     struct list persistent_code;
+     struct list queued_code;
++    struct list scriptlets;
+ } JScript;
+ 
++/* An event handler added with IActiveScriptParse::AddScriptlet. */
++struct scriptlet {
++    IDispatch IDispatch_iface;
++    LONG ref;
++
++    struct list entry;
++    named_item_t *item;
++    jsdisp_t *func;
++    WCHAR *event;
++
++    IConnectionPoint *cp;
++    DWORD cookie;
++    IID iid;
++    DISPID id;
++};
++
+ typedef struct {
+     IActiveScriptError IActiveScriptError_iface;
+     LONG ref;
+@@ -451,6 +468,294 @@ static void exec_queued_code(JScript *This)
+     clear_script_queue(This);
+ }
+ 
++static inline struct scriptlet *scriptlet_from_IDispatch(IDispatch *iface)
++{
++    return CONTAINING_RECORD(iface, struct scriptlet, IDispatch_iface);
++}
++
++static HRESULT WINAPI scriptlet_QueryInterface(IDispatch *iface, REFIID riid, void **ppv)
++{
++    struct scriptlet *scriptlet = scriptlet_from_IDispatch(iface);
++
++    if(!IsEqualGUID(riid, &IID_IUnknown) && !IsEqualGUID(riid, &IID_IDispatch) && !IsEqualGUID(riid, &scriptlet->iid)) {
++        *ppv = NULL;
++        return E_NOINTERFACE;
++    }
++
++    IDispatch_AddRef(iface);
++    *ppv = iface;
++    return S_OK;
++}
++
++static ULONG WINAPI scriptlet_AddRef(IDispatch *iface)
++{
++    return InterlockedIncrement(&scriptlet_from_IDispatch(iface)->ref);
++}
++
++static ULONG WINAPI scriptlet_Release(IDispatch *iface)
++{
++    struct scriptlet *scriptlet = scriptlet_from_IDispatch(iface);
++    LONG ref = InterlockedDecrement(&scriptlet->ref);
++
++    if(!ref) {
++        free(scriptlet->event);
++        free(scriptlet);
++    }
++    return ref;
++}
++
++static HRESULT WINAPI scriptlet_GetTypeInfoCount(IDispatch *iface, UINT *count)
++{
++    *count = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI scriptlet_GetTypeInfo(IDispatch *iface, UINT index, LCID lcid, ITypeInfo **ti)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI scriptlet_GetIDsOfNames(IDispatch *iface, REFIID riid, LPOLESTR *names, UINT count, LCID lcid, DISPID *ids)
++{
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI scriptlet_Invoke(IDispatch *iface, DISPID id, REFIID riid, LCID lcid, WORD flags,
++        DISPPARAMS *params, VARIANT *res, EXCEPINFO *ei, UINT *err)
++{
++    struct scriptlet *scriptlet = scriptlet_from_IDispatch(iface);
++    DISPID this_id = DISPID_THIS;
++    IDispatchEx *dispex;
++    DISPPARAMS dp;
++    HRESULT hres;
++
++    if(id != scriptlet->id)
++        return DISP_E_MEMBERNOTFOUND;
++    if(!scriptlet->func || !scriptlet->item || !scriptlet->item->disp)
++        return S_OK;
++
++    TRACE("%s.%s\n", debugstr_w(scriptlet->item->name), debugstr_w(scriptlet->event));
++
++    /* The handler runs with the object as "this". */
++    dp.cArgs = params->cArgs + 1;
++    dp.cNamedArgs = 1;
++    dp.rgdispidNamedArgs = &this_id;
++    if(!(dp.rgvarg = malloc(dp.cArgs * sizeof(*dp.rgvarg))))
++        return E_OUTOFMEMORY;
++    V_VT(dp.rgvarg) = VT_DISPATCH;
++    V_DISPATCH(dp.rgvarg) = scriptlet->item->disp;
++    if(params->cArgs)
++        memcpy(dp.rgvarg + 1, params->rgvarg, params->cArgs * sizeof(*dp.rgvarg));
++
++    hres = IDispatch_QueryInterface(to_disp(scriptlet->func), &IID_IDispatchEx, (void**)&dispex);
++    if(SUCCEEDED(hres)) {
++        hres = IDispatchEx_InvokeEx(dispex, DISPID_VALUE, lcid, DISPATCH_METHOD, &dp, res, ei, NULL);
++        IDispatchEx_Release(dispex);
++    }
++    free(dp.rgvarg);
++    return hres;
++}
++
++static const IDispatchVtbl scriptlet_vtbl = {
++    scriptlet_QueryInterface,
++    scriptlet_AddRef,
++    scriptlet_Release,
++    scriptlet_GetTypeInfoCount,
++    scriptlet_GetTypeInfo,
++    scriptlet_GetIDsOfNames,
++    scriptlet_Invoke
++};
++
++/* Finds the default source dispinterface in the description of an object's class. */
++static HRESULT get_default_source(ITypeInfo *class_info, ITypeInfo **ret)
++{
++    TYPEATTR *attr;
++    HRESULT hres;
++    unsigned i;
++    WORD count;
++
++    hres = ITypeInfo_GetTypeAttr(class_info, &attr);
++    if(FAILED(hres))
++        return hres;
++    count = attr->typekind == TKIND_COCLASS ? attr->cImplTypes : 0;
++    ITypeInfo_ReleaseTypeAttr(class_info, attr);
++
++    for(i = 0; i < count; i++) {
++        HREFTYPE ref;
++        INT flags;
++
++        if(FAILED(ITypeInfo_GetImplTypeFlags(class_info, i, &flags)))
++            continue;
++        if((flags & (IMPLTYPEFLAG_FDEFAULT | IMPLTYPEFLAG_FSOURCE)) != (IMPLTYPEFLAG_FDEFAULT | IMPLTYPEFLAG_FSOURCE))
++            continue;
++        hres = ITypeInfo_GetRefTypeOfImplType(class_info, i, &ref);
++        if(SUCCEEDED(hres))
++            hres = ITypeInfo_GetRefTypeInfo(class_info, ref, ret);
++        return hres;
++    }
++
++    return TYPE_E_ELEMENTNOTFOUND;
++}
++
++/* The host described the object's own interface: looks for the event in the interfaces
++ * that the object offers connection points for, in the same type library. */
++static HRESULT get_connection_point_source(named_item_t *item, ITypeInfo *info, WCHAR *event, ITypeInfo **ret)
++{
++    IConnectionPointContainer *container;
++    IEnumConnectionPoints *points;
++    IConnectionPoint *cp;
++    ITypeLib *typelib;
++    HRESULT hres;
++    DISPID id;
++    UINT idx;
++    IID iid;
++
++    hres = IDispatch_QueryInterface(item->disp, &IID_IConnectionPointContainer, (void**)&container);
++    if(FAILED(hres))
++        return hres;
++    hres = IConnectionPointContainer_EnumConnectionPoints(container, &points);
++    IConnectionPointContainer_Release(container);
++    if(FAILED(hres))
++        return hres;
++    hres = ITypeInfo_GetContainingTypeLib(info, &typelib, &idx);
++    if(FAILED(hres)) {
++        IEnumConnectionPoints_Release(points);
++        return hres;
++    }
++
++    *ret = NULL;
++    while(!*ret && IEnumConnectionPoints_Next(points, 1, &cp, NULL) == S_OK) {
++        hres = IConnectionPoint_GetConnectionInterface(cp, &iid);
++        IConnectionPoint_Release(cp);
++        if(FAILED(hres) || FAILED(ITypeLib_GetTypeInfoOfGuid(typelib, &iid, ret))) {
++            *ret = NULL;
++            continue;
++        }
++        if(FAILED(ITypeInfo_GetIDsOfNames(*ret, &event, 1, &id))) {
++            ITypeInfo_Release(*ret);
++            *ret = NULL;
++        }
++    }
++
++    ITypeLib_Release(typelib);
++    IEnumConnectionPoints_Release(points);
++    return *ret ? S_OK : TYPE_E_ELEMENTNOTFOUND;
++}
++
++static HRESULT get_event_source(JScript *This, named_item_t *item, WCHAR *event, ITypeInfo **ret)
++{
++    ITypeInfo *info = NULL, *class_info;
++    IProvideClassInfo *provider;
++    HRESULT hres;
++
++    hres = IActiveScriptSite_GetItemInfo(This->site, item->name, SCRIPTINFO_ITYPEINFO, NULL, &info);
++    if(SUCCEEDED(hres) && info) {
++        hres = get_default_source(info, ret);
++        if(SUCCEEDED(hres)) {
++            ITypeInfo_Release(info);
++            return hres;
++        }
++    }
++
++    hres = IDispatch_QueryInterface(item->disp, &IID_IProvideClassInfo, (void**)&provider);
++    if(SUCCEEDED(hres)) {
++        hres = IProvideClassInfo_GetClassInfo(provider, &class_info);
++        IProvideClassInfo_Release(provider);
++        if(SUCCEEDED(hres)) {
++            hres = get_default_source(class_info, ret);
++            ITypeInfo_Release(class_info);
++        }
++    }
++
++    if(FAILED(hres) && info)
++        hres = get_connection_point_source(item, info, event, ret);
++    if(info)
++        ITypeInfo_Release(info);
++    return hres;
++}
++
++static HRESULT connect_scriptlet(JScript *This, struct scriptlet *scriptlet)
++{
++    IConnectionPointContainer *container;
++    IConnectionPoint *cp;
++    ITypeInfo *source;
++    TYPEATTR *attr;
++    HRESULT hres;
++
++    if(scriptlet->cp)
++        return S_OK;
++
++    hres = get_event_source(This, scriptlet->item, scriptlet->event, &source);
++    if(FAILED(hres))
++        return hres;
++
++    hres = ITypeInfo_GetIDsOfNames(source, &scriptlet->event, 1, &scriptlet->id);
++    if(SUCCEEDED(hres) && SUCCEEDED(hres = ITypeInfo_GetTypeAttr(source, &attr))) {
++        scriptlet->iid = attr->guid;
++        ITypeInfo_ReleaseTypeAttr(source, attr);
++    }
++    ITypeInfo_Release(source);
++    if(FAILED(hres))
++        return hres;
++
++    hres = IDispatch_QueryInterface(scriptlet->item->disp, &IID_IConnectionPointContainer, (void**)&container);
++    if(FAILED(hres))
++        return hres;
++    hres = IConnectionPointContainer_FindConnectionPoint(container, &scriptlet->iid, &cp);
++    IConnectionPointContainer_Release(container);
++    if(FAILED(hres))
++        return hres;
++
++    hres = IConnectionPoint_Advise(cp, (IUnknown*)&scriptlet->IDispatch_iface, &scriptlet->cookie);
++    if(FAILED(hres)) {
++        IConnectionPoint_Release(cp);
++        return hres;
++    }
++
++    scriptlet->cp = cp;
++    return S_OK;
++}
++
++static void connect_scriptlets(JScript *This)
++{
++    struct scriptlet *scriptlet;
++    HRESULT hres;
++
++    LIST_FOR_EACH_ENTRY(scriptlet, &This->scriptlets, struct scriptlet, entry) {
++        hres = connect_scriptlet(This, scriptlet);
++        if(FAILED(hres))
++            WARN("Could not connect %s.%s: %08lx\n", debugstr_w(scriptlet->item->name), debugstr_w(scriptlet->event), hres);
++    }
++}
++
++static void disconnect_scriptlets(JScript *This)
++{
++    struct scriptlet *scriptlet;
++
++    LIST_FOR_EACH_ENTRY(scriptlet, &This->scriptlets, struct scriptlet, entry) {
++        IConnectionPoint *cp = scriptlet->cp;
++        if(!cp) continue;
++        scriptlet->cp = NULL;
++        IConnectionPoint_Unadvise(cp, scriptlet->cookie);
++        IConnectionPoint_Release(cp);
++    }
++}
++
++static void release_scriptlets(JScript *This)
++{
++    disconnect_scriptlets(This);
++
++    while(!list_empty(&This->scriptlets)) {
++        struct scriptlet *scriptlet = LIST_ENTRY(list_head(&This->scriptlets), struct scriptlet, entry);
++        list_remove(&scriptlet->entry);
++        jsdisp_release(scriptlet->func);
++        scriptlet->func = NULL;
++        release_named_item(scriptlet->item);
++        scriptlet->item = NULL;
++        IDispatch_Release(&scriptlet->IDispatch_iface);
++    }
++}
++
+ static void decrease_state(JScript *This, SCRIPTSTATE state)
+ {
+     named_item_t *item, *item_next;
+@@ -458,6 +763,7 @@ static void decrease_state(JScript *This, SCRIPTSTATE state)
+     if(This->ctx) {
+         switch(This->ctx->state) {
+         case SCRIPTSTATE_CONNECTED:
++            disconnect_scriptlets(This);
+             change_state(This, SCRIPTSTATE_DISCONNECTED);
+             if(state == SCRIPTSTATE_DISCONNECTED)
+                 return;
+@@ -473,6 +779,7 @@ static void decrease_state(JScript *This, SCRIPTSTATE state)
+             /* FALLTHROUGH */
+         case SCRIPTSTATE_INITIALIZED:
+             clear_script_queue(This);
++            release_scriptlets(This);
+             release_persistent_script_objs(This);
+ 
+             LIST_FOR_EACH_ENTRY_SAFE(item, item_next, &This->ctx->named_items, named_item_t, entry)
+@@ -835,11 +1142,15 @@ static HRESULT WINAPI JScript_SetScriptState(IActiveScript *iface, SCRIPTSTATE s
+ 
+     switch(ss) {
+     case SCRIPTSTATE_STARTED:
+-    case SCRIPTSTATE_CONNECTED: /* FIXME */
++    case SCRIPTSTATE_CONNECTED:
+         if(This->ctx->state == SCRIPTSTATE_UNINITIALIZED || This->ctx->state == SCRIPTSTATE_CLOSED)
+             return E_UNEXPECTED;
+ 
+         exec_queued_code(This);
++        if(ss == SCRIPTSTATE_CONNECTED)
++            connect_scriptlets(This);
++        else
++            disconnect_scriptlets(This);
+         break;
+     case SCRIPTSTATE_INITIALIZED:
+         FIXME("unimplemented SCRIPTSTATE_INITIALIZED\n");
+@@ -1076,11 +1387,77 @@ static HRESULT WINAPI JScriptParse_AddScriptlet(IActiveScriptParse *iface,
+         BSTR *pbstrName, EXCEPINFO *pexcepinfo)
+ {
+     JScript *This = impl_from_IActiveScriptParse(iface);
+-    FIXME("(%p)->(%s %s %s %s %s %s %s %lu %lx %p %p)\n", This, debugstr_w(pstrDefaultName),
++    WCHAR *event, *params = NULL, *p;
++    struct scriptlet *scriptlet;
++    named_item_t *item;
++    bytecode_t *code;
++    jsexcept_t ei;
++    HRESULT hres;
++
++    TRACE("(%p)->(%s %s %s %s %s %s %s %lu %lx %p %p)\n", This, debugstr_w(pstrDefaultName),
+           debugstr_w(pstrCode), debugstr_w(pstrItemName), debugstr_w(pstrSubItemName),
+           debugstr_w(pstrEventName), debugstr_w(pstrDelimiter), wine_dbgstr_longlong(dwSourceContextCookie),
+           ulStartingLineNumber, dwFlags, pbstrName, pexcepinfo);
+-    return E_NOTIMPL;
++
++    if(!This->thread_data || This->thread_data->thread_id != GetCurrentThreadId() || This->ctx->state == SCRIPTSTATE_CLOSED)
++        return E_UNEXPECTED;
++    if(!pstrCode || !pstrItemName || !pstrEventName)
++        return E_INVALIDARG;
++    if(pstrSubItemName) {
++        FIXME("subitem %s not supported\n", debugstr_w(pstrSubItemName));
++        return E_NOTIMPL;
++    }
++
++    item = lookup_named_item(This->ctx, pstrItemName, 0);
++    if(!item || !item->disp) {
++        WARN("Unknown item %s\n", debugstr_w(pstrItemName));
++        return E_INVALIDARG;
++    }
++
++    /* The event may name its parameters: "name(param1,param2)". */
++    if(!(event = wcsdup(pstrEventName)))
++        return E_OUTOFMEMORY;
++    if((p = wcschr(event, '('))) {
++        *p++ = 0;
++        params = p;
++        if((p = wcschr(p, ')')))
++            *p = 0;
++    }
++
++    if(!(scriptlet = calloc(1, sizeof(*scriptlet)))) {
++        free(event);
++        return E_OUTOFMEMORY;
++    }
++    scriptlet->IDispatch_iface.lpVtbl = &scriptlet_vtbl;
++    scriptlet->ref = 1;
++    scriptlet->event = event;
++
++    enter_script(This->ctx, &ei);
++    hres = compile_script(This->ctx, pstrCode, dwSourceContextCookie, ulStartingLineNumber, params,
++                          pstrDelimiter, FALSE, This->is_encode, item->script_obj ? item : NULL, &code);
++    if(SUCCEEDED(hres)) {
++        hres = create_source_function(This->ctx, code, &code->global_code, NULL, &scriptlet->func);
++        release_bytecode(code);
++    }
++    hres = leave_script(This->ctx, hres);
++    if(FAILED(hres)) {
++        IDispatch_Release(&scriptlet->IDispatch_iface);
++        return hres;
++    }
++
++    item->ref++;
++    scriptlet->item = item;
++    list_add_tail(&This->scriptlets, &scriptlet->entry);
++
++    if(This->ctx->state == SCRIPTSTATE_CONNECTED) {
++        hres = connect_scriptlet(This, scriptlet);
++        if(FAILED(hres))
++            WARN("Could not connect %s.%s: %08lx\n", debugstr_w(item->name), debugstr_w(event), hres);
++    }
++
++    if(pbstrName)
++        *pbstrName = SysAllocString(pstrDefaultName ? pstrDefaultName : event);
++    return S_OK;
+ }
+ 
+ static HRESULT WINAPI JScriptParse_ParseScriptText(IActiveScriptParse *iface,
+@@ -1523,6 +1900,7 @@ HRESULT create_jscript_object(BOOL is_encode, REFIID riid, void **ppv)
+     ret->is_encode = is_encode;
+     list_init(&ret->persistent_code);
+     list_init(&ret->queued_code);
++    list_init(&ret->scriptlets);
+ 
+     hres = IActiveScript_QueryInterface(&ret->IActiveScript_iface, riid, ppv);
+     IActiveScript_Release(&ret->IActiveScript_iface);

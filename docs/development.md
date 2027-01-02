@@ -110,6 +110,12 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/control-chars.c [出力先]` | CR・LF・TAB を含む文字列の幅、文字ごとの位置、描かれた列を書き出す（`gdi32-external-blank-controls`。Windows でも動きます。CR・LF・TAB の行が、`ansi` の値を除いて同じなら正常） |
 | `tests/link-blocks.c [出力先]` | ショートカットの追加データのブロックが、追加・保存・読み込み・対象の変更でどう残るかを書き出す（`shell32-shell-link-data-blocks`。Windows でも動きます。Windows が自分で足すブロック 3・5・9・b は、違っても正常） |
 | `tests/graph-callback.c ファイル [出力先]` | 動画を開くとき、quartz がどのフィルターを選び、作り、グラフに残すかを書き出す（`quartz-reuse-spare-filters`。Windows でも動きます。圧縮した AVI で、グラフの Video Renderer が最初に作られたものと同じ番号なら正常） |
+| `tests/media-tags.c フォルダー [出力先]` | 音楽と動画のファイルのプロパティと、MUI ファイルのあるファイルのバージョン情報を書き出す（`mf-media-property-handlers`・`mf-media-property-writing`・`dlls-version-resource-of-mui-file`。Windows でも動きます。同じファイルで、両方にある行の型と値が Windows 7 と同じなら正常） |
+| `tests/media-tags-write.c フォルダー [出力先 [each\|keep]]` | フォルダーの音楽と動画の写しにタグを書き、読み直した値とファイルの中の構造を書き出す（`mf-media-property-writing`。`each` は 1 つずつ書き、`keep` は写しを残す。Windows でも動きます。読み直した値が Windows 7 と同じなら正常。ID3v2.4 のファイルは違います） |
+| `tests/com-killed-server.c [出力先]` | COM のローカル サーバーを終了させた後、同じクラスをもう一度使えるかを書き出す（`rpcss-forget-ended-servers`。Windows でも動きます。別のサーバーで成功すれば正常） |
+| `tests/initialize-spy.c [出力先]` | `IInitializeSpy` のコールバックの間と、その中で登録を外した後の参照の数を書き出す（`combase-initialize-spy-reference`。Windows でも動きます。Windows 7 の出力と同じなら正常） |
+| `tests/theme-text-options.c [出力先]` | `DrawThemeTextEx` の色の指定と、描かれた文字の色を書き出す（`uxtheme-drawthemetextex-colorprop`。Windows でも動きます） |
+| `tests/jscript-semicolon-else.js` | `};else` を JScript が受け付けるかを書き出す（`jscript-semicolon-before-else`。`cscript //nologo` で動かす。Windows でも動きます。4・5 行目の式だけが error 1002 なら正常） |
 | `tests/dsa.c [6]` | `DSA_DeleteItem` の戻り値と、項目を消すごとの配列の大きさを書き出す（`comctl32-dsa-deleteitem`。Windows でも動きます。`6` を付けるとコモン コントロール 6 で動きます。`same` と `moved` の違いを除いて XP の出力と同じなら正常） |
 | `tests/drawcaptiontemp-return.c 出力先` | `DrawCaptionTempW` の戻り値を、フラグごとと幅ごとに書き出す（`win32u-drawcaptiontemp-return`。Windows でも動きます。文字幅 + 22 から TRUE） |
 | `tests/noactivate-click.c 出力先 秒数` | `MA_NOACTIVATE` と答える窓を押している間の `GetForegroundWindow` を書き出す（`win32u-external-win2k-inactive-press`。窓の左半分と右半分を手でクリックします。右は `SetCapture` 付き。Windows 2000 では常に NULL） |
@@ -216,7 +222,7 @@ Arch / CachyOS などで、いま使っているデスクトップ（KDE など�
 
 リリースはタグ（`vX.Y.Z`）と GitHub の Releases です。master は開発中で、利用者にはタグを入れてもらいます。
 
-1. README.md、INSTALL.md、`.github/readme/README.en.md`、`.github/readme/INSTALL.en.md` の `git clone --branch` と
+1. README.md、INSTALL.md、`.github/readme/README.ja.md`、`.github/readme/INSTALL.en.md` の `git clone --branch` と
    `git checkout` のタグを新しいバージョンにし、コミットします（`tests/release_tag.py` が、4 つがそろっていて、最新のタグより
    古くないことを確かめます）。
 2. そのコミットに注釈付きのタグを付けて push し、Releases を作ります。

@@ -1,0 +1,1569 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mf: Add the property handlers of media files
+
+Purpose: the title, artist, album, length and so on of music and video files are shown
+by the library of Windows Media Player 12 (Windows 7) and by the columns
+and details of Windows 7's folder windows.
+Windows behavior: Windows 7's mf.dll holds the property handlers of ASF (.wma, .wmv),
+MP3, MPEG-4, AVI and WAV files. They return the tags and the format of the streams. A
+file of another kind gives HRESULT 0x8007000d.
+Wine before: none of these classes, and nothing in the registry for the extensions.
+Change: a parser of the headers of these files (metadata.c) and read-only property
+stores over it, registered by mf.dll with the class identifiers of Windows 7. MPEG-2,
+ADTS and writing of tags are not there.
+Evidence: tests/media-tags.c, whose types and values agree with Windows 7's for the
+properties that both have. Windows 7 does not read ID3v2.4 tags; this does.
+Scope: all programs that ask for the properties of such a file.
+---
+ dlls/mf/Makefile.in        |   2 +
+ dlls/mf/main.c             |  15 ++
+ dlls/mf/metadata.c         | 897 +++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/mf/metadata.h         |  73 ++++++
+ dlls/mf/mf.idl             |  35 +++
+ dlls/mf/mf.rgs             |  30 +++
+ dlls/mf/mf_private.h       |   4 +
+ dlls/mf/property_handler.c | 408 ++++++++++++++++++++++++++++++
+ 8 files changed, 1464 insertions(+)
+
+diff --git a/dlls/mf/Makefile.in b/dlls/mf/Makefile.in
+--- a/dlls/mf/Makefile.in
++++ b/dlls/mf/Makefile.in
+@@ -10,8 +10,10 @@ SOURCES = \
+ 	copier.c \
+ 	evr.c \
+ 	main.c \
++	metadata.c \
+ 	mf.idl \
+ 	mf.rc \
++	property_handler.c \
+ 	quality.c \
+ 	sac.c \
+ 	samplegrabber.c \
+diff --git a/dlls/mf/main.c b/dlls/mf/main.c
+--- a/dlls/mf/main.c
++++ b/dlls/mf/main.c
+@@ -35,6 +35,11 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
+ 
++extern const GUID CLSID_ASFPropertyHandler;
++extern const GUID CLSID_AVIPropertyHandler;
++extern const GUID CLSID_MP3PropertyHandler;
++extern const GUID CLSID_MPEG4PropertyHandler;
++extern const GUID CLSID_WAVPropertyHandler;
+ extern const GUID CLSID_FileSchemePlugin;
+ 
+ struct activate_object
+@@ -552,6 +557,11 @@ static const IClassFactoryVtbl class_factory_vtbl =
+ static struct class_factory file_scheme_handler_factory = { { &class_factory_vtbl }, file_scheme_handler_construct };
+ static struct class_factory urlmon_scheme_handler_factory = { { &class_factory_vtbl }, urlmon_scheme_handler_construct };
+ 
++static struct class_factory asf_property_handler_factory = { { &class_factory_vtbl }, asf_property_handler_construct };
++static struct class_factory mp3_property_handler_factory = { { &class_factory_vtbl }, mp3_property_handler_construct };
++static struct class_factory mp4_property_handler_factory = { { &class_factory_vtbl }, mp4_property_handler_construct };
++static struct class_factory riff_property_handler_factory = { { &class_factory_vtbl }, riff_property_handler_construct };
++
+ static const struct class_object
+ {
+     const GUID *clsid;
+@@ -561,6 +571,11 @@ class_objects[] =
+ {
+     { &CLSID_FileSchemePlugin, &file_scheme_handler_factory.IClassFactory_iface },
+     { &CLSID_UrlmonSchemePlugin, &urlmon_scheme_handler_factory.IClassFactory_iface },
++    { &CLSID_ASFPropertyHandler, &asf_property_handler_factory.IClassFactory_iface },
++    { &CLSID_MP3PropertyHandler, &mp3_property_handler_factory.IClassFactory_iface },
++    { &CLSID_AVIPropertyHandler, &riff_property_handler_factory.IClassFactory_iface },
++    { &CLSID_WAVPropertyHandler, &riff_property_handler_factory.IClassFactory_iface },
++    { &CLSID_MPEG4PropertyHandler, &mp4_property_handler_factory.IClassFactory_iface },
+ };
+ 
+ /*******************************************************************************
+diff --git a/dlls/mf/metadata.c b/dlls/mf/metadata.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/mf/metadata.c
+@@ -0,0 +1,897 @@
++/*
++ * Duration, format and tags of media files
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include <stdlib.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "ole2.h"
++
++#include "metadata.h"
++
++#define MAX_HEADER_SIZE (64 * 1024 * 1024)
++
++void media_metadata_clear(struct media_metadata *metadata)
++{
++    unsigned int i;
++
++    for (i = 0; i < metadata->count; ++i)
++    {
++        free(metadata->attributes[i].name);
++        free(metadata->attributes[i].value);
++    }
++    free(metadata->attributes);
++    memset(metadata, 0, sizeof(*metadata));
++}
++
++struct media_attribute *media_metadata_find(const struct media_metadata *metadata, const WCHAR *name)
++{
++    unsigned int i;
++
++    for (i = 0; i < metadata->count; ++i)
++        if (!wcscmp(metadata->attributes[i].name, name)) return &metadata->attributes[i];
++    return NULL;
++}
++
++void media_metadata_add(struct media_metadata *metadata, const WCHAR *name,
++        enum media_attribute_type type, const void *value, DWORD size)
++{
++    struct media_attribute *array, *attr;
++
++    if (metadata->count == 0xffff) return;
++    if (!(array = realloc(metadata->attributes, (metadata->count + 1) * sizeof(*array)))) return;
++    metadata->attributes = array;
++    attr = &array[metadata->count];
++    attr->name = wcsdup(name);
++    attr->value = malloc(size ? size : 1);
++    if (!attr->name || !attr->value)
++    {
++        free(attr->name);
++        free(attr->value);
++        return;
++    }
++    memcpy(attr->value, value, size);
++    attr->type = type;
++    attr->size = size;
++    ++metadata->count;
++}
++
++static void add_dword(struct media_metadata *metadata, const WCHAR *name, DWORD value)
++{
++    media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_DWORD, &value, sizeof(value));
++}
++
++static void add_string(struct media_metadata *metadata, const WCHAR *name, const WCHAR *value)
++{
++    if (*value && !media_metadata_find(metadata, name))
++        media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_STRING, value, (wcslen(value) + 1) * sizeof(WCHAR));
++}
++
++static BYTE *read_file(const struct media_reader *reader, ULONGLONG offset, DWORD size, DWORD *ret_size)
++{
++    BYTE *data;
++
++    *ret_size = 0;
++    if (offset > reader->size) return NULL;
++    size = min(size, reader->size - offset);
++    if (!(data = malloc(size ? size : 1))) return NULL;
++    if (SUCCEEDED(reader->read(reader->context, offset, data, size, ret_size))) return data;
++    free(data);
++    *ret_size = 0;
++    return NULL;
++}
++
++static WORD get_le16(const BYTE *p)
++{
++    return p[0] | p[1] << 8;
++}
++
++static DWORD get_le32(const BYTE *p)
++{
++    return get_le16(p) | (DWORD)get_le16(p + 2) << 16;
++}
++
++static ULONGLONG get_le64(const BYTE *p)
++{
++    return get_le32(p) | (ULONGLONG)get_le32(p + 4) << 32;
++}
++
++static WORD get_be16(const BYTE *p)
++{
++    return p[0] << 8 | p[1];
++}
++
++static DWORD get_be32(const BYTE *p)
++{
++    return (DWORD)get_be16(p) << 16 | get_be16(p + 2);
++}
++
++static ULONGLONG get_be64(const BYTE *p)
++{
++    return (ULONGLONG)get_be32(p) << 32 | get_be32(p + 4);
++}
++
++static void parse_wave_format(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    metadata->audio = TRUE;
++    if (size < 16 || metadata->channels) return;
++    metadata->format_tag = get_le16(data);
++    metadata->channels = get_le16(data + 2);
++    metadata->sample_rate = get_le32(data + 4);
++    metadata->audio_bitrate = get_le32(data + 8) * 8;
++    metadata->sample_size = get_le16(data + 14);
++    if (!metadata->sample_size) metadata->sample_size = 16; /* compressed */
++}
++
++/* ID3, see https://id3.org */
++
++static const WCHAR *const genres[] =
++{
++    L"Blues", L"Classic Rock", L"Country", L"Dance", L"Disco", L"Funk", L"Grunge", L"Hip-Hop", L"Jazz", L"Metal",
++    L"New Age", L"Oldies", L"Other", L"Pop", L"R&B", L"Rap", L"Reggae", L"Rock", L"Techno", L"Industrial",
++    L"Alternative", L"Ska", L"Death Metal", L"Pranks", L"Soundtrack", L"Euro-Techno", L"Ambient", L"Trip-Hop",
++    L"Vocal", L"Jazz+Funk", L"Fusion", L"Trance", L"Classical", L"Instrumental", L"Acid", L"House", L"Game",
++    L"Sound Clip", L"Gospel", L"Noise", L"AlternRock", L"Bass", L"Soul", L"Punk", L"Space", L"Meditative",
++    L"Instrumental Pop", L"Instrumental Rock", L"Ethnic", L"Gothic", L"Darkwave", L"Techno-Industrial",
++    L"Electronic", L"Pop-Folk", L"Eurodance", L"Dream", L"Southern Rock", L"Comedy", L"Cult", L"Gangsta",
++    L"Top 40", L"Christian Rap", L"Pop/Funk", L"Jungle", L"Native American", L"Cabaret", L"New Wave",
++    L"Psychadelic", L"Rave", L"Showtunes", L"Trailer", L"Lo-Fi", L"Tribal", L"Acid Punk", L"Acid Jazz",
++    L"Polka", L"Retro", L"Musical", L"Rock & Roll", L"Hard Rock",
++};
++
++static const struct
++{
++    char id[5], old_id[4];
++    const WCHAR *name;
++}
++id3_frames[] =
++{
++    {"TIT2", "TT2", L"Title"},
++    {"TPE1", "TP1", L"Author"},
++    {"TALB", "TAL", L"WM/AlbumTitle"},
++    {"TPE2", "TP2", L"WM/AlbumArtist"},
++    {"TCON", "TCO", L"WM/Genre"},
++    {"TRCK", "TRK", L"WM/TrackNumber"},
++    {"TYER", "TYE", L"WM/Year"},
++    {"TDRC", "",    L"WM/Year"},
++    {"TCOM", "TCM", L"WM/Composer"},
++    {"TCOP", "TCR", L"Copyright"},
++    {"TPUB", "TPB", L"WM/Publisher"},
++    {"TPOS", "TPA", L"WM/PartOfSet"},
++    {"TPE3", "TP3", L"WM/Conductor"},
++    {"TEXT", "TXT", L"WM/Writer"},
++    {"TIT1", "TT1", L"WM/ContentGroupDescription"},
++    {"TIT3", "TT3", L"WM/SubTitle"},
++    {"TBPM", "TBP", L"WM/BeatsPerMinute"},
++};
++
++static WCHAR *decode_id3_text(const BYTE *data, DWORD size)
++{
++    BYTE encoding;
++    WCHAR *str;
++    DWORD i;
++    int len;
++
++    if (!size) return NULL;
++    encoding = *data++;
++    --size;
++
++    if (encoding == 1 || encoding == 2)
++    {
++        BOOL swap = encoding == 2;
++
++        if (size >= 2 && ((data[0] == 0xff && data[1] == 0xfe) || (data[0] == 0xfe && data[1] == 0xff)))
++        {
++            swap = data[0] == 0xfe;
++            data += 2;
++            size -= 2;
++        }
++        size /= sizeof(WCHAR);
++        if (!(str = malloc((size + 1) * sizeof(WCHAR)))) return NULL;
++        for (i = 0; i < size; ++i)
++            str[i] = swap ? data[2 * i] << 8 | data[2 * i + 1] : data[2 * i + 1] << 8 | data[2 * i];
++        str[size] = 0;
++        return str;
++    }
++
++    len = size ? MultiByteToWideChar(encoding == 3 ? CP_UTF8 : CP_ACP, 0, (const char *)data, size, NULL, 0) : 0;
++    if (!(str = malloc((len + 1) * sizeof(WCHAR)))) return NULL;
++    if (len) MultiByteToWideChar(encoding == 3 ? CP_UTF8 : CP_ACP, 0, (const char *)data, size, str, len);
++    str[len] = 0;
++    return str;
++}
++
++static void add_id3_text(struct media_metadata *metadata, const WCHAR *name, WCHAR *text)
++{
++    WCHAR *end;
++
++    if (!wcscmp(name, L"WM/Genre"))
++    {
++        unsigned int genre = wcstoul(text + (*text == '('), &end, 10);
++
++        if (end != text + (*text == '(') && genre < ARRAY_SIZE(genres) && (!*end || *end == ')'))
++        {
++            if (*text == '(' && *end && end[1]) text = end + 1; /* "(17)Rock" */
++            else
++            {
++                add_string(metadata, name, genres[genre]);
++                return;
++            }
++        }
++    }
++    else if (!wcscmp(name, L"WM/TrackNumber"))
++    {
++        DWORD track = wcstoul(text, NULL, 10);
++
++        if (track && !media_metadata_find(metadata, name)) add_dword(metadata, name, track);
++        return;
++    }
++    else if (!wcscmp(name, L"WM/Year") && wcslen(text) > 4) text[4] = 0;
++
++    add_string(metadata, name, text);
++}
++
++static DWORD get_syncsafe(const BYTE *p)
++{
++    return (p[0] & 0x7f) << 21 | (p[1] & 0x7f) << 14 | (p[2] & 0x7f) << 7 | (p[3] & 0x7f);
++}
++
++static DWORD remove_unsynchronisation(BYTE *data, DWORD size)
++{
++    DWORD i, j;
++
++    for (i = j = 0; i < size; ++i)
++    {
++        data[j++] = data[i];
++        if (data[i] == 0xff && i + 1 < size && !data[i + 1]) ++i;
++    }
++    return j;
++}
++
++static void parse_id3v2(struct media_metadata *metadata, BYTE version, BYTE flags, BYTE *data, DWORD size)
++{
++    DWORD pos = 0, header = version == 2 ? 6 : 10, frame_size, i;
++    WCHAR *text;
++
++    if ((flags & 0x80) && version < 4) size = remove_unsynchronisation(data, size);
++    if ((flags & 0x40) && version > 2 && size >= 4)
++        pos = version == 3 ? get_be32(data) + 4 : get_syncsafe(data);
++
++    while (pos < size && size - pos > header && data[pos])
++    {
++        const BYTE *frame = data + pos;
++
++        if (version == 2) frame_size = frame[3] << 16 | frame[4] << 8 | frame[5];
++        else if (version == 3) frame_size = get_be32(frame + 4);
++        else frame_size = get_syncsafe(frame + 4);
++        pos += header;
++        if (frame_size > size - pos) break;
++
++        for (i = 0; i < ARRAY_SIZE(id3_frames); ++i)
++        {
++            if (version == 2 ? memcmp(frame, id3_frames[i].old_id, 3) : memcmp(frame, id3_frames[i].id, 4)) continue;
++            /* compressed or encrypted frames */
++            if ((version == 3 && (frame[9] & 0xc0)) || (version == 4 && (frame[9] & 0x0f))) break;
++            if ((text = decode_id3_text(data + pos, frame_size)))
++            {
++                add_id3_text(metadata, id3_frames[i].name, text);
++                free(text);
++            }
++            break;
++        }
++        pos += frame_size;
++    }
++}
++
++static void add_id3v1_text(struct media_metadata *metadata, const WCHAR *name, const BYTE *data, DWORD size)
++{
++    BYTE buffer[31] = {0}; /* encoding, text */
++    WCHAR *text;
++
++    memcpy(buffer + 1, data, size);
++    while (size && (!buffer[size] || buffer[size] == ' ')) --size;
++    if ((text = decode_id3_text(buffer, size + 1)))
++    {
++        add_id3_text(metadata, name, text);
++        free(text);
++    }
++}
++
++static BOOL parse_mpeg_header(const BYTE *p, DWORD *bitrate, DWORD *rate, DWORD *samples, DWORD *xing_offset, DWORD *frame_size)
++{
++    static const WORD bitrates[2][3][15] =
++    {
++        {   /* MPEG 1, layer 1 to 3 */
++            {0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448},
++            {0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384},
++            {0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320},
++        },
++        {   /* MPEG 2 and 2.5 */
++            {0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256},
++            {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160},
++            {0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160},
++        },
++    };
++    static const DWORD rates[3] = {44100, 48000, 32000};
++    unsigned int version = (p[1] >> 3) & 3, layer = 4 - ((p[1] >> 1) & 3), padding = (p[2] >> 1) & 1;
++    BOOL mono = (p[3] >> 6) == 3, low = version != 3;
++
++    if (p[0] != 0xff || (p[1] & 0xe0) != 0xe0 || version == 1 || layer == 4) return FALSE;
++    if ((p[2] >> 4) == 15 || !(p[2] >> 4) || ((p[2] >> 2) & 3) == 3) return FALSE;
++
++    *bitrate = bitrates[low][layer - 1][p[2] >> 4] * 1000;
++    *rate = rates[(p[2] >> 2) & 3] >> (version == 3 ? 0 : version == 2 ? 1 : 2);
++    *samples = layer == 1 ? 384 : layer == 3 && low ? 576 : 1152;
++    *xing_offset = 4 + (low ? (mono ? 9 : 17) : (mono ? 17 : 32));
++    *frame_size = layer == 1 ? (12 * *bitrate / *rate + padding) * 4 : *samples / 8 * *bitrate / *rate + padding;
++    return TRUE;
++}
++
++static HRESULT open_mpeg_audio(struct media_metadata *metadata, const struct media_reader *reader)
++{
++    DWORD size, i, j, pos, tag_size = 0, bitrate, rate, samples, xing, frame_size, next[5], frames = 0;
++    BYTE header[10], *data, *tag = NULL;
++    ULONGLONG duration, audio_size;
++    BOOL found = FALSE, mono = FALSE;
++
++    if (!(data = read_file(reader, 0, sizeof(header), &size))) return S_FALSE;
++    if (size == sizeof(header) && !memcmp(data, "ID3", 3) && data[3] >= 2 && data[3] <= 4)
++    {
++        memcpy(header, data, sizeof(header));
++        tag_size = get_syncsafe(header + 6);
++        if (tag_size < MAX_HEADER_SIZE) tag = read_file(reader, sizeof(header), tag_size, &size);
++        if (tag && size < tag_size)
++        {
++            free(tag);
++            tag = NULL;
++        }
++        tag_size += sizeof(header) + (header[3] == 4 && (header[5] & 0x10) ? 10 : 0);
++    }
++    free(data);
++
++    if ((data = read_file(reader, tag_size, 65536, &size)))
++    {
++        for (i = 0; i + 4 <= size && (tag_size || i < 4096); ++i)
++        {
++            if (!parse_mpeg_header(data + i, &bitrate, &rate, &samples, &xing, &frame_size)) continue;
++            /* several frames of the same kind must follow */
++            for (pos = i + frame_size, j = 0; j < 4 && pos + 4 <= size; ++j, pos += next[4])
++                if (data[pos + 1] != data[i + 1] || ((data[pos + 2] ^ data[i + 2]) & 0x0c)
++                        || !parse_mpeg_header(data + pos, &next[0], &next[1], &next[2], &next[3], &next[4])) break;
++            if (j < 4 && pos + 4 <= size) continue;
++            mono = (data[i + 3] >> 6) == 3;
++            found = TRUE;
++            break;
++        }
++    }
++    if (!found)
++    {
++        free(data);
++        free(tag);
++        return S_FALSE;
++    }
++
++    audio_size = reader->size - min(reader->size, (ULONGLONG)tag_size + i);
++    if (i + xing + 12 <= size && (!memcmp(data + i + xing, "Xing", 4) || !memcmp(data + i + xing, "Info", 4)))
++    {
++        if (data[i + xing + 7] & 1) frames = get_be32(data + i + xing + 8);
++    }
++    else if (i + 36 + 18 <= size && !memcmp(data + i + 36, "VBRI", 4)) frames = get_be32(data + i + 36 + 14);
++    free(data);
++
++    if (frames)
++    {
++        duration = (ULONGLONG)frames * samples * 10000000 / rate;
++        if (duration) bitrate = audio_size * 8 * 10000000 / duration;
++    }
++    else duration = audio_size * 8 * 10000000 / bitrate;
++
++    metadata->duration = duration;
++    metadata->bitrate = metadata->audio_bitrate = bitrate;
++    metadata->audio = metadata->seekable = TRUE;
++    metadata->channels = mono ? 1 : 2;
++    metadata->sample_rate = rate;
++    metadata->sample_size = 16;
++    metadata->format_tag = 0x55; /* WAVE_FORMAT_MPEGLAYER3 */
++
++    if (tag)
++    {
++        parse_id3v2(metadata, header[3], header[5], tag, tag_size - sizeof(header) - (header[3] == 4 && (header[5] & 0x10) ? 10 : 0));
++        free(tag);
++    }
++    if (reader->size >= 128 && (data = read_file(reader, reader->size - 128, 128, &size)))
++    {
++        if (size == 128 && !memcmp(data, "TAG", 3))
++        {
++            add_id3v1_text(metadata, L"Title", data + 3, 30);
++            add_id3v1_text(metadata, L"Author", data + 33, 30);
++            add_id3v1_text(metadata, L"WM/AlbumTitle", data + 63, 30);
++            add_id3v1_text(metadata, L"WM/Year", data + 93, 4);
++            if (!data[125] && data[126] && !media_metadata_find(metadata, L"WM/TrackNumber"))
++                add_dword(metadata, L"WM/TrackNumber", data[126]);
++            if (data[127] < ARRAY_SIZE(genres)) add_string(metadata, L"WM/Genre", genres[data[127]]);
++        }
++        free(data);
++    }
++    return S_OK;
++}
++
++/* ASF, see the "Advanced Systems Format (ASF) Specification" */
++
++static const GUID asf_header =
++    {0x75b22630, 0x668e, 0x11cf, {0xa6, 0xd9, 0x00, 0xaa, 0x00, 0x62, 0xce, 0x6c}};
++static const GUID asf_file_properties =
++    {0x8cabdca1, 0xa947, 0x11cf, {0x8e, 0xe4, 0x00, 0xc0, 0x0c, 0x20, 0x53, 0x65}};
++static const GUID asf_stream_properties =
++    {0xb7dc0791, 0xa9b7, 0x11cf, {0x8e, 0xe6, 0x00, 0xc0, 0x0c, 0x20, 0x53, 0x65}};
++static const GUID asf_content_description =
++    {0x75b22633, 0x668e, 0x11cf, {0xa6, 0xd9, 0x00, 0xaa, 0x00, 0x62, 0xce, 0x6c}};
++static const GUID asf_extended_content_description =
++    {0xd2d0a440, 0xe307, 0x11d2, {0x97, 0xf0, 0x00, 0xa0, 0xc9, 0x5e, 0xa8, 0x50}};
++static const GUID asf_content_encryption =
++    {0x2211b3fb, 0xbd23, 0x11d2, {0xb4, 0xb7, 0x00, 0xa0, 0xc9, 0x55, 0xfc, 0x6e}};
++static const GUID asf_audio_media =
++    {0xf8699e40, 0x5b4d, 0x11cf, {0xa8, 0xfd, 0x00, 0x80, 0x5f, 0x5c, 0x44, 0x2b}};
++static const GUID asf_video_media =
++    {0xbc19efc0, 0x5b4d, 0x11cf, {0xa8, 0xfd, 0x00, 0x80, 0x5f, 0x5c, 0x44, 0x2b}};
++
++static WCHAR *copy_asf_string(const BYTE *data, DWORD size)
++{
++    DWORD i;
++    WCHAR *str;
++
++    size /= sizeof(WCHAR);
++    if (!(str = malloc((size + 1) * sizeof(WCHAR)))) return NULL;
++    for (i = 0; i < size; ++i) str[i] = get_le16(data + 2 * i);
++    str[size] = 0;
++    return str;
++}
++
++static void parse_content_description(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    static const WCHAR *const names[] = {L"Title", L"Author", L"Copyright", L"Description", L"Rating"};
++    DWORD pos = 10, i, len;
++    WCHAR *str;
++
++    if (size < 10) return;
++    for (i = 0; i < ARRAY_SIZE(names); ++i)
++    {
++        len = get_le16(data + 2 * i);
++        if (len > size - pos) return;
++        if ((str = copy_asf_string(data + pos, len)))
++        {
++            add_string(metadata, names[i], str);
++            free(str);
++        }
++        pos += len;
++    }
++}
++
++static void parse_extended_content_description(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    DWORD pos = 2, len, type;
++    WCHAR *name, *str;
++    WORD count;
++
++    if (size < 2) return;
++    for (count = get_le16(data); count; --count)
++    {
++        if (size - pos < 2) return;
++        len = get_le16(data + pos);
++        pos += 2;
++        if (len > size - pos || size - pos - len < 4) return;
++        if (!(name = copy_asf_string(data + pos, len))) return;
++        pos += len;
++        type = get_le16(data + pos);
++        len = get_le16(data + pos + 2);
++        pos += 4;
++        if (len > size - pos)
++        {
++            free(name);
++            return;
++        }
++
++        switch (type)
++        {
++        case 0:
++            if ((str = copy_asf_string(data + pos, len)))
++            {
++                media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_STRING, str, (wcslen(str) + 1) * sizeof(WCHAR));
++                free(str);
++            }
++            break;
++        case 1: /* The layout of WM/Picture and similar ones differs from the one in the file. */
++            if (wcsncmp(name, L"WM/", 3)) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_BINARY, data + pos, len);
++            break;
++        case 2:
++            if (len >= 4) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_BOOL, data + pos, 4);
++            break;
++        case 3:
++            if (len >= 4) add_dword(metadata, name, get_le32(data + pos));
++            break;
++        case 4:
++            if (len >= 8) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_QWORD, data + pos, 8);
++            break;
++        case 5:
++            if (len >= 2) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_WORD, data + pos, 2);
++            break;
++        }
++        free(name);
++        pos += len;
++    }
++}
++
++static HRESULT open_asf(struct media_metadata *metadata, const struct media_reader *reader)
++{
++    ULONGLONG object_size = 0, preroll;
++    DWORD size, pos, len;
++    BYTE *data;
++    GUID guid;
++
++    if (!(data = read_file(reader, 0, 30, &size))) return S_FALSE;
++    if (size == 30)
++    {
++        memcpy(&guid, data, sizeof(guid));
++        object_size = get_le64(data + 16);
++    }
++    free(data);
++    if (size < 30 || !IsEqualGUID(&guid, &asf_header) || object_size < 30 || object_size > MAX_HEADER_SIZE)
++        return S_FALSE;
++    if (!(data = read_file(reader, 0, object_size, &size))) return E_OUTOFMEMORY;
++
++    for (pos = 30; pos < size && size - pos >= 24; pos += object_size)
++    {
++        const BYTE *object = data + pos + 24;
++
++        memcpy(&guid, data + pos, sizeof(guid));
++        object_size = get_le64(data + pos + 16);
++        if (object_size < 24 || object_size > size - pos) break;
++
++        if (IsEqualGUID(&guid, &asf_content_description))
++            parse_content_description(metadata, object, object_size - 24);
++        else if (IsEqualGUID(&guid, &asf_extended_content_description))
++            parse_extended_content_description(metadata, object, object_size - 24);
++        else if (IsEqualGUID(&guid, &asf_file_properties) && object_size >= 104)
++        {
++            metadata->duration = get_le64(object + 40);
++            preroll = get_le64(object + 56) * 10000;
++            metadata->duration -= min(metadata->duration, preroll);
++            metadata->seekable = (get_le32(object + 64) & 2) != 0;
++            metadata->bitrate = get_le32(object + 76);
++        }
++        else if (IsEqualGUID(&guid, &asf_stream_properties) && object_size >= 24 + 54)
++        {
++            memcpy(&guid, object, sizeof(guid));
++            len = min(get_le32(object + 40), object_size - 24 - 54);
++            if (IsEqualGUID(&guid, &asf_audio_media)) parse_wave_format(metadata, object + 54, len);
++            else if (IsEqualGUID(&guid, &asf_video_media))
++            {
++                metadata->video = TRUE;
++                if (len >= 8)
++                {
++                    metadata->width = get_le32(object + 54);
++                    metadata->height = get_le32(object + 58);
++                }
++            }
++        }
++        else if (IsEqualGUID(&guid, &asf_content_encryption)) metadata->protected = TRUE;
++    }
++
++    free(data);
++    return S_OK;
++}
++
++/* RIFF, see the "Multimedia Programming Interface and Data Specifications" and the AVI RIFF file reference */
++
++static void add_ansi_string(struct media_metadata *metadata, const WCHAR *name, UINT cp, const BYTE *data, DWORD size)
++{
++    WCHAR *text;
++    int len;
++
++    if (!size) return;
++    len = MultiByteToWideChar(cp, 0, (const char *)data, size, NULL, 0);
++    if (!(text = malloc((len + 1) * sizeof(WCHAR)))) return;
++    MultiByteToWideChar(cp, 0, (const char *)data, size, text, len);
++    text[len] = 0;
++    add_id3_text(metadata, name, text);
++    free(text);
++}
++
++static void parse_riff_info(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    static const struct
++    {
++        char id[5];
++        const WCHAR *name;
++    }
++    names[] =
++    {
++        {"INAM", L"Title"}, {"IART", L"Author"}, {"IPRD", L"WM/AlbumTitle"}, {"IGNR", L"WM/Genre"},
++        {"ICRD", L"WM/Year"}, {"ITRK", L"WM/TrackNumber"}, {"IPRT", L"WM/TrackNumber"},
++        {"ICMT", L"Description"}, {"ICOP", L"Copyright"},
++    };
++    DWORD pos = 0, len, i;
++
++    while (pos < size && size - pos >= 8)
++    {
++        len = get_le32(data + pos + 4);
++        if (len > size - pos - 8) break;
++        for (i = 0; i < ARRAY_SIZE(names); ++i)
++            if (!memcmp(data + pos, names[i].id, 4))
++                add_ansi_string(metadata, names[i].name, CP_ACP, data + pos + 8, len);
++        pos += 8 + len;
++        if (len & 1) ++pos;
++    }
++}
++
++static void parse_avi_stream(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    DWORD pos = 0, len, scale, rate;
++    char type[4] = {0};
++
++    while (pos < size && size - pos >= 8)
++    {
++        const BYTE *chunk = data + pos + 8;
++
++        len = get_le32(data + pos + 4);
++        if (len > size - pos - 8) break;
++        if (!memcmp(data + pos, "strh", 4) && len >= 36)
++        {
++            memcpy(type, chunk, 4);
++            scale = get_le32(chunk + 20);
++            rate = get_le32(chunk + 24);
++            if (!memcmp(type, "vids", 4))
++            {
++                metadata->video = TRUE;
++                if (scale && rate)
++                {
++                    metadata->duration = (ULONGLONG)get_le32(chunk + 32) * scale * 10000000 / rate;
++                    metadata->frame_rate = (ULONGLONG)rate * 1000 / scale;
++                }
++            }
++        }
++        else if (!memcmp(data + pos, "strf", 4))
++        {
++            if (!memcmp(type, "auds", 4)) parse_wave_format(metadata, chunk, len);
++            else if (!memcmp(type, "vids", 4) && len >= 12)
++            {
++                metadata->width = get_le32(chunk + 4);
++                metadata->height = abs((int)get_le32(chunk + 8));
++            }
++        }
++        pos += 8 + len;
++        if (len & 1) ++pos;
++    }
++}
++
++static void parse_avi_header(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    DWORD pos = 0, len;
++
++    while (pos < size && size - pos >= 8)
++    {
++        const BYTE *chunk = data + pos + 8;
++
++        len = get_le32(data + pos + 4);
++        if (len > size - pos - 8) break;
++        if (!memcmp(data + pos, "avih", 4) && len >= 20)
++            metadata->duration = (ULONGLONG)get_le32(chunk) * get_le32(chunk + 16) * 10;
++        else if (!memcmp(data + pos, "LIST", 4) && len >= 4 && !memcmp(chunk, "strl", 4))
++            parse_avi_stream(metadata, chunk + 4, len - 4);
++        pos += 8 + len;
++        if (len & 1) ++pos;
++    }
++}
++
++static HRESULT open_riff(struct media_metadata *metadata, const struct media_reader *reader)
++{
++    DWORD size, len, data_size = 0;
++    ULONGLONG pos = 12;
++    BYTE *header, *data;
++    BOOL avi;
++
++    if (!(header = read_file(reader, 0, 12, &size))) return S_FALSE;
++    if (size < 12 || memcmp(header, "RIFF", 4) || (memcmp(header + 8, "WAVE", 4) && memcmp(header + 8, "AVI ", 4)))
++    {
++        free(header);
++        return S_FALSE;
++    }
++    avi = !memcmp(header + 8, "AVI ", 4);
++    free(header);
++
++    while ((header = read_file(reader, pos, 12, &size)) && size >= 8)
++    {
++        len = get_le32(header + 4);
++        if (!avi && !memcmp(header, "data", 4)) data_size = min(len, reader->size - pos - 8);
++        else if (len < MAX_HEADER_SIZE && (avi ? size == 12 && !memcmp(header, "LIST", 4) && memcmp(header + 8, "movi", 4)
++                : !memcmp(header, "fmt ", 4)))
++        {
++            if ((data = read_file(reader, pos + 8, len, &size)))
++            {
++                if (!avi) parse_wave_format(metadata, data, size);
++                else if (size > 4 && !memcmp(data, "INFO", 4)) parse_riff_info(metadata, data + 4, size - 4);
++                else if (size > 4 && !memcmp(data, "hdrl", 4)) parse_avi_header(metadata, data + 4, size - 4);
++                free(data);
++            }
++        }
++        free(header);
++        pos += 8 + (ULONGLONG)len + (len & 1);
++    }
++    free(header);
++
++    if (!avi && metadata->audio_bitrate) metadata->duration = (ULONGLONG)data_size * 8 * 10000000 / metadata->audio_bitrate;
++    metadata->seekable = TRUE;
++    return S_OK;
++}
++
++/* ISO base media file format (ISO/IEC 14496-12), and the metadata item list of the "QuickTime File Format" */
++
++static BOOL next_box(const BYTE *data, DWORD size, DWORD *pos, const BYTE **type, const BYTE **content, DWORD *content_size)
++{
++    DWORD len, header = 8;
++
++    if (*pos >= size || size - *pos < 8) return FALSE;
++    len = get_be32(data + *pos);
++    if (len == 1)
++    {
++        if (size - *pos < 16 || get_be32(data + *pos + 8)) return FALSE;
++        len = get_be32(data + *pos + 12);
++        header = 16;
++    }
++    else if (!len) len = size - *pos;
++    if (len < header || len > size - *pos) return FALSE;
++    *type = data + *pos + 4;
++    *content = data + *pos + header;
++    *content_size = len - header;
++    *pos += len;
++    return TRUE;
++}
++
++static void parse_mp4_item(struct media_metadata *metadata, const BYTE *item, const BYTE *data, DWORD size)
++{
++    static const struct
++    {
++        BYTE id[4];
++        const WCHAR *name;
++    }
++    names[] =
++    {
++        {{0xa9,'n','a','m'}, L"Title"}, {{0xa9,'A','R','T'}, L"Author"}, {{0xa9,'a','l','b'}, L"WM/AlbumTitle"},
++        {{'a','A','R','T'}, L"WM/AlbumArtist"}, {{0xa9,'g','e','n'}, L"WM/Genre"}, {{0xa9,'d','a','y'}, L"WM/Year"},
++        {{0xa9,'w','r','t'}, L"WM/Composer"}, {{0xa9,'c','m','t'}, L"Description"}, {{'c','p','r','t'}, L"Copyright"},
++    };
++    const BYTE *type, *content;
++    DWORD pos = 0, len, i;
++
++    while (next_box(data, size, &pos, &type, &content, &len))
++    {
++        if (memcmp(type, "data", 4) || len < 8) continue;
++        content += 8; /* type and locale */
++        len -= 8;
++        if (!memcmp(item, "trkn", 4) && len >= 4 && get_be16(content + 2))
++            add_dword(metadata, L"WM/TrackNumber", get_be16(content + 2));
++        else if (!memcmp(item, "gnre", 4) && len >= 2 && get_be16(content) && get_be16(content) <= ARRAY_SIZE(genres))
++            add_string(metadata, L"WM/Genre", genres[get_be16(content) - 1]);
++        for (i = 0; i < ARRAY_SIZE(names); ++i)
++            if (!memcmp(item, names[i].id, 4)) add_ansi_string(metadata, names[i].name, CP_UTF8, content, len);
++        break;
++    }
++}
++
++static void parse_mp4_boxes(struct media_metadata *metadata, const BYTE *data, DWORD size,
++        const char *parent, char *handler)
++{
++    static const char containers[][5] = {"trak", "mdia", "minf", "stbl", "udta", "ilst"};
++    const BYTE *type, *content;
++    DWORD pos = 0, len, scale, i;
++    ULONGLONG duration;
++
++    while (next_box(data, size, &pos, &type, &content, &len))
++    {
++        if (!strcmp(parent, "ilst"))
++        {
++            parse_mp4_item(metadata, type, content, len);
++            continue;
++        }
++        if (!memcmp(type, "mvhd", 4) && len >= 32)
++        {
++            scale = get_be32(content + (content[0] == 1 ? 20 : 12));
++            duration = content[0] == 1 ? get_be64(content + 24) : get_be32(content + 16);
++            if (scale) metadata->duration = duration / scale * 10000000 + duration % scale * 10000000 / scale;
++        }
++        else if (!memcmp(type, "hdlr", 4) && len >= 12 && !strcmp(parent, "mdia")) memcpy(handler, content + 8, 4);
++        else if (!memcmp(type, "stsd", 4) && len >= 8 + 36)
++        {
++            const BYTE *entry = content + 8;
++
++            if (!memcmp(handler, "vide", 4))
++            {
++                metadata->video = TRUE;
++                metadata->width = get_be16(entry + 32);
++                metadata->height = get_be16(entry + 34);
++            }
++            else if (!memcmp(handler, "soun", 4) && !metadata->audio)
++            {
++                metadata->audio = TRUE;
++                metadata->channels = get_be16(entry + 24);
++                metadata->sample_size = get_be16(entry + 26);
++                metadata->sample_rate = get_be16(entry + 32);
++                if (!memcmp(entry + 4, "mp4a", 4)) metadata->format_tag = 0x1610; /* WAVE_FORMAT_MPEG_HEAAC */
++            }
++        }
++        else if (!memcmp(type, "meta", 4) && len > 4) parse_mp4_boxes(metadata, content + 4, len - 4, "meta", handler);
++        else for (i = 0; i < ARRAY_SIZE(containers); ++i)
++        {
++            if (memcmp(type, containers[i], 4)) continue;
++            parse_mp4_boxes(metadata, content, len, containers[i], handler);
++            break;
++        }
++    }
++}
++
++static HRESULT open_mp4(struct media_metadata *metadata, const struct media_reader *reader)
++{
++    char handler[4] = {0};
++    ULONGLONG pos = 0, len;
++    BYTE *header, *data;
++    BOOL found = FALSE;
++    DWORD size;
++
++    while ((header = read_file(reader, pos, 16, &size)) && size >= 8)
++    {
++        len = get_be32(header);
++        if (len == 1 && size == 16) len = get_be64(header + 8);
++        else if (!len) len = reader->size - pos;
++        if (len < 8 || len > reader->size - pos) break;
++        if (!pos && memcmp(header + 4, "ftyp", 4) && memcmp(header + 4, "moov", 4)
++                && memcmp(header + 4, "mdat", 4) && memcmp(header + 4, "wide", 4)) break;
++        if (!memcmp(header + 4, "moov", 4) && len < MAX_HEADER_SIZE)
++        {
++            if ((data = read_file(reader, pos + 8, len - 8, &size)))
++            {
++                parse_mp4_boxes(metadata, data, size, "moov", handler);
++                free(data);
++                found = TRUE;
++            }
++            break;
++        }
++        free(header);
++        pos += len;
++    }
++    free(header);
++    metadata->seekable = TRUE;
++    return found ? S_OK : S_FALSE;
++}
++
++HRESULT media_metadata_read(struct media_metadata *metadata, const struct media_reader *reader, unsigned int formats)
++{
++    HRESULT hr = S_FALSE;
++
++    memset(metadata, 0, sizeof(*metadata));
++    if (formats & MEDIA_FORMAT_ASF) hr = open_asf(metadata, reader);
++    if (hr == S_FALSE && (formats & MEDIA_FORMAT_RIFF)) hr = open_riff(metadata, reader);
++    if (hr == S_FALSE && (formats & MEDIA_FORMAT_MP4)) hr = open_mp4(metadata, reader);
++    if (hr == S_FALSE && (formats & MEDIA_FORMAT_MPEG_AUDIO)) hr = open_mpeg_audio(metadata, reader);
++
++    if (hr != S_OK) media_metadata_clear(metadata);
++    else if (!metadata->bitrate && metadata->duration)
++        metadata->bitrate = min(reader->size * 8 * 1000 / max(metadata->duration / 10000, 1), ~0u);
++    return hr;
++}
+diff --git a/dlls/mf/metadata.h b/dlls/mf/metadata.h
+new file mode 100644
+--- /dev/null
++++ b/dlls/mf/metadata.h
+@@ -0,0 +1,73 @@
++/*
++ * Duration, format and tags of media files
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#ifndef __WINE_MF_METADATA_H
++#define __WINE_MF_METADATA_H
++
++/* shared with wmvcore */
++
++enum media_attribute_type
++{
++    MEDIA_ATTRIBUTE_STRING,
++    MEDIA_ATTRIBUTE_BINARY,
++    MEDIA_ATTRIBUTE_BOOL,
++    MEDIA_ATTRIBUTE_DWORD,
++    MEDIA_ATTRIBUTE_QWORD,
++    MEDIA_ATTRIBUTE_WORD,
++};
++
++struct media_attribute
++{
++    WCHAR *name; /* as in the Windows Media Format SDK */
++    enum media_attribute_type type;
++    BYTE *value;
++    DWORD size;
++};
++
++struct media_metadata
++{
++    ULONGLONG duration; /* 100 ns */
++    DWORD bitrate;
++    BOOL audio, video, seekable, protected;
++    WORD format_tag;
++    DWORD channels, sample_rate, sample_size, audio_bitrate;
++    DWORD width, height, frame_rate; /* frames in 1000 s */
++    struct media_attribute *attributes;
++    unsigned int count;
++};
++
++struct media_reader
++{
++    HRESULT (*read)(void *context, ULONGLONG offset, void *data, DWORD size, DWORD *ret_size);
++    void *context;
++    ULONGLONG size;
++};
++
++#define MEDIA_FORMAT_ASF        1
++#define MEDIA_FORMAT_MPEG_AUDIO 2
++#define MEDIA_FORMAT_RIFF       4
++#define MEDIA_FORMAT_MP4        8
++
++/* returns S_FALSE if the file has none of the formats */
++HRESULT media_metadata_read(struct media_metadata *metadata, const struct media_reader *reader, unsigned int formats);
++void media_metadata_clear(struct media_metadata *metadata);
++struct media_attribute *media_metadata_find(const struct media_metadata *metadata, const WCHAR *name);
++void media_metadata_add(struct media_metadata *metadata, const WCHAR *name,
++        enum media_attribute_type type, const void *value, DWORD size);
++
++#endif
+diff --git a/dlls/mf/mf.idl b/dlls/mf/mf.idl
+--- a/dlls/mf/mf.idl
++++ b/dlls/mf/mf.idl
+@@ -30,3 +30,38 @@ coclass FileSchemePlugin { }
+     uuid(9ec4b4f9-3029-45ad-947b-344de2a249e2)
+ ]
+ coclass UrlmonSchemePlugin {}
++
++[
++    helpstring("MF MPEG-4 Property Handler"),
++    threading(both),
++    uuid(f81b1b56-7613-4ee4-bc05-1fab5de5c07e)
++]
++coclass MPEG4PropertyHandler {}
++
++[
++    helpstring("MF MP3 Property Handler"),
++    threading(both),
++    uuid(c120de80-fde4-49f5-a713-e902ef062b8a)
++]
++coclass MP3PropertyHandler {}
++
++[
++    helpstring("MF ASF Property Handler"),
++    threading(both),
++    uuid(aeb16279-b750-48f1-8586-97956060175a)
++]
++coclass ASFPropertyHandler {}
++
++[
++    helpstring("MF AVI Property Handler"),
++    threading(both),
++    uuid(e2fb4720-f45f-4a3c-8cb2-2060e12425c3)
++]
++coclass AVIPropertyHandler {}
++
++[
++    helpstring("MF WAV Property Handler"),
++    threading(both),
++    uuid(e46787a1-4629-4423-a693-be1f003b2742)
++]
++coclass WAVPropertyHandler {}
+diff --git a/dlls/mf/mf.rgs b/dlls/mf/mf.rgs
+--- a/dlls/mf/mf.rgs
++++ b/dlls/mf/mf.rgs
+@@ -4,6 +4,36 @@ HKLM
+     {
+         NoRemove 'Microsoft'
+         {
++            NoRemove 'Windows'
++            {
++                NoRemove 'CurrentVersion'
++                {
++                    NoRemove 'PropertySystem'
++                    {
++                        NoRemove 'PropertyHandlers'
++                        {
++                            ForceRemove '.3g2' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.3gp' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.3gp2' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.3gpp' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.asf' = s '{AEB16279-B750-48F1-8586-97956060175A}'
++                            ForceRemove '.avi' = s '{E2FB4720-F45F-4A3C-8CB2-2060E12425C3}'
++                            ForceRemove '.dvr-ms' = s '{AEB16279-B750-48F1-8586-97956060175A}'
++                            ForceRemove '.m4a' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.m4b' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.m4p' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.m4v' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.mov' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.mp3' = s '{C120DE80-FDE4-49F5-A713-E902EF062B8A}'
++                            ForceRemove '.mp4' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.mp4v' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.wav' = s '{E46787A1-4629-4423-A693-BE1F003B2742}'
++                            ForceRemove '.wma' = s '{AEB16279-B750-48F1-8586-97956060175A}'
++                            ForceRemove '.wmv' = s '{AEB16279-B750-48F1-8586-97956060175A}'
++                        }
++                    }
++                }
++            }
+             NoRemove 'Windows Media Foundation'
+             {
+                 NoRemove 'SchemeHandlers'
+diff --git a/dlls/mf/mf_private.h b/dlls/mf/mf_private.h
+--- a/dlls/mf/mf_private.h
++++ b/dlls/mf/mf_private.h
+@@ -113,6 +113,10 @@ static inline const char *debugstr_propvar(const PROPVARIANT *v)
+     }
+ }
+ 
++extern HRESULT asf_property_handler_construct(REFIID riid, void **obj);
++extern HRESULT mp3_property_handler_construct(REFIID riid, void **obj);
++extern HRESULT mp4_property_handler_construct(REFIID riid, void **obj);
++extern HRESULT riff_property_handler_construct(REFIID riid, void **obj);
+ extern HRESULT file_scheme_handler_construct(REFIID riid, void **obj);
+ extern HRESULT urlmon_scheme_handler_construct(REFIID riid, void **obj);
+ 
+diff --git a/dlls/mf/property_handler.c b/dlls/mf/property_handler.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/mf/property_handler.c
+@@ -0,0 +1,408 @@
++/*
++ * Property handlers of media files
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#define COBJMACROS
++#include <stdarg.h>
++
++#include "windef.h"
++#include "winbase.h"
++#include "mfidl.h"
++#include "propsys.h"
++
++#include "mf_private.h"
++#include "metadata.h"
++
++#include "initguid.h"
++#include "propkey.h"
++
++#include "wine/debug.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
++
++DEFINE_GUID(CLSID_ASFPropertyHandler, 0xaeb16279,0xb750,0x48f1,0x85,0x86,0x97,0x95,0x60,0x60,0x17,0x5a);
++DEFINE_GUID(CLSID_AVIPropertyHandler, 0xe2fb4720,0xf45f,0x4a3c,0x8c,0xb2,0x20,0x60,0xe1,0x24,0x25,0xc3);
++DEFINE_GUID(CLSID_MP3PropertyHandler, 0xc120de80,0xfde4,0x49f5,0xa7,0x13,0xe9,0x02,0xef,0x06,0x2b,0x8a);
++DEFINE_GUID(CLSID_MPEG4PropertyHandler, 0xf81b1b56,0x7613,0x4ee4,0xbc,0x05,0x1f,0xab,0x5d,0xe5,0xc0,0x7e);
++DEFINE_GUID(CLSID_WAVPropertyHandler, 0xe46787a1,0x4629,0x4423,0xa6,0x93,0xbe,0x1f,0x00,0x3b,0x27,0x42);
++
++static const char *debugstr_propkey(const PROPERTYKEY *key)
++{
++    return key ? wine_dbg_sprintf("{%s,%lu}", wine_dbgstr_guid(&key->fmtid), key->pid) : "(null)";
++}
++
++struct property
++{
++    PROPERTYKEY key;
++    PROPVARIANT value;
++};
++
++struct property_handler
++{
++    IInitializeWithStream IInitializeWithStream_iface;
++    IPropertyStore IPropertyStore_iface;
++    IPropertyStoreCapabilities IPropertyStoreCapabilities_iface;
++    LONG refcount;
++
++    unsigned int formats;
++    BOOL initialized;
++    struct property properties[32];
++    DWORD count;
++};
++
++static void add_property(struct property_handler *handler, const PROPERTYKEY *key, const PROPVARIANT *value)
++{
++    if (handler->count == ARRAY_SIZE(handler->properties)) return;
++    handler->properties[handler->count].key = *key;
++    if (SUCCEEDED(PropVariantCopy(&handler->properties[handler->count].value, value))) ++handler->count;
++}
++
++static void add_uint32(struct property_handler *handler, const PROPERTYKEY *key, DWORD value)
++{
++    PROPVARIANT prop = {.vt = VT_UI4, .ulVal = value};
++
++    if (value) add_property(handler, key, &prop);
++}
++
++/* the types are the ones that the documentation of the property system gives for each property */
++static const struct
++{
++    const WCHAR *name;
++    const PROPERTYKEY *key;
++    VARTYPE vt;
++}
++tags[] =
++{
++    {L"Title",              &PKEY_Title,              VT_LPWSTR},
++    {L"Author",             &PKEY_Author,             VT_VECTOR | VT_LPWSTR},
++    {L"WM/AlbumTitle",      &PKEY_Music_AlbumTitle,   VT_LPWSTR},
++    {L"WM/AlbumArtist",     &PKEY_Music_AlbumArtist,  VT_LPWSTR},
++    {L"WM/Genre",           &PKEY_Music_Genre,        VT_VECTOR | VT_LPWSTR},
++    {L"WM/TrackNumber",     &PKEY_Music_TrackNumber,  VT_UI4},
++    {L"WM/Year",            &PKEY_Media_Year,         VT_UI4},
++    {L"WM/Composer",        &PKEY_Music_Composer,     VT_VECTOR | VT_LPWSTR},
++    {L"WM/Conductor",       &PKEY_Music_Conductor,    VT_VECTOR | VT_LPWSTR},
++    {L"WM/Writer",          &PKEY_Media_Writer,       VT_VECTOR | VT_LPWSTR},
++    {L"WM/SubTitle",        &PKEY_Media_SubTitle,     VT_LPWSTR},
++    {L"WM/Publisher",       &PKEY_Media_Publisher,    VT_LPWSTR},
++    {L"WM/PartOfSet",       &PKEY_Music_PartOfSet,    VT_LPWSTR},
++    {L"Description",        &PKEY_Comment,            VT_LPWSTR},
++    {L"WM/EncodingSettings", &PKEY_Media_EncodingSettings, VT_LPWSTR},
++    {L"Copyright",          &PKEY_Copyright,          VT_LPWSTR},
++};
++
++static void fill_properties(struct property_handler *handler, const struct media_metadata *metadata)
++{
++    struct media_attribute *attr;
++    PROPVARIANT prop = {0};
++    LPWSTR string;
++    WCHAR format[39];
++    unsigned int i;
++
++    if (metadata->duration)
++    {
++        prop.vt = VT_UI8;
++        prop.uhVal.QuadPart = metadata->duration;
++        add_property(handler, &PKEY_Media_Duration, &prop);
++    }
++    add_uint32(handler, &PKEY_Audio_EncodingBitrate, metadata->audio_bitrate);
++    add_uint32(handler, &PKEY_Audio_ChannelCount, metadata->channels);
++    add_uint32(handler, &PKEY_Audio_SampleRate, metadata->sample_rate);
++    add_uint32(handler, &PKEY_Audio_SampleSize, metadata->sample_size);
++    if (metadata->format_tag)
++    {
++        swprintf(format, ARRAY_SIZE(format), L"{%08X-0000-0010-8000-00AA00389B71}", metadata->format_tag);
++        prop.vt = VT_LPWSTR;
++        prop.pwszVal = format;
++        add_property(handler, &PKEY_Audio_Format, &prop);
++    }
++    if (metadata->video)
++    {
++        add_uint32(handler, &PKEY_Video_FrameWidth, metadata->width);
++        add_uint32(handler, &PKEY_Video_FrameHeight, metadata->height);
++        add_uint32(handler, &PKEY_Video_FrameRate, metadata->frame_rate);
++        add_uint32(handler, &PKEY_Video_TotalBitrate, metadata->bitrate);
++    }
++    prop.vt = VT_BOOL;
++    prop.boolVal = metadata->protected ? VARIANT_TRUE : VARIANT_FALSE;
++    add_property(handler, &PKEY_DRM_IsProtected, &prop);
++
++    for (i = 0; i < ARRAY_SIZE(tags); ++i)
++    {
++        if (!(attr = media_metadata_find(metadata, tags[i].name))) continue;
++        if (tags[i].vt == VT_UI4)
++        {
++            if (attr->type == MEDIA_ATTRIBUTE_DWORD) add_uint32(handler, tags[i].key, *(DWORD *)attr->value);
++            else if (attr->type == MEDIA_ATTRIBUTE_STRING)
++                add_uint32(handler, tags[i].key, wcstoul((WCHAR *)attr->value, NULL, 10));
++            continue;
++        }
++        if (attr->type != MEDIA_ATTRIBUTE_STRING) continue;
++        string = (WCHAR *)attr->value;
++        prop.vt = tags[i].vt;
++        if (prop.vt == VT_LPWSTR) prop.pwszVal = string;
++        else
++        {
++            prop.calpwstr.cElems = 1;
++            prop.calpwstr.pElems = &string;
++        }
++        add_property(handler, tags[i].key, &prop);
++        /* Windows 7 gives the artist of these formats only */
++        if (tags[i].key == &PKEY_Author && (handler->formats & (MEDIA_FORMAT_ASF | MEDIA_FORMAT_MPEG_AUDIO)))
++            add_property(handler, &PKEY_Music_Artist, &prop);
++    }
++}
++
++static struct property_handler *impl_from_IInitializeWithStream(IInitializeWithStream *iface)
++{
++    return CONTAINING_RECORD(iface, struct property_handler, IInitializeWithStream_iface);
++}
++
++static HRESULT WINAPI initialize_QueryInterface(IInitializeWithStream *iface, REFIID riid, void **obj)
++{
++    struct property_handler *handler = impl_from_IInitializeWithStream(iface);
++
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(riid), obj);
++
++    if (IsEqualIID(riid, &IID_IUnknown) || IsEqualIID(riid, &IID_IInitializeWithStream))
++        *obj = &handler->IInitializeWithStream_iface;
++    else if (IsEqualIID(riid, &IID_IPropertyStore))
++        *obj = &handler->IPropertyStore_iface;
++    else if (IsEqualIID(riid, &IID_IPropertyStoreCapabilities))
++        *obj = &handler->IPropertyStoreCapabilities_iface;
++    else
++    {
++        WARN("Unsupported interface %s.\n", debugstr_guid(riid));
++        *obj = NULL;
++        return E_NOINTERFACE;
++    }
++
++    IUnknown_AddRef((IUnknown *)*obj);
++    return S_OK;
++}
++
++static ULONG WINAPI initialize_AddRef(IInitializeWithStream *iface)
++{
++    return InterlockedIncrement(&impl_from_IInitializeWithStream(iface)->refcount);
++}
++
++static ULONG WINAPI initialize_Release(IInitializeWithStream *iface)
++{
++    struct property_handler *handler = impl_from_IInitializeWithStream(iface);
++    ULONG refcount = InterlockedDecrement(&handler->refcount);
++
++    if (!refcount)
++    {
++        while (handler->count) PropVariantClear(&handler->properties[--handler->count].value);
++        free(handler);
++    }
++    return refcount;
++}
++
++static HRESULT read_stream(void *context, ULONGLONG offset, void *data, DWORD size, DWORD *ret_size)
++{
++    LARGE_INTEGER pos;
++    HRESULT hr;
++
++    pos.QuadPart = offset;
++    if (FAILED(hr = IStream_Seek((IStream *)context, pos, STREAM_SEEK_SET, NULL))) return hr;
++    return IStream_Read((IStream *)context, data, size, ret_size);
++}
++
++static HRESULT WINAPI initialize_Initialize(IInitializeWithStream *iface, IStream *stream, DWORD mode)
++{
++    struct property_handler *handler = impl_from_IInitializeWithStream(iface);
++    struct media_reader reader = {read_stream, stream};
++    struct media_metadata metadata;
++    LARGE_INTEGER zero = {0};
++    ULARGE_INTEGER size;
++    HRESULT hr;
++
++    TRACE("%p, %p, %#lx.\n", iface, stream, mode);
++
++    if (!stream) return E_INVALIDARG;
++    if (handler->initialized) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
++    if (FAILED(hr = IStream_Seek(stream, zero, STREAM_SEEK_END, &size))) return hr;
++
++    reader.size = size.QuadPart;
++    if (FAILED(hr = media_metadata_read(&metadata, &reader, handler->formats))) return hr;
++    if (hr == S_FALSE) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++
++    fill_properties(handler, &metadata);
++    media_metadata_clear(&metadata);
++    handler->initialized = TRUE;
++    return S_OK;
++}
++
++static const IInitializeWithStreamVtbl initialize_vtbl =
++{
++    initialize_QueryInterface,
++    initialize_AddRef,
++    initialize_Release,
++    initialize_Initialize,
++};
++
++static struct property_handler *impl_from_IPropertyStore(IPropertyStore *iface)
++{
++    return CONTAINING_RECORD(iface, struct property_handler, IPropertyStore_iface);
++}
++
++static HRESULT WINAPI store_QueryInterface(IPropertyStore *iface, REFIID riid, void **obj)
++{
++    return initialize_QueryInterface(&impl_from_IPropertyStore(iface)->IInitializeWithStream_iface, riid, obj);
++}
++
++static ULONG WINAPI store_AddRef(IPropertyStore *iface)
++{
++    return initialize_AddRef(&impl_from_IPropertyStore(iface)->IInitializeWithStream_iface);
++}
++
++static ULONG WINAPI store_Release(IPropertyStore *iface)
++{
++    return initialize_Release(&impl_from_IPropertyStore(iface)->IInitializeWithStream_iface);
++}
++
++static HRESULT WINAPI store_GetCount(IPropertyStore *iface, DWORD *count)
++{
++    TRACE("%p, %p.\n", iface, count);
++
++    if (!count) return E_POINTER;
++    *count = impl_from_IPropertyStore(iface)->count;
++    return S_OK;
++}
++
++static HRESULT WINAPI store_GetAt(IPropertyStore *iface, DWORD index, PROPERTYKEY *key)
++{
++    struct property_handler *handler = impl_from_IPropertyStore(iface);
++
++    TRACE("%p, %lu, %p.\n", iface, index, key);
++
++    if (!key) return E_POINTER;
++    if (index >= handler->count) return E_INVALIDARG;
++    *key = handler->properties[index].key;
++    return S_OK;
++}
++
++static HRESULT WINAPI store_GetValue(IPropertyStore *iface, REFPROPERTYKEY key, PROPVARIANT *value)
++{
++    struct property_handler *handler = impl_from_IPropertyStore(iface);
++    DWORD i;
++
++    TRACE("%p, %s, %p.\n", iface, debugstr_propkey(key), value);
++
++    if (!value) return E_POINTER;
++    PropVariantInit(value);
++    for (i = 0; i < handler->count; ++i)
++        if (IsEqualPropertyKey(*key, handler->properties[i].key))
++            return PropVariantCopy(value, &handler->properties[i].value);
++    return S_OK;
++}
++
++static HRESULT WINAPI store_SetValue(IPropertyStore *iface, REFPROPERTYKEY key, REFPROPVARIANT value)
++{
++    FIXME("%p, %s, %p: writing is not supported.\n", iface, debugstr_propkey(key), value);
++    return STG_E_ACCESSDENIED;
++}
++
++static HRESULT WINAPI store_Commit(IPropertyStore *iface)
++{
++    TRACE("%p.\n", iface);
++    return STG_E_ACCESSDENIED;
++}
++
++static const IPropertyStoreVtbl store_vtbl =
++{
++    store_QueryInterface,
++    store_AddRef,
++    store_Release,
++    store_GetCount,
++    store_GetAt,
++    store_GetValue,
++    store_SetValue,
++    store_Commit,
++};
++
++static struct property_handler *impl_from_IPropertyStoreCapabilities(IPropertyStoreCapabilities *iface)
++{
++    return CONTAINING_RECORD(iface, struct property_handler, IPropertyStoreCapabilities_iface);
++}
++
++static HRESULT WINAPI capabilities_QueryInterface(IPropertyStoreCapabilities *iface, REFIID riid, void **obj)
++{
++    return initialize_QueryInterface(&impl_from_IPropertyStoreCapabilities(iface)->IInitializeWithStream_iface, riid, obj);
++}
++
++static ULONG WINAPI capabilities_AddRef(IPropertyStoreCapabilities *iface)
++{
++    return initialize_AddRef(&impl_from_IPropertyStoreCapabilities(iface)->IInitializeWithStream_iface);
++}
++
++static ULONG WINAPI capabilities_Release(IPropertyStoreCapabilities *iface)
++{
++    return initialize_Release(&impl_from_IPropertyStoreCapabilities(iface)->IInitializeWithStream_iface);
++}
++
++static HRESULT WINAPI capabilities_IsPropertyWritable(IPropertyStoreCapabilities *iface, REFPROPERTYKEY key)
++{
++    TRACE("%p, %s.\n", iface, debugstr_propkey(key));
++    return S_FALSE;
++}
++
++static const IPropertyStoreCapabilitiesVtbl capabilities_vtbl =
++{
++    capabilities_QueryInterface,
++    capabilities_AddRef,
++    capabilities_Release,
++    capabilities_IsPropertyWritable,
++};
++
++static HRESULT create_property_handler(unsigned int formats, REFIID riid, void **obj)
++{
++    struct property_handler *handler;
++    HRESULT hr;
++
++    if (!(handler = calloc(1, sizeof(*handler)))) return E_OUTOFMEMORY;
++    handler->IInitializeWithStream_iface.lpVtbl = &initialize_vtbl;
++    handler->IPropertyStore_iface.lpVtbl = &store_vtbl;
++    handler->IPropertyStoreCapabilities_iface.lpVtbl = &capabilities_vtbl;
++    handler->refcount = 1;
++    handler->formats = formats;
++
++    hr = IInitializeWithStream_QueryInterface(&handler->IInitializeWithStream_iface, riid, obj);
++    IInitializeWithStream_Release(&handler->IInitializeWithStream_iface);
++    return hr;
++}
++
++HRESULT asf_property_handler_construct(REFIID riid, void **obj)
++{
++    return create_property_handler(MEDIA_FORMAT_ASF, riid, obj);
++}
++
++HRESULT mp3_property_handler_construct(REFIID riid, void **obj)
++{
++    return create_property_handler(MEDIA_FORMAT_MPEG_AUDIO, riid, obj);
++}
++
++HRESULT riff_property_handler_construct(REFIID riid, void **obj)
++{
++    return create_property_handler(MEDIA_FORMAT_RIFF, riid, obj);
++}
++
++HRESULT mp4_property_handler_construct(REFIID riid, void **obj)
++{
++    return create_property_handler(MEDIA_FORMAT_MP4, riid, obj);
++}

@@ -191,7 +191,8 @@ compile "$out/direct-drawing-test.exe" "$root/tests/direct-drawing.c" -lopengl32
 compile "$out/scroll-bar-repaint-test.exe" "$root/tests/scroll-bar-repaint.c" -lgdi32 -luser32
 compile "$out/mui-file-of-module-test.exe" "$root/tests/mui-file-of-module.c" -luser32
 compile "$out/time-zone-lookup-test.exe" "$root/tests/time-zone-lookup.c"
-compile "$out/callback-context-test.exe" -municode -Wno-unused-parameter -std=gnu11 "$root/tests/callback-context.c" -luser32
+# It looks at 32-bit registers.
+[[ ${MINGW_CC:-} == x86_64-* ]] || compile "$out/callback-context-test.exe" -municode -Wno-unused-parameter -std=gnu11 "$root/tests/callback-context.c" -luser32
 compile "$out/handle-groups-test.exe" -municode "$root/tests/handle-groups.c" -luser32
 compile "$out/metrics-cache-test.exe" "$root/tests/metrics-cache.c" -municode -lgdi32 -luser32
 compile "$out/font-cache-test.exe" "$root/tests/font-cache.c" -municode -lgdi32 -luser32

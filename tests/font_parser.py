@@ -37,8 +37,8 @@ header = '''#include <windows.h>
 #define E_PROP_ID_UNSUPPORTED ((HRESULT)0x80070490)
 /* The tests check the sizes of the shells other than XP. */
 enum { WIN4WINE_SHELL_XP, WIN4WINE_SHELL_OTHER };
-static int win4wine_shell(void) { return WIN4WINE_SHELL_OTHER; }
-static BOOL theme_names_equal(const WCHAR *a, const WCHAR *b)
+__attribute__((unused)) static int win4wine_shell(void) { return WIN4WINE_SHELL_OTHER; }
+__attribute__((unused)) static BOOL theme_names_equal(const WCHAR *a, const WCHAR *b)
 {
     return CompareStringOrdinal(a, -1, b, -1, TRUE) == CSTR_EQUAL;
 }
