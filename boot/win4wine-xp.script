@@ -44,8 +44,11 @@ fun marked (place)
 fun find_shell (last)
     {
     name = "";
+    // The session that ends, where another shell was chosen in it: that one is for the next start.
+    if (ending)
+        name = marked("../../../../../run/win4wine-shutdown-");
     // From /boot, while the disk may still be locked (boot/initramfs/init-top).
-    if (!ending)
+    else
         name = marked("../../../../../run/win4wine-boot-screen/");
     // Later the root file system is there.
     if (name == "")

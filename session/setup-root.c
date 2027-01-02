@@ -317,6 +317,9 @@ static bool seat_with(const char *session, char *text, size_t size)
 /* The same for the first seconds, when an encrypted disk is still locked and
  * only /boot can be read (boot/initramfs/init-top). boot/install.sh makes it. */
 #define BOOT_SHELL "/boot/win4wine-shell"
+/* The shutdown screen is that of the session that runs, which at a switch is still the old shell's: one named
+ * after it, until that session ends (greeter/last-picture.c) or the computer does. */
+#define RUNNING "/run/win4wine-shutdown-"
 
 /* No boot screens of win4wine: nothing to do. Their loss does not stop a
  * switch of shells, so a failure is only told. */
@@ -328,9 +331,24 @@ static bool boot_screen(const char *shell)
         0x5e, 0xab, 0x3f, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82,
     };
     char path[256], text[64];
-    bool ok = true;
+    const char *before = NULL;
+    bool ok = true, running = false;
     if (!exists(MARKS))
         return true;
+    for (size_t i = 0; i < sizeof(SHELLS) / sizeof(SHELLS[0]); i++) {
+        snprintf(path, sizeof(path), MARKS "%s.png", SHELLS[i].greeter);
+        if (exists(path))
+            before = SHELLS[i].greeter;
+        snprintf(path, sizeof(path), RUNNING "%s.png", SHELLS[i].greeter);
+        running = running || exists(path);
+    }
+    if (before && !running && strcmp(before, shell)) {
+        snprintf(path, sizeof(path), RUNNING "%s.png", before);
+        if (!put_bytes(path, png, sizeof(png))) {
+            fail(path);
+            ok = false;
+        }
+    }
     snprintf(path, sizeof(path), MARKS "%s.png", shell);
     if (!put_bytes(path, png, sizeof(png))) {
         fail(path);
