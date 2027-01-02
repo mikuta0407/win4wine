@@ -208,6 +208,22 @@ static void begin(void)
         ros_add_action(screen, ROS_IDS_HIBERNATE, ROS_IDS_HIBERNATE_DESC);
 }
 
+/* The session menu (sessions.h). */
+static const char *user(void)
+{
+    return waiting || screen->message || screen->page == ROS_SHUTDOWN ? NULL : screen->user->str;
+}
+
+static gboolean japanese(void)
+{
+    return screen->assets->language == 0x411;
+}
+
+static const SessionStyle session_style = {
+    .font = "Tahoma, sans-serif", .text = 0xffffffff, .shadow = 0x80000000,
+    .face = 0xffd4d0c8, .edge = 0xff404040, .item = 0xff000000, .hot = 0xff0a246a, .hot_text = 0xffffffff,
+};
+
 int main(int argc, char **argv)
 {
     static const GOptionEntry options[] = {
@@ -220,6 +236,7 @@ int main(int argc, char **argv)
         .config = ROS_CONFIG, .unavailable = "the logon screen is not available", .cursor_theme = "win4wine-reactos",
         .options = options, .open = open_files, .begin = begin, .render = render, .caret = caret, .key = key,
         .press = press, .release = release, .ldm = {answer_prompt, log_message, on_complete},
+        .sessions = &session_style, .user = user, .japanese = japanese,
     };
     return greeter_run(&reactos, argc, argv);
 }

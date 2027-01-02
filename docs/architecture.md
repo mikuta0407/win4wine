@@ -682,6 +682,10 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 - `xp-greeter`（`greeter/xp-greeter.c`）は LightDM の greeter です。利用者の XP の logonui.exe・msgina.dll・winlogon.exe などから、
   画像と文字列を PE の資源として読みます（コードは動かしません）。画面は `greeter/welcome.c` が cairo と Pango で描きます。
+- 画面の右上には、入っているセッションを選ぶメニューがあります（`greeter/sessions.c`。4 つの画面に共通）。Windows には無い、win4wine のものです。
+  シェルが動かなくなったときに別のセッションに入れるようにするためです。選んだセッションは次のログオン 1 回だけに使い、選ばなければ
+  これまでと同じセッションになります（同じシェルの X11 と Wayland の選択だけは、LightDM の記録から次も使います）。
+  セッションが 1 つだけのときと、画面の前にダイアログがあるときは出ません。キーボードでは F9 で開きます。
 - 必要なファイルが無ければ、LightDM に接続する前に通常の greeter（lightdm-gtk-greeter）に切り替えます。
 - ログオン中とログオフ中の XP の画面は、セッションの中で `xp-splash`（`greeter/xp-splash.c`）が出します。シェルが起動するまでは、
   XP が起動中に出す大きな「welcome」だけの画面です。greeter を入れていなければ、このチェックアウトの `.local/assets` から描きます。

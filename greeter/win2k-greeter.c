@@ -332,6 +332,22 @@ static void begin(void)
     w2k_set_actions(screen, FALSE, ldm_can_suspend(), ldm_can_hibernate());
 }
 
+/* The session menu (sessions.h). */
+static const char *user(void)
+{
+    return waiting || leaving || screen->message || screen->page == W2K_SHUTDOWN ? NULL : screen->user->str;
+}
+
+static gboolean japanese(void)
+{
+    return screen->assets->language == 0x411;
+}
+
+static const SessionStyle session_style = {
+    .font = "Tahoma, MS UI Gothic, sans-serif", .text = 0xffffffff, .underline = TRUE,
+    .face = 0xffffffff, .edge = 0xff808080, .item = 0xff0033cc, .hot = 0xffe8eefa, .hot_text = 0xff0033cc,
+};
+
 int main(int argc, char **argv)
 {
     static const GOptionEntry options[] = {
@@ -344,6 +360,7 @@ int main(int argc, char **argv)
         .config = W2K_CONFIG, .unavailable = "the logon screen is not available", .cursor_theme = "win4wine-win2k",
         .options = options, .open = open_files, .begin = begin, .render = render, .caret = caret, .key = key,
         .motion = motion, .press = press, .release = release, .ldm = {answer_prompt, log_message, on_complete},
+        .sessions = &session_style, .user = user, .japanese = japanese,
     };
     return greeter_run(&win2k, argc, argv);
 }
