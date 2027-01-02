@@ -634,9 +634,8 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   動詞を実行しないので、XP と同じ `linuxcols.dll` のメニュー ハンドラーを `C:\xp\linux-apps` に置き、フォルダ、ドライブ、
   背景に出します。
 - サウンド: XP と Windows 7 のセッションでは、supervisor が `playsound.exe`（`session/playsound.c`）でサウンド スキームの音を
-  鳴らします。起動してから最初のログオン（カーネルの boot id を状態のフォルダの `boot-id` と比べます）は起動音（XP は
-  `SystemStart`、Windows 7 は `imageres.dll` の起動音）、2 回目からは `WindowsLogon`、ログオフは `WindowsLogoff`、
-  シャットダウンと再起動は `SystemExit` です（Windows 7 では、ログオフも含めて explorer が自分で `SystemExit` を鳴らすので、supervisor は鳴らしません。Windows 7 のロックと解除の音は上の「スクリーンセーバーとロック画面」）。メッセージ ボックスと MessageBeep は Wine の `message-beep-sound-scheme` がスキームの音
+  鳴らします。起動してから最初のログオン（カーネルの boot id を状態のフォルダの `boot-id` と比べます）は `SystemStart`、2 回目からは `WindowsLogon`、ログオフは `WindowsLogoff`、
+  シャットダウンと再起動は `SystemExit` です（Windows 7 では explorer が自分で、ログオンのたびに `imageres.dll` の起動音を、ログオフ、シャットダウン、再起動で `SystemExit` を鳴らすので、supervisor は鳴らしません。Windows 7 のロックと解除の音は上の「スクリーンセーバーとロック画面」）。メッセージ ボックスと MessageBeep は Wine の `message-beep-sound-scheme` がスキームの音
   （`SystemHand` など）にします。ReactOS の prefix にはスキームが無いので、ReactOS は X のベルのままです。
 - XP の部品: XP のセッションでは、`w4w extract` が利用者の CD から次のものも取り出し、`w4w extras` と
   `w4w xp-components` が入れます（LunaticOS から）。Jet 4.0 と ADO（データベースを使う XP の時代のプログラムのため）、

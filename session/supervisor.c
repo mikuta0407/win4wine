@@ -1015,7 +1015,7 @@ static void start_shares(void)
 }
 
 /* An event of XP's, Windows 7's or Windows 2000's sound scheme, as they play
- * it (or "--startup", Windows 7's startup sound; session/playsound.c). */
+ * it (session/playsound.c). */
 static Proc *play_sound(const char *event)
 {
     char *player = bridge("playsound.exe");
@@ -1031,11 +1031,14 @@ static Proc *play_sound(const char *event)
 }
 
 /* The sound of a logon: the startup sound at the first logon since the
- * machine started (Windows 7's own, from imageres.dll), the logon sound at
- * the others, as XP and Windows 7 play them. The kernel's boot id tells the
- * first one: the state folder keeps the last one seen. */
+ * machine started, the logon sound at the others, as XP plays them. The
+ * kernel's boot id tells the first one: the state folder keeps the last one
+ * seen. Windows 7's explorer plays its startup sound itself at each logon
+ * (PlaySound's trace). */
 static void play_logon_sound(void)
 {
+    if (S.win7)
+        return;
     char *boot = read_text("/proc/sys/kernel/random/boot_id");
     char *stamp = path(S.state, "boot-id", NULL);
     char *seen = read_text(stamp);
@@ -1043,7 +1046,7 @@ static void play_logon_sound(void)
     if (boot)
         g_file_set_contents(stamp, boot, -1, NULL);
     /* Windows 2000 has no logon sound: it plays Start Windows at each logon. */
-    play_sound(S.win2k || (first && !S.win7) ? "SystemStart" : !first ? "WindowsLogon" : "--startup");
+    play_sound(S.win2k || first ? "SystemStart" : "WindowsLogon");
     g_free(boot);
     g_free(seen);
     g_free(stamp);

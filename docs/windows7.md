@@ -412,9 +412,8 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
 - 「バージョン情報」（`ShellAbout`）は、どのプログラムでも Windows 7 のものが開きます
   （Wine の `comctl32-win7-shell-controls-in-programs`、`kernelbase-win7-about-version`）。使用者の名前は、レジストリに
   無ければ `w4w win7` がログイン名を入れます。
-- サウンド: XP のシェルと同じく、ログオン、ログオフ、終了（シャットダウンと再起動）でサウンド スキームの音を鳴らします
-  （`session/playsound.c`）。起動してから最初のログオンは Windows 7 の起動音（`imageres.dll` のもの。「サウンド」の
-  「Windows スタートアップのサウンドを再生する」が切ってあれば鳴らしません）、2 回目からはログオンの音です。
+- サウンド: ログオンのたびに Windows 7 の起動音（`imageres.dll` のもの）、ログオフ、シャットダウン、再起動で `SystemExit` が鳴ります。
+  どちらも explorer が自分で鳴らします（supervisor も鳴らすと音が重なります）。
   メッセージ ボックスと MessageBeep はスキームの音を鳴らします（Wine の `message-beep-sound-scheme`。前は X のベル）。
 - 日本語入力は XP のシェルと同じ fcitx5 + Mozc です。入力モード（「あ」など）は通知領域に出て、Wine のアプリでは窓の中で
   変換します。
