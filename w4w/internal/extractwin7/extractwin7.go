@@ -45,7 +45,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 52
+const ExtractVersion = 53
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -294,8 +294,8 @@ const (
 // for those arrows). And the raster fonts of the console's Properties: the
 // OEM font and those that it loads for the code page.
 var fonts = map[string]*regexp.Regexp{
-	"ja": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|segui(sb|sym)\.ttf|consola` + word + `?\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|meiryo` + word + `*\.ttc|msgothic\.ttc|marlett\.ttf|vga932\.fon|app932\.fon)$`),
-	"en": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|segui(sb|sym)\.ttf|consola` + word + `?\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|marlett\.ttf|vgaoem\.fon|dosapp\.fon|[ce]ga[48]0woa\.fon)$`),
+	"ja": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|segui(sb|sym)\.ttf|consola` + word + `?\.ttf|calibri` + word + `?\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|meiryo` + word + `*\.ttc|msgothic\.ttc|marlett\.ttf|vga932\.fon|app932\.fon)$`),
+	"en": regexp.MustCompile(`^(segoeui` + word + `*\.ttf|segui(sb|sym)\.ttf|consola` + word + `?\.ttf|calibri` + word + `?\.ttf|tahoma` + word + `*\.ttf|micross\.ttf|marlett\.ttf|vgaoem\.fon|dosapp\.fon|[ce]ga[48]0woa\.fon)$`),
 }
 
 // fontComponents: the components of those fonts: only their names in the
@@ -303,7 +303,7 @@ var fonts = map[string]*regexp.Regexp{
 // (`w4w win7`). Their other values (font substitutes, the console's
 // font) are left out.
 var fontComponents = []string{"microsoft-windows-font-truetype-segoeui", "microsoft-windows-font-truetype-tahoma",
-	"microsoft-windows-font-truetype-consolas",
+	"microsoft-windows-font-truetype-consolas", "microsoft-windows-font-truetype-calibri",
 	"microsoft-windows-f..-microsoftsansserif", "microsoft-windows-font-truetype-meiryo",
 	"microsoft-windows-f..truetype-meiryobold", "microsoft-windows-font-truetype-msgothic"}
 
@@ -351,6 +351,9 @@ type appGroup struct {
 // with the 32-bit one). Not its network sharing, DRM and disc encoder.
 // console: the management console with Services (servdeps.dll: the
 // Dependencies tab of a service) and Device Manager.
+// gadgets, gadgets-engine: the desktop gadgets, which the user turns on
+// (win7/gadgets.go): the program (and gadgetComponents) and the parts of
+// Internet Explorer 8 that show them.
 // shortcuts: only the Start menu items of these components that open
 // these programs (Notepad and Windows Explorer in Accessories), which are
 // Wine's own program of the same name or the session's shell: none of
@@ -378,7 +381,43 @@ var apps = []appGroup{
 		"mspbde40.dll", "mstext40.dll", "msxbde40.dll", "expsrv.dll", "vbajet32.dll")},
 	{"media", append(archApps("amd64", mediaPlayer...), archApps("wow64", mediaPlayer...)...)},
 	{"console", archApps("amd64", "mmc.exe", "mmcndmgr.dll", "filemgmt.dll", "services.msc", "servdeps.dll", "devmgr.dll")},
+	{"gadgets", archApps("amd64", "sidebar.exe")},
+	{engineGroup, archApps("amd64",
+		"mshtml.dll", "mshtml.tlb", "jscript.dll", "vbscript.dll", "iertutil.dll", "ieframe.dll", "ieui.dll", "urlmon.dll",
+		"wininet.dll", "mshtmled.dll", "imgutil.dll", "pngfilt.dll", "iepeers.dll", "dxtrans.dll", "dxtmsft.dll",
+		"msls31.dll", "msfeeds.dll", "msxml3.dll", "msxml3r.dll")},
 	{shortcutsGroup, archApps("amd64", "notepad.exe", "explorer.exe")},
+}
+
+// engineGroup: of its components, only the files named in apps are kept.
+const engineGroup = "gadgets-engine"
+
+// gadgetComponents: the gadgets that need no service on the network, and
+// their strings. (Weather, Currency and Feed Headlines show what Microsoft's
+// servers gave them, which are gone, and the feeds of Internet Explorer.)
+var gadgetComponents = []string{
+	"microsoft-windows-gadgets-clock", "microsoft-windows-g..ets-clock.resources",
+	"microsoft-windows-gadgets-cpu", "microsoft-windows-gadgets-cpu.resources",
+	"microsoft-windows-gadgets-calendar", "microsoft-windows-g..-calendar.resources",
+	"microsoft-windows-g..ets-slideshowgadget", "microsoft-windows-g..howgadget-insidebar",
+	"microsoft-windows-g..howgadget-ondesktop", "microsoft-windows-g..howgadget.resources",
+	"microsoft-windows-g..picturepuzzlegadget", "microsoft-windows-g..zlegadget.resources"}
+
+// keptFile: NAME (in lower case), a file of a component of GROUP, is installed.
+func keptFile(group, name string) bool {
+	switch group {
+	case "gadgets":
+		return !strings.HasSuffix(name, ".ptxml") && name != "sbunattend.exe"
+	case engineGroup:
+		name = strings.TrimSuffix(name, ".mui")
+		for _, g := range apps {
+			if g.group == group && slices.ContainsFunc(g.files, func(f app) bool { return f.name == name }) {
+				return true
+			}
+		}
+		return false
+	}
+	return !strings.HasSuffix(name, appSkip)
 }
 
 // mediaPlayer: a file of each of Windows Media Player's components.
@@ -554,7 +593,7 @@ func stringsFile(name string) string {
 
 // appComponents are {(group, arch, component): its manifest's image path}
 // of apps: for each file, the newest component that holds it and the
-// newest of its strings.
+// newest of its strings; and the newest of gadgetComponents.
 func appComponents(paths *omap.Map[string, string], langDir string) *omap.Map[appKey, string] {
 	folders := map[string][]folderEntry{}
 	manifestDir := map[string]string{}
@@ -617,6 +656,24 @@ func appComponents(paths *omap.Map[string, string], langDir string) *omap.Map[ap
 				}
 			}
 		}
+	}
+	for _, component := range gadgetComponents {
+		language := "_none_"
+		if strings.HasSuffix(component, ".resources") {
+			language = marker
+		}
+		var stems []string
+		for stem := range manifestDir {
+			if strings.HasPrefix(stem, "amd64_"+component+"_31bf3856ad364e35_") && strings.Contains(stem, language) {
+				stems = append(stems, stem)
+			}
+		}
+		if len(stems) == 0 {
+			panic(exit.Fail("Not in this Windows 7 image: the component %s", component))
+		}
+		stem := sortByVersion(stems)[len(stems)-1]
+		real, _ := paths.Get(manifestDir[stem])
+		found.Set(appKey{"gadgets", "amd64", stem}, real)
 	}
 	return found
 }
@@ -858,7 +915,7 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 		prefix := "windows/winsxs/" + key.stem + "/"
 		for path, real := range paths.All() {
 			// shortcuts: the manifest only (the items' names are shell32's strings)
-			if strings.HasPrefix(path, prefix) && !strings.HasSuffix(path, appSkip) && key.group != shortcutsGroup {
+			if strings.HasPrefix(path, prefix) && keptFile(key.group, filepath.Base(path)) && key.group != shortcutsGroup {
 				s.wanted.Set(real, "apps/"+key.group+"/"+key.arch+"/"+key.stem+"/"+filepath.Base(real))
 			}
 		}

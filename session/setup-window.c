@@ -33,7 +33,7 @@ enum { ICON = 1 };
 
 enum {
     ID_TABS = 100, ID_HEAD, ID_VERSION, ID_NEW, ID_LATEST, ID_NOTES, ID_UPDATE, ID_CHECK, ID_DAILY, ID_MASTER,
-    ID_LIST, ID_X11, ID_WAYLAND, ID_SWITCH, ID_NEXT, ID_ADD,
+    ID_LIST, ID_X11, ID_WAYLAND, ID_SWITCH, ID_NEXT, ID_ADD, ID_GADGETS,
     ID_KIND, ID_ISO, ID_BROWSE, ID_FOUND, ID_AFTER,
     ID_BAR, ID_TEXT, ID_LOG,
     ID_STATE = 200, /* five of them, and their texts */
@@ -680,6 +680,9 @@ static void make_shell_page(HWND page)
     label(page, T("ログイン画面も、選んだシェルのものに変更されます。ファイルとシェルに依存しないアプリケーションと設定は共通です。",
                   "The login screen changes to the chosen shell's too. Files, and the programs and settings that do not belong to a shell, are the same in all of them."),
           16, 212, 490, 40, 0);
+    check_box(page, T("Windows 7 でデスクトップ ガジェットを使う（次のログインから）",
+                      "Use Windows 7's desktop gadgets (from the next login)"), 16, 256, 490, ID_GADGETS);
+    EnableWindow(GetDlgItem(page, ID_GADGETS), FALSE);
 }
 
 static int selected_shell(void)
@@ -731,6 +734,9 @@ static void show_status(const struct reply *reply)
     SetDlgItemTextW(pages[0], ID_VERSION, text);
     CheckDlgButton(pages[0], ID_DAILY, number(reply, "daily"));
     CheckDlgButton(pages[0], ID_MASTER, number(reply, "master"));
+    /* (only where Windows 7 is set up, with their files) */
+    EnableWindow(GetDlgItem(pages[1], ID_GADGETS), value(reply, "gadgets", text, ARRAYSIZE(text)));
+    CheckDlgButton(pages[1], ID_GADGETS, number(reply, "gadgets"));
     value(reply, "current", in_use, ARRAYSIZE(in_use));
     value(reply, "display", text, ARRAYSIZE(text));
     on_wayland = !wcscmp(text, L"wayland");
@@ -945,6 +951,9 @@ static INT_PTR CALLBACK main_procedure(HWND hwnd, UINT message, WPARAM wparam, L
             ask(hwnd, LOWORD(wparam) == ID_MASTER ? OP_SETTINGS : 0, L"settings", "daily",
                 IsDlgButtonChecked(pages[0], ID_DAILY) ? L"1" : L"0", "master",
                 IsDlgButtonChecked(pages[0], ID_MASTER) ? L"1" : L"0", NULL);
+            break;
+        case ID_GADGETS:
+            ask(hwnd, 0, L"settings", "gadgets", IsDlgButtonChecked(pages[1], ID_GADGETS) ? L"1" : L"0", NULL);
             break;
         case ID_X11:
         case ID_WAYLAND:

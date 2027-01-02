@@ -68,7 +68,7 @@ class UpdateMedia(unittest.TestCase):
         return done.returncode, (done.stdout + done.stderr).strip()
 
     def test_tool_goes_back(self):
-        self.extracted('win7', self.version - 1, self.top / 'gone.iso')
+        self.extracted('win7', self.version - 2, self.top / 'gone.iso')
         for detached in (False, True):
             with self.subTest(detached=detached):
                 self.git('checkout', '-q', *(['--detach'] if detached else []), 'master')
@@ -84,7 +84,7 @@ class UpdateMedia(unittest.TestCase):
                          f'The update needs the Windows 7 ISO. Put it here and update again: {self.top}/gone.iso')
 
     def test_terminal(self):
-        self.extracted('win7', self.version - 1, self.top / 'gone.iso')
+        self.extracted('win7', self.version - 2, self.top / 'gone.iso')
         code, said = self.run_setup('win7')
         self.assertEqual((code, said), (2, f'This version needs more files from the ISO (it was {self.top}/gone.iso): '
                                         'give it with --media. Nothing was changed.'))
@@ -92,7 +92,8 @@ class UpdateMedia(unittest.TestCase):
 
     def test_goes_on(self):
         iso = self.put(self.top / 'here.iso', '')
-        for shell, version, path in (('win7', self.version, None), ('win7', self.version - 1, iso), ('win2k', 49, None)):
+        for shell, version, path in (('win7', self.version, None), ('win7', self.version - 2, iso), ('win2k', 49, None),
+                                     ('win7', 52, None)):
             with self.subTest(shell=shell, version=version):
                 shutil.rmtree(self.checkout / '.local/assets-win7', ignore_errors=True)
                 self.extracted(shell, version, path)

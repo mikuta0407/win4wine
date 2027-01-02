@@ -24,7 +24,7 @@ const (
 	// shellPath: the session's shell, Windows 7's explorer.exe.
 	shellPath = `C:\w7\w7-explorer.exe`
 	// VERSION: bump when the registry settings below change; stage then applies them again.
-	VERSION = 30
+	VERSION = 31
 	// Wine's own Common Controls 6 (which an earlier version of this prefix replaced).
 	sxs        = "amd64_microsoft.windows.common-controls_6595b64144ccf1df_6.0.2600.2982_none_deadbeef"
 	tempPrefix = ".w7-stage-"
@@ -213,6 +213,9 @@ func (p *prefix) overrides() {
 		p.Try("reg", "delete", `HKCU\Software\Wine\DllOverrides`, "/v", name, "/f")
 		p.reg(`HKCU\Software\Wine\AppDefaults\w7-explorer.exe\DllOverrides`, name, "native")
 	}
+	// No Gecko. Here and not in the session's environment, which would go
+	// before the desktop gadgets' own (gadgets.go).
+	p.reg(`HKCU\Software\Wine\DllOverrides`, "mshtml", "")
 	p.reg(`HKCU\Software\Wine\AppDefaults\dllhost.exe\DllOverrides`, "comctl32", "builtin")
 	for _, vs := range [][2]string{{"/reg:64", "system32"}, {"/reg:32", "syswow64"}} {
 		p.Run("reg", "add", `HKCR\CLSID\`+proxyClsid+`\InProcServer32`, "/ve", "/t", "REG_EXPAND_SZ",

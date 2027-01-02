@@ -1127,6 +1127,9 @@ func apps(p *prefix, assets string) {
 	if files.IsDir(filepath.Join(assets, "apps")) {
 		for _, info := range appInfos(assets) {
 			group := stem(info)
+			if optional(group) {
+				continue
+			}
 			data := jsonfile.Read(info)
 			var overrides, programs []string
 			for _, f := range data["files"].([]any) {
@@ -1229,6 +1232,9 @@ func newLinks(p *prefix, assets string) {
 	var groups []string // the first group of apps that has each shortcut
 	if files.IsDir(filepath.Join(assets, "apps")) {
 		for _, info := range appInfos(assets) {
+			if optional(stem(info)) {
+				continue
+			}
 			for _, it := range shortcutsOf(info) {
 				if _, ok := linkPath(p, it.(jsonfile.Object)); ok {
 					group := stem(info)
