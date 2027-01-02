@@ -87,13 +87,21 @@ func unhex(s string) []byte {
 }
 
 // Fixes to ReactOS 0.4.16's own DLLs, applied to C:\ros\native before they
-// are placed (fixDLLs): shell32.dll's
-// CChangeNotifyServer::ShouldNotify no longer sends SHCNE_DRIVEADD to every
-// window.
+// are placed (fixDLLs), in this order: a prefix may have those of an earlier
+// version. shell32.dll's CChangeNotifyServer::ShouldNotify no longer sends
+// SHCNE_DRIVEADD to every window; then the Japanese heading of the column with
+// the files' names is "名前" instead of "作成者" (author; string 7 of ja-JP.rc),
+// with the rest of its string table moved up.
 var fixes = []fix{
 	{"shell32", "88858710130e8e97eecfc246e61dd1aaf45b410718f4b818be39a9a69a01cf72",
 		[]change{{0x15ee0, unhex("81e2e081050c"), unhex("81e2e080050c")}},
 		"bd0ca5fa32731b2affb9c4cf6040edac5899b05b3d2694fac45a576fe1ed1d71"},
+	{"shell32", "bd0ca5fa32731b2affb9c4cf6040edac5899b05b3d2694fac45a576fe1ed1d71",
+		[]change{{0x8083de, unhex("03005c4f106205800300b530a430ba3002002e7a5e980400f466b065e5654266" +
+			"02005e5c276005000854088ab530a430ba3004007a7a4d30b95bcf9100000000"),
+			unhex("02000d544d520300b530a430ba3002002e7a5e980400f466b065e56542660200" +
+				"5e5c276005000854088ab530a430ba3004007a7a4d30b95bcf91000000000000")}},
+		"ba53bdb7c37f3b82d23cf16de4b2f0a093c1f30620e087a163a87563141e6c95"},
 }
 
 // The code pages Wine records for each language (locale_current)
