@@ -2135,9 +2135,11 @@ static bool end_requested(Proc *shell)
     show_welcome("logoff");
     wait_welcome(5);
     wait_for_update();
-    /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7
-     * play them; Windows 2000 plays it at a log off too. */
-    Proc *sound = play_sound(!strcmp(request, "logoff") && !S.win2k ? "WindowsLogoff" : "SystemExit");
+    /* Exit Windows' sound when shutting down or restarting, as XP plays
+     * it; Windows 2000 plays it at a log off too. Windows 7's explorer plays it itself
+     * (PlaySound's trace, at a log off and a shut down): another one here would be heard over it. */
+    Proc *sound = S.win7 ? NULL
+                          : play_sound(!strcmp(request, "logoff") && !S.win2k ? "WindowsLogoff" : "SystemExit");
     proc_wait(shell, 30); /* let wineboot end the applications first */
     if (sound)
         proc_wait(sound, 10); /* the log off sound ends before the session */
