@@ -24,6 +24,7 @@ static void CALLBACK check_menu(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
     int i;
     BOOL ok;
 
+    (void)msg; (void)time;
     KillTimer(hwnd, id);
     for (i = 0; i < 6; i++)
         items[i] = GetMenuState(menu, commands[i], MF_BYCOMMAND) & (MF_GRAYED | MF_DISABLED) ? '0' : '1';
