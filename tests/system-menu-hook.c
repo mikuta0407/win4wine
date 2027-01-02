@@ -21,6 +21,7 @@ static const char *step;
 
 static void CALLBACK close_menu(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
 {
+    (void)msg; (void)time;
     KillTimer(hwnd, id);
     EndMenu();
 }
