@@ -90,6 +90,7 @@ runs it as `session-cleanup-script` and `display-stopped-script`, and systemd as
 or Windows 7's "Please wait..."
 (`/etc/systemd/system/lightdm.service.d/win4wine.conf`). With several monitors of different sizes only the cursor is hidden.
 Without a Plymouth screen at shutdown, the picture goes after a second and a half, so that the computer does not wait for it.
+It also removes `/run/win4wine-shutdown-SHELL.png` when a session starts, or ends without the computer going off.
 
 "Windows is starting up..." is winlogon.exe's line 1690, in msgina's dialog with its moving strip, or on the
 Welcome screen when that is on. `greeter/install.sh` makes both from your XP files
@@ -175,6 +176,8 @@ One Plymouth theme holds the screens of XP, Windows 7 and Windows 2000. The scre
 - With win4wine's logon screens installed, the boot and shutdown screens follow the shell chosen in win4wine
   Settings (or with `greeter/install.sh`), without installing again. Without them, they are those of the
   `--shell` of the last run with `--boot-screen`.
+- After a switch in Settings, the next boot shows the new shell, but shutting down from the session that still runs
+  shows the old one's screen (`/run/win4wine-shutdown-SHELL.png`).
 - ReactOS has none: the screen stays black, with the boot's questions.
 - `/etc/win4wine/boot-screen/` says which shell it is. The boot image cannot read it, so on Debian and Ubuntu,
   with a `/boot` of its own (ext2, ext3 or ext4), a small script in the boot image reads `/boot/win4wine-shell`,
