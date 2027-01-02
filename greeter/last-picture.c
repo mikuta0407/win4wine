@@ -57,6 +57,8 @@
 #define PLACE PICTURE ".strip"       /* the strip of the picture shown: a struct strip and its pixels */
 #define NEXT PICTURE ".next"         /* the next X server has the screen */
 #define CLASSIC "/run/win4wine-classic.png"   /* for Plymouth's theme (boot/win4wine-xp.script) */
+/* The shell of the session, from a switch of shells to its end (session/setup-root.c). */
+#define RUNNING "/run/win4wine-shutdown-*.png"
 #define SESSION PICTURE ".session"   /* and the display's name: a session runs there */
 #define STRIP_PROPERTY "_WIN4WINE_STRIP"   /* xwin.h */
 #define CURSOR "/sys/module/vt/parameters/global_cursor_default"
@@ -593,11 +595,24 @@ static int wait_own_console(void)
     return 0;
 }
 
+/* The session whose shell RUNNING names is over: the shutdown screen is that of the shell chosen since. */
+static void forget_running(void)
+{
+    glob_t found;
+    if (glob(RUNNING, 0, NULL, &found))
+        return;
+    for (size_t i = 0; i < found.gl_pathc; i++)
+        unlink(found.gl_pathv[i]);
+    globfree(&found);
+}
+
 /* While the computer goes off, LightDM would start an X server for the next logon, which would take
  * the screen, black, until systemd ends it. LightDM waits for this program, and systemd ends both. */
 static void keep_lightdm(void)
 {
-    if (going_down())
+    if (!going_down())
+        forget_running();
+    else
         for (long until = now_ms() + 20000; now_ms() < until;)
             nap(100);
 }
@@ -735,6 +750,7 @@ int main(int argc, char **argv)
         return 0;
     if (argc == 2 && !strcmp(argv[1], "--session")) {
         session(1);
+        forget_running();
         return 0;   /* also on Wayland, without DISPLAY: LightDM starts no session after a 1 */
     }
     if (argc == 2 && !strcmp(argv[1], "--display")) {
@@ -742,8 +758,11 @@ int main(int argc, char **argv)
         return 0;
     }
     int session_ended = argc == 1 && !getenv("MAINPID");   /* not ExecStop: LightDM's script */
-    if (session_ended && !session(0))
+    if (session_ended && !session(0)) {
+        if (!getenv("DISPLAY") && !going_down())   /* a Wayland session, of which there is no picture */
+            forget_running();
         return 0;
+    }
     self[n] = 0;
     /* At shutdown LightDM and systemd run this at the same time: the second waits for the first's
      * picture to be on the screen. */

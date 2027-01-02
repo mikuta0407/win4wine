@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """greeter/last-picture.c on the logon screen's X server: it goes on moving the strip of the session's
-last picture, whichever shell's that was, in step with the other programs' clock.
+last picture, whichever shell's that was, in step with the other programs' clock. And it removes the
+running session's shutdown screen (session/setup-root.c) when that session ends.
 
   python3 tests/last_picture.py
 
@@ -23,6 +24,25 @@ FRAMES, FRAME_MS, GREY = W // 5, 20, 0x808080
 
 def frame_now():
     return int(time.monotonic() * 1000) // FRAME_MS
+
+
+class Running(unittest.TestCase):
+    """/run/win4wine-shutdown-SHELL.png: the shutdown screen of the session that runs, after a switch of shells."""
+    FILE = pathlib.Path('/run/win4wine-shutdown-xp.png')
+
+    def run_it(self, *arguments, **changes):
+        self.FILE.write_bytes(b'')
+        env = {name: value for name, value in os.environ.items() if name not in ('DISPLAY', 'MAINPID')}
+        subprocess.run([PROGRAM, *arguments], env=dict(env, **changes), check=True, timeout=10)
+        return self.FILE.exists()
+
+    def test_removed_with_the_session(self):
+        self.addCleanup(self.FILE.unlink, missing_ok=True)
+        # A session starts; a Wayland session ends.
+        self.assertFalse(self.run_it('--session'))
+        self.assertFalse(self.run_it())
+        # LightDM's session-cleanup-script after a wrong password: no session started on this display.
+        self.assertTrue(self.run_it(DISPLAY=':99'))
 
 
 class Strip(unittest.TestCase):

@@ -425,6 +425,25 @@ class SetupTool(unittest.TestCase):
         self.assertEqual(self.helper('login-screen', 'windows7-shell')[0], 2)
         self.assertEqual((self.marks(), shell.read_text()), (['reactos.png'], 'reactos\n'))
 
+    def test_shutdown_screen_of_the_running_session(self):
+        def running():
+            return sorted(p.name for p in self.system.glob('run/win4wine-shutdown-*'))
+
+        # No boot screens of win4wine: nothing of them in /run either.
+        self.assertEqual(self.helper('boot-screen', 'xp')[0], 0)
+        self.assertEqual(self.helper('boot-screen', 'win2k')[0], 0)
+        self.assertEqual(running(), [])
+        (self.system / 'etc/win4wine/boot-screen').mkdir(parents=True)
+        # The first mark, and the same shell again.
+        for _ in range(2):
+            self.assertEqual(self.helper('boot-screen', 'xp')[0], 0)
+            self.assertEqual(running(), [])
+        # At a switch the old shell's is left, and stays that at the next one.
+        for shell in ('win2k', 'reactos'):
+            self.assertEqual(self.helper('boot-screen', shell)[0], 0)
+            self.assertEqual((self.marks(), running()), ([shell + '.png'], ['win4wine-shutdown-xp.png']))
+        self.assertTrue((self.system / 'run/win4wine-shutdown-xp.png').read_bytes().startswith(b'\x89PNG'))
+
     def test_boot_screen_command(self):
         (self.system / 'etc/win4wine/boot-screen').mkdir(parents=True)
         shell = self.put(self.system / 'boot/win4wine-shell', '')
