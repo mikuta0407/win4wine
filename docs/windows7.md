@@ -514,7 +514,9 @@ Windows 7 のシェルのために足した Wine のパッチは、`wine/patches
   XComposite と組んでビルドされている必要があります（同じく `scripts/setup.sh` が入れ、`wine/build.sh` は無いと止まります）。
 - Windows Media Player 12 は、音楽と動画（MP3、WMA、WMV、AVI、MP4、MPEG）の再生、ライブラリ、再生リストに使えます。ファイルの情報
   （タイトル、アーティストなど）は Wine の mf と wmvcore が読みます（`mf-media-property-handlers`、`wmvcore-metadata-editor`）。
-  ネットワークでの共有、保護されたコンテンツ（DRM）、情報の書き込みはできません。
+  プレーヤーの一覧、フォルダーの詳細ウィンドウ、プロパティの「詳細」で MP3、WMA、WMV、MP4、M4A の情報を編集できます
+  （`mf-media-property-writing`）。種類ごとにどの項目を出すかは、ISO のマニフェストの登録から取ります。
+  ネットワークでの共有、保護されたコンテンツ（DRM）は使えません。
 - スタートメニューの「スリープ」「休止状態」は何もしません（「ロック」はロック画面を出します）。
 - スタートメニューの検索の「検索結果の続きを表示」は何も開きません（インデックスの場所の検索には Windows Search のサービスが
   要ります。サービスを止めた Windows 7 でも同じです）。
