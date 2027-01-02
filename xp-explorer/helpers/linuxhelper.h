@@ -17,8 +17,10 @@
 
 /* How long a helper gets, unless it is given another time; its own limits are shorter. */
 #define HELPER_MS 90000
-/* What a helper answers at most: a list of shares. */
+/* What a helper answers at most: a list of shares. A longer list defines it first. */
+#ifndef ANSWER_BYTES
 #define ANSWER_BYTES 65536
+#endif
 
 typedef char *(CDECL *unix_file_name)(const WCHAR *);
 
@@ -32,20 +34,35 @@ static char *unix_name(const WCHAR *path)
     return get ? get(path) : NULL;
 }
 
+/* The start of the file PATH, as a string. */
+static BOOL read_start(const WCHAR *path, char *text, DWORD size)
+{
+    DWORD done = 0;
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+
+    if (file == INVALID_HANDLE_VALUE) return FALSE;
+    ReadFile(file, text, size - 1, &done, NULL);
+    CloseHandle(file);
+    text[done] = 0;
+    return done != 0;
+}
+
 /* The user's ID, from the Linux side. */
 static BOOL user_id(unsigned long *uid)
 {
     char text[1024], *line;
-    DWORD done = 0;
-    HANDLE file = CreateFileW(L"Z:\\proc\\self\\status", GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
 
-    if (file == INVALID_HANDLE_VALUE) return FALSE;
-    ReadFile(file, text, sizeof(text) - 1, &done, NULL);
-    CloseHandle(file);
-    text[done] = 0;
+    if (!read_start(L"Z:\\proc\\self\\status", text, sizeof(text))) return FALSE;
     if (!(line = strstr(text, "\nUid:"))) return FALSE;
     *uid = strtoul(line + 5, NULL, 10);
     return TRUE;
+}
+
+/* A name that no other request has. The kernel makes a new UUID for each reader:
+ * process IDs and times are the same in two prefixes that start together. */
+static BOOL unique_name(char name[37])
+{
+    return read_start(L"Z:\\proc\\sys\\kernel\\random\\uuid", name, 37) && strlen(name) == 36;
 }
 
 /* A request's lines, "key=value" in UTF-8. */
@@ -75,9 +92,8 @@ static void add_line(struct request *request, const char *key, const WCHAR *valu
 static DWORD run_helper_for(HMODULE owner, const WCHAR *name, struct request *request, char *reply, size_t reply_size,
                             DWORD ms)
 {
-    static LONG serial;
     WCHAR script[MAX_PATH], path[MAX_PATH], answer[MAX_PATH], line[1024], *slash;
-    char unix_path[128], unix_answer[136], *helper, *text, *second;
+    char unix_path[128], unix_answer[136], unique[37], *helper, *text, *second;
     STARTUPINFOW startup = {.cb = sizeof(startup)};
     PROCESS_INFORMATION process;
     unsigned long uid;
@@ -87,12 +103,11 @@ static DWORD run_helper_for(HMODULE owner, const WCHAR *name, struct request *re
 
     size = GetModuleFileNameW(owner, script, MAX_PATH);
     if (!size || size >= MAX_PATH || !(slash = wcsrchr(script, '\\')) ||
-        slash + 1 - script + wcslen(name) >= MAX_PATH || !user_id(&uid))
+        slash + 1 - script + wcslen(name) >= MAX_PATH || !user_id(&uid) || !unique_name(unique))
         return ERROR_NO_NETWORK;
     wcscpy(slash + 1, name);
 
-    snprintf(unix_path, sizeof(unix_path), "/run/user/%lu/win4wine-%lu-%lu-%ld", uid, GetCurrentProcessId(),
-             GetTickCount(), InterlockedIncrement(&serial));
+    snprintf(unix_path, sizeof(unix_path), "/run/user/%lu/win4wine-%s", uid, unique);
     snprintf(unix_answer, sizeof(unix_answer), "%s.result", unix_path);
     swprintf(path, MAX_PATH, L"Z:%hs", unix_path);
     swprintf(answer, MAX_PATH, L"Z:%hs", unix_answer);

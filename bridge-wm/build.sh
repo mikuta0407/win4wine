@@ -12,6 +12,7 @@
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 sources=(bridge-wm session greeter prefix xp-explorer/helpers wayland/protocols resources/iso-disc.ico
+         resources/linux-update.ico resources/linux-update-ok.ico resources/linux-update-available.ico
          tests/welcome-render.c tests/ros-render.c tests/w2k-render.c tests/w7-render.c)
 state() {
     [[ -z $(git -C "$root" status --porcelain -- "${sources[@]}" 2>&1) ]] || return 1
@@ -168,6 +169,9 @@ helper smb-share session/smb-share.c gio-2.0 -I"$root/session" "$root/session/re
 # too: it has the root helper change the accounts, through pkexec.
 helper account session/account.c gio-2.0 -I"$root/session" -I"$root/greeter" "$root/session/request.c" \
     "$root/session/w4w.c" "$root/greeter/lockpam.c" -ldl -lm
+# The helper of "Linux Update" (linux-update.dll), beside it: PackageKit's list of updates.
+helper linux-update session/linux-update.c gio-2.0 -I"$root/session" "$root/session/request.c" \
+    "$root/session/w4w.c" -lm
 # The programs that run as root, through pkexec, for XP's User Accounts and for
 # the Repair of Network Connections: only the C library, and hardened. They are
 # built here and installed by account-setup (scripts/setup.sh runs it as root).
@@ -318,6 +322,11 @@ install -m 644 "$root/resources/iso-disc.ico" "$root/.local/bridge/iso-disc.ico"
 i686-w64-mingw32-windres -I "$root/session" "$root/session/setup-window.rc" -O coff -o "$work/setup-window.res"
 job compile win4wine-settings.exe -std=gnu11 -I"$root/xp-explorer/helpers" "$root/session/setup-window.c" \
     "$work/setup-window.res" -mwindows -lcomctl32 -lcomdlg32 -lgdi32 -lshell32 -luxtheme -ladvapi32
+# "Linux Update" in Windows 7's Control Panel, for its 64-bit explorer; its helper is linux-update above.
+x86_64-w64-mingw32-windres -I "$root/session" "$root/session/linux-update-page.rc" -O coff -o "$work/linux-update-page.res"
+MINGW_CC=x86_64-w64-mingw32-gcc job compile linux-update.dll -std=gnu11 -shared -I"$root/xp-explorer/helpers" \
+    "$root/session/linux-update-folder.c" "$root/session/linux-update-page.c" "$work/linux-update-page.res" \
+    "$root/session/linux-update.def" -static-libgcc -lcomctl32 -luxtheme -lgdi32 -lole32 -lshell32 -ladvapi32 -luuid
 job compile linux-links.exe "$root/session/linux-links.c" -lole32 -lshell32 -luuid
 # Windows 7's default taskbar pin (w4w win7, once from RunOnce).
 job compile taskbar-pin.exe "$root/session/taskbar-pin.c" -lole32 -lshell32

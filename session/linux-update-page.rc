@@ -1,0 +1,4 @@
+/* linux-update.dll's pictures; the first is the item's in the Control Panel. */
+1 ICON "../resources/linux-update.ico"
+2 ICON "../resources/linux-update-ok.ico"
+3 ICON "../resources/linux-update-available.ico"
