@@ -6,7 +6,9 @@ the pictures of their states (--render), and what it says where it cannot lock.
 
 The pictures were compared pixel for pixel with the Python version before it
 went; here each state must draw, and the states must differ where the screen
-does. It runs .local/bridge/shell-lock (bridge-wm/build.sh).
+does. It runs .local/bridge/shell-lock (bridge-wm/build.sh). The logon screen's
+configuration (--config) and passwd, which says whether the user has a
+password, are the tests' own.
 """
 import hashlib
 import os
@@ -21,11 +23,19 @@ LOCK = str(ROOT / '.local/bridge/shell-lock')
 ASSETS = {}
 
 
-def picture(directory, shell, state, lang='en', size='1024x768', user='tester'):
+def picture(directory, shell, state, lang='en', size='1024x768', user='tester', config=None,
+            password=True):
+    passwd = Path(directory) / ('P' if password else 'NP') / 'passwd'
+    passwd.parent.mkdir(exist_ok=True)
+    # `passwd -S NAME`: "NAME P ..." with a password, "NAME NP ..." without
+    passwd.write_text(f'#!/bin/sh\necho "$2 {passwd.parent.name} 01/01/2027 0 99999 7 -1"\n')
+    passwd.chmod(0o755)
     out = Path(directory) / f'{shell}-{state}-{lang}-{size}.png'
-    subprocess.run([LOCK, '--shell', shell, '--assets', str(ASSETS[shell]), '--lang', lang, '--render', str(out),
+    # Without CONFIG one that is not there, not the computer's
+    subprocess.run([LOCK, '--shell', shell, '--config', str(config or Path(directory) / 'none.json'), '--assets', str(ASSETS[shell]), '--lang', lang, '--render', str(out),
                     '--size', size, '--state', state, '--user', user], check=True, timeout=60,
-                   env=dict(os.environ, XDG_CACHE_HOME=str(Path(directory) / 'cache')))
+                   env=dict(os.environ, XDG_CACHE_HOME=str(Path(directory) / 'cache'),
+                            PATH=f'{passwd.parent}:{os.environ["PATH"]}'))
     data = out.read_bytes()
     assert data.startswith(b'\x89PNG'), out
     return hashlib.sha256(data).hexdigest()
@@ -35,11 +45,42 @@ class Render(unittest.TestCase):
     def test_windows7(self):
         with tempfile.TemporaryDirectory() as directory:
             pictures = {state: picture(directory, 'win7', state) for state in ('locked', 'unlock', 'wrong')}
-            # Windows 7 has no Ctrl+Alt+Delete page: "unlock" is the locked screen.
+            # Without "ctrl_alt_del" Windows 7 asks for none: "unlock" is the locked screen.
             self.assertEqual(pictures['locked'], pictures['unlock'])
             self.assertNotEqual(pictures['locked'], pictures['wrong'])
             self.assertNotEqual(picture(directory, 'win7', 'locked', size='1280x800'), pictures['locked'])
             self.assertNotEqual(picture(directory, 'win7', 'locked', user='ユーザー'), pictures['locked'])
+
+    def test_windows7_ctrl_alt_delete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def draw(state, setting, **options):
+                config = Path(directory) / f'{setting}.json'
+                config.write_text('{"assets": "/nowhere", "ctrl_alt_del": %s}\n' % setting)
+                return picture(directory, 'win7', state, config=config, **options)
+
+            unset = picture(directory, 'win7', 'locked')
+            self.assertEqual(draw('locked', 'false'), unset)
+            # "Press CTRL + ALT + DELETE...", then the password field with Cancel.
+            locked, unlock = draw('locked', 'true'), draw('unlock', 'true')
+            self.assertEqual(len({locked, unlock, unset}), 3)
+            self.assertNotEqual(draw('wrong', 'true'), unlock)
+            # It says who locked the computer.
+            self.assertNotEqual(draw('locked', 'true', user='other'), locked)
+
+    def test_windows7_without_a_password(self):
+        with tempfile.TemporaryDirectory() as directory:
+            unset = picture(directory, 'win7', 'locked')
+            # The small tile, to be chosen.
+            small = picture(directory, 'win7', 'locked', password=False)
+            self.assertNotEqual(small, unset)
+            # PAM decides: where it refuses the empty password, the field is there.
+            self.assertEqual(picture(directory, 'win7', 'wrong', password=False), unset)
+            config = Path(directory) / 'true.json'
+            config.write_text('{"ctrl_alt_del": true}\n')
+            # After Ctrl+Alt+Delete the small tile, with Cancel for Switch User.
+            opened = picture(directory, 'win7', 'unlock', password=False, config=config)
+            self.assertEqual(len({opened, small, picture(directory, 'win7', 'unlock', config=config),
+                                  picture(directory, 'win7', 'locked', password=False, config=config)}), 4)
 
     def test_reactos(self):
         with tempfile.TemporaryDirectory() as directory:
