@@ -358,8 +358,11 @@ class Accounts(unittest.TestCase):
         picture = self.machine.dir / 'var/lib/win4wine/pictures/anna'
         picture.parent.mkdir(parents=True)
         picture.write_text('picture')
+        large = picture.with_name('.large-anna')   # Windows 7's
+        large.write_text('picture')
         self.assertEqual(self.answer(['delete', 'anna']), ['ok', ''])
         self.assertFalse(picture.exists())
+        self.assertFalse(large.exists())
         self.assertNotIn('anna', self.names())
         self.assertNotIn('anna', self.machine.smb)
         self.assertEqual(self.answer(['delete', 'anna'])[:2], ['error', str(USER_NOT_FOUND)])

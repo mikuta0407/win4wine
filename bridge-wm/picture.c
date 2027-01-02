@@ -54,7 +54,8 @@ static BOOL read_file(const WCHAR *path, BYTE *data, DWORD length)
     return ok;
 }
 
-/* In one piece, as a logon screen may be reading it. */
+/* In one piece, as a logon screen may be reading it. Every user may write in its
+ * folder: the new file is never one that was there. */
 static BOOL write_file(const WCHAR *path, const BYTE *data, DWORD length)
 {
     WCHAR temporary[MAX_PATH + 8];
@@ -63,7 +64,8 @@ static BOOL write_file(const WCHAR *path, const BYTE *data, DWORD length)
     BOOL ok;
 
     swprintf(temporary, ARRAYSIZE(temporary), L"%ls.new", path);
-    file = CreateFileW(temporary, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    DeleteFileW(temporary);
+    file = CreateFileW(temporary, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (file == INVALID_HANDLE_VALUE) return FALSE;
     ok = WriteFile(file, data, length, &done, NULL) && done == length;
     CloseHandle(file);
@@ -195,7 +197,7 @@ static void give(HKEY key, const BYTE *tile, DWORD length)
         lstrcatW(home, L"\\.face");
         write_file(home, small, sizeof(small));
     }
-    /* Only where a logon screen that shows it is installed; else the folder is missing. */
+    /* Only where the logon screen of XP or Windows 7 is installed: else there is no such folder. */
     swprintf(path, ARRAYSIZE(path), LOGON_PICTURES L".large-%ls", user);
     write_file(path, large, sizeof(large));
     swprintf(path, ARRAYSIZE(path), LOGON_PICTURES L"%ls", user);
@@ -216,8 +218,8 @@ static void take(HKEY key, const BYTE *small)
     SHChangeDWORDAsIDList event = {FIELD_OFFSET(SHChangeDWORDAsIDList, cbZero), PICTURE_CHANGED_EVENT, 0, 0};
     DWORD length = to_tile(small, own, tile);
 
-    remember(key, tile, length, small); /* before it: what is written next is no choice of Windows 7's */
     if (RegSetValueExW(key, L"UserTile", 0, REG_BINARY, tile, length)) return;
+    remember(key, tile, length, small);
     SHChangeNotify(SHCNE_EXTENDED_EVENT, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, &event, NULL);
 }
 

@@ -114,6 +114,12 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 - shell hook（HSHELL_WINDOWCREATED など）は、Wine のパッチ `user32-shell-hook-subscriptions` が記録した登録先に proxy が送ります。
 - 周期的には起きません。IPC ディレクトリの変更通知と、Win32 の WinEvent（前面化、最小化、窓の生成・破棄、題名の変更）で起きます。
 - 起動直後に 1 度だけ、タスクバーに今の大きさの `WM_SIZE` を送り、XP のシェル自身の配置で子の大きさを整えさせます。
+- Windows 7 のシェルだけ、別のスレッド（`bridge-wm/picture.c`）がセッションの利用者の画像を共有します。Windows 7 は画像を
+  `HKLM\Software\win4wine\SAM\<RID>` の `UserTile`（126x126、16 ビット）に持ち、XP のシェル、ログオン画面、Linux はファイル
+  （prefix の User Account Pictures の `NAME.bmp`、`~/.face`、`/var/lib/win4wine/pictures/NAME`。48x48）を使います。
+  起動時と、そのキーが変わったとき（`RegNotifyChangeKeyValue`。周期的には調べません）に、Windows 7 で選んだものはファイルに、
+  ほかで選んだものは `UserTile` に写します。最後に共有した中身は同じキーの `SharedPicture`（`UserTile` の値のハッシュと小さい画像）で、
+  どちらで選んだかをこれで見分けます。管理者がほかのアカウントに付けた画像は、その prefix の中だけに残ります。
 
 ## IPC（WM・proxy・tray の間のファイル）
 
@@ -699,6 +705,10 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 - `xp-greeter`（`greeter/xp-greeter.c`）は LightDM の greeter です。利用者の XP の logonui.exe・msgina.dll・winlogon.exe などから、
   画像と文字列を PE の資源として読みます（コードは動かしません）。画面は `greeter/welcome.c` が cairo と Pango で描きます。
+- 利用者が選んだ画像は、誰でも書ける `/var/lib/win4wine/pictures` の `NAME`（48x48、24 ビットのビットマップ）です。Windows 7 で
+  選んだ画像は、126x126 のものを `.large-NAME` にも置きます。Windows 7 のログオン画面とロック画面は、それを縮めると `NAME` と
+  同じバイト列になる（`greeter/account-picture.h`）ときだけ使うので、あとで XP や管理者が `NAME` を書けばそちらが出ます。どちらも
+  本人の持つ通常のファイルだけを読みます（シンボリック リンクはたどりません）。アカウントを削除すると両方消えます。
 - 必要なファイルが無ければ、LightDM に接続する前に通常の greeter（lightdm-gtk-greeter）に切り替えます。
 - ログオン中とログオフ中の XP の画面は、セッションの中で `xp-splash`（`greeter/xp-splash.c`）が出します。シェルが起動するまでは、
   XP と同じく、ログオン画面の最後の絵（「ようこそ」と利用者の画像・名前・winlogon の状態の文）を続けて出します。greeter を入れていなければ、このチェックアウトの `.local/assets` から描きます。

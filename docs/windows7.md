@@ -178,7 +178,9 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   Linux に反映され、管理者の権限が要るときは Windows 7 の見た目のパスワードの画面が出ます（polkit。setup.sh が
   XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（`ole32-win7-elevation-moniker`）で開きます。**既知の制限**: パスワードの
   削除は Windows のポリシーのメッセージで断ります（`scripts/setup.sh --retain-xp-insecure-behaviors` を使わない限り、Linux に空のパスワードは作りません）。Guest アカウントは Linux に無いので
-  オンにできません（「オン」を押しても変わりません）。画像は Linux の AccountsService には伝えません。左側の「環境変数の変更」は
+  オンにできません（「オン」を押しても変わりません）。画像は Linux の AccountsService には伝えません。セッションの利用者自身の画像は XP のシェル、ログオン画面とロック画面、`~/.face` と共有し、
+  ほかで選んだ画像は Windows 7 にも出ます（architecture.md の「proxy」）。**既知の制限**: 管理者がほかのアカウントに付けた画像は、
+  その prefix の中だけに残ります。左側の「環境変数の変更」は
   開きますが、「パスワード リセット ディスクの作成」（keymgr.dll のウィザードが Wine に無い）、「オンライン ID をリンク」、
   「ファイル暗号化証明書の管理」（rekeywiz.exe。EFS は Linux に無い）、「ユーザー プロファイルの詳細プロパティの構成」は開きません。
   「ユーザー アカウント制御設定の変更」は Windows 7 の画面を開き（`w4w win7 stage` が新しい Windows 7 と同じ既定の値を入れます）、
@@ -342,7 +344,8 @@ Windows 7 の DLL でうまく動かないアプリには、Wine の DLL を使�
   その MUI、メイリオ）、エディションの名前（basebrd.dll）は、メディアのファイルのものです。大きさや位置は authui のレイアウトの
   ファイル（UIFILE）と、Windows 7 SP1 の実機（1024x768 と 1280x800）で測ったものです。パスワードが違うときのメッセージ、
   シャットダウンのボタンと、その横の ▲ のメニュー（再起動、スリープ・休止状態（できる場合）、シャットダウン）があります。
-  利用者の写真は、LightDM（AccountsService）に設定されたものか、Windows 7 の既定の `user.bmp` です。
+  利用者の写真は、ユーザー アカウントで選んだもの（`/var/lib/win4wine/pictures`。Windows 7 で選んだものは 126x126 の大きいほう）、
+  なければ LightDM（AccountsService）に設定されたもの、それもなければ Windows 7 の既定の `user.bmp` です。
 - 利用者が複数いるときは、Windows 7 と同じく、まず利用者の一覧（小さな枠の写真と名前、名前の順、1 行で中央）を出し、
   選んだ利用者の写真とパスワードの欄の下に「ユーザーの切り替え」のボタンを出します。クリックか矢印キーと Enter で選び、
   「ユーザーの切り替え」・Esc・Alt+W で一覧に戻ります。枠の絵（authui.dll）、間隔、位置、ボタンの大きさは実機
