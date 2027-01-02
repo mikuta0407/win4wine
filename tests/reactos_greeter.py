@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -71,6 +72,45 @@ class Splash(unittest.TestCase):
                         shutil.copy(path, OUT / path.name)
             # Another picture for each line (msgina's and winlogon's words) and for the bar moved.
             self.assertEqual(len(set(pictures.values())), len(pictures))
+
+    def test_bar_for_the_boot_theme(self):
+        """boot/install.sh's pictures of the bar: one round of it, and their place."""
+        with tempfile.TemporaryDirectory() as home:
+            moving = Path(home) / 'bar'
+            done = self.run_splash(home, '--assets', str(ASSETS), '--lang', 'en', '--render', f'{home}/a.png',
+                                   '--size', '1280x800', '--word', 'shutdown', '--render-moving', str(moving))
+            self.assertEqual((done.returncode, done.stderr), (0, ''))
+            pictures = sorted(Path(home).glob('bar-*.png'))
+            self.assertEqual([p.name for p in pictures], [f'bar-{i:02d}.png' for i in range(41)])
+            self.assertEqual(len({p.read_bytes() for p in pictures}), 41)
+            x, y = map(int, done.stdout.split())
+            self.assertTrue(0 <= x < 1280 and 0 <= y < 800, done.stdout)
+
+    def test_starting_up(self):
+        """"ReactOS is starting up...", which greeter/last-picture.c shows between the boot and logon screens."""
+        with tempfile.TemporaryDirectory() as home:
+            env = dict(os.environ, HOME=home, XDG_CACHE_HOME=home)
+            dialogs = set()
+            for lang in ('en', 'ja'):
+                file = Path(home) / lang
+                subprocess.run([SPLASH, 'starting-up', str(ASSETS), str(file), lang], env=env, check=True, timeout=60)
+                data = file.read_bytes()
+                magic, background, w, h, x, y, strip_w, strip_h, frames = struct.unpack_from('=9I', data)
+                self.assertEqual(magic.to_bytes(4, 'little'), b'WSU1')
+                self.assertEqual(background, 0x3a6ea5)
+                if lang == 'en':
+                    self.assertEqual((w, h), (419, 152), 'as measured on ReactOS 0.4.16')
+                self.assertEqual(frames, strip_w // 7)
+                size = 4 * strip_w * strip_h
+                self.assertEqual(len(data), 36 + 4 * w * h + size * frames)
+                self.assertTrue(x + strip_w <= w and y + strip_h <= h)
+                strips = {data[36 + 4 * w * h + size * i:][:size] for i in range(frames)}
+                self.assertEqual(len(strips), frames)
+                dialogs.add(data[36:36 + 4 * w * h])
+            self.assertEqual(len(dialogs), 2)
+            missing = subprocess.run([SPLASH, 'starting-up', home, f'{home}/none', 'en'], env=env,
+                                     capture_output=True, timeout=60)
+            self.assertNotEqual(missing.returncode, 0)
 
     @unittest.skipIf(Path('/etc/win4wine/reactos-greeter.json').is_file(), 'the greeter is set up on this computer')
     def test_without_the_files(self):

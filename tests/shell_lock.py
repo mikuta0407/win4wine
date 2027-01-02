@@ -56,7 +56,7 @@ class Render(unittest.TestCase):
                 self.assertIn('shell-lock: cannot draw the lock screen: missing', done.stderr)
 
     def test_arguments(self):
-        done = subprocess.run([LOCK, '--shell', 'xp', '--assets', '/'], capture_output=True, text=True)
+        done = subprocess.run([LOCK, '--shell', 'vista', '--assets', '/'], capture_output=True, text=True)
         self.assertEqual(done.returncode, 2)
         self.assertIn('usage: shell-lock', done.stderr)
 

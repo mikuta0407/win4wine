@@ -15,6 +15,11 @@
  *       Run by pkexec without a password: the next login starts SESSION
  *       (xp-shell, windows7-shell-wayland, ...), one that is installed, and
  *       where win4wine's login screens are used, that of its shell shows.
+ *       The boot screen follows (below).
+ *   win4wine-setup-root boot-screen [SHELL]
+ *       Run by boot/install.sh and scripts/setup.sh: the boot and shutdown
+ *       screens are those of the shell in login-session, or else of SHELL
+ *       (xp, win7, win2k or reactos).
  *
  * The broker runs what it is given: whoever has the socket is root. Only the
  * tool's own children inherit it, and scripts/setup.sh is as trusted with sudo.
@@ -239,8 +244,8 @@ static bool exists(const char *path)
     return !access(full, F_OK);
 }
 
-/* TEXT as the file PATH, in one piece. */
-static bool put(const char *path, const char *text)
+/* DATA as the file PATH, in one piece. */
+static bool put_bytes(const char *path, const void *data, size_t length)
 {
     char full[4096], temporary[4200];
     snprintf(full, sizeof(full), "%s%s", root, path);
@@ -253,8 +258,7 @@ static bool put(const char *path, const char *text)
     int fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (fd < 0)
         return false;
-    size_t length = strlen(text);
-    bool ok = write(fd, text, length) == (ssize_t)length && !fchmod(fd, 0644);
+    bool ok = write(fd, data, length) == (ssize_t)length && !fchmod(fd, 0644);
     ok = !close(fd) && ok;
     if (ok && !rename(temporary, full))
         return true;
@@ -262,9 +266,145 @@ static bool put(const char *path, const char *text)
     return false;
 }
 
+static bool put(const char *path, const char *text)
+{
+    return put_bytes(path, text, strlen(text));
+}
+
+/* LightDM's file as it is, with win4wine's screen and SESSION in [Seat:*]: the
+ * other lines are those of greeter/install.sh (last-picture) or the user's. */
+static bool seat_with(const char *session, char *text, size_t size)
+{
+    char full[4096], old[16384];
+    snprintf(full, sizeof(full), "%s" SEAT, root);
+    FILE *file = fopen(full, "re");
+    if (!file)
+        return false;
+    size_t length = fread(old, 1, sizeof(old), file);
+    bool ok = !ferror(file);
+    fclose(file);
+    if (!ok)
+        return false;
+    if (length == sizeof(old)) {
+        errno = EFBIG;
+        return false;
+    }
+    old[length] = 0;
+    FILE *out = fmemopen(text, size, "w");
+    if (!out)
+        return false;
+    bool done = false;
+    char *rest = old, *line;
+    while ((line = strsep(&rest, "\n"))) {
+        if (!strncmp(line, "greeter-session=", 16) || !strncmp(line, "user-session=", 13) || (!rest && !*line))
+            continue;
+        fprintf(out, "%s\n", line);
+        if (!done && !strcmp(line, "[Seat:*]")) {
+            fprintf(out, "greeter-session=win4wine-greeter\nuser-session=%s\n", session);
+            done = true;
+        }
+    }
+    if (!done)
+        fprintf(out, "[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=%s\n", session);
+    return !fclose(out);
+}
+
+/* The boot screen -------------------------------------------------------------- */
+
+/* Plymouth's theme (boot/win4wine-xp.script) cannot read text, only pictures:
+ * MARKS has one that is named after the shell. */
+#define MARKS "/etc/win4wine/boot-screen/"
+/* The same for the first seconds, when an encrypted disk is still locked and
+ * only /boot can be read (boot/initramfs/init-top). boot/install.sh makes it. */
+#define BOOT_SHELL "/boot/win4wine-shell"
+/* The shutdown screen is that of the session that runs, which at a switch is still the old shell's: one named
+ * after it, until that session ends (greeter/last-picture.c) or the computer does. */
+#define RUNNING "/run/win4wine-shutdown-"
+
+/* No boot screens of win4wine: nothing to do. Their loss does not stop a
+ * switch of shells, so a failure is only told. */
+static bool boot_screen(const char *shell)
+{
+    static const unsigned char png[] = {   /* 1x1 */
+        0x89, 'P', 'N', 'G', 13, 10, 26, 10, 0, 0, 0, 13, 'I', 'H', 'D', 'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0,
+        0x1f, 0x15, 0xc4, 0x89, 0, 0, 0, 11, 'I', 'D', 'A', 'T', 0x78, 0x9c, 0x63, 0x60, 0, 2, 0, 0, 5, 0, 1, 0x7a,
+        0x5e, 0xab, 0x3f, 0, 0, 0, 0, 'I', 'E', 'N', 'D', 0xae, 0x42, 0x60, 0x82,
+    };
+    char path[256], text[64];
+    const char *before = NULL;
+    bool ok = true, running = false;
+    if (!exists(MARKS))
+        return true;
+    for (size_t i = 0; i < sizeof(SHELLS) / sizeof(SHELLS[0]); i++) {
+        snprintf(path, sizeof(path), MARKS "%s.png", SHELLS[i].greeter);
+        if (exists(path))
+            before = SHELLS[i].greeter;
+        snprintf(path, sizeof(path), RUNNING "%s.png", SHELLS[i].greeter);
+        running = running || exists(path);
+    }
+    if (before && !running && strcmp(before, shell)) {
+        snprintf(path, sizeof(path), RUNNING "%s.png", before);
+        if (!put_bytes(path, png, sizeof(png))) {
+            fail(path);
+            ok = false;
+        }
+    }
+    snprintf(path, sizeof(path), MARKS "%s.png", shell);
+    if (!put_bytes(path, png, sizeof(png))) {
+        fail(path);
+        ok = false;
+    } else
+        for (size_t i = 0; i < sizeof(SHELLS) / sizeof(SHELLS[0]); i++) {
+            char other[4096];
+            snprintf(other, sizeof(other), "%s" MARKS "%s.png", root, SHELLS[i].greeter);
+            if (strcmp(SHELLS[i].greeter, shell))
+                unlink(other);
+        }
+    snprintf(text, sizeof(text), "%s\n", shell);
+    if (exists(BOOT_SHELL) && !put(BOOT_SHELL, text)) {
+        fail(BOOT_SHELL);
+        ok = false;
+    }
+    return ok;
+}
+
+/* The shell of SESSION's name, also of its Wayland one, or NULL. */
+static const char *shell_of(const char *session)
+{
+    for (size_t i = 0; i < sizeof(SHELLS) / sizeof(SHELLS[0]); i++) {
+        size_t length = strlen(SHELLS[i].session);
+        if (!strncmp(session, SHELLS[i].session, length) &&
+            (!session[length] || session[length] == '\n' || !strncmp(session + length, "-wayland", 8)))
+            return SHELLS[i].greeter;
+    }
+    return NULL;
+}
+
+static int boot_screen_again(const char *otherwise)
+{
+    char full[4096], session[64] = "";
+    const char *shell = NULL;
+    snprintf(full, sizeof(full), "%s/etc/win4wine/login-session", root);
+    FILE *file = fopen(full, "re");
+    if (file) {
+        if (fgets(session, sizeof(session), file))
+            shell = shell_of(session);
+        fclose(file);
+    }
+    for (size_t i = 0; !shell && otherwise && i < sizeof(SHELLS) / sizeof(SHELLS[0]); i++)
+        if (!strcmp(otherwise, SHELLS[i].greeter))
+            shell = SHELLS[i].greeter;
+    if (!shell) {
+        fprintf(stderr, "win4wine-setup-root: no shell is chosen\n");
+        return 2;
+    }
+    printf("%s\n", shell);
+    return boot_screen(shell) ? 0 : 1;
+}
+
 static int login_screen(const char *session)
 {
-    char base[64], path[256], text[4096];
+    char base[64], path[256], text[4096], seat[17000];
     const char *greeter = NULL;
     snprintf(base, sizeof(base), "%s", session);
     size_t length = strlen(base);
@@ -283,9 +423,12 @@ static int login_screen(const char *session)
     }
     if (!exists(SEAT))
         return 0; /* another login screen, which has its own list of sessions */
+    if (!seat_with(session, seat, sizeof(seat)))
+        return fail(SEAT);
     snprintf(text, sizeof(text), "%s\n", session);
     if (!put("/etc/win4wine/login-session", text))
         return fail("/etc/win4wine/login-session");
+    boot_screen(greeter);
     snprintf(path, sizeof(path), GREETERS "%s-greeter.desktop", greeter);
     if (!exists(path))
         return NO_SCREEN; /* the present one stays, and starts this session */
@@ -304,8 +447,7 @@ static int login_screen(const char *session)
             return fail(path);
     }
     /* What LightDM reads when it starts. */
-    snprintf(text, sizeof(text), "[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=%s\n", session);
-    return put(SEAT, text) ? 0 : fail(SEAT);
+    return put(SEAT, seat) ? 0 : fail(SEAT);
 }
 
 int main(int argc, char **argv)
@@ -319,6 +461,8 @@ int main(int argc, char **argv)
         return broker();
     if (argc == 3 && !strcmp(argv[1], "login-screen"))
         return login_screen(argv[2]);
-    fprintf(stderr, "usage: win4wine-setup-root broker | login-screen SESSION\n");
+    if ((argc == 2 || argc == 3) && !strcmp(argv[1], "boot-screen"))
+        return boot_screen_again(argv[2]);
+    fprintf(stderr, "usage: win4wine-setup-root broker | login-screen SESSION | boot-screen [SHELL]\n");
     return 2;
 }

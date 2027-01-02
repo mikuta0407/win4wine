@@ -5,13 +5,18 @@
  * were measured on the reference XP. At other DPI settings XP scales the
  * layout, the fonts and most images with the DPI. */
 #define _GNU_SOURCE
+#include "textedit.h"
 #include "welcome.h"
 
+#include <fcntl.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <math.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define TOP 80
 static const int BOTTOM_PARTS[] = {2, 20, 26, 2, 26, 20};   /* each scaled on its own above 96 DPI */
@@ -46,7 +51,8 @@ void dim_color(const guint8 in[3], guint8 out[3])
     memcpy(out, result, 3);
 }
 
-static void rle8(const guint8 *data, gsize size, int width, int height, guint8 *out)
+/* BI_RLE8, or BI_RLE4 with FOUR: two pixels a byte, the high one first. */
+static void rle(const guint8 *data, gsize size, int width, int height, guint8 *out, gboolean four)
 {
     int x = 0, y = 0;
     gsize i = 0;
@@ -58,7 +64,7 @@ static void rle8(const guint8 *data, gsize size, int width, int height, guint8 *
         if (count) {
             for (int k = 0; k < count; k++, x++)
                 if (x < width)
-                    out[y * width + x] = value;
+                    out[y * width + x] = !four ? value : k & 1 ? value & 0xf : value >> 4;
         } else if (value == 0) {
             y++;
             x = 0;
@@ -76,10 +82,11 @@ static void rle8(const guint8 *data, gsize size, int width, int height, guint8 *
             }
             i += 2;
         } else {
-            for (int k = 0; k < value && i + k < size; k++, x++)
+            int bytes = four ? (value + 1) / 2 : value;
+            for (int k = 0; k < value && i + (four ? k / 2 : k) < size; k++, x++)
                 if (x < width && y < height)
-                    out[y * width + x] = data[i + k];
-            i += value + (value & 1);
+                    out[y * width + x] = !four ? data[i + k] : k & 1 ? data[i + k / 2] & 0xf : data[i + k / 2] >> 4;
+            i += bytes + (bytes & 1);
         }
     }
 }
@@ -124,16 +131,24 @@ Bitmap *bitmap_decode(const guint8 *data, gsize size, int key, gboolean alpha, g
         return NULL;
     stride = cairo_format_stride_for_width(CAIRO_FORMAT_ARGB32, width);
     buffer = g_malloc0((gsize)stride * height);
-    if (compression == 1) {
+    if (compression == 1 || compression == 2) {
         indices = g_malloc((gsize)width * height);
-        rle8(pixels, data + size - pixels, width, height, indices);
+        rle(pixels, data + size - pixels, width, height, indices, compression == 2);
+    } else if (bits == 1 || bits == 4) {
+        gsize line = (gsize)(width * bits + 31) / 32 * 4;
+        indices = g_malloc0((gsize)width * height);
+        for (int row = 0; row < height && pixels + (gsize)(row + 1) * line <= data + size; row++)
+            for (int x = 0; x < width; x++) {
+                guint8 byte = pixels[(gsize)row * line + x * bits / 8];
+                indices[row * width + x] = byte >> (8 - bits - x * bits % 8) & ((1 << bits) - 1);
+            }
     }
     /* First as it is stored, not premultiplied: R, G, B, A. */
     for (int row = 0; row < height; row++) {
         int y = bottom_up ? height - 1 - row : row; /* the row as stored, top-down in the surface */
         for (int x = 0; x < width; x++) {
             guint8 r, g, bl, a = 255;
-            if (compression == 1) {
+            if (indices) {
                 guint8 i = indices[row * width + x];
                 r = palette[i][0], g = palette[i][1], bl = palette[i][2];
             } else {
@@ -203,6 +218,25 @@ char *json_value(const char *text, const char *key)
     g_regex_unref(regex);
     g_free(pattern);
     return value;
+}
+
+gboolean config_classic_logon(const char *config)
+{
+    return config && g_regex_match_simple("\"classic_logon\"\\s*:\\s*true\\s*[,}]", config, 0, 0);
+}
+
+char *sibling_program(const char *installed, const char *built)
+{
+    char *self = g_file_read_link("/proc/self/exe", NULL);
+    char *directory = g_path_get_dirname(self ? self : ".");
+    char *program = g_build_filename(directory, installed, NULL);
+    if (!g_file_test(program, G_FILE_TEST_IS_EXECUTABLE)) {
+        g_free(program);
+        program = g_build_filename(directory, built, NULL);
+    }
+    g_free(directory);
+    g_free(self);
+    return program;
 }
 
 int config_dpi(const char *config)
@@ -420,13 +454,62 @@ static Bitmap *bitmap(Assets *a, int number, int key, gboolean alpha, gboolean d
     return assets_bitmap(a, MODULE_LOGONUI, RES_NUMBER(number), key, alpha, dimmed);
 }
 
+/* What User Accounts writes to WELCOME_SHARED (xp-explorer/helpers/useraccounts.c):
+ * a 24-bit bitmap of this side. */
+#define CHOSEN_SIDE 48
+#define CHOSEN_BYTES (54 + CHOSEN_SIDE * CHOSEN_SIDE * 3)
+
+static guint32 little(const guint8 *at, int bytes)
+{
+    guint32 value = 0;
+    while (bytes--)
+        value = value << 8 | at[bytes];
+    return value;
+}
+
+/* The CHOSEN_BYTES of PATH, a file of WELCOME_SHARED (to be freed), or NULL.
+ * Every user may write there, and this is read before anyone has logged on: only
+ * a file of the account it is named after counts, and only the one kind of
+ * bitmap, as the root helper checks it (session/account-root.c is_picture). It
+ * is checked as it is read, so that nothing can take its place in between. */
+static guint8 *chosen_picture(const char *path)
+{
+    char *name = g_path_get_basename(path);
+    struct passwd *entry = getpwnam(name);
+    struct stat found;
+    guint8 *data = g_malloc(CHOSEN_BYTES + 1);
+    gsize length = 0;
+    gssize n;
+    int fd = entry ? open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : -1;
+
+    g_free(name);
+    if (fd >= 0) {
+        if (!fstat(fd, &found) && S_ISREG(found.st_mode) && found.st_uid == entry->pw_uid)
+            while (length <= CHOSEN_BYTES && (n = read(fd, data + length, CHOSEN_BYTES + 1 - length)) > 0)
+                length += n;
+        close(fd);
+    }
+    if (length == CHOSEN_BYTES && data[0] == 'B' && data[1] == 'M' && little(data + 2, 4) == CHOSEN_BYTES &&
+        little(data + 10, 4) == 54 && little(data + 14, 4) == 40 && little(data + 18, 4) == CHOSEN_SIDE &&
+        little(data + 22, 4) == CHOSEN_SIDE && little(data + 26, 2) == 1 && little(data + 28, 2) == 24 &&
+        little(data + 30, 4) == 0)
+        return data;
+    g_free(data);
+    return NULL;
+}
+
 Bitmap *assets_picture(Assets *a, const char *path, gboolean dimmed)
 {
     char *cached = g_strdup_printf("picture %s %d", path, dimmed), *data = NULL;
     gsize size;
     Bitmap *b = g_hash_table_lookup(a->bitmaps, cached);
 
-    if (b || !g_file_get_contents(path, &data, &size, NULL)) {
+    if (!b && g_str_has_prefix(path, WELCOME_SHARED "/")) {
+        data = (char *)chosen_picture(path);
+        size = CHOSEN_BYTES;
+    } else if (!b)
+        g_file_get_contents(path, &data, &size, NULL);
+    if (!data) {
         g_free(cached);
         return b;
     }
@@ -974,6 +1057,35 @@ int welcome_add_user(WelcomeScreen *s, const char *name, const char *display, co
     return s->count++;
 }
 
+char *welcome_chosen_picture(const char *name)
+{
+    char *path = g_build_filename(WELCOME_SHARED, name, NULL);
+    guint8 *data = chosen_picture(path);
+    if (data) {
+        g_free(data);
+        return path;
+    }
+    g_free(path);
+    return NULL;
+}
+
+void welcome_set_programs(WelcomeScreen *s, int user, int count)
+{
+    char *text = assets_string(s->assets, MODULE_LOGONUI, count == 1 ? 29 : 30);
+
+    if (count > 0 && *text) {
+        char *number = g_strdup_printf("%d", count), **parts = g_strsplit(text, "%d", -1);
+        char *note = g_strjoinv(number, parts);
+        welcome_set_note(s, user, note);
+        g_free(note);
+        g_strfreev(parts);
+        g_free(number);
+    } else {
+        welcome_set_note(s, user, "");
+    }
+    g_free(text);
+}
+
 void welcome_set_note(WelcomeScreen *s, int user, const char *note)
 {
     g_free(s->users[user].note);
@@ -1132,6 +1244,8 @@ static Geometry geometry(const WelcomeScreen *s, int width, int height)
         g.area.bar.x = g.right, g.area.bar.w = px(SCROLL_BAR);
         g.top = top_band + px(LIST_PAD) - CLAMP(s->scroll.offset, 0, g.area.content - g.area.bar.h);
     }
+    if (s->mode == MODE_LOGON && s->slide > 0)
+        g.top += (int)lround(s->slide * (g.center - floor_div(px(ITEM) * s->count, 2) + px(ITEM) * g.first - g.top));
     g.list_x = g.divider + px(1 + 26);
     return g;
 }
@@ -1437,14 +1551,41 @@ static void draw_balloon(WelcomeScreen *s, cairo_t *cr, int tip_x, int tip_y, co
     g_free(body_text);
 }
 
+/* COUNT bullets of the password box; its text's width. */
+static Block *password_dots(Assets *a, WelcomeScreen *s, int count, int *w)
+{
+    GString *bullets = g_string_new(NULL);
+    TextStyle style = TEXT_PLAIN;
+    for (int i = 0; i < count; i++)
+        g_string_append(bullets, "●");
+    style.family = "Arial";
+    Block *dots = text_layout(a, bullets->str, pt(16), style);
+    g_string_free(bullets, TRUE);
+    *w = 0;
+    if (count)
+        text_size(dots, w, NULL);
+    return dots;
+}
+
+int welcome_password_at(WelcomeScreen *s, int width, int height, int x)
+{
+    Rect edit, go;
+    int w, count = (int)g_utf8_strlen(s->password->str, -1);
+    welcome_password_rects(s, width, height, &edit, &go);
+    text_free(password_dots(s->assets, s, count, &w));
+    if (!count || !w)
+        return 0;
+    /* The bullets are all of one width. */
+    return CLAMP(floor_div((x - edit.x - px(3 + 6) + s->password_scroll) * count * 2 + w, 2 * w), 0, count);
+}
+
 static void draw_password(WelcomeScreen *s, cairo_t *cr, int width, int height, gboolean dimmed)
 {
     Assets *a = s->assets;
     Rect edit, go;
     char *label_text = assets_string(a, MODULE_LOGONUI, 6), *label_face = assets_string(a, MODULE_LOGONUI, 48);
     Block *label, *dots;
-    int lw, lh, tx, ty, count = g_utf8_strlen(s->password->str, -1);
-    GString *bullets = g_string_new(NULL);
+    int lw, lh, tx, ty, dw, count = g_utf8_strlen(s->password->str, -1);
     TextStyle style = TEXT_PLAIN;
     guint8 color[3];
 
@@ -1456,26 +1597,30 @@ static void draw_password(WelcomeScreen *s, cairo_t *cr, int width, int height, 
     draw_nine(cr, bitmap(a, 102, KEY_MAGENTA, FALSE, dimmed), edit.x, edit.y, edit.w, edit.h, 3, 3, 5, 5);
     /* The edit's formatting rectangle starts inside the 3px border; the EDIT control
      * leaves 6px before the first character of Arial 16pt (measured). */
-    for (int i = 0; i < count; i++)
-        g_string_append(bullets, "●");
-    style.family = "Arial";
-    dots = text_layout(a, bullets->str, pt(16), style);
-    g_string_free(bullets, TRUE);
-    tx = edit.x + px(3 + 6);
+    dots = password_dots(a, s, count, &dw);
+    /* It scrolls so that the caret shows. */
+    int inner = edit.w - px(8 + 6) - 1, at = MIN(s->caret_at, count);
+    int caret = count ? dw * at / count : 0;
+    s->password_scroll = CLAMP(MAX(0, MIN(s->password_scroll, dw - inner)), caret - inner, caret);
+    tx = edit.x + px(3 + 6) - s->password_scroll;
     ty = edit.y + px(3);
     cairo_save(cr);
     cairo_rectangle(cr, edit.x + px(3), edit.y + px(3), edit.w - px(8), edit.h - px(8));
     cairo_clip(cr);
     if (count)
         text_draw(cr, dots, tx, ty, tint(dimmed, BLACK, color));
-    if (s->caret && !s->dialog) {
-        int dw = 0;
-        if (count)
-            text_size(dots, &dw, NULL);
-        cairo_set_source_rgb(cr, 0, 0, 0);
-        cairo_rectangle(cr, tx + dw, ty, 1, text_line_height(dots));
-        cairo_fill(cr);
+    int from = MIN(s->selected_from, count), to = MIN(s->selected_to, count);
+    if (from < to) {
+        static const guint8 selection[3] = {49, 106, 197};   /* Luna's Highlight */
+        tint(dimmed, selection, color);
+        cairo_set_source_rgb(cr, color[0] / 255.0, color[1] / 255.0, color[2] / 255.0);
+        cairo_rectangle(cr, tx + dw * from / count, ty, dw * to / count - dw * from / count, text_line_height(dots));
+        cairo_fill_preserve(cr);
+        cairo_clip(cr);
+        text_draw(cr, dots, tx, ty, tint(dimmed, WHITE, color));
     }
+    if (s->caret && !s->dialog)
+        text_edit_caret(cr, tx + caret, ty, text_line_height(dots));
     cairo_restore(cr);
     draw_blit(cr, bitmap(a, 103, KEY_CORNER, FALSE, dimmed), go.x, go.y, go.w, go.h, 1, TRUE);
     text_free(label);
@@ -1484,14 +1629,14 @@ static void draw_password(WelcomeScreen *s, cairo_t *cr, int width, int height, 
     g_free(label_face);
 }
 
-/* The balloon after a wrong password, over the list and its scroll bar. */
+/* The balloon after a wrong password (or with another reason), over the list and its scroll bar. */
 static void draw_error(WelcomeScreen *s, cairo_t *cr, int width, int height)
 {
     Rect edit, go, view = welcome_scroll_area(s, width, height).bar;
     welcome_password_rects(s, width, height, &edit, &go);
     int y = edit.y + floor_div(edit.h, 2);
     if (!view.w || (y >= view.y && y < view.y + view.h))
-        draw_balloon(s, cr, edit.x + floor_div(edit.w, 2) - 1, y, NULL, NULL, TRUE, -1);
+        draw_balloon(s, cr, edit.x + floor_div(edit.w, 2) - 1, y, s->error_title, s->error_text, TRUE, -1);
 }
 
 /* Blend what was drawn over the area with what was there (UNDER), as AlphaBlend with a constant alpha. */

@@ -26,6 +26,11 @@ typedef struct {
     bool standby;
     bool win7;
     int batteries;          /* -1: as the machine says; 0/1 for tests */
+    char **switch_sound_command;    /* run at a switch to another user; NULL for none */
+    char **return_sound_command;    /* and when the switched-from session is unlocked */
+    const char *logon_config;       /* XP's logon options, watched; NULL for none */
+    bool lock_switches;             /* a lock (Win+L) goes to the logon screen, as Switch User */
+    bool no_switch;                 /* Fast User Switching is off: Switch User only locks */
     const char *power_supply; /* NULL: /sys/class/power_supply; another for tests */
 } ScreenConfig;
 
@@ -56,6 +61,10 @@ void screen_fds(Screen *s, GArray *fds);
 /* Its processes; whether one has ended since it was handled. */
 bool screen_processes(Screen *s, GPtrArray *procs);
 void screen_handle(Screen *s);
+/* Whether the logon options were written since the last call. */
+bool screen_logon_changed(Screen *s);
+/* The lock screen from the next lock on, and whether users may be switched. */
+void screen_set_logon(Screen *s, char **lock_command, bool standby, bool no_switch);
 void screen_stop_saving(Screen *s);
 /* End everything with HALT (the supervisor's, which ends process groups). */
 void screen_close(Screen *s, void (*halt)(Proc **procs, int count));

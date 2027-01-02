@@ -22,6 +22,8 @@ Besides installing packages, `setup.sh` makes these changes.
 |---|---|
 | Login screen | `--greeter` switches to LightDM. Where there is no login screen at all, LightDM is installed without it too |
 | Sessions | each shell's session is registered in `/usr/share/xsessions` and the like |
+| Boot screen (XP, 2000, ReactOS) | `--boot-screen` changes the Plymouth theme to `win4wine-xp` and rebuilds the initramfs. A mark of the shell in use is kept in `/etc/win4wine/boot-screen/`. On Debian and Ubuntu (initramfs-tools) it also adds `/boot/win4wine-shell`, and `win4wine-boot-screen` in `/etc/initramfs-tools/hooks/` and `scripts/init-top/` |
+| Login screen pictures (XP) | `/var/lib/win4wine/pictures` is made, where every user can put their own picture |
 | Installation for all users (XP) | with `--all-users`, copied to `/opt/win4wine` ([below](#installing-for-all-users-xp)) |
 | Samba (XP) | `/etc/samba/smb.conf` is changed for shared folders (below) |
 | User accounts (XP, 7) | a helper is added with which Windows' windows change Linux accounts |
@@ -45,12 +47,21 @@ Besides installing packages, `setup.sh` makes these changes.
 | File | For |
 |---|---|
 | `/usr/local/libexec/win4wine-account` | changing user accounts |
-| `/usr/local/libexec/win4wine-setup-root` | updating, adding shells, switching the login screen |
+| `/usr/local/libexec/win4wine-setup-root` | updating, adding shells, switching the login and boot screens |
 | `/usr/share/polkit-1/actions/org.win4wine.*.policy` | the authentication for both |
 
 Both ask for an administrator's password. Only switching to the login screen of an installed shell works without one.
 
-Accounts made in User Accounts are for shared folders. They are not on the login screen.
+Accounts made in User Accounts can log in to Linux too. They are locked, and cannot log in, until a password is set. "Remove the password" does not work.
+
+To keep XP behaviour that is insecure, give `scripts/setup.sh` the option `--retain-xp-insecure-behaviors`. As on XP:
+
+- Accounts without a password can log in. Anyone who can use this machine can then log in to such an account (to Linux too) until it gets a password, and "Remove the password" works.
+- In the password fields of the logon and lock screens, Ctrl+Z brings back a password that was cleared. If you leave while typing one, the next person can bring it back, and log in or unlock the screen with it.
+
+The setting is kept in `/etc/win4wine/retain-xp-insecure-behaviors`, also when you run the script again without the option. Delete the file to go back; give accounts that have no password one first.
+
+The home folder of an account deleted with "Keep Files" stays, as a folder that only root can read.
 
 ### Printers
 
@@ -156,7 +167,10 @@ When you switch shells, the next login exchanges only the shell's own part of th
 | `--wine-install DIR` | use a Wine built on another machine |
 | `--build-wine` | build Wine also from a release |
 | `--jobs N` | parallel jobs of the build (the number of CPUs by default) |
+| `--ctrl-alt-del`, `--no-ctrl-alt-del` | ask for Ctrl+Alt+Delete before the classic logon, or not (default; XP only) |
+| `--boot-palettes`, `--boot-palette N` | choose the boot screen's color table ([details](../../docs/xp-classic-boot.md)) |
 | `--no-shadowfb` | leave a virtual machine's screen setting alone |
+| `--retain-xp-insecure-behaviors` | keep XP behaviour that is insecure: [accounts without a password](#administrators-helpers) can log in, and Ctrl+Z brings back a cleared password |
 | `--box64-libs DIR` | on ARM64, x86-64 libraries to use instead of the downloaded ones |
 
 ## Configuration file

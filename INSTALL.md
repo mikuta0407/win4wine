@@ -163,6 +163,8 @@ scripts/setup.sh --shell reactos --theme lautus        # ReactOS のテーマを
 | `--theme NAME` | テーマ<br>XP: `luna`（既定）、`classic`<br>Windows 7: `basic`（既定）、`classic`<br>ReactOS: `classic`（既定）、`lautus`、`lunar`、`mizu` |
 | `--dpi N` | 画面の DPI。96（標準）、120 など、19〜480 |
 | `--font-smoothing NAME` | フォントのスムージング（XP のみ）。`standard`（既定）、`cleartype` |
+| `--classic-logon` / `--no-classic-logon` | ようこそ画面の代わりにクラシック ログオンを使う / ようこそ画面に戻す（XP のみ。[詳細](docs/xp-classic-boot.md)、英語） |
+| `--boot-screen` / `--no-boot-screen` | XP、Windows 2000、ReactOS の起動・終了画面（Plymouth）を入れる / 元に戻す（入れるのは XP、Windows 2000、ReactOS のシェル。initramfs を作り直します）。入れた後は「win4wine の設定」で選んだシェルの画面になります（[詳細](docs/xp-classic-boot.md#boot-and-shutdown-screens)、英語）。2000 を先に導入していた場合は、一度 `--media` が必要です |
 | `--all-users` | XP の X11 セッションをすべてのユーザー用にインストールする（[詳細](docs/setup.md#すべてのユーザー用のインストールxp)）。次回からは省略しても同じです |
 | `--this-user-only` | `--all-users` から自分だけのインストールに戻す |
 | `--lang ja\|en` | ReactOS の言語（省略すると OS の言語に合わせます） |
@@ -187,6 +189,8 @@ scripts/setup.sh --shell reactos --theme lautus        # ReactOS のテーマを
 
    ```sh
    cd ~/win4wine
+   # 起動画面を元に戻す（--boot-screen を使った場合）
+   boot/install.sh --remove
    # ログイン画面を元に戻す
    greeter/install.sh --remove
    # セッションの登録を削除する
@@ -197,6 +201,8 @@ scripts/setup.sh --shell reactos --theme lautus        # ReactOS のテーマを
    sudo .local/bridge/samba-setup --undo
    sudo .local/bridge/account-setup --undo
    sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf
+   # ログイン画面の画像を削除する
+   sudo rm -rf /var/lib/win4wine/pictures
    # すべてのユーザー用のインストールを削除する
    sudo rm -rf /opt/win4wine /opt/win4wine-2*
    sudo rm -f /usr/local/bin/win4wine-wine

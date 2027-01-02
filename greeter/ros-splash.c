@@ -16,6 +16,11 @@
  * the windows mapped after it. The DPI is not used: msgina's dialogs are drawn
  * at 96.
  *
+ *   ros-splash starting-up ASSETS FILE LANG
+ *
+ * writes the dialog with "ReactOS is starting up..." for the time before the logon
+ * screen (starting-up.h).
+ *
  * For tests: --render FILE.png --size WxH [--word WORD] [--phase N] draws the
  * screen into a PNG file and ends, without a display.
  *
@@ -93,8 +98,36 @@ static gboolean open_files(gboolean logoff, int dpi)
     return TRUE;
 }
 
+/* ReactOS has it on the desktop's plain color, before the wallpaper: as recorded on ReactOS 0.4.16; the line is
+ * that of its winlogon.c. */
+static int write_starting_up(const char *assets, const char *file, const char *lang)
+{
+    enum { W = 1280, H = 1024 };
+    RosAssets *a = open_assets(assets, lang);
+    char *text = a ? ros_winlogon_string(a, ROS_IDS_STARTINGUP) : NULL;
+    if (!text || !*text) {
+        fputs("ros-splash: no line for the start\n", stderr);
+        return 1;
+    }
+    screen = ros_screen_new(a, "", NULL);
+    screen->page = ROS_STATUS;
+    cairo_surface_t *base = render(W, H, text);
+    Rect dialog;
+    ros_geometry(screen, W, H, &dialog, NULL, NULL);
+    cairo_t *cr = cairo_create(base);
+    cairo_set_fill_rule(cr, CAIRO_FILL_RULE_EVEN_ODD);
+    cairo_rectangle(cr, 0, 0, W, H);
+    cairo_rectangle(cr, dialog.x, dialog.y, dialog.w, dialog.h);
+    cairo_set_source_rgb(cr, 58 / 255.0, 110 / 255.0, 165 / 255.0);
+    cairo_fill(cr);
+    cairo_destroy(cr);
+    return splash_write_starting_up(file, base, dialog.x, dialog.y, dialog.w, dialog.h, moving, bar.w, ROS_BAR_STEP);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 5 && !strcmp(argv[1], "starting-up"))
+        return write_starting_up(argv[2], argv[3], argv[4]);
     static const GOptionEntry options[] = {
         {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets_option, "w4w extract-reactos's output", "DIR"},
         {"lang", 0, 0, G_OPTION_ARG_STRING, &lang_option, "the dialogs' language", "ja|en"},
