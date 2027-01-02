@@ -215,13 +215,17 @@ def classic_assets(root):
         shutil.copy(FONT, root / 'fonts' / name)
 
 
-def ntoskrnl(path, black_logo_table=False, data_tables=0):
-    """A kernel with a boot screen: bitmap 1 (640x480, a red frame at the bar's
-    place) and the blue progress block, bitmap 8 (22x9). With BLACK_LOGO_TABLE,
+def ntoskrnl(path, black_logo_table=False, data_tables=0, screen_at=0):
+    """A kernel with a boot screen: bitmap 1 (640x480: a word, a flag, and a
+    red frame at the bar's place) and the blue progress block, bitmap 8 (22x9). With BLACK_LOGO_TABLE,
     bitmap 1's colors are all black and bitmap 5 holds the screen's. With
     DATA_TABLES, every bitmap's colors are black and that many tables stand in
-    the file's data, the screen's first."""
-    colors = [(0, 0, 0), (0, 0, 200), (200, 0, 0), (255, 255, 255)] + [(0, 0, 0)] * 12
+    the file's data: the screen's is number SCREEN_AT (None: not there), and the
+    next is like it, with another yellow."""
+    colors = [(0, 0, 0), (0, 0, 200), (200, 0, 0), (255, 255, 255), (0, 200, 0), (200, 200, 0)] + [(0, 0, 0)] * 10
+    # The word and the flag's panes, where XP's logo has them: x, y, right, bottom, color.
+    shapes = [(210, 230, 414, 268, 3), (326, 128, 362, 162, 2), (374, 140, 414, 178, 4),
+              (312, 174, 350, 210, 1), (360, 184, 402, 220, 5)]
 
     def dib(width, height, pixel, table):
         stride = (width * 4 + 31) // 32 * 4
@@ -237,11 +241,13 @@ def ntoskrnl(path, black_logo_table=False, data_tables=0):
     def logo(x, y):
         inside = 261 <= x < 379 and 354 <= y < 363
         border = 259 <= x < 380 and 352 <= y < 364
-        return 2 if border and not inside else 3 if 200 <= x < 440 and 150 <= y < 250 else 0
+        if border and not inside:
+            return 2
+        return next((color for left, top, right, bottom, color in shapes if left <= x < right and top <= y < bottom), 0)
 
     black = [(0, 0, 0)] * 16
     # The screen's colors in full, as a kernel's table: the drawn ones first.
-    screen = colors[:4] + [(16 * i, 16 * i, 128) for i in range(4, 16)]
+    screen = colors[:6] + [(16 * i, 16 * i, 128) for i in range(6, 16)]
     if data_tables:
         colors = screen
     resources = {(RT_BITMAP, 1): dib(640, 480, logo, black if black_logo_table or data_tables else colors),
@@ -253,5 +259,10 @@ def ntoskrnl(path, black_logo_table=False, data_tables=0):
         with open(path, 'ab') as file:
             file.write(b'\0' * (-file.tell() % 4))
             for n in range(data_tables):
-                table = screen if n == 0 else [(0, 0, 0)] + [(200, 10 * n + i, 50) for i in range(1, 16)]
+                if n == screen_at:
+                    table = screen
+                elif screen_at is not None and n == screen_at + 1:
+                    table = screen[:5] + [(220, 180, 0)] + screen[6:]
+                else:
+                    table = [(0, 0, 0)] + [(200, n + 1, 10 * i) for i in range(1, 16)]
                 file.write(b''.join(bytes((b, g, r, 0)) for r, g, b in table) + b'\xff' * 64)

@@ -15,8 +15,9 @@
  * XP's bitmaps have all-black color tables: the kernel holds the screen's 16
  * colors apart from them, as plain data. Without a full-screen bitmap that has
  * them, the file is searched for tables that look like one. A single find is
- * used; of several, --palettes draws the logo with each (palette-OFFSET.png) for
- * the user to pick one for --palette.
+ * used; of several, the first that gives the logo its known colors (a white
+ * word, a red, green, blue and yellow flag). When none does, --palettes draws
+ * the logo with each (palette-OFFSET.png) for the user to pick one for --palette.
  *
  * The bar's place and steps follow ReactOS (ntoskrnl/inbv), which reimplements
  * this screen; they have not been compared with XP running.
@@ -105,7 +106,7 @@ static GArray *find_palettes(const Resources *r)
     gsize size;
     const guint8 *file = res_file(r, &size);
     GArray *found = g_array_new(FALSE, FALSE, sizeof(gsize));
-    for (gsize at = 0; at + 64 <= size && found->len < 64; at += 4) {
+    for (gsize at = 0; at + 64 <= size; at += 4) {
         if (!looks_like_palette(file + at))
             continue;
         guint i = 0;
@@ -137,8 +138,72 @@ static Bitmap *load(const Resources *r, guint32 number, const guint8 *colors)
     return bitmap;
 }
 
+/* The average color (RGB) of a part of the picture, without its black background. */
+static void average(cairo_surface_t *surface, const cairo_rectangle_int_t *part, int rgb[3])
+{
+    cairo_surface_flush(surface);
+    const guint8 *data = cairo_image_surface_get_data(surface);
+    int stride = cairo_image_surface_get_stride(surface), sum[3] = {0}, count = 0;
+    for (int y = part->y; y < part->y + part->height; y++)
+        for (int x = part->x; x < part->x + part->width; x++) {
+            guint32 pixel = ((const guint32 *)(data + y * stride))[x] & 0xffffff;
+            for (int i = 0; i < 3; i++)
+                sum[i] += pixel >> (16 - 8 * i) & 0xff;
+            count += pixel != 0;
+        }
+    for (int i = 0; i < 3; i++)
+        rgb[i] = count ? sum[i] / count : 0;
+}
+
+/* Whether LOGO has the colors that everyone knows it by: "Windows" nearly white,
+ * and the flag's panes red, green, blue and yellow. */
+static gboolean looks_like_logo(const Bitmap *logo)
+{
+    static const cairo_rectangle_int_t word = {212, 232, 200, 34}, red = {328, 130, 32, 30}, green = {376, 142, 36, 34},
+                                       blue = {314, 176, 34, 32}, yellow = {362, 186, 38, 32};
+    enum { WHITE = 0xc0, CLEARLY = 0x20 };
+    int c[3];
+    if (logo->width != WIDTH || logo->height != HEIGHT)
+        return FALSE;
+    average(logo->surface, &word, c);
+    if (MIN(c[0], MIN(c[1], c[2])) < WHITE)
+        return FALSE;
+    average(logo->surface, &red, c);
+    if (c[0] < MAX(c[1], c[2]) + CLEARLY)
+        return FALSE;
+    average(logo->surface, &green, c);
+    if (c[1] < MAX(c[0], c[2]) + CLEARLY)
+        return FALSE;
+    average(logo->surface, &blue, c);
+    if (c[2] < MAX(c[0], c[1]) + CLEARLY)
+        return FALSE;
+    average(logo->surface, &yellow, c);
+    return MIN(c[0], c[1]) >= c[2] + CLEARLY;
+}
+
+/* The first of the tables FOUND that suits the logo, or NULL. The first,
+ * because the bitmaps' own tables, near the file's end, can be nearly the same. */
+static const guint8 *suitable(const Resources *r, const GArray *found)
+{
+    gsize length;
+    const guint8 *file = res_file(r, &length);
+    for (guint i = 0; i < found->len; i++) {
+        gsize at = g_array_index(found, gsize, i);
+        Bitmap *logo = load(r, LOGO, file + at);
+        if (!logo)
+            return NULL;
+        gboolean suits = looks_like_logo(logo);
+        bitmap_free(logo);
+        if (suits) {
+            printf("Color table %" G_GSIZE_MODIFIER "x, of %u possible ones\n", at, found->len);
+            return file + at;
+        }
+    }
+    return NULL;
+}
+
 /* The colors for the bitmaps that have none: CHOSEN's table (an offset in
- * hexadecimal), another bitmap's, or the only one in the file. NULL with a
+ * hexadecimal), another bitmap's, or one found in the file. NULL with a
  * message and *FAILED when there is a need and none; NULL without *FAILED when
  * the logo has its own. */
 static const guint8 *pick_colors(const Resources *r, const char *chosen, gboolean *failed)
@@ -164,12 +229,16 @@ static const guint8 *pick_colors(const Resources *r, const char *chosen, gboolea
         return colors;
     }
     GArray *found = find_palettes(r);
-    if (found->len == 1) {
+    if (found->len == 1)
         colors = file + g_array_index(found, gsize, 0);
-        *failed = FALSE;
-    } else if (found->len)
-        fprintf(stderr, "boot-art: %u possible color tables: pick one (--palettes, then --palette)\n", found->len);
     else
+        colors = suitable(r, found);
+    *failed = !colors;
+    if (!colors && found->len)
+        fprintf(stderr, "boot-art: none of the %u possible color tables clearly suits the logo. To pick one:\n"
+                "  scripts/setup.sh --shell xp --boot-palettes, then --boot-palette NUMBER\n"
+                "  (with boot/install.sh: --palettes, then --palette NUMBER)\n", found->len);
+    else if (!colors)
         fprintf(stderr, "boot-art: the bitmaps have no colors of their own, and none were found in the file\n");
     g_array_free(found, TRUE);
     return colors;
