@@ -295,7 +295,7 @@ func (p Prefix) Use(shell, template string) error {
 	}
 	var looks map[string]Entry
 	if h != nil {
-		looks = h.looks(manifest)
+		looks = h.looks(template, manifest)
 		h.files(manifest)
 		h.registry(registries["user.reg"])
 		h.registry(registries["system.reg"])

@@ -60,6 +60,7 @@ func TestHome(t *testing.T) {
 		"デスクトップ/memo.txt":        "memo", "notes.txt": "mine", "Favorites/f.url": "mine", "AppData/Roaming/a": "mine", "書類/desktop.ini": "mine",
 		"デスクトップ/desktop.ini": "mine", ".ssh/id": "key"})
 	put(t, p.Dir, map[string]string{".win4wine/home": ""})
+	put(t, a, map[string]string{".folder-looks/Music/desktop.ini": "linked"})
 	use(t, p, "a", a)
 	if was, err := os.Readlink(filepath.Join(p.Dir, profile[:len(profile)-1])); err != nil || was != dir {
 		t.Fatalf("%s, %v", was, err)
@@ -91,6 +92,7 @@ func TestHome(t *testing.T) {
 	}
 	check(t, p.Dir, ".win4wine/folders/a/Pictures/desktop.ini", "ini")
 	check(t, p.Dir, ".win4wine/folders/win2k/Pictures/desktop.ini", "(none)")
+	check(t, p.Dir, ".win4wine/folders/a/Music/desktop.ini", "linked") // a link in the template
 	if text, _ := os.ReadFile(p.in("folders", "map")); !strings.Contains(string(text), dir+"/デスクトップ\t"+p.in("folders", "a", "Desktop", "desktop.ini")+"\n") {
 		t.Errorf("map: %s", text)
 	}

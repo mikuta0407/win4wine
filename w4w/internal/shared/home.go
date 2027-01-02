@@ -12,6 +12,7 @@ import (
 	"unicode/utf16"
 
 	"win4wine/w4w/internal/shellprefix"
+	"win4wine/w4w/internal/stage"
 	"win4wine/w4w/internal/winerun"
 	"win4wine/w4w/internal/xattr"
 )
@@ -330,14 +331,20 @@ func (h *home) files(m Manifest) {
 }
 
 // looks are the template's own desktop.ini files of the personal folders by
-// their names, and the attributes of the folders; M is before files.
-func (h *home) looks(m Manifest) map[string]Entry {
+// their names, and the attributes of the folders; M is before files. Of a folder
+// that is a link in the TEMPLATE, they are beside it (stage.FolderLooks).
+func (h *home) looks(template string, m Manifest) map[string]Entry {
 	found := map[string]Entry{}
 	for name := range h.folders {
 		low := strings.ToLower(users + h.store() + "/" + name)
 		if ini, ok := m[low+"/desktop.ini"]; ok && len(ini.ID) == 64 {
 			ini.Attr = m[low].Attr
 			found[name] = ini
+			continue
+		}
+		dir := filepath.Join(stage.FolderLooks, name)
+		if _, err := os.Stat(filepath.Join(template, dir, "desktop.ini")); err == nil {
+			found[name] = Entry{Path: filepath.Join(dir, "desktop.ini"), Attr: attributes(filepath.Join(template, dir))}
 		}
 	}
 	return found

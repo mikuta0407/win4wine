@@ -381,9 +381,15 @@ func hidden(path string) bool {
 	return n&2 != 0
 }
 
+// FolderLooks is the template's folder with XP's desktop.ini for the personal
+// folders that are links in it.
+const FolderLooks = ".folder-looks"
+
 // StageFolders gives the prefix's own special folders XP's names and icons.
 // Only real directories inside the prefix are marked, never a link to the
-// user's home, and a desktop.ini other than ours is kept as it is.
+// user's home (Wine makes one for a folder that is there already), and a
+// desktop.ini other than ours is kept as it is. What such a link's folder would
+// get is in FolderLooks, for a prefix with the Linux home as the profile.
 func StageFolders(prefix, wine string) {
 	user := winerun.LoginName()
 	mydocs := files.IsFile(filepath.Join(ShellSystem(prefix), "mydocs.dll"))
@@ -392,7 +398,8 @@ func StageFolders(prefix, wine string) {
 		relative := strings.ReplaceAll(f.relative, "{user}", user)
 		folder := filepath.Join(prefix, "drive_c", relative)
 		ini := filepath.Join(folder, "desktop.ini")
-		if !files.IsDir(folder) || files.IsSymlink(folder) || files.IsSymlink(ini) {
+		linked := files.IsSymlink(folder)
+		if !linked && !files.IsDir(folder) || files.IsSymlink(ini) {
 			continue
 		}
 		needsMydocs := false
@@ -422,6 +429,17 @@ func StageFolders(prefix, wine string) {
 			}
 		}
 		content := strings.Join(lines, "\r\n") + "\r\n"
+		if linked {
+			must(asciiCheck(content))
+			looks := filepath.Join(prefix, FolderLooks, filepath.Base(folder))
+			must(os.MkdirAll(looks, 0o777))
+			ini = filepath.Join(looks, "desktop.ini")
+			must(os.WriteFile(ini, []byte(content), 0o666))
+			// As attrib does below. Without them it is a plain folder.
+			_ = xattr.Set(looks, "user.DOSATTRIB", []byte("0x4"), false)
+			_ = xattr.Set(ini, "user.DOSATTRIB", []byte("0x6"), false)
+			continue
+		}
 		if files.Exists(ini) {
 			// Earlier versions left ours visible; repair only those.
 			if hidden(ini) {
