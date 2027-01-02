@@ -84,7 +84,13 @@ func TestLinkedFolder(t *testing.T) {
 	if err := os.Symlink(pictures, filepath.Join(user, "Pictures")); err != nil {
 		t.Fatal(err)
 	}
-	StageFolders(prefix, "/bin/true")
+	wine := filepath.Join(t.TempDir(), "wine")
+	for _, program := range []string{wine, filepath.Join(filepath.Dir(wine), "wineserver")} {
+		if err := os.WriteFile(program, []byte("#!/bin/sh\n"), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	StageFolders(prefix, wine)
 	text, err := os.ReadFile(filepath.Join(prefix, FolderLooks, "Pictures/desktop.ini"))
 	if err != nil || !strings.Contains(string(text), "Personalized=39") {
 		t.Errorf("%q, %v", text, err)
