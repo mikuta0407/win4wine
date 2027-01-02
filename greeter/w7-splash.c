@@ -15,6 +15,9 @@
  * (greeter/install.sh --win7); it exits with status 2 when there are none, so
  * the session goes on without it. Measured on Windows 7 SP1 at 1280x800.
  *
+ * "w7-splash desktop" puts the user's wallpaper (WINEPREFIX's) on the root window and ends: Windows 7 shows
+ * it between the end of the taskbar and "Logging off..." (seen on SP1). The logon screen left "Welcome" there.
+ *
  * For tests: --render FILE.png --size WxH [--word WORD] [--phase N] draws the
  * screen into a PNG file and ends, without a display.
  *
@@ -26,6 +29,8 @@
 
 #include "splash.h"
 #include "w7logon.h"
+#include "wallpaper.h"
+#include "xwin.h"
 
 static W7Assets *assets;
 static W7Screen *screen;
@@ -110,8 +115,23 @@ static gboolean open_files(gboolean logoff, int dpi)
     return TRUE;
 }
 
+static int leave_desktop(void)
+{
+    Display *d = XOpenDisplay(NULL);
+    if (!d)
+        return 1;
+    int number = DefaultScreen(d);
+    cairo_surface_t *desktop = wallpaper_desktop(g_getenv("WINEPREFIX"), DisplayWidth(d, number), DisplayHeight(d, number));
+    if (desktop)
+        xwin_set_root_background(d, desktop);
+    XCloseDisplay(d);
+    return desktop ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 2 && !strcmp(argv[1], "desktop"))
+        return leave_desktop();
     static const GOptionEntry options[] = {
         {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets_option, "w4w extract-win7's output", "DIR"},
         {NULL, 0, 0, 0, NULL, NULL, NULL},

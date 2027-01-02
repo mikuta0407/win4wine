@@ -359,6 +359,17 @@ class Splash(unittest.TestCase):
             self.assertIn('w7-splash: missing', done.stderr)
 
 
+@unittest.skipUnless(screens.TOOLS, 'no Xvfb, xdotool or ImageMagick')
+class SplashEnd(screens.Display):
+    def test_behind_the_desktop(self):
+        """The user's desktop stays on the root window, where the logon screen left "Welcome"."""
+        (self.dir / 'user.reg').write_text(
+            'WINE REGISTRY Version 2\n\n[Control Panel\\\\Colors] 1\n"Background"="200 30 40"\n')
+        subprocess.run([SPLASH, 'desktop'], env=dict(self.env, WINEPREFIX=str(self.dir)), check=True, timeout=30)
+        self.assertEqual({row[at:at + 3] for row in screens.pixels(self.shown('behind')) for at in (0, 1500, 3069)},
+                         {bytes((200, 30, 40))})
+
+
 @unittest.skipIf(Path('/etc/win4wine/win7-greeter.json').is_file(), 'the greeter is set up on this computer')
 @unittest.skipUnless(screens.TOOLS, 'no Xvfb, xdotool or ImageMagick')
 class Greeter(screens.Greeter):
@@ -771,7 +782,7 @@ if __name__ == '__main__':
     ASSETS = Path(sys.argv.pop(1)).resolve(strict=True)
     # OUTDIR, not a test's name (Layout.test_places, Greeter...)
     if len(sys.argv) > 1 and not sys.argv[1].startswith('-') and \
-            sys.argv[1].split('.')[0] not in ('Layout', 'Ease', 'Splash', 'Greeter', 'CtrlAltDelete'):
+            sys.argv[1].split('.')[0] not in ('Layout', 'Ease', 'Splash', 'SplashEnd', 'Greeter', 'CtrlAltDelete'):
         OUT = Path(sys.argv.pop(1))
     for program in (GREETER, RENDER, SPLASH):
         if not os.access(program, os.X_OK):

@@ -1135,6 +1135,20 @@ static void keep_welcome(void)
         show_welcome("logon");
 }
 
+/* The wallpaper behind Windows 7's desktop, where the logon screen left "Welcome": at the log-off
+ * the desktop goes first, and "Logging off..." comes a little later. */
+static void leave_wallpaper(void)
+{
+    if (!S.win7 || S.compositor)
+        return;
+    char *program = bridge("w7-splash");
+    char **command = strv_new(program, "desktop", NULL);
+    if (is_executable(program))
+        spawn(command, "welcome");
+    g_strfreev(command);
+    g_free(program);
+}
+
 static void sleep_seconds(double seconds)
 {
     struct timespec t = { (time_t)seconds, (long)((seconds - floor(seconds)) * 1e9) };
@@ -2408,6 +2422,7 @@ static void run(void)
                 status_write("xp-shell", extra);
                 g_free(extra);
                 hide_welcome();
+                leave_wallpaper();
                 if (attempt == 1)
                     play_logon_sound();
                 start_guard();

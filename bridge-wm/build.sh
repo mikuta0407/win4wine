@@ -198,7 +198,7 @@ helper xp-greeter greeter/xp-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x1
 # Windows 7's Welcome, log-off and shut-down screens (the supervisor runs it).
 helper w7-splash greeter/w7-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
-    "$root/greeter/xwin.c" "$root/greeter/splash.c" -ldl -lm
+    "$root/greeter/xwin.c" "$root/greeter/splash.c" "$root/greeter/wallpaper.c" -ldl -lm
 # LightDM's greeter that looks like Windows 7's logon screen (greeter/install.sh --win7 installs it).
 helper win7-greeter greeter/win7-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
     "$root/greeter/w7ease.c" "$root/greeter/aero.c" "$root/greeter/luna.c" \
