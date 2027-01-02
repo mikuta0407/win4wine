@@ -36,7 +36,9 @@
 #                  Windows 7's logon screen; with --shell win2k, Windows 2000's
 #   --greeter-keep the same files as --greeter, but LightDM goes on showing the screen
 #                  it shows now, with its default session (what the settings tool
-#                  passes where --greeter was used: the screen is chosen there)
+#                  passes where --greeter was used: the screen is chosen there).
+#                  With any of the three, the logon screens that other runs
+#                  installed are renewed too; none is added
 #   --no-greeter   keep the display manager's own login screen (the default); XP's
 #                  cursors are still installed for the session
 #   --theme T      luna (XP's default, the default here, with XP's Start menu) or
@@ -1707,6 +1709,11 @@ else
     # XP's cursors for the session only; LightDM, if any, keeps its own greeter.
     install_cursors xp "$assets/resources/user32.dll" THEME
     printf 'Installed XP cursors; the display manager keeps its login screen\n'
+fi
+
+if [[ $distro != nixos ]]; then
+    step 'The other logon screens'
+    "$root/greeter/install.sh" --renew "$([[ $greeter == no ]] || echo "$shell")"
 fi
 
 step 'Done'

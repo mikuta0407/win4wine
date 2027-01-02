@@ -112,6 +112,7 @@ scripts/setup.sh --shell xp --greeter   # the options you used the first time; -
 ```
 
 - With several shells, run `setup.sh` once for each.
+- One run also renews the logon screens of the other shells that are installed.
 - **After `git checkout`, always run `setup.sh` before you log out.** Otherwise the next login may fail.
 - git reports a "detached HEAD". That is fine.
 
