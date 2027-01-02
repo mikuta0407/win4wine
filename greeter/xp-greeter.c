@@ -476,6 +476,24 @@ static void begin(void)
     }
 }
 
+/* The session menu (sessions.h). */
+static const char *user(void)
+{
+    if (screen->mode != MODE_LIST || screen->dialog)
+        return NULL;
+    return screen->selected >= 0 ? accounts[screen->selected].name : account_count == 1 ? accounts[0].name : "";
+}
+
+static gboolean japanese(void)
+{
+    return !assets->english;
+}
+
+static const SessionStyle session_style = {
+    .font = "Tahoma, MS UI Gothic, sans-serif", .text = 0xffffffff, .shadow = 0x60000000,
+    .face = 0xffffffff, .edge = 0xffaca899, .item = 0xff003399, .hot = 0xff316ac5, .hot_text = 0xffffffff,
+};
+
 int main(int argc, char **argv)
 {
     static const GreeterScreen xp = {
@@ -485,6 +503,7 @@ int main(int argc, char **argv)
         .caret = caret, .key = key, .motion = motion, .press = press, .release = release,
         .wheel = wheel, .shift = shift, .held = held, .resized = resized,
         .ldm = {on_prompt, NULL, on_complete},
+        .sessions = &session_style, .user = user, .japanese = japanese,
     };
     /* For tests: the session a user gets (SAVED, DEFAULT, the installed ones). */
     if (argc >= 4 && !strcmp(argv[1], "--login-session")) {

@@ -42,6 +42,9 @@ gboolean ldm_is_authenticated(void);
 /* The session to start for a user who last used SAVED (may be NULL), as
  * ldm_login_session chooses among the installed ones. */
 char *ldm_session_for(const char *saved);
+/* The installed sessions for a menu: each key, followed by its name. NULL-terminated, to be freed.
+ * "lightdm-xsession" is left out (ldm_login_session says why). */
+char **ldm_sessions(void);
 /* Start SESSION; FALSE with *PROBLEM when LightDM refuses. On success the
  * daemon ends this program. */
 gboolean ldm_start_session(const char *session, char **problem);

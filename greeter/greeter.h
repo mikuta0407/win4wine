@@ -9,6 +9,7 @@
 #include <glib.h>
 
 #include "ldm.h"
+#include "sessions.h"
 
 typedef struct {
     const char *name;          /* the program's */
@@ -35,6 +36,11 @@ typedef struct {
     gboolean (*held)(void);             /* the left button stays down: whether to go on. Or NULL */
     void (*resized)(void);              /* or NULL */
     LdmCallbacks ldm;
+    /* The session menu in the upper right corner (sessions.h). USER: who logs on now ("" for nobody
+     * yet); NULL while the menu is not to be there, as with a dialog in front. */
+    const SessionStyle *sessions;
+    const char *(*user)(void);
+    gboolean (*japanese)(void);
 } GreeterScreen;
 
 /* Show SCREEN until LightDM ends the program: the rest of main. */
@@ -64,7 +70,8 @@ gboolean log_on(const char *user, const GString *password);
 void answer_prompt(const char *text, gboolean secret, void *data);
 void log_message(const char *text, void *data);
 
-/* The session for USER (to be freed), by the one they last used; or NULL. */
+/* The session for USER (to be freed): the one chosen in the menu, or else by the one they last used;
+ * or NULL. */
 char *session_of(const char *user);
 /* Start SESSION; FALSE when LightDM refuses, which is logged. */
 gboolean start_session(const char *session);

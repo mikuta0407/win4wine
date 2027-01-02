@@ -29,7 +29,7 @@ static int user_count;
 
 static gboolean fake;
 static char **fake_passwords, **fake_sessions, *fake_default, *fake_log, *fake_user;
-static gboolean fake_can_suspend, fake_can_hibernate, fake_authenticating, fake_authenticated;
+static gboolean fake_menu, fake_can_suspend, fake_can_hibernate, fake_authenticating, fake_authenticated;
 static char *fake_select, *fake_state;
 /* The user being authenticated, for ldm_last_user. */
 static char *auth_user;
@@ -119,6 +119,7 @@ static gboolean fake_open(const char *file, char **problem)
     fake_log = member(text, "log");
     fake_select = member(text, "select");
     fake_state = member(text, "state");
+    fake_menu = g_regex_match_simple("\"menu\"\\s*:\\s*true", text, 0, 0);
     fake_can_suspend = g_regex_match_simple("\"can_suspend\"\\s*:\\s*true", text, 0, 0);
     fake_can_hibernate = g_regex_match_simple("\"can_hibernate\"\\s*:\\s*true", text, 0, 0);
     g_free(text);
@@ -172,6 +173,7 @@ static struct {
     const char *(*user_get_session)(void *);
     GList *(*get_sessions)(void);
     const char *(*session_get_key)(void *);
+    const char *(*session_get_name)(void *);
     gboolean (*get_can_suspend)(void);
     gboolean (*suspend)(GError **);
     gboolean (*get_can_hibernate)(void);
@@ -241,6 +243,7 @@ gboolean ldm_open(const LdmCallbacks *given, void *data, char **problem)
         {&l.user_get_session, "lightdm_user_get_session"},
         {&l.get_sessions, "lightdm_get_sessions"},
         {&l.session_get_key, "lightdm_session_get_key"},
+        {&l.session_get_name, "lightdm_session_get_name"},
         {&l.get_can_suspend, "lightdm_get_can_suspend"},
         {&l.suspend, "lightdm_suspend"},
         {&l.get_can_hibernate, "lightdm_get_can_hibernate"},
@@ -342,8 +345,8 @@ char *ldm_login_session(const char *saved, char **installed, const char *default
     /* The shell a session runs: its name without the display server
      * ("windows7-shell-wayland" -> "windows7-shell").
      *
-     * These screens have no session menu, so a saved session that cannot have
-     * been chosen here is not kept: one that is no longer installed (LightDM
+     * The screens' menu (sessions.h) chooses a session for one logon, so a saved
+     * session does not decide which shell comes next. Not kept is one that is no longer installed (LightDM
      * would refuse to start it), one of another shell (with XP and Windows 7
      * both installed, the Windows 7 logon screen would otherwise log a user who
      * last used XP in to XP, with no way to get to Windows 7: the logon screen
@@ -394,6 +397,25 @@ char *ldm_session_for(const char *saved)
     g_free(chosen);
     g_ptr_array_free(installed, TRUE);
     return session;
+}
+
+char **ldm_sessions(void)
+{
+    GPtrArray *list = g_ptr_array_new();
+    /* The stand-in: only when it is to have a menu, so that a test without it sees the screen alone. */
+    for (char **key = fake && fake_menu ? fake_sessions : NULL; key && *key; key++) {
+        g_ptr_array_add(list, g_strdup(*key));
+        g_ptr_array_add(list, g_strdup(*key));
+    }
+    for (GList *item = fake ? NULL : l.get_sessions(); item; item = item->next) {
+        const char *key = l.session_get_key(item->data), *name = l.session_get_name(item->data);
+        if (!key || !strcmp(key, "lightdm-xsession"))
+            continue;
+        g_ptr_array_add(list, g_strdup(key));
+        g_ptr_array_add(list, g_strdup(name && *name ? name : key));
+    }
+    g_ptr_array_add(list, NULL);
+    return (char **)g_ptr_array_free(list, FALSE);
 }
 
 /* Where the name of the user who last logged on from this screen is kept: in

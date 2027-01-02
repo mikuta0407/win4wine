@@ -27,6 +27,8 @@ static XwinFrame frame;
 static Cursor cursors[2];   /* the arrow and the hand */
 static gboolean hand;
 static gboolean dirty = TRUE;
+static gboolean menu_there; /* the session menu, in the last picture */
+static gboolean menu_press; /* it took the press: the release is not for the screen */
 
 void log_line(const char *format, ...)
 {
@@ -42,6 +44,7 @@ void log_line(const char *format, ...)
 /* ---- the window ----------------------------------------------------------------------------- */
 
 static gboolean on_x(gint fd, GIOCondition condition, gpointer unused);
+static char *session_for(const char *user);
 
 /* Xlib reads the events that arrive while it sends a picture into its queue,
  * where the connection's being readable no longer tells of them: they are
@@ -60,12 +63,35 @@ void refresh(void)
     dirty = TRUE;
 }
 
+/* SURFACE (freed here) with the session menu over it. */
+static cairo_surface_t *with_menu(cairo_surface_t *surface)
+{
+    const char *user = screen->user();
+    menu_there = user != NULL;
+    if (!menu_there) {
+        sessions_close();
+        return surface;
+    }
+    /* The screen may keep its picture: the menu goes on a copy. */
+    cairo_surface_t *copy = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
+    cairo_t *cr = cairo_create(copy);
+    cairo_set_source_surface(cr, surface, 0, 0);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_destroy(surface);
+    char *session = session_for(user);
+    sessions_draw(copy, width, session);
+    g_free(session);
+    return copy;
+}
+
 void draw(void)
 {
     cairo_surface_t *surface = dirty ? screen->render() : NULL;
     if (!surface)
         return;
     dirty = FALSE;
+    surface = with_menu(surface);
     xwin_present(d, window, &frame, surface);
     cairo_surface_destroy(surface);
     XFlush(d);
@@ -119,17 +145,27 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
         if (e.type == KeyPress) {
             unsigned int character;
             const char *name = xwin_key(d, &e.xkey, &character);
-            screen->key(name, character, e.xkey.state);
+            if (menu_there && sessions_key(name))
+                refresh();
+            else
+                screen->key(name, character, e.xkey.state);
         } else if (e.type == MotionNotify) {
             /* Only the last of the motions that wait, up to a button's event. */
             XEvent next;
             while (XPending(d) && (XPeekEvent(d, &next), next.type == MotionNotify))
                 XNextEvent(d, &e);
-            if (screen->motion(e.xmotion.x, e.xmotion.y) != hand) {
+            gboolean on_menu = menu_there && sessions_motion(e.xmotion.x, e.xmotion.y, &dirty);
+            gboolean on_screen = screen->motion && screen->motion(e.xmotion.x, e.xmotion.y);
+            if ((on_menu || on_screen) != hand) {
                 hand = !hand;
                 XDefineCursor(d, window, cursors[hand]);
             }
         } else if (e.type == ButtonPress && e.xbutton.button == 1) {
+            if (menu_there && sessions_press(e.xbutton.x, e.xbutton.y)) {
+                menu_press = TRUE;
+                refresh();
+                continue;
+            }
             screen->press(e.xbutton.x, e.xbutton.y);
             if (screen->held && !held_timer)
                 held_timer = g_timeout_add(HELD_FIRST, held, GINT_TO_POINTER(TRUE));
@@ -140,7 +176,9 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
             if (held_timer)
                 g_source_remove(held_timer);
             held_timer = 0;
-            screen->release(e.xbutton.x, e.xbutton.y);
+            if (!menu_press)
+                screen->release(e.xbutton.x, e.xbutton.y);
+            menu_press = FALSE;
         } else if (e.type == ConfigureNotify && e.xconfigure.window == DefaultRootWindow(d) &&
                    (e.xconfigure.width != width || e.xconfigure.height != height)) {
             /* The screen's size changed (a monitor was set up). */
@@ -200,6 +238,12 @@ void log_message(const char *text, void *data)
 }
 
 char *session_of(const char *user)
+{
+    const char *chosen = sessions_chosen();
+    return chosen ? g_strdup(chosen) : session_for(user);
+}
+
+static char *session_for(const char *user)
 {
     const char *saved = NULL;
     for (int i = 0; i < account_count; i++)
@@ -287,9 +331,12 @@ int greeter_run(const GreeterScreen *given_screen, int argc, char **argv)
     if (screen->needs_users && !account_count)
         ldm_fallback(screen->name, screen->config, "cannot start (LightDM lists no users)");
     screen->begin();
+    char **installed = ldm_sessions();
+    sessions_open(screen->sessions, screen->japanese(), config_dpi(config), (const char *const *)installed);
+    g_strfreev(installed);
 
-    window = xwin_cover(d, KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
-                           (screen->motion ? PointerMotionMask : 0), &width, &height);
+    window = xwin_cover(d, KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                        &width, &height);
     xwin_cursors(d, &cursors[0], &cursors[1]);
     XDefineCursor(d, window, cursors[0]);
     XDefineCursor(d, DefaultRootWindow(d), cursors[0]);

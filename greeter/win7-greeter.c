@@ -370,6 +370,27 @@ static void begin(void)
     screen = w7_screen_new(assets, name, picture, listed, account_count);
 }
 
+/* The session menu (sessions.h). */
+static const char *user(void)
+{
+    if (waiting || screen->busy || screen->message || screen->menu)
+        return NULL;
+    return screen->user ? screen->user : "";
+}
+
+static gboolean japanese(void)
+{
+    char *text = w7_string(assets, W7_IDS_WRONG);
+    gboolean kana = has_kana(text);
+    g_free(text);
+    return kana;
+}
+
+static const SessionStyle session_style = {
+    .font = "Segoe UI, Meiryo, sans-serif", .text = 0xffffffff, .shadow = 0xa0000000,
+    .face = 0xfff0f0f0, .edge = 0xff979797, .item = 0xff000000, .hot = 0xffd1e6fb, .hot_text = 0xff000000,
+};
+
 int main(int argc, char **argv)
 {
     static const GreeterScreen win7 = {
@@ -378,6 +399,7 @@ int main(int argc, char **argv)
         .open = open_files, .begin = begin, .render = render, .caret = caret, .key = key, .motion = motion,
         .press = press, .release = release, .wheel = wheel, .held = held,
         .ldm = {answer_prompt, log_message, on_complete},
+        .sessions = &session_style, .user = user, .japanese = japanese,
     };
     return greeter_run(&win7, argc, argv);
 }
