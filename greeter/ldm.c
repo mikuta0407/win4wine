@@ -28,7 +28,6 @@ static int user_count;
 /* ---- the stand-in ------------------------------------------------------------------------- */
 
 static gboolean fake;
-static GHashTable *fake_open_accounts;   /* without a password: nothing is asked */
 static guint fake_answer;
 static char **fake_passwords, **fake_sessions, *fake_default, *fake_log, *fake_user;
 static gboolean fake_can_suspend, fake_can_hibernate, fake_authenticating, fake_authenticated;
@@ -76,7 +75,6 @@ static gboolean fake_open(const char *file, char **problem)
         return FALSE;
     }
     /* The users: each {...} inside "users": [...]. */
-    fake_open_accounts = g_hash_table_new(g_str_hash, g_str_equal);
     GRegex *list = g_regex_new("\"users\"\\s*:\\s*\\[(.*?)\\]", G_REGEX_DOTALL, 0, NULL);
     GRegex *each = g_regex_new("\\{[^{}]*\\}", 0, 0, NULL);
     GMatchInfo *match, *item;
@@ -91,8 +89,6 @@ static gboolean fake_open(const char *file, char **problem)
                             g_regex_match_simple("\"logged_in\"\\s*:\\s*true", object, 0, 0)};
             if (user.name) {
                 g_array_append_val(found, user);
-                if (password && !*password)
-                    g_hash_table_add(fake_open_accounts, g_strdup(user.name));
                 g_ptr_array_add(passwords, password ? password : g_strdup(""));
             }
             g_free(object);
@@ -132,26 +128,28 @@ static gboolean fake_open(const char *file, char **problem)
     return TRUE;
 }
 
-static gboolean fake_prompt(gpointer unused)
-{
-    (void)unused;
-    fake_answer = 0;
-    if (fake_authenticating && g_hash_table_contains(fake_open_accounts, fake_user)) {
-        /* As PAM's nullok: logged on without a question */
-        fake_authenticating = FALSE;
-        fake_authenticated = TRUE;
-        if (callbacks->complete)
-            callbacks->complete(callback_data);
-    } else if (fake_authenticating && callbacks->prompt)
-        callbacks->prompt("Password: ", TRUE, callback_data);
-    return G_SOURCE_REMOVE;
-}
-
 static gboolean fake_complete(gpointer unused)
 {
     (void)unused;
     if (callbacks->complete)
         callbacks->complete(callback_data);
+    return G_SOURCE_REMOVE;
+}
+
+/* A user whose password is empty is not asked for it. */
+static gboolean fake_prompt(gpointer unused)
+{
+    fake_answer = 0;
+    if (!fake_authenticating)
+        return G_SOURCE_REMOVE;
+    for (int i = 0; i < user_count; i++)
+        if (!g_strcmp0(users[i].name, fake_user) && !*fake_passwords[i]) {
+            fake_authenticating = FALSE;
+            fake_authenticated = TRUE;
+            return fake_complete(unused);
+        }
+    if (callbacks->prompt)
+        callbacks->prompt("Password: ", TRUE, callback_data);
     return G_SOURCE_REMOVE;
 }
 

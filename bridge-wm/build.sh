@@ -325,6 +325,8 @@ job compile linux-links.exe "$root/session/linux-links.c" -lole32 -lshell32 -luu
 # Windows 7's default taskbar pin (w4w win7, once from RunOnce).
 job compile taskbar-pin.exe "$root/session/taskbar-pin.c" -lole32 -lshell32
 # XP's logon and log off sounds (session/supervisor.c).
+# Tells the programs that the system is going down (logind-watch --shutdown).
+job compile end-programs.exe "$root/session/end-programs.c" -mwindows -luser32
 job compile playsound.exe "$root/session/playsound.c" -mwindows -lwinmm -lshell32
 # XP Explorer's helpers (xp-explorer/helpers), for the session too: the
 # notification area's network, battery and volume icons, the Start menu's

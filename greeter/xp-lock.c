@@ -414,6 +414,16 @@ static void reset(void)
     refresh();
 }
 
+static void select_user(gboolean on)
+{
+    screen.selected = on;
+    g_string_truncate(screen.password, 0);
+    screen.error = FALSE;
+    screen.caret = TRUE;
+    screen.prompt = on;
+    refresh();
+}
+
 static void grab(void)
 {
     int keyboard, pointer;
@@ -452,7 +462,9 @@ static void front(void)
     state = FRONT;
     saver = 0;
     settle_at = 0;
-    reset();
+    /* XP (SP3, one account): each lock shows the password box, ready to type in. */
+    select_user(TRUE);
+    screen.hover = FALSE;
     set_note(programs());
     draw_screen();
     XMapRaised(d, window);
@@ -547,16 +559,6 @@ static void command(const char *word)
     } else if (!strcmp(word, "unlock")) {
         unlock();
     }
-}
-
-static void select_user(gboolean on)
-{
-    screen.selected = on;
-    g_string_truncate(screen.password, 0);
-    screen.error = FALSE;
-    screen.caret = TRUE;
-    screen.prompt = on;
-    refresh();
 }
 
 static void *check_password(void *data)
