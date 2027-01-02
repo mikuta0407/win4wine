@@ -88,7 +88,7 @@ static void run(const WCHAR *class, DWORD style, DWORD ex_style, BOOL remove)
         SetWindowLongW(edit, GWL_EXSTYLE, 0);
         SetWindowPos(edit, 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
     }
-    old_proc = (WNDPROC)SetWindowLongW(edit, GWL_WNDPROC, (LONG)(LONG_PTR)edit_proc);
+    old_proc = (WNDPROC)SetWindowLongPtrW(edit, GWLP_WNDPROC, (LONG_PTR)edit_proc);
     set_rect(40);
     set_rect(40);
     set_rect(54);
