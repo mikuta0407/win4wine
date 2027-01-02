@@ -1,7 +1,8 @@
 /*
- * A class derived from Button (GetClassInfo, RegisterClass with another name,
- * and CallWindowProc) has working windows. In the Windows 7 shell a program
- * with Windows 7's Common Controls 6 crashed: its Task Manager's frames.
+ * A class derived from Button or Edit (GetClassInfo, RegisterClass with
+ * another name, and CallWindowProc) has working windows. In the Windows 7 shell
+ * a program with Windows 7's Common Controls 6 crashed (its Task Manager's
+ * frames) or got no window (Windows Media Player's box for editing a song).
  *
  * It runs itself from Windows' own directory, where Windows 7's programs are.
  */
@@ -85,6 +86,29 @@ static void test(void)
     check(RegisterClassA(&classA) != 0, "registered a derived ANSI class");
     window = CreateWindowA("Win4WineFrameA", "Frame", WS_CHILD | WS_VISIBLE, 0, 0, 99, 99, parent, NULL, instance, NULL);
     check(window != NULL, "it has a window too");
+
+    check(GetClassInfoW(instance, L"EDIT", &class) && !wcscmp(class.lpszClassName, L"EDIT"), "GetClassInfoW of Edit");
+    button = class.lpfnWndProc;
+    class.lpfnWndProc = derived;
+    class.hInstance = instance;
+    class.lpszClassName = L"DerivedEdit";
+    check(RegisterClassW(&class) != 0, "registered a class derived from Edit");
+    window = CreateWindowW(L"DerivedEdit", L"", WS_CHILD | WS_VISIBLE | WS_BORDER, 0, 0, 99, 20, parent, NULL, instance, NULL);
+    check(window != NULL, "it has a window");
+    SetWindowTextW(window, L"a song");
+    SendMessageW(window, EM_SETSEL, 2, 6);
+    SendMessageW(window, EM_REPLACESEL, FALSE, (LPARAM)L"title");
+    GetWindowTextW(window, text, 32);
+    check(!wcscmp(text, L"a title"), "whose text can be edited");
+
+    check(GetClassInfoA(instance, "Edit", &classA) && !strcmp(classA.lpszClassName, "Edit"), "GetClassInfoA of Edit");
+    button = classA.lpfnWndProc;
+    classA.lpfnWndProc = derivedA;
+    classA.hInstance = instance;
+    classA.lpszClassName = "DerivedEditA";
+    check(RegisterClassA(&classA) != 0, "registered an ANSI class derived from Edit");
+    window = CreateWindowA("DerivedEditA", "song", WS_CHILD | WS_VISIBLE, 0, 0, 99, 20, parent, NULL, instance, NULL);
+    check(window != NULL && GetWindowTextLengthW(window) == 4, "it has a window with its text");
     DestroyWindow(parent);
 }
 

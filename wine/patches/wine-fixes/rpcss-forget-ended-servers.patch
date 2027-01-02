@@ -1,0 +1,78 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] rpcss: Forget the class objects of ended processes
+
+Purpose: a program that is a COM local server can be used again after it was killed or
+crashed. Windows Media Player 12 opens files through such a server, and after its
+process was killed no file opened until the next logon.
+Windows behavior: a client that asks for the class after the server's process ended
+gets a new server.
+Wine before: rpcss kept the entry of the ended process and gave it to every client,
+which failed with RPC_S_SERVER_UNAVAILABLE (0x800706ba).
+Change: an entry has a handle to the process that registered it, and entries of ended
+processes are dropped when a class is looked up or registered.
+Evidence: tests/com-killed-server.c, run on Windows 7 and here.
+Scope: all programs.
+---
+diff --git a/programs/rpcss/rpcss_main.c b/programs/rpcss/rpcss_main.c
+--- a/programs/rpcss/rpcss_main.c
++++ b/programs/rpcss/rpcss_main.c
+@@ -46,6 +46,7 @@ struct registered_class
+     unsigned int cookie;
+     PMInterfacePointer object;
+     unsigned int single_use : 1;
++    HANDLE process;
+ };
+ 
+ static CRITICAL_SECTION registered_classes_cs = { NULL, -1, 0, 0, 0, 0 };
+@@ -55,6 +56,7 @@ HRESULT __cdecl irpcss_server_register(h
+         PMInterfacePointer object, unsigned int *cookie)
+ {
+     struct registered_class *entry;
++    ULONG pid;
+     static LONG next_cookie;
+ 
+     if (!(entry = calloc(1, sizeof(*entry))))
+@@ -71,6 +73,8 @@ HRESULT __cdecl irpcss_server_register(h
+     entry->object->ulCntData = object->ulCntData;
+     memcpy(&entry->object->abData, object->abData, object->ulCntData);
+     *cookie = entry->cookie = InterlockedIncrement(&next_cookie);
++    if (!I_RpcBindingInqLocalClientPID(h, &pid))
++        entry->process = OpenProcess(SYNCHRONIZE, FALSE, pid);
+ 
+     EnterCriticalSection(&registered_classes_cs);
+     list_add_tail(&registered_classes, &entry->entry);
+@@ -82,6 +86,7 @@ HRESULT __cdecl irpcss_server_register(h
+ static void scm_revoke_class(struct registered_class *_class)
+ {
+     list_remove(&_class->entry);
++    if (_class->process) CloseHandle(_class->process);
+     free(_class->object);
+     free(_class);
+ }
+@@ -109,16 +114,24 @@ HRESULT __cdecl irpcss_server_revoke(han
+ HRESULT __cdecl irpcss_get_class_object(handle_t h, const GUID *clsid,
+         PMInterfacePointer *object)
+ {
+-    struct registered_class *cur;
++    struct registered_class *cur, *next;
+ 
+     *object = NULL;
+ 
+     EnterCriticalSection(&registered_classes_cs);
+ 
+-    LIST_FOR_EACH_ENTRY(cur, &registered_classes, struct registered_class, entry)
++    LIST_FOR_EACH_ENTRY_SAFE(cur, next, &registered_classes, struct registered_class, entry)
+     {
+         if (!memcmp(clsid, &cur->clsid, sizeof(*clsid)))
+         {
++            /* A server that ended without revoking its classes, such as a killed one. */
++            if (cur->process && !WaitForSingleObject(cur->process, 0))
++            {
++                TRACE("The server of %s is gone.\n", wine_dbgstr_guid(clsid));
++                scm_revoke_class(cur);
++                continue;
++            }
++
+             *object = MIDL_user_allocate(FIELD_OFFSET(MInterfacePointer, abData[cur->object->ulCntData]));
+             if (*object)
+             {

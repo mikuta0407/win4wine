@@ -26,7 +26,6 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
 #include <stdio.h>
@@ -47,6 +46,7 @@
 #include <xcb/xtest.h>
 
 #include "ipc-file.h"
+#include "ipc-host.h"
 
 #define WATCHER "org.kde.StatusNotifierWatcher"
 #define ITEM "org.kde.StatusNotifierItem"
@@ -119,9 +119,7 @@ static struct
     GHashTable *index; /* name: GArray of struct choice */
     struct xembed *xembed;
     GPtrArray *harvested; /* items of a stale host, to register after takeover */
-    int taking_over;      /* a stale host's name is being awaited */
-    pid_t stale_pid;
-    char *stale_ipc;
+    IpcHost claim; /* of the watcher's name */
 } host;
 
 struct choice
@@ -1528,92 +1526,6 @@ static GVariant *get_property(GDBusConnection *bus, const char *sender, const ch
 
 /* ---- A stale tray host ----------------------------------------------------- */
 
-/* A tray process left by a session that ended (or was killed) keeps the
- * watcher name, so the new session's tray would exit and every icon would go
- * to its dead IPC directory. If the owner is our own tray and no proxy or
- * supervisor uses its directory any more, end it, wait for the name, and
- * register the items it listed before it goes. Another desktop's watcher, or
- * another win4wine session that is still running, keeps the name. */
-
-static char *proc_link(pid_t pid, const char *name)
-{
-    char path[64], target[PATH_MAX];
-    ssize_t length;
-    snprintf(path, sizeof(path), "/proc/%d/%s", (int)pid, name);
-    length = readlink(path, target, sizeof(target) - 1);
-    if (length < 0) return NULL;
-    target[length] = 0;
-    return g_strdup(target);
-}
-
-static void strip_deleted(char *path)
-{
-    size_t length = strlen(path), deleted = strlen(" (deleted)");
-    if (length > deleted && !strcmp(path + length - deleted, " (deleted)")) path[length - deleted] = 0;
-}
-
-static char *process_ipc(pid_t pid)
-{
-    char path[64], buffer[4096];
-    ssize_t length;
-    int fd;
-    snprintf(path, sizeof(path), "/proc/%d/cmdline", (int)pid);
-    if ((fd = open(path, O_RDONLY | O_CLOEXEC)) < 0) return NULL;
-    length = read(fd, buffer, sizeof(buffer) - 1);
-    close(fd);
-    if (length <= 0) return NULL;
-    buffer[length] = 0;
-    {
-        char *argv[64];
-        int count = 0;
-        for (char *p = buffer; p < buffer + length && count < (int)G_N_ELEMENTS(argv); p += strlen(p) + 1)
-            argv[count++] = p;
-        for (int i = 1; i < count; i++)
-        {
-            if (!strcmp(argv[i], "--ipc") && i + 1 < count) return g_strdup(argv[i + 1]);
-            if (!strncmp(argv[i], "--ipc=", 6)) return g_strdup(argv[i] + 6);
-        }
-    }
-    return NULL;
-}
-
-/* Whether the proxy of that session still holds proxy.lock (a POSIX lock
- * under wineserver's lock file). */
-static gboolean proxy_running(const char *ipc)
-{
-    char *path = g_build_filename(ipc, "proxy.lock", NULL);
-    struct flock lock = {0};
-    gboolean running = FALSE;
-    int fd = open(path, O_RDWR | O_CLOEXEC);
-    if (fd >= 0)
-    {
-        lock.l_type = F_WRLCK;
-        lock.l_whence = SEEK_SET;
-        if (fcntl(fd, F_GETLK, &lock) == 0 && lock.l_type != F_UNLCK) running = TRUE;
-        close(fd);
-    }
-    g_free(path);
-    return running;
-}
-
-/* The supervisor of a session that is still starting (its proxy is not yet
- * there) writes this. */
-static gboolean supervisor_alive(const char *ipc)
-{
-    char *path = g_build_filename(ipc, "supervisor.pid", NULL), *text = NULL;
-    gboolean alive = FALSE;
-    if (g_file_get_contents(path, &text, NULL, NULL))
-    {
-        char *end;
-        long pid = strtol(text, &end, 10);
-        if (end != text && pid > 0 && pid <= INT_MAX && (kill((pid_t)pid, 0) == 0 || errno == EPERM))
-            alive = TRUE;
-    }
-    g_free(text);
-    g_free(path);
-    return alive;
-}
-
 static GPtrArray *registered_items(void)
 {
     GPtrArray *items = g_ptr_array_new_with_free_func(g_free);
@@ -1652,63 +1564,10 @@ static GPtrArray *registered_items(void)
     return items;
 }
 
-typedef enum
+/* Before the stale host goes. */
+static void list_harvest(void)
 {
-    HOST_NONE,
-    HOST_OTHER,
-    HOST_ACTIVE,
-    HOST_STALE
-} host_state;
-
-static host_state previous_host(GPtrArray **harvested, pid_t *owner, char **owner_ipc)
-{
-    GError *error = NULL;
-    GVariant *reply = g_dbus_connection_call_sync(host.bus, "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                                                  "org.freedesktop.DBus", "GetConnectionUnixProcessID",
-                                                  g_variant_new("(s)", WATCHER), G_VARIANT_TYPE("(u)"),
-                                                  G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &error);
-    guint32 pid;
-    char *exe, *self, *ipc;
-    *owner = 0;
-    *owner_ipc = NULL;
-    if (!reply)
-    {
-        if (error) g_error_free(error);
-        return HOST_NONE;
-    }
-    g_variant_get(reply, "(u)", &pid);
-    g_variant_unref(reply);
-    if (!pid) return HOST_OTHER;
-    if (!(exe = proc_link((pid_t)pid, "exe"))) return HOST_OTHER;
-    if (!(self = proc_link(getpid(), "exe")))
-    {
-        g_free(exe);
-        return HOST_OTHER;
-    }
-    strip_deleted(exe);
-    strip_deleted(self);
-    if (strcmp(exe, self))
-    {
-        fprintf(stderr, "another StatusNotifierWatcher (%s) owns the name; exiting\n", exe);
-        g_free(exe);
-        g_free(self);
-        return HOST_OTHER;
-    }
-    g_free(exe);
-    g_free(self);
-    if (!(ipc = process_ipc((pid_t)pid))) return HOST_OTHER;
-    if (proxy_running(ipc) || supervisor_alive(ipc))
-    {
-        fprintf(stderr, "another StatusNotifierWatcher (this login's tray host %d) owns the name; exiting\n",
-                (int)pid);
-        g_free(ipc);
-        return HOST_ACTIVE;
-    }
-    fprintf(stderr, "taking over the stale tray host %d (%s)\n", (int)pid, ipc);
-    *owner = (pid_t)pid;
-    *owner_ipc = ipc;
-    *harvested = registered_items();
-    return HOST_STALE;
+    host.harvested = registered_items();
 }
 
 static void harvest(void)
@@ -1732,10 +1591,7 @@ static void harvest(void)
 static void acquired(GDBusConnection *bus, const char *name, gpointer data)
 {
     (void)bus, (void)name, (void)data;
-    host.taking_over = 0;
-    host.stale_pid = 0;
-    g_free(host.stale_ipc);
-    host.stale_ipc = NULL;
+    ipc_host_acquired(&host.claim);
     emit("StatusNotifierHostRegistered", NULL);
     if (getenv("DISPLAY") && *getenv("DISPLAY") && !host.xembed) host.xembed = xembed_new();
     harvest();
@@ -1745,46 +1601,10 @@ static void acquired(GDBusConnection *bus, const char *name, gpointer data)
 static void lost(GDBusConnection *bus, const char *name, gpointer data)
 {
     (void)bus, (void)name, (void)data;
-    if (host.taking_over)
-    {
-        /* Queued behind the stale host until SIGTERM ends it; g_bus_own_name
-         * calls the lost handler for a queued request too. */
-        fprintf(stderr, "waiting for the stale tray host to release the name\n");
-        return;
-    }
+    if (ipc_host_waiting(&host.claim)) return;
     /* Another watcher (a desktop's own tray) already serves this login. */
     fprintf(stderr, "another StatusNotifierWatcher owns the name; exiting\n");
     g_main_loop_quit(host.loop);
-}
-
-static gboolean stop_waiting(gpointer data)
-{
-    (void)data;
-    if (host.taking_over)
-    {
-        fprintf(stderr, "could not take over the stale tray host's name; exiting\n");
-        g_main_loop_quit(host.loop);
-    }
-    return G_SOURCE_REMOVE;
-}
-
-static gboolean kill_stale(gpointer data)
-{
-    (void)data;
-    if (host.taking_over && host.stale_pid > 0)
-    {
-        char *ipc = process_ipc(host.stale_pid);
-        /* The PID may have been reused while the name was being released. */
-        if (ipc && host.stale_ipc && !strcmp(ipc, host.stale_ipc))
-        {
-            fprintf(stderr, "the stale tray host %d did not stop; killing it\n", (int)host.stale_pid);
-            kill(host.stale_pid, SIGKILL);
-        }
-        g_free(ipc);
-        host.stale_pid = 0;
-        g_timeout_add(2000, stop_waiting, NULL);
-    }
-    return G_SOURCE_REMOVE;
 }
 
 static int compare_names(const void *a, const void *b)
@@ -1921,24 +1741,6 @@ static gboolean stop(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-/* A session that ended without stopping its tray must not keep the watcher
- * forever. The proxy's lock and the supervisor's PID say whether this tray's
- * session still exists; the first half minute covers the startup before the
- * proxy is there. */
-static gboolean session_still_there(gpointer data)
-{
-    (void)data;
-    static gint64 started;
-    if (!started) started = g_get_monotonic_time();
-    if (g_get_monotonic_time() - started > 30 * G_USEC_PER_SEC &&
-        !proxy_running(host.ipc) && !supervisor_alive(host.ipc))
-    {
-        fprintf(stderr, "the session's proxy and supervisor are gone; exiting\n");
-        g_main_loop_quit(host.loop);
-    }
-    return G_SOURCE_CONTINUE;
-}
-
 static void add_theme_dir(const char *data_dir)
 {
     const char *subdirs[2] = {"icons", "pixmaps"};
@@ -1956,6 +1758,7 @@ int main(int argc, char **argv)
     GError *error = NULL;
     GDBusNodeInfo *node;
     char *host_name, *tsv;
+    GBusNameOwnerFlags flags;
     for (int i = 1; i < argc; i++)
     {
         if (!strcmp(argv[i], "--ipc") && i + 1 < argc) host.ipc = argv[++i];
@@ -1992,41 +1795,10 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", error->message);
         return 1;
     }
-    {
-        GPtrArray *harvested = NULL;
-        pid_t stale = 0;
-        char *stale_ipc = NULL;
-        host_state previous = previous_host(&harvested, &stale, &stale_ipc);
-        GBusNameOwnerFlags flags = G_BUS_NAME_OWNER_FLAGS_DO_NOT_QUEUE;
-        if (previous == HOST_OTHER || previous == HOST_ACTIVE)
-        {
-            if (harvested) g_ptr_array_free(harvested, TRUE);
-            g_free(stale_ipc);
-            return 0;
-        }
-        if (previous == HOST_STALE)
-        {
-            /* The current owner may not allow replacement (it predates
-             * ALLOW_REPLACEMENT): end it, then queue for the name it releases.
-             * The old host handles SIGTERM; a version that did not would be
-             * ended by the signal's default action. */
-            fprintf(stderr, "stopping the stale tray host %d\n", (int)stale);
-            host.taking_over = 1;
-            host.stale_pid = stale;
-            host.stale_ipc = stale_ipc;
-            if (stale > 0)
-            {
-                kill(stale, SIGTERM);
-                g_timeout_add(3000, kill_stale, NULL);
-            }
-            g_timeout_add(6000, stop_waiting, NULL);
-            /* Queue for the name, but do not make this host replaceable. */
-            flags = G_BUS_NAME_OWNER_FLAGS_NONE;
-        }
-        else g_free(stale_ipc);
-        host.harvested = harvested;
-        g_bus_own_name_on_connection(host.bus, WATCHER, flags, acquired, lost, NULL, NULL);
-    }
+    host.claim = (IpcHost){.kind = "tray host", .others = "StatusNotifierWatcher", .name = WATCHER, .ipc = host.ipc,
+                           .bus = host.bus, .loop = host.loop, .harvest = list_harvest};
+    if (!ipc_host_claim(&host.claim, &flags)) return 0;
+    g_bus_own_name_on_connection(host.bus, WATCHER, flags, acquired, lost, NULL, NULL);
     host_name = g_strdup_printf("org.kde.StatusNotifierHost-%d", (int)getpid());
     g_bus_own_name_on_connection(host.bus, host_name, G_BUS_NAME_OWNER_FLAGS_NONE, NULL, NULL, NULL, NULL);
     g_free(host_name);
@@ -2038,7 +1810,6 @@ int main(int argc, char **argv)
     g_unix_signal_add(SIGTERM, stop, NULL);
     g_unix_signal_add(SIGINT, stop, NULL);
     g_unix_signal_add(SIGHUP, stop, NULL);
-    g_timeout_add_seconds(5, session_still_there, NULL);
     commands();
     g_main_loop_run(host.loop);
     if (host.xembed) xembed_close(host.xembed);
