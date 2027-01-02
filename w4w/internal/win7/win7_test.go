@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"win4wine/w4w/internal/jsonfile"
 )
 
 // The expected values are what the Python version's functions returned.
@@ -106,5 +108,24 @@ func TestThemeFilesOneFolder(t *testing.T) {
 		if _, err := os.Stat(path); err != nil {
 			t.Error(err)
 		}
+	}
+}
+
+// Windows Media Player's item is in Programs itself.
+func TestLinkPath(t *testing.T) {
+	const programs = `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`
+	for folder, want := range map[string]string{
+		programs:            programs + `\x.lnk`,
+		programs + `\Games`: programs + `\Games\x.lnk`,
+		`C:\users\Default\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Accessories`: programs + `\Accessories\x.lnk`,
+		`C:\elsewhere`: "",
+	} {
+		got, ok := linkPath(nil, jsonfile.Object{"destinationPath": folder, "destinationName": "x.lnk"})
+		if got != want || ok != (want != "") {
+			t.Errorf("linkPath(%q) = %q, %v, want %q", folder, got, ok, want)
+		}
+	}
+	if got := programFilesX86(`%PROGRAMFILES(x86)%\a.exe,0`); got != `C:\Program Files (x86)\a.exe,0` {
+		t.Errorf("programFilesX86 = %q", got)
 	}
 }

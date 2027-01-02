@@ -121,7 +121,7 @@ Microsoft のファイルは同梱していません。お手元の ISO から�
 
 **Windows のアプリ**
 - Wine 11.0（WoW64）で 32bit と 64bit のアプリが動き、ショートカットはスタートメニューに入ります
-- XP と Windows 2000 の Windows Media Player で、音楽と動画（MP3、WMV、AVI、MPEG）を再生できます
+- XP、Windows 7、Windows 2000 の Windows Media Player で、音楽と動画（MP3、WMV、AVI、MPEG）を再生できます
 - Windows 7 の付箋、Snipping Tool、ペイントなどの標準アプリが使えます
 
 **そのほか**
