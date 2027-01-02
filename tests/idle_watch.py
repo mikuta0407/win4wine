@@ -3,10 +3,10 @@
 and Power Options' sleep), input and XResetScreenSaver holding them off,
 DPMS, and that it sleeps while idle.
 
-    tests/idle_watch.py IDLE_WATCH
+    tests/idle_watch.py .local/bridge/idle-watch
 
 Needs an X display of its own (DISPLAY, e.g. Xvfb) with SYNC and XTEST, and
-python3-xlib. Build it with: gcc -o idle-watch session/idle-watch.c -lXext -lX11
+python3-xlib. bridge-wm/build.sh builds the program.
 """
 import argparse
 from pathlib import Path
