@@ -359,7 +359,7 @@ func TestWrongBytesRefused(t *testing.T) {
 	fixDLLs(native)
 }
 
-// The release's own shell32.dll gets its one byte fixed.
+// The release's own shell32.dll gets its mask and its Japanese heading fixed.
 func TestReleaseShell32(t *testing.T) {
 	assets := reactosAssets(t, "system32/shell32.dll")
 	original, err := os.ReadFile(filepath.Join(assets, "system32/shell32.dll"))
@@ -371,13 +371,8 @@ func TestReleaseShell32(t *testing.T) {
 	if err := os.WriteFile(path, original, 0o666); err != nil {
 		t.Fatal(err)
 	}
-	var shell32 fix
-	for _, f := range fixes {
-		if f.name == "shell32" {
-			shell32 = f
-		}
-	}
-	if sha(original) != shell32.original {
+	first, last := fixes[0], fixes[1]
+	if sha(original) != first.original || last.original != first.fixed {
 		t.Fatalf("another shell32.dll: %s", sha(original))
 	}
 	fixDLLs(native)
@@ -385,20 +380,20 @@ func TestReleaseShell32(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sha(data) != shell32.fixed {
+	if sha(data) != last.fixed {
 		t.Errorf("fixed: %s", sha(data))
 	}
-	// SHCNE_GLOBALEVENTS 0x0C0581E0 without SHCNE_DRIVEADD (0x100), and nothing else.
+	// SHCNE_GLOBALEVENTS 0x0C0581E0 without SHCNE_DRIVEADD (0x100).
 	if got := hex.EncodeToString(data[0x15ee0:0x15ee6]); got != "81e2e080050c" {
 		t.Errorf("at 0x15ee0: %s", got)
 	}
-	differ := 0
-	for i := range data {
-		if data[i] != original[i] {
-			differ++
-		}
+	// "名前" and "サイズ", two strings of the same table, one after the other.
+	if got := hex.EncodeToString(data[0x8083de:0x8083ec]); got != "02000d544d520300b530a430ba30" {
+		t.Errorf("at 0x8083de: %s", got)
 	}
-	if differ != 1 {
-		t.Errorf("%d bytes differ", differ)
+	for i := range data {
+		if data[i] != original[i] && i != 0x15ee3 && (i < 0x8083de || i >= 0x80841e) {
+			t.Errorf("%#x differs", i)
+		}
 	}
 }
