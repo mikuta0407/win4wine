@@ -87,6 +87,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/wm_monitors.py` | モニター 2 台での WM 単体（それぞれのモニターでの最大化、Win+Shift+矢印の受け渡し）。Wine なし、Xvfb で動かします |
 | `tests/input_method_wake.py` | フォーカスが変わった後、WM が古い fcitx5 を起こすメッセージを送るか。Wine も fcitx5 も使わず、Xvfb で動かします |
 | `tests/nc-activate-flash.c [回数]` と `tests/nc-activate-flash.py [秒]` | 窓の切り替えや題名の変更の間に、クラシックの枠が画面に出ないか（`user32-external-whole-frames`）。前者をセッションの中で、後者を同じ画面で並べて動かします（PASS/FAIL） |
+| `tests/dwm-colorization.c` | dwmapi の序数 127 / 131（「ウィンドウの色」の値）。Windows 7 SP1 の Aero 有効で測った動き。色を変えて元に戻す。PASS は `ok`、違いは `FAIL` |
 | `tests/os-edition.c` | prefix が答える版: `GetVersionEx` の製品の種類とスイートのマスク、`IsOS` の答え（`shcore-isos-editions`。XP Professional なら PASS） |
 | `tests/wizard-title.c` | PSH_PROPTITLE のウィザードと題の無いページの窓の題（`comctl32-wizard-proptitle`。PASS/FAIL） |
 | `tests/richedit-face.c [riched20]` | 空の RichEdit の EM_GETCHARFORMAT と、空の書体名の EM_SETCHARFORMAT（`riched20-empty-face-name`。XP と同じく Arial なら PASS。XP でも動きます） |
