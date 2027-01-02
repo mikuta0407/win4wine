@@ -22,7 +22,7 @@ Besides installing packages, `setup.sh` makes these changes.
 |---|---|
 | Login screen | `--greeter` switches to LightDM. Where there is no login screen at all, LightDM is installed without it too |
 | Sessions | each shell's session is registered in `/usr/share/xsessions` and the like |
-| Installation for all users (XP) | with `--all-users`, copied to `/opt/win4wine` ([below](#installing-for-all-users-xp)) |
+| Installation for all users | with `--all-users`, copied to `/opt/win4wine` ([below](#installing-for-all-users)) |
 | Samba (XP) | `/etc/samba/smb.conf` is changed for shared folders (below) |
 | User accounts (XP, 7) | a helper is added with which Windows' windows change Linux accounts |
 | win4wine Settings | a helper is added that updates win4wine and adds shells |
@@ -89,32 +89,34 @@ Wine and the bridge come from:
 - Building installs about 1.7 GB of further packages, such as compilers.
 - The build's log is `.local/wine-build.log`.
 
-### Installing for all users (XP)
+### Installing for all users
 
-With `--all-users`, XP's X11 session runs from a copy, in `/opt/win4wine`, of what was built in `~/win4wine/.local` (owned by root; `scripts/system-install.sh`). The other shells and the Wayland sessions still run from `~/win4wine`.
+With `--all-users`, the shells' X11 sessions run from a copy, in `/opt/win4wine`, of what was built in `~/win4wine/.local` (owned by root; `scripts/system-install.sh`). It works with any `--shell`. All shells that are set up are copied together, each with its own configuration file. The Wayland sessions still run from `~/win4wine`, for the user who installed it only.
 
-- Later runs of `setup.sh` keep this kind of installation without the option.
-- Each user gets a small prefix of their own at the first login, `~/.local/share/win4wine/prefix`. XP's and Wine's files in it are links to `/opt/win4wine`.
-- If you used XP from `~/win4wine` before, your programs are copied there once. After that, the other shells no longer share their programs with XP.
+- Later runs of `setup.sh` keep this kind of installation without the option. A shell added later is for all users too.
+- `setup.sh` also updates the other shells' templates before it copies them, so it takes longer.
+- Each user gets a small prefix of their own at the first login, `~/.local/share/win4wine/prefix`. Windows' and Wine's files in it are links to `/opt/win4wine`.
+- All shells share this prefix. A program installed in one shell is in the others too.
+- If you used a shell from `~/win4wine` before, your programs are copied there once. If you already have your own prefix, the next login takes over the programs and files in `~/win4wine/.local/shared`. Where both have the same, yours stays. The old folder is not changed.
 - Desktop, My Documents, My Pictures, My Music, My Videos and Downloads are your Linux folders, and Shared Documents is `/srv/shared-documents`. What the copied prefix had in them is moved there.
 - `/opt/win4wine` is a link to the newest `/opt/win4wine-DATE`. A later install removes the older ones that no session uses.
 - Updates and new shells are up to the user who installed it, in win4wine Settings or with `setup.sh`. The daily look for a new version also tells only that user. The other users' win4wine Settings says who updates it.
-- If a session of another shell runs during an update, you may be told to log in again and run it once more.
+- If a session that runs from `~/win4wine` is open during an update, you may be told to log in again and run it once more.
 - `win4wine-wine` runs each shell with the installation that it belongs to.
 
 #### Going back to an installation for yourself
 
-1. Log out of XP, and run this in a terminal of another desktop or the text console.
+1. Log out of the shell, and run this in a terminal of another desktop or the text console. `--shell` can be any shell that is set up.
 
    ```sh
    cd ~/win4wine
    scripts/setup.sh --shell xp --this-user-only
    ```
 
-   XP uses the prefix in `~/win4wine/.local/shared` again. It is as you left it before `--all-users`; programs installed since then have to be installed again.
+   All shells use the prefix in `~/win4wine/.local/shared` again. It is as you left it before `--all-users`; programs installed since then have to be installed again.
 
-   XP's X11 session then runs from the home folder of the user who ran the command. **The other users can no longer log in to XP on X11.**
-2. Your files stay in the Linux folders. My Documents is your home folder again, so `Documents` is in it. Copy what XP should show on its desktop and in My Pictures and so on, for example:
+   The shells' X11 sessions then run from the home folder of the user who ran the command. **The other users can no longer log in to the shells on X11.**
+2. Your files stay in the Linux folders. My Documents is your home folder again, so `Documents` is in it. Copy what the shells should show on the desktop and in My Pictures and so on, for example:
 
    ```sh
    user=~/win4wine/.local/shared/drive_c/users/$USER
@@ -132,7 +134,7 @@ With `--all-users`, XP's X11 session runs from a copy, in `/opt/win4wine`, of wh
    rm -rf ~/.local/share/win4wine/prefix        # each user
    ```
 
-   Other users also delete `~/.config/win4wine/session.json`. `/srv/shared-documents` has everyone's files: look before you delete it.
+   Other users also delete `session.json` and `*-session.json` in `~/.config/win4wine/`. `/srv/shared-documents` has everyone's files: look before you delete it.
 
 ### Files and sessions
 

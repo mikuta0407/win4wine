@@ -55,7 +55,7 @@ Run the command for the shell you want.
 
 - `--greeter` gives the login screen that shell's look. Leave it out to keep your present login screen.
 - For several shells, run it once for each.
-- It is installed for you alone. With `--all-users`, XP (X11) is installed for all users of the computer ([details](setup.en.md#installing-for-all-users-xp)).
+- It is installed for you alone. With `--all-users`, the shells that are set up (X11) are installed for all users of the computer ([details](setup.en.md#installing-for-all-users)).
 - If it fails, run the same command again. Finished steps are skipped.
 
 ### 3. Restart and log in
@@ -99,7 +99,7 @@ Start → All Programs → Settings → "win4wine Settings" → "Update"
 - It updates all installed shells.
 - **Keep the Windows ISO where it was.** A new version may use more files from it. If the ISO is not there, the update changes nothing and says where to put it.
 - You can go on working. The new version is used from the next login. The computer may be a little slower until the update has finished.
-- XP installed for all users is updated only by the user who installed it.
+- Shells installed for all users are updated only by the user who installed them.
 - If your version has no win4wine Settings, update from a terminal as below.
 
 ### From a terminal
@@ -162,7 +162,7 @@ scripts/setup.sh --shell reactos --theme lautus        # another ReactOS theme
 | `--theme NAME` | the theme<br>XP: `luna` (default), `classic`<br>Windows 7: `basic` (default), `classic`<br>ReactOS: `classic` (default), `lautus`, `lunar`, `mizu` |
 | `--dpi N` | the screen's DPI: 96 (normal), 120 and so on, from 19 to 480 |
 | `--font-smoothing NAME` | font smoothing (XP only): `standard` (default), `cleartype` |
-| `--all-users` | install XP's X11 session for all users ([details](setup.en.md#installing-for-all-users-xp)). Later runs without it keep it so |
+| `--all-users` | install the shells' X11 sessions for all users ([details](setup.en.md#installing-for-all-users)). Later runs without it keep it so |
 | `--this-user-only` | go back from `--all-users` to an installation for yourself |
 | `--lang ja\|en` | ReactOS's language (your system's without this option) |
 

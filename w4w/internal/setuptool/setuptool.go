@@ -36,12 +36,13 @@ type Tool struct {
 	Config string // ~/.config/win4wine
 	Home   string
 	env    []string
-	inAll  bool           // started from an installation for all users: XP runs
+	inAll  bool           // started from an installation for all users
 	owner  *systemInstall // whose installation for all users this is, for the other users
 }
 
-// systemInstall is .local/session.json of an installation for all users
-// (scripts/system-install.sh): the checkout that it was copied from.
+// systemInstall is a shell's .local/session.json (or win7-session.json, ...) of an
+// installation for all users (scripts/system-install.sh): the checkout that it
+// was copied from, the same for each shell, and the shell's locale.
 type systemInstall struct {
 	Checkout string `json:"checkout"`
 	User     string `json:"user"`
@@ -96,14 +97,13 @@ func open() (*Tool, error) {
 		config = filepath.Join(home, ".config")
 	}
 	t := &Tool{Root: root, System: os.Getenv("WIN4WINE_TEST_ROOT"), Config: filepath.Join(config, "win4wine"), Home: home, env: environment(home)}
-	var system systemInstall
-	if load(filepath.Join(root, ".local/session.json"), &system) {
+	if system := anyOf(root); system != nil {
 		t.inAll = true
 		// Its files are root's. Who made it updates their checkout, and it with that.
 		if owns(filepath.Join(system.Checkout, ".local/bin/w4w")) {
 			t.Root = system.Checkout
 		} else {
-			t.owner = &system
+			t.owner = system
 		}
 	}
 	return t, nil
@@ -118,13 +118,49 @@ func owns(path string) bool {
 	return ok && int(st.Uid) == os.Getuid()
 }
 
-// forAll is the installation for all users that was made from this checkout, or nil.
-func (t *Tool) forAll() *systemInstall {
+// installOf is what the installation for all users in ROOT says of S, or nil.
+func installOf(root string, s *shell) *systemInstall {
 	var system systemInstall
-	if t.owner == nil && load(filepath.Join(t.System+systemRoot, ".local/session.json"), &system) && system.Checkout == t.Root {
+	if load(filepath.Join(root, ".local", s.config), &system) {
 		return &system
 	}
 	return nil
+}
+
+// anyOf is installOf for the first shell that is in ROOT.
+func anyOf(root string) *systemInstall {
+	for i := range shells {
+		if system := installOf(root, &shells[i]); system != nil {
+			return system
+		}
+	}
+	return nil
+}
+
+// forAll is the installation for all users that was made from this checkout, or nil.
+func (t *Tool) forAll() *systemInstall {
+	if system := anyOf(t.System + systemRoot); t.owner == nil && system != nil && system.Checkout == t.Root {
+		return system
+	}
+	return nil
+}
+
+// shellForAll is S in that installation, or nil; the other users have it too.
+func (t *Tool) shellForAll(s *shell) *systemInstall {
+	if t.owner == nil && t.forAll() == nil {
+		return nil
+	}
+	return installOf(t.System+systemRoot, s)
+}
+
+// personal is the prefix of this user's sessions from an installation for all
+// users (w4w shared personal).
+func (t *Tool) personal() string {
+	data := os.Getenv("XDG_DATA_HOME")
+	if !filepath.IsAbs(data) {
+		data = filepath.Join(t.Home, ".local/share")
+	}
+	return filepath.Join(data, "win4wine/prefix")
 }
 
 func (t *Tool) ownerText(w words) string {
@@ -282,7 +318,7 @@ func flag(b bool) int {
 func (t *Tool) installed(s *shell) bool {
 	_, err := os.Stat(filepath.Join(t.Config, s.config))
 	// One for all users has no settings of this user before their first login.
-	there := err == nil || s.key == "xp" && t.forAll() != nil
+	there := err == nil || t.shellForAll(s) != nil
 	return there && (t.nix() || t.exists("/usr/share/xsessions/"+s.session+".desktop"))
 }
 
@@ -292,8 +328,8 @@ func (t *Tool) language(s *shell) string {
 		Locale string `json:"locale"`
 	}
 	if !load(filepath.Join(t.Config, s.config), &config) {
-		system := t.forAll()
-		if s.key != "xp" || system == nil {
+		system := t.shellForAll(s)
+		if system == nil {
 			return ""
 		}
 		config.Locale = system.Locale
@@ -307,13 +343,22 @@ func (t *Tool) current() string {
 	if name := os.Getenv("WIN4WINE_SHELL"); find(name) != nil {
 		return name
 	}
-	if t.inAll {
-		return "xp"
-	}
 	var state struct {
 		Active string `json:"active"`
 	}
-	load(filepath.Join(t.Root, ".local/shared/.win4wine/state.json"), &state)
+	if t.inAll || t.forAll() != nil {
+		load(filepath.Join(t.personal(), ".win4wine/state.json"), &state)
+	}
+	if state.Active == "" {
+		load(filepath.Join(t.Root, ".local/shared/.win4wine/state.json"), &state)
+	}
+	if state.Active == "" && t.inAll {
+		for i := range shells {
+			if t.installed(&shells[i]) {
+				return shells[i].key
+			}
+		}
+	}
 	return state.Active
 }
 

@@ -69,10 +69,10 @@
 #                  runs the release's x86-64 Wine there, than those that
 #                  scripts/box64-libs.sh downloads: for example the
 #                  usr/lib/x86_64-linux-gnu of an x86-64 Debian 13
-#   --all-users    install the XP shell's X11 session for all users of the computer, in
+#   --all-users    install the X11 sessions of the shells for all users of the computer, in
 #                  /opt/win4wine; later runs without this option keep it so
 #   --this-user-only
-#                  go back from --all-users to the session of this checkout
+#                  go back from --all-users to the sessions of this checkout
 #   --no-shadowfb  on a virtual machine whose graphics card X draws into directly
 #                  (QEMU's standard VGA, Hyper-V, VirtualBox's VBoxVGA/VBoxSVGA),
 #                  do not make X draw in memory first (see "Virtual machines" below)
@@ -82,9 +82,9 @@
 # extracts the XP files, creates the XP prefix and registers the "XP Shell"
 # session. Steps already done are skipped, so it can be run again after a failure.
 # Everything it builds stays in .local/ of this checkout, and the sessions run from
-# there, for this user alone. With --all-users the XP shell's X11 session runs from
-# a copy of it in /opt/win4wine (scripts/system-install.sh); each user's own part,
-# with links to it, is in ~/.local/share/win4wine.
+# there, for this user alone. With --all-users the X11 sessions of all shells that are
+# set up run from a copy of it in /opt/win4wine (scripts/system-install.sh); each
+# user's own part, with links to it, is in ~/.local/share/win4wine.
 set -euo pipefail
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 local=$root/.local
@@ -130,10 +130,9 @@ while (($#)); do
 done
 [[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
     { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
-[[ $system != yes || $shell == xp ]] || { printf -- '--all-users is for the XP shell\n' >&2; exit 2; }
-# Without either option the kind of install that is there stays: the X11 session's.
-if [[ -z $system && $shell == xp ]] && [[ -L /opt/win4wine ]] &&
-    grep -qsF 'exec /opt/win4wine/' /usr/local/bin/xp-shell-session; then
+# Without either option the kind of install that is there stays: the X11 sessions'.
+if [[ -z $system && -L /opt/win4wine ]] &&
+    grep -qsF 'exec /opt/win4wine/' /usr/local/bin/{xp,windows7,win2k,reactos}-shell-session; then
     system=yes kept=yes
 fi
 # lacks_media SHELL: this version wants more files from SHELL's medium than were
@@ -1466,6 +1465,46 @@ else
     prepare_template reactos stage
 fi
 
+# config_of SHELL: the configuration of its sessions
+config_of() {
+    printf '%s/win4wine/%s' "${XDG_CONFIG_HOME:-$HOME/.config}" \
+        "$(if [[ $1 == xp ]]; then printf session.json; else printf '%s-session.json' "$1"; fi)"
+}
+# locale_of SHELL: what this user or the install for all users has for a shell
+# set up earlier, else this run's
+locale_of() {
+    local file found
+    for file in "$(config_of "$1")" "/opt/win4wine/.local/$(basename "$(config_of "$1")")"; do
+        found=$("$w4w" json-get "$file" locale '' 2>/dev/null) || continue
+        [[ -z $found ]] || { printf '%s' "$found"; return; }
+    done
+    printf '%s' "$locale"
+}
+
+# For all users, each shell's template is made ready here: no login can do it in
+# /opt/win4wine, and all shells there have the same Wine.
+for_all=("$shell=$locale")
+if [[ $system == yes ]]; then
+    for name in xp win7 win2k reactos; do
+        [[ $name != "$shell" && -f $local/shells/$name/$name-shell.json ]] || continue
+        for_all+=("$name=$(locale_of "$name")")
+        [[ $wine_waits == no ]] || continue
+        step "The other shells for all users: $name"
+        (
+            prefix=$local/shells/$name prefix_log=$local/prefix-$name.log
+            locale=${for_all[-1]#*=} template_wine=$wine template_ready=yes gently=()
+            command=("$name" stage)
+            if [[ $name == xp ]]; then
+                prefix_log=$local/prefix.log command=(stage)
+                "$w4w" extras "$prefix" --check "$wine" ||
+                    "$root/scripts/xp-additions.sh" "$prefix" "$wine" >> "$prefix_log" 2>&1 ||
+                    { tail -20 "$prefix_log" >&2; printf 'The XP Explorer additions failed; see %s\n' "$prefix_log" >&2; exit 1; }
+            fi
+            prepare_template "${command[@]}"
+        )
+    done
+fi
+
 # The XP prefix's additions for the Wine to come, whichever shell this run is
 # for: the login applies them where this file is (session/supervisor.c).
 additions_wait=no
@@ -1485,29 +1524,31 @@ fi
 # The prefix that the sessions run in: this shell's part, and once the programs
 # of the prefix that it had for itself, which stays as it is.
 import_waits=no
-# The XP shell for all users: this user's prefix is made at the login, and
-# after that it is the one to change; the checkout's stays as it was.
+# For all users: this user's prefix is made at the login, and after that it is
+# the one to change (below); the checkout's stays as it was.
 if [[ $system == yes && -z $template ]]; then
     printf 'The install for all users needs the prefix that all shells share (see above)\n' >&2
     exit 1
 fi
 personal=${XDG_DATA_HOME:-$HOME/.local/share}/win4wine/prefix
-if [[ $system == yes && ( -f $personal/system.reg || ( ! -f $old/system.reg && ! -f $shared/system.reg ) ) ]]; then
-    if [[ -f $personal/system.reg && $theme_asked$dpi$smoothing != no ]]; then
-        if in_use "$personal"; then
-            printf 'A session is running: log off, and the next login takes the changes\n'
-        else
-            change() {
-                WINEPREFIX=$personal WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" display "$@" >> "$prefix_log" 2>&1 ||
-                    { tail -20 "$prefix_log" >&2; printf 'Changing the settings failed; see %s\n' "$prefix_log" >&2; exit 1; }
-                WINEPREFIX=$personal "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
-            }
-            [[ -z $dpi || -n $dpi_old ]] || change --dpi "$dpi"
-            [[ -z $smoothing ]] || change --font-smoothing "$smoothing"
-            [[ $theme_asked == no ]] || change --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)"
-        fi
-    fi
-elif [[ -n $template ]]; then
+# change_prefix PREFIX: what was asked for, also where the user has changed it
+# since. The shell's part is in PREFIX.
+change_prefix() {
+    change() {
+        WINEPREFIX=$1 WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" "${@:2}" >> "$prefix_log" 2>&1 ||
+            { tail -20 "$prefix_log" >&2; printf 'Changing the settings failed; see %s\n' "$prefix_log" >&2; exit 1; }
+        WINEPREFIX=$1 "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
+    }
+    [[ -z $dpi || -n $dpi_old ]] || change "$1" display --dpi "$dpi"
+    [[ -z $smoothing ]] || change "$1" display --font-smoothing "$smoothing"
+    [[ $theme_asked == yes ]] || return 0
+    case $shell in
+        xp) change "$1" display --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)" ;;
+        win7) change "$1" win7 theme "$1" "$theme" --wine "$wine" ;;
+        reactos) change "$1" reactos theme "$1" "$theme" --wine "$wine" ;;
+    esac
+}
+if [[ -n $template && ( $system != yes || ( ! -f $personal/system.reg && ( -f $old/system.reg || -f $shared/system.reg ) ) ) ]]; then
     step 'Programs of all shells'
     mkdir -p "$shared"
     moved=no
@@ -1515,15 +1556,10 @@ elif [[ -n $template ]]; then
         [[ -f $shared/.win4wine/import.json ]] && grep -qF "\"$old\"" "$shared/.win4wine/import.json" || moved=yes
         "$w4w" shared later "$shared" "$shell" "$template" "$old"
     fi
-    # What was asked for, also where the user has changed it since
-    set_shared() {
-        WINEPREFIX=$shared WINE=$wine xvfb-run -a -s '-screen 0 1280x800x24' "$w4w" "$@" >> "$prefix_log" 2>&1 ||
-            { tail -20 "$prefix_log" >&2; printf 'Changing the settings failed; see %s\n' "$prefix_log" >&2; exit 1; }
-        WINEPREFIX=$shared "$(dirname "$wine")/wineserver" -w 2>/dev/null || true
-    }
     if in_use "$shared"; then
-        [[ $shell != win7 || $theme_asked == no || $("$w4w" shared active "$shared") != win7 ]] ||
-            set_shared win7 theme "$shared" "$theme" --wine "$wine"
+        if [[ $shell == win7 && $theme_asked == yes && $("$w4w" shared active "$shared") == win7 ]]; then
+            (dpi='' smoothing=''; change_prefix "$shared")
+        fi
         printf 'A session is running: the next login takes the changes\n'
         import_waits=$moved
     else
@@ -1534,17 +1570,7 @@ elif [[ -n $template ]]; then
         elif [[ $moved == yes ]]; then
             printf 'Taken over from %s, which is not used any more; delete it when all is well\n' "$old"
         fi
-        if [[ $wine_waits == no ]]; then
-            [[ -z $dpi || -n $dpi_old ]] || set_shared display --dpi "$dpi"
-            [[ -z $smoothing ]] || set_shared display --font-smoothing "$smoothing"
-            if [[ $theme_asked == yes ]]; then
-                case $shell in
-                    xp) set_shared display --theme "$theme" --menu "$([[ $theme == luna ]] && echo xp || echo classic)" ;;
-                    win7) set_shared win7 theme "$shared" "$theme" --wine "$wine" ;;
-                    reactos) set_shared reactos theme "$shared" "$theme" --wine "$wine" ;;
-                esac
-            fi
-        fi
+        [[ $wine_waits == yes ]] || change_prefix "$shared"
     fi
 fi
 
@@ -1555,13 +1581,7 @@ if [[ -n $media ]]; then
 fi
 
 step 'Session'
-case $shell in
-    xp) config_name=session.json ;;
-    reactos) config_name=reactos-session.json ;;
-    win7) config_name=win7-session.json ;;
-    win2k) config_name=win2k-session.json ;;
-esac
-config=${XDG_CONFIG_HOME:-$HOME/.config}/win4wine/$config_name
+config=$(config_of "$shell")
 # Kept, with the Wine and the language of the prefix brought up to date (a
 # new prefix may be made with another Wine, or in another language); else new.
 if [[ $system == yes ]]; then
@@ -1571,28 +1591,45 @@ if [[ $system == yes ]]; then
         printf '*** A session runs from the checkout: log off, log in and run this again with --all-users to install for all users ***\n' >&2
         mkdir -p "$local/setup-tool"
         touch "$local/setup-tool/all-users-waits"  # for the settings tool
-        [[ -f $config || -d /opt/win4wine ]] ||
+        [[ -f $config || -d /opt/win4wine/.local/shells/$shell ]] ||
             "$w4w" session-config "$config" "$wine" "$shared" "$shell" "$locale" "$template" "$old"
         [[ ! -d /opt/win4wine ]] || export WIN4WINE_SYSTEM_ROOT=/opt/win4wine
     else
-        "$root/scripts/system-install.sh" "$locale"
+        "$root/scripts/system-install.sh" "${for_all[@]}"
         rm -f "$local/setup-tool/all-users-waits"
         export WIN4WINE_SYSTEM_ROOT=/opt/win4wine
+        if [[ -f $personal/system.reg ]]; then
+            # A prefix that this shell had for itself: the next login takes its programs
+            [[ ! -f $old/system.reg ]] ||
+                "$w4w" shared later "$personal" "$shell" "/opt/win4wine/.local/shells/$shell" "$old"
+            if [[ $theme_asked$dpi$smoothing == no ]]; then
+                :
+            elif in_use "$personal"; then
+                printf 'A session is running, so the theme, the DPI and the font smoothing stay: log off and run this again\n'
+            else
+                "$w4w" shared use "$personal" "$shell" "/opt/win4wine/.local/shells/$shell"
+                change_prefix "$personal"
+            fi
+        fi
     fi
     # The Wayland session still runs from the checkout, in the prefix that
     # session.json names; the X11 session makes that file only at its login.
-    [[ $wayland == no || -f $config || ! -d /opt/win4wine ]] ||
-        "$w4w" shared personal /opt/win4wine/.local/session.json "$config"
+    [[ $wayland == no || -f $config || ! -d /opt/win4wine/.local/shells/$shell ]] ||
+        "$w4w" shared personal "/opt/win4wine/.local/$(basename "$config")" "$config"
 elif [[ -n $template ]]; then
-    if [[ $shell == xp ]] && grep -qsF "\"$personal\"" "$config"; then
-        # --this-user-only after an install for all users: back to the checkout's prefix.
-        if [[ -f $config.before-system ]]; then
-            mv -f -- "$config.before-system" "$config"
-        else
+    # --this-user-only after an install for all users: all shells go back to the checkout's prefix.
+    for name in xp win7 win2k reactos; do
+        its=$(config_of "$name")
+        [[ -f $local/shells/$name/$name-shell.json ]] && grep -qsF "\"$personal\"" "$its" || continue
+        if [[ -f $its.before-system ]]; then
+            mv -f -- "$its.before-system" "$its"
+        elif [[ $name == "$shell" ]]; then
             old=$personal # which session-config replaces
+        else
+            "$w4w" session-config "$its" "$wine" "$shared" "$name" "$(locale_of "$name")" "$local/shells/$name" "$personal"
         fi
-        printf 'The session uses the prefix of the checkout again; %s stays\n' "$personal"
-    fi
+        printf 'The %s session uses the prefix of the checkout again; %s stays\n' "$name" "$personal"
+    done
     "$w4w" session-config "$config" "$wine" "$shared" "$shell" "$locale" "$template" "$old"
 else
     "$w4w" session-config "$config" "$wine" "$prefix" "$shell" "$locale"

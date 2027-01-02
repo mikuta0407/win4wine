@@ -66,6 +66,20 @@ func (p Prefix) Later(shell, template, old string) error {
 	return writeJSON(p.in("import.json"), append(list, pending{Shell: shell, Template: template, Old: old}))
 }
 
+// taken notes that all of OLD is in the prefix, so that Later leaves it out.
+func (p Prefix) taken(old string) error {
+	var list []pending
+	if err := readJSON(p.in("import.json"), &list); err != nil {
+		return err
+	}
+	for i := range list {
+		if list[i].Old == old {
+			return nil
+		}
+	}
+	return writeJSON(p.in("import.json"), append(list, pending{Old: old, Done: true, Looks: true}))
+}
+
 // Prepare imports what Later noted and makes SHELL the active one. A prefix
 // that cannot be imported now (it is in use, or the disk is full) stays noted:
 // the session starts without its programs.
@@ -242,7 +256,8 @@ func (p Prefix) Use(shell, template string) error {
 	}
 	moves, links := layout(registries["system.reg"], registries["user.reg"])
 	if sys != nil {
-		moves = append(sys.moves(), moves...)
+		sys.sources(moves)
+		moves = append(sys.moves(template), moves...)
 		if active != "" {
 			// Another shell's part can be there: the prefix comes from an
 			// installation for one user, which the shells share.
@@ -274,6 +289,7 @@ func (p Prefix) Use(shell, template string) error {
 	if err := p.spell(manifest); err != nil {
 		return err
 	}
+	p.shortcuts(manifest)
 	return p.record(template)
 }
 
@@ -878,6 +894,9 @@ func (p Prefix) finish() error {
 		if s.Entry == nil {
 			continue
 		}
+		if info, err := os.Lstat(target); err == nil && info.IsDir() && s.Entry.ID != "dir" && os.Remove(target) != nil {
+			continue // a folder with the user's files is in its place
+		}
 		if s.In != "" {
 			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 				return err
@@ -892,9 +911,6 @@ func (p Prefix) finish() error {
 			if _, err := os.Lstat(target); err == nil {
 				continue // renamed before
 			}
-		}
-		if info, err := os.Lstat(target); err == nil && info.IsDir() && s.Entry.ID != "dir" {
-			continue // a folder with the user's files is in its place
 		}
 		if err := install(s.From, target, *s.Entry); err != nil {
 			return fmt.Errorf("%s: %w", s.Path, err)
@@ -1029,7 +1045,11 @@ func Main(args []string) int {
 	forgetAssociations(dataHome(), filepath.Dir(p.Dir))
 	switch {
 	case args[0] == "use" && len(args) == 4:
-		check(p.ready(shell, p.Use(shell, template)))
+		use := p.Use
+		if files.IsFile(filepath.Join(template, systemFile)) {
+			use = p.Prepare // scripts/setup.sh could not: the prefix is each user's own
+		}
+		check(p.ready(shell, use(shell, template)))
 	case args[0] == "prepare" && len(args) == 4:
 		check(p.ready(shell, p.Prepare(shell, template)))
 	case args[0] == "later" && len(args) == 5:

@@ -57,16 +57,28 @@ func readSystem(template string) (*system, error) {
 }
 
 // moves are the template's folders and files that have its user's name.
-func (s *system) moves() []Move {
+func (s *system) moves(template string) []Move {
 	const pictures = "drive_c/ProgramData/Microsoft/User Account Pictures/"
-	return []Move{{pictures + s.User + ".bmp", pictures + s.login + ".bmp"},
-		{"drive_c/users/" + s.User, "drive_c/users/" + s.login}}
+	moves := []Move{{"drive_c/users/" + s.User, "drive_c/users/" + s.login}}
+	if files.IsFile(filepath.Join(template, pictures+s.User+".bmp")) { // Windows 2000 has none
+		moves = append(moves, Move{pictures + s.User + ".bmp", pictures + s.login + ".bmp"})
+	}
+	return moves
+}
+
+// sources gives MOVES, from layout of a registry that has the login name
+// already, the folder's name in the template.
+func (s *system) sources(moves []Move) {
+	const profiles = "drive_c/Documents and Settings/"
+	for i := range moves {
+		moves[i].From = rename(moves[i].From, []Move{{profiles + s.login, profiles + s.User}})
+	}
 }
 
 // registry is the template's registry file TEXT for the user who logs on.
 func (s *system) registry(text []byte) []byte {
 	name := regexp.QuoteMeta(s.User)
-	folder := regexp.MustCompile(`(?i)(\\\\users\\\\)` + name + `(\\\\|")`)
+	folder := regexp.MustCompile(`(?i)(\\\\(?:users|documents and settings)\\\\)` + name + `(\\\\|")`)
 	value := regexp.MustCompile(`="` + name + `"$`)
 	user, login := bytes.ToLower([]byte(s.User)), dollar(s.login)
 	// My Documents was the whole home folder.
@@ -88,9 +100,15 @@ func dollar(s string) string { return strings.ReplaceAll(s, "$", "$$") }
 // links is whether the user's prefix has a link to the file REL.
 func (s *system) links(rel string, size int64) bool {
 	low := strings.ToLower(rel)
-	return size > linkFrom && filepath.Ext(low) != ".ini" &&
-		(strings.HasPrefix(low, "drive_c/windows/") || strings.HasPrefix(low, "drive_c/xp/") ||
-			strings.HasPrefix(low, "drive_c/program files/") || strings.HasPrefix(low, "drive_c/program files (x86)/"))
+	if size <= linkFrom || filepath.Ext(low) == ".ini" {
+		return false
+	}
+	for _, folder := range []string{"windows", "xp", "w7", "win2k", "ros", "reactos", "program files", "program files (x86)"} {
+		if strings.HasPrefix(low, "drive_c/"+folder+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // folders are the user's Linux folders by their names in the Windows profile:
@@ -297,6 +315,12 @@ func Personal(defaults, config string) error {
 	if _, err := os.Lstat(config); os.IsNotExist(err) {
 		settings := jsonfile.Object{"wine": wanted["wine"], "prefix": prefix,
 			"locale": wanted["locale"], "template": wanted["template"]}
+		if shell := jsonfile.StringOr(wanted, "shell", ""); shell != "" {
+			settings["shell"] = shell
+			if shell != "xp" {
+				settings["cursor_theme"] = "win4wine-" + shell // as w4w session-config
+			}
+		}
 		if strings.HasPrefix(jsonfile.StringOr(wanted, "locale", ""), "ja") {
 			settings["input_method"] = "fcitx5"
 		}
@@ -314,12 +338,19 @@ func Personal(defaults, config string) error {
 		jsonfile.StringOr(settings, "template", "") == jsonfile.StringOr(wanted, "template", "") {
 		return nil
 	}
-	if old != prefix && !files.IsFile(filepath.Join(prefix, "system.reg")) &&
-		files.IsFile(filepath.Join(old, "system.reg")) {
-		if err := copyPrefix(old, prefix); err != nil {
+	if old != prefix && files.IsFile(filepath.Join(old, "system.reg")) {
+		if !files.IsFile(filepath.Join(prefix, "system.reg")) {
+			if err := copyPrefix(old, prefix); err != nil {
+				return err
+			}
+			// Another shell's settings may still name OLD: all of it is here.
+			if err := (Prefix{prefix}).taken(old); err != nil {
+				return err
+			}
+			fmt.Printf("Copied %s to %s; the old one is not used any more\n", old, prefix)
+		} else if err := takeLater(old, prefix, jsonfile.StringOr(wanted, "template", "")); err != nil {
 			return err
 		}
-		fmt.Printf("Copied %s to %s; the old one is not used any more\n", old, prefix)
 	}
 	if kept := config + ".before-system"; !files.IsFile(kept) {
 		text, err := os.ReadFile(config)
@@ -334,6 +365,21 @@ func Personal(defaults, config string) error {
 	settings["template"] = jsonfile.StringOr(wanted, "template", "")
 	settings["prefix"] = prefix
 	return writeSettings(config, settings)
+}
+
+// takeLater notes that the programs and files in OLD, which the shells of a
+// checkout share, are to be taken into PREFIX, which another shell for all users
+// has made already. TEMPLATE is a shell's for all users, beside the others'.
+func takeLater(old, prefix, template string) error {
+	active, err := Prefix{old}.Active()
+	if err != nil || active == "" {
+		return err
+	}
+	beside := filepath.Join(filepath.Dir(template), active)
+	if !files.IsFile(filepath.Join(beside, "system.reg")) {
+		return nil
+	}
+	return Prefix{prefix}.Later(active, beside, old)
 }
 
 func writeSettings(path string, settings jsonfile.Object) error {

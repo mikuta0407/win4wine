@@ -109,6 +109,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/raster-charset.c [出力先 [フォント]]` | ラスター フォント「Terminal」を、大きさと文字セットを変えて作り、選ばれたフォントの大きさと文字セットを書き出す（`win32u-external-oem-raster-fonts`。Windows でも動きます。Wine では 2 番目の引数に `app932.fon` を渡します。名前が Terminal で文字セットが 255、高さ 6〜22 の行が XP と同じなら正常） |
 | `tests/control-chars.c [出力先]` | CR・LF・TAB を含む文字列の幅、文字ごとの位置、描かれた列を書き出す（`gdi32-external-blank-controls`。Windows でも動きます。CR・LF・TAB の行が、`ansi` の値を除いて同じなら正常） |
 | `tests/link-blocks.c [出力先]` | ショートカットの追加データのブロックが、追加・保存・読み込み・対象の変更でどう残るかを書き出す（`shell32-shell-link-data-blocks`。Windows でも動きます。Windows が自分で足すブロック 3・5・9・b は、違っても正常） |
+| `tests/link-target.c ショートカット...` | 実行しているシェルの shell32 が、ショートカットの行き先をどこと読むか（読み込んだときと、行き先を探した後。何も書きません）。シェルのプレフィックスで、シェルのプログラムの名前（`xp-explorer.exe` など）にして動かします。詳しくはファイルの先頭にあります |
 | `tests/graph-callback.c ファイル [出力先]` | 動画を開くとき、quartz がどのフィルターを選び、作り、グラフに残すかを書き出す（`quartz-reuse-spare-filters`。Windows でも動きます。圧縮した AVI で、グラフの Video Renderer が最初に作られたものと同じ番号なら正常） |
 | `tests/media-tags.c フォルダー [出力先]` | 音楽と動画のファイルのプロパティと、MUI ファイルのあるファイルのバージョン情報を書き出す（`mf-media-property-handlers`・`mf-media-property-writing`・`dlls-version-resource-of-mui-file`。Windows でも動きます。同じファイルで、両方にある行の型と値が Windows 7 と同じなら正常） |
 | `tests/media-tags-write.c フォルダー [出力先 [each\|keep]]` | フォルダーの音楽と動画の写しにタグを書き、読み直した値とファイルの中の構造を書き出す（`mf-media-property-writing`。`each` は 1 つずつ書き、`keep` は写しを残す。Windows でも動きます。読み直した値が Windows 7 と同じなら正常。ID3v2.4 のファイルは違います） |
@@ -167,7 +168,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/notifications.py` | 通知の仲介（libnotify の `org.freedesktop.Notifications`: markup、アプリのアイコンと通知の画像、送り主の PID、操作、timeout、`CloseNotification`、`*.notify` のコマンド） |
 | `tests/linux_apps.py` | Linux のアプリのスタートメニュー |
 | `tests/update_media.py` | 新しいバージョンが ISO のファイルを追加で使うのに、ISO が前回の場所に無いとき、`setup.sh` が何も変えずに止まり、設定ツールからの更新ではソースも元のバージョンに戻る（仮のリポジトリ。sudo は必ず失敗させる） |
-| `tests/all_users.py` | すべてのユーザー用のインストール: `scripts/system-install.sh` のコピーと古いものの削除、`setup.sh` のオプション、`win4wine-wine` がシェルごとのインストールに渡すこと（仮のフォルダー。root は要らない） |
+| `tests/all_users.py` | すべてのユーザー用のインストール: `scripts/system-install.sh` のシェルごとのコピーと古いものの削除、`win4wine-wine` がシェルごとのインストールに渡すこと（仮のフォルダー。root は要らない） |
 | `tests/setup_tool.py` | win4wine の設定の Linux 側: 更新、シェルの追加と切り替え（ログイン画面が入っていないシェルへの切り替えを含む）、中断、1 日 1 回の確認（仮のリポジトリと `setup.sh`、root の代わりの `WIN4WINE_TEST_ROOT`） |
 | `tests/account_setup.py` | root の補助プログラムと polkit のアクションの導入と削除 |
 | `tests/recovery_integration.py CONFIG.json` | シェルが落ちたときの切り替え |
