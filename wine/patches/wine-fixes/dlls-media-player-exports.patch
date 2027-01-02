@@ -1,0 +1,535 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] dlls: Add functions that Windows Media Player 12 imports
+
+Purpose: Windows Media Player 12 (Windows 7) starts, and its network code does not
+stop at a missing function.
+Wine before: wmp.dll and the DLLs around it import or look up functions that were
+stubs or not there; calling one ended the program.
+Change: mf CreateNamedPropertyStore (values by name) and MFCreatePMPMediaSession (a
+session in the process itself: protected content does not play), mfplat
+MFGetUncompressedVideoFormat, uxtheme's panning feedback (not drawn), crypt32
+CertFreeCertificateChainList, iphlpapi NotifyStableUnicastIpAddressTable (the table at
+once), GetTeredoPort, GetIpNetEntry2 and ResolveIpNetEntry2 (not found), ws2_32
+SetAddrInfoExW (no provider registers names).
+Evidence: the documentation of each function; the imports of the player's DLLs, and
+traces of its start.
+Scope: all programs; the functions were not usable before.
+---
+ dlls/crypt32/chain.c          |   7 +++
+ dlls/crypt32/crypt32.spec     |   1 +
+ dlls/iphlpapi/iphlpapi.spec   |   8 +--
+ dlls/iphlpapi/iphlpapi_main.c |  44 ++++++++++++++
+ dlls/mf/Makefile.in           |   2 +-
+ dlls/mf/main.c                | 196 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/mf/mf.spec               |   4 +-
+ dlls/mf/session.c             |  15 +++++
+ dlls/mfplat/mediatype.c       |  17 ++++++
+ dlls/mfplat/mfplat.spec       |   2 +-
+ dlls/uxtheme/buffer.c         |  29 ++++++++++
+ dlls/uxtheme/uxtheme.spec     |   3 +
+ dlls/ws2_32/protocol.c        |  16 +++++
+ dlls/ws2_32/ws2_32.spec       |   1 +
+ 14 files changed, 337 insertions(+), 8 deletions(-)
+
+diff --git a/dlls/crypt32/chain.c b/dlls/crypt32/chain.c
+--- a/dlls/crypt32/chain.c
++++ b/dlls/crypt32/chain.c
+@@ -3870,3 +3870,10 @@ BOOL WINAPI CertVerifyCertificateChainPolicy(LPCSTR szPolicyOID,
+     TRACE("returning %d (%08lx)\n", ret, pPolicyStatus->dwError);
+     return ret;
+ }
++
++/* Frees the array that CertSelectCertificateChains returns. */
++VOID WINAPI CertFreeCertificateChainList(PCCERT_CHAIN_CONTEXT *prgpSelection)
++{
++    TRACE("(%p)\n", prgpSelection);
++    CryptMemFree(prgpSelection);
++}
+diff --git a/dlls/crypt32/crypt32.spec b/dlls/crypt32/crypt32.spec
+--- a/dlls/crypt32/crypt32.spec
++++ b/dlls/crypt32/crypt32.spec
+@@ -52,6 +52,7 @@
+ @ stdcall CertFreeCTLContext(ptr)
+ @ stdcall CertFreeCertificateChain(ptr)
+ @ stdcall CertFreeCertificateChainEngine(ptr)
++@ stdcall CertFreeCertificateChainList(ptr)
+ @ stdcall CertFreeCertificateContext(ptr)
+ @ stdcall CertGetCRLContextProperty(ptr long ptr ptr)
+ @ stdcall CertGetCRLFromStore(ptr ptr ptr ptr)
+diff --git a/dlls/iphlpapi/iphlpapi.spec b/dlls/iphlpapi/iphlpapi.spec
+--- a/dlls/iphlpapi/iphlpapi.spec
++++ b/dlls/iphlpapi/iphlpapi.spec
+@@ -108,7 +108,7 @@
+ @ stub GetIpForwardTableFromStack
+ @ stdcall GetIpInterfaceEntry( ptr )
+ @ stdcall GetIpInterfaceTable( long ptr )
+-#@ stub GetIpNetEntry2
++@ stdcall GetIpNetEntry2(ptr)
+ @ stdcall GetIpNetTable( ptr ptr long )
+ @ stdcall GetIpNetTable2( long ptr )
+ @ stub GetIpNetTableFromStack
+@@ -142,7 +142,7 @@
+ @ stdcall GetTcpTable( ptr ptr long )
+ @ stdcall GetTcpTable2( ptr ptr long )
+ @ stub GetTcpTableFromStack
+-#@ stub GetTeredoPort
++@ stdcall GetTeredoPort(ptr)
+ @ stdcall GetUdp6Table( ptr ptr long )
+ @ stdcall GetUdpStatisticsEx( ptr long )
+ @ stdcall GetUdpStatistics( ptr )
+@@ -239,7 +239,7 @@
+ @ stdcall NotifyRouteChange( ptr ptr )
+ @ stdcall NotifyRouteChange2( long ptr ptr long ptr )
+ @ stub NotifyRouteChangeEx
+-#@ stub NotifyStableUnicastIpAddressTable
++@ stdcall NotifyStableUnicastIpAddressTable(long ptr ptr ptr ptr)
+ #@ stub NotifyTeredoPortChange
+ @ stdcall NotifyUnicastIpAddressChange(long ptr ptr long ptr)
+ #@ stub NTPTimeToNTFileTime
+@@ -262,7 +262,7 @@
+ @ stub _PfTestPacket@20
+ @ stdcall _PfUnBindInterface@4(long) PfUnBindInterface
+ #@ stub register_icmp
+-#@ stub ResolveIpNetEntry2
++@ stdcall ResolveIpNetEntry2(ptr ptr)
+ #@ stub ResolveNeighbor
+ #@ stub RestoreMediaSense
+ @ stdcall SendARP( long long ptr ptr )
+diff --git a/dlls/iphlpapi/iphlpapi_main.c b/dlls/iphlpapi/iphlpapi_main.c
+--- a/dlls/iphlpapi/iphlpapi_main.c
++++ b/dlls/iphlpapi/iphlpapi_main.c
+@@ -5817,3 +5817,47 @@ DWORD WINAPI InternalCleanupPersistentStore( void *arg1, void *arg2 )
+     TRACE( "%p %p\n", arg1, arg2 );
+     return NO_ERROR;
+ }
++
++/******************************************************************
++ *    NotifyStableUnicastIpAddressTable (IPHLPAPI.@)
++ *
++ * The addresses of the system are stable already: the table is returned at
++ * once, and CALLBACK is not called.
++ */
++DWORD WINAPI NotifyStableUnicastIpAddressTable( ADDRESS_FAMILY family, MIB_UNICASTIPADDRESS_TABLE **table,
++                                                void *callback, void *context, HANDLE *handle )
++{
++    TRACE( "%u %p %p %p %p\n", family, table, callback, context, handle );
++
++    if (!table || !callback || !handle) return ERROR_INVALID_PARAMETER;
++    *handle = NULL;
++    return GetUnicastIpAddressTable( family, table );
++}
++
++/******************************************************************
++ *    GetTeredoPort (IPHLPAPI.@)
++ */
++DWORD WINAPI GetTeredoPort( USHORT *port )
++{
++    TRACE( "%p\n", port );
++    if (!port) return ERROR_INVALID_PARAMETER;
++    return ERROR_NOT_READY;
++}
++
++/******************************************************************
++ *    GetIpNetEntry2 (IPHLPAPI.@)
++ */
++DWORD WINAPI GetIpNetEntry2( MIB_IPNET_ROW2 *row )
++{
++    FIXME( "%p: stub\n", row );
++    return row ? ERROR_NOT_FOUND : ERROR_INVALID_PARAMETER;
++}
++
++/******************************************************************
++ *    ResolveIpNetEntry2 (IPHLPAPI.@)
++ */
++DWORD WINAPI ResolveIpNetEntry2( MIB_IPNET_ROW2 *row, const SOCKADDR_INET *source )
++{
++    FIXME( "%p %p: stub\n", row, source );
++    return row ? ERROR_BAD_NET_NAME : ERROR_INVALID_PARAMETER;
++}
+diff --git a/dlls/mf/Makefile.in b/dlls/mf/Makefile.in
+--- a/dlls/mf/Makefile.in
++++ b/dlls/mf/Makefile.in
+@@ -1,7 +1,7 @@
+ MODULE    = mf.dll
+ IMPORTLIB = mf
+ IMPORTS   = advapi32 mfplat ole32 uuid mfuuid strmiids
+-DELAYIMPORTS = evr urlmon user32
++DELAYIMPORTS = evr oleaut32 urlmon user32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+diff --git a/dlls/mf/main.c b/dlls/mf/main.c
+--- a/dlls/mf/main.c
++++ b/dlls/mf/main.c
+@@ -25,6 +25,7 @@
+ #include "winbase.h"
+ #include "mfidl.h"
+ #include "rpcproxy.h"
++#include "propsys.h"
+ 
+ #include "mf_private.h"
+ 
+@@ -1133,3 +1134,198 @@ HRESULT WINAPI MFTranscodeGetAudioOutputAvailableTypes(REFGUID subtype, DWORD fl
+ 
+     return hr;
+ }
++
++/* A store of values by name; unlike the property store of propsys it has no keys. */
++struct named_value
++{
++    WCHAR *name;
++    PROPVARIANT value;
++};
++
++struct named_store
++{
++    INamedPropertyStore INamedPropertyStore_iface;
++    LONG refcount;
++    CRITICAL_SECTION cs;
++    struct named_value *values;
++    size_t count, capacity;
++};
++
++static struct named_store *impl_from_INamedPropertyStore(INamedPropertyStore *iface)
++{
++    return CONTAINING_RECORD(iface, struct named_store, INamedPropertyStore_iface);
++}
++
++static HRESULT WINAPI named_store_QueryInterface(INamedPropertyStore *iface, REFIID riid, void **obj)
++{
++    TRACE("%p, %s, %p.\n", iface, debugstr_guid(riid), obj);
++
++    if (IsEqualIID(riid, &IID_INamedPropertyStore) || IsEqualIID(riid, &IID_IUnknown))
++    {
++        *obj = iface;
++        INamedPropertyStore_AddRef(iface);
++        return S_OK;
++    }
++    WARN("Unsupported interface %s.\n", debugstr_guid(riid));
++    *obj = NULL;
++    return E_NOINTERFACE;
++}
++
++static ULONG WINAPI named_store_AddRef(INamedPropertyStore *iface)
++{
++    struct named_store *store = impl_from_INamedPropertyStore(iface);
++    return InterlockedIncrement(&store->refcount);
++}
++
++static ULONG WINAPI named_store_Release(INamedPropertyStore *iface)
++{
++    struct named_store *store = impl_from_INamedPropertyStore(iface);
++    ULONG refcount = InterlockedDecrement(&store->refcount);
++    size_t i;
++
++    if (!refcount)
++    {
++        for (i = 0; i < store->count; ++i)
++        {
++            free(store->values[i].name);
++            PropVariantClear(&store->values[i].value);
++        }
++        free(store->values);
++        DeleteCriticalSection(&store->cs);
++        free(store);
++    }
++    return refcount;
++}
++
++static struct named_value *named_store_find(struct named_store *store, const WCHAR *name)
++{
++    size_t i;
++
++    for (i = 0; i < store->count; ++i)
++        if (!wcscmp(store->values[i].name, name)) return &store->values[i];
++    return NULL;
++}
++
++static HRESULT WINAPI named_store_GetNamedValue(INamedPropertyStore *iface, const WCHAR *name, PROPVARIANT *value)
++{
++    struct named_store *store = impl_from_INamedPropertyStore(iface);
++    struct named_value *found;
++    HRESULT hr = S_OK;
++
++    TRACE("%p, %s, %p.\n", iface, debugstr_w(name), value);
++
++    if (!name || !value) return E_POINTER;
++    PropVariantInit(value);
++    EnterCriticalSection(&store->cs);
++    if ((found = named_store_find(store, name))) hr = PropVariantCopy(value, &found->value);
++    LeaveCriticalSection(&store->cs);
++    return hr;
++}
++
++static HRESULT WINAPI named_store_SetNamedValue(INamedPropertyStore *iface, const WCHAR *name, const PROPVARIANT *value)
++{
++    struct named_store *store = impl_from_INamedPropertyStore(iface);
++    struct named_value *found;
++    PROPVARIANT copy;
++    HRESULT hr;
++
++    TRACE("%p, %s, %p.\n", iface, debugstr_w(name), value);
++
++    if (!name || !value) return E_POINTER;
++    PropVariantInit(&copy);
++    if (FAILED(hr = PropVariantCopy(&copy, value))) return hr;
++    EnterCriticalSection(&store->cs);
++    if ((found = named_store_find(store, name)))
++    {
++        PropVariantClear(&found->value);
++        found->value = copy;
++    }
++    else
++    {
++        WCHAR *new_name = wcsdup(name);
++
++        if (new_name && store->count == store->capacity)
++        {
++            size_t capacity = max(8, store->capacity * 2);
++            struct named_value *values = realloc(store->values, capacity * sizeof(*values));
++
++            if (values)
++            {
++                store->values = values;
++                store->capacity = capacity;
++            }
++        }
++        if (new_name && store->count < store->capacity)
++        {
++            store->values[store->count].name = new_name;
++            store->values[store->count++].value = copy;
++        }
++        else
++        {
++            free(new_name);
++            PropVariantClear(&copy);
++            hr = E_OUTOFMEMORY;
++        }
++    }
++    LeaveCriticalSection(&store->cs);
++    return hr;
++}
++
++static HRESULT WINAPI named_store_GetNameCount(INamedPropertyStore *iface, DWORD *count)
++{
++    struct named_store *store = impl_from_INamedPropertyStore(iface);
++
++    TRACE("%p, %p.\n", iface, count);
++
++    if (!count) return E_POINTER;
++    EnterCriticalSection(&store->cs);
++    *count = store->count;
++    LeaveCriticalSection(&store->cs);
++    return S_OK;
++}
++
++static HRESULT WINAPI named_store_GetNameAt(INamedPropertyStore *iface, DWORD index, BSTR *name)
++{
++    struct named_store *store = impl_from_INamedPropertyStore(iface);
++    HRESULT hr = S_OK;
++
++    TRACE("%p, %lu, %p.\n", iface, index, name);
++
++    if (!name) return E_POINTER;
++    *name = NULL;
++    EnterCriticalSection(&store->cs);
++    if (index >= store->count) hr = E_INVALIDARG;
++    else if (!(*name = SysAllocString(store->values[index].name))) hr = E_OUTOFMEMORY;
++    LeaveCriticalSection(&store->cs);
++    return hr;
++}
++
++static const INamedPropertyStoreVtbl named_store_vtbl =
++{
++    named_store_QueryInterface,
++    named_store_AddRef,
++    named_store_Release,
++    named_store_GetNamedValue,
++    named_store_SetNamedValue,
++    named_store_GetNameCount,
++    named_store_GetNameAt,
++};
++
++/***********************************************************************
++ *      CreateNamedPropertyStore (mf.@)
++ */
++HRESULT WINAPI CreateNamedPropertyStore(INamedPropertyStore **store)
++{
++    struct named_store *object;
++
++    TRACE("%p.\n", store);
++
++    if (!store) return E_POINTER;
++    *store = NULL;
++    if (!(object = calloc(1, sizeof(*object)))) return E_OUTOFMEMORY;
++    object->INamedPropertyStore_iface.lpVtbl = &named_store_vtbl;
++    object->refcount = 1;
++    InitializeCriticalSection(&object->cs);
++    *store = &object->INamedPropertyStore_iface;
++    return S_OK;
++}
+diff --git a/dlls/mf/mf.spec b/dlls/mf/mf.spec
+--- a/dlls/mf/mf.spec
++++ b/dlls/mf/mf.spec
+@@ -1,7 +1,7 @@
+ @ stub AppendPropVariant
+ @ stub ConvertPropVariant
+ @ stub CopyPropertyStore
+-@ stub CreateNamedPropertyStore
++@ stdcall CreateNamedPropertyStore(ptr)
+ @ stdcall -private DllCanUnloadNow()
+ @ stdcall -private DllGetClassObject(ptr ptr ptr)
+ @ stdcall -private DllRegisterServer()
+@@ -46,7 +46,7 @@
+ @ stub MFCreateNSCByteStreamPlugin
+ @ stub MFCreateNetSchemePlugin
+ @ stub MFCreatePMPHost
+-@ stub MFCreatePMPMediaSession
++@ stdcall MFCreatePMPMediaSession(long ptr ptr ptr)
+ @ stub MFCreatePMPServer
+ @ stdcall MFCreatePresentationClock(ptr)
+ @ stub MFCreatePresentationDescriptorFromASFProfile
+diff --git a/dlls/mf/session.c b/dlls/mf/session.c
+--- a/dlls/mf/session.c
++++ b/dlls/mf/session.c
+@@ -4940,3 +4940,18 @@ failed:
+     IMFMediaSession_Release(&object->IMFMediaSession_iface);
+     return hr;
+ }
++
++/***********************************************************************
++ *      MFCreatePMPMediaSession (mf.@)
++ *
++ * There is no protected process: the session is in this one. Protected
++ * content does not play.
++ */
++HRESULT WINAPI MFCreatePMPMediaSession(DWORD flags, IMFAttributes *config, IMFMediaSession **session,
++        IMFActivate **enabler)
++{
++    TRACE("%#lx, %p, %p, %p.\n", flags, config, session, enabler);
++
++    if (enabler) *enabler = NULL;
++    return MFCreateMediaSession(config, session);
++}
+diff --git a/dlls/mfplat/mediatype.c b/dlls/mfplat/mediatype.c
+--- a/dlls/mfplat/mediatype.c
++++ b/dlls/mfplat/mediatype.c
+@@ -4472,3 +4472,20 @@ HRESULT WINAPI MFCreateMediaTypeFromRepresentation(GUID guid_representation, voi
+ 
+     return hr;
+ }
++
++/***********************************************************************
++ *      MFGetUncompressedVideoFormat (mfplat.@)
++ */
++DWORD WINAPI MFGetUncompressedVideoFormat(const MFVIDEOFORMAT *format)
++{
++    GUID base = MFVideoFormat_Base;
++    unsigned int stride;
++
++    TRACE("%p.\n", format);
++
++    if (!format) return 0;
++    base.Data1 = format->guidFormat.Data1;
++    if (!IsEqualGUID(&base, &format->guidFormat)) return 0;
++    if (FAILED(MFGetPlaneSize(base.Data1, 16, 16, (DWORD *)&stride)) || !stride) return 0;
++    return base.Data1;
++}
+diff --git a/dlls/mfplat/mfplat.spec b/dlls/mfplat/mfplat.spec
+--- a/dlls/mfplat/mfplat.spec
++++ b/dlls/mfplat/mfplat.spec
+@@ -111,7 +111,7 @@
+ @ stdcall MFGetStrideForBitmapInfoHeader(long long ptr)
+ @ stdcall MFGetSystemTime()
+ @ stdcall MFGetTimerPeriodicity(ptr)
+-@ stub MFGetUncompressedVideoFormat
++@ stdcall MFGetUncompressedVideoFormat(ptr)
+ @ stdcall MFGetWorkQueueMMCSSClass(long ptr ptr) rtworkq.RtwqGetWorkQueueMMCSSClass
+ @ stdcall MFGetWorkQueueMMCSSTaskId(long ptr) rtworkq.RtwqGetWorkQueueMMCSSTaskId
+ @ stdcall MFGetWorkQueueMMCSSPriority(long ptr) rtworkq.RtwqGetWorkQueueMMCSSPriority
+diff --git a/dlls/uxtheme/buffer.c b/dlls/uxtheme/buffer.c
+--- a/dlls/uxtheme/buffer.c
++++ b/dlls/uxtheme/buffer.c
+@@ -373,3 +373,32 @@ HRESULT WINAPI EndBufferedAnimation(HANIMATIONBUFFER hbpAnimation, BOOL fUpdateT
+ 
+     return E_NOTIMPL;
+ }
++
++/***********************************************************************
++ *      BeginPanningFeedback                               (UXTHEME.@)
++ *
++ * The bounce of a window at the end of a touch gesture: not drawn.
++ */
++BOOL WINAPI BeginPanningFeedback(HWND hwnd)
++{
++    TRACE("(%p)\n", hwnd);
++    return IsWindow(hwnd);
++}
++
++/***********************************************************************
++ *      UpdatePanningFeedback                              (UXTHEME.@)
++ */
++BOOL WINAPI UpdatePanningFeedback(HWND hwnd, LONG x, LONG y, BOOL inertia)
++{
++    TRACE("(%p %ld %ld %d)\n", hwnd, x, y, inertia);
++    return IsWindow(hwnd);
++}
++
++/***********************************************************************
++ *      EndPanningFeedback                                 (UXTHEME.@)
++ */
++BOOL WINAPI EndPanningFeedback(HWND hwnd, BOOL animate)
++{
++    TRACE("(%p %d)\n", hwnd, animate);
++    return IsWindow(hwnd);
++}
+diff --git a/dlls/uxtheme/uxtheme.spec b/dlls/uxtheme/uxtheme.spec
+--- a/dlls/uxtheme/uxtheme.spec
++++ b/dlls/uxtheme/uxtheme.spec
+@@ -57,6 +57,9 @@
+ # Standard functions
+ @ stdcall BeginBufferedAnimation(ptr ptr ptr long ptr ptr ptr ptr)
+ @ stdcall BeginBufferedPaint(ptr ptr long ptr ptr)
++@ stdcall BeginPanningFeedback(ptr)
++@ stdcall EndPanningFeedback(ptr long)
++@ stdcall UpdatePanningFeedback(ptr long long long)
+ @ stdcall BufferedPaintClear(ptr ptr)
+ @ stdcall BufferedPaintInit()
+ @ stdcall BufferedPaintRenderAnimation(ptr ptr)
+diff --git a/dlls/ws2_32/protocol.c b/dlls/ws2_32/protocol.c
+--- a/dlls/ws2_32/protocol.c
++++ b/dlls/ws2_32/protocol.c
+@@ -479,6 +479,22 @@ end:
+ }
+ 
+ 
++/***********************************************************************
++ *      SetAddrInfoExW   (ws2_32.@)
++ *
++ * No name space provider here registers names.
++ */
++int WINAPI SetAddrInfoExW( const WCHAR *name, const WCHAR *servname, SOCKET_ADDRESS *addresses, DWORD count,
++                           BLOB *blob, DWORD flags, DWORD namespace, GUID *namespace_id, struct timeval *timeout,
++                           OVERLAPPED *overlapped, LPLOOKUPSERVICE_COMPLETION_ROUTINE completion_routine,
++                           HANDLE *handle )
++{
++    FIXME( "name %s, service %s, namespace %lu: no provider\n", debugstr_w(name), debugstr_w(servname), namespace );
++    SetLastError( WSASERVICE_NOT_FOUND );
++    return WSASERVICE_NOT_FOUND;
++}
++
++
+ /***********************************************************************
+  *      GetAddrInfoExW   (ws2_32.@)
+  */
+diff --git a/dlls/ws2_32/ws2_32.spec b/dlls/ws2_32/ws2_32.spec
+--- a/dlls/ws2_32/ws2_32.spec
++++ b/dlls/ws2_32/ws2_32.spec
+@@ -56,6 +56,7 @@
+ @ stdcall GetAddrInfoExCancel(ptr)
+ @ stdcall GetAddrInfoExOverlappedResult(ptr)
+ @ stdcall GetAddrInfoExW(wstr wstr long ptr ptr ptr ptr ptr ptr ptr)
++@ stdcall SetAddrInfoExW(wstr wstr ptr long ptr long long ptr ptr ptr ptr ptr)
+ @ stdcall GetAddrInfoW(wstr wstr ptr ptr)
+ @ stdcall GetHostNameW(ptr long)
+ @ stdcall GetNameInfoW(ptr long ptr long ptr long long)

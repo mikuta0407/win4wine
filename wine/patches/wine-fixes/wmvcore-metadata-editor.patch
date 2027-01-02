@@ -1,0 +1,590 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] wmvcore: Implement WMCreateEditor, for reading
+
+Purpose: Windows Media Player 12 (Windows 7) adds music to its library.
+Wine before: WMCreateEditor was a stub that failed, and the player left the file out.
+Change: a metadata editor (IWMMetadataEditor2, IWMHeaderInfo3) that reads the
+attributes of ASF and MP3 files with the parser of mf-media-property-handlers. Writing
+fails with E_NOTIMPL or an access error.
+Evidence: the documentation of the Windows Media Format SDK; the library shows the
+tags of MP3 and WMA files. The error codes are not measured: in a probe on Windows 7
+the editor did not return.
+Scope: all programs; the function always failed before.
+---
+ dlls/wmvcore/Makefile.in    |   4 +
+ dlls/wmvcore/editor.c       | 505 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ dlls/wmvcore/wmvcore_main.c |   9 --
+ include/wmsdkidl.idl        |  14 ++
+ 4 files changed, 523 insertions(+), 9 deletions(-)
+
+diff --git a/dlls/wmvcore/Makefile.in b/dlls/wmvcore/Makefile.in
+--- a/dlls/wmvcore/Makefile.in
++++ b/dlls/wmvcore/Makefile.in
+@@ -3,10 +3,14 @@ IMPORTLIB = wmvcore
+ IMPORTS   = kernel32
+ DELAYIMPORTS = winegstreamer
+ 
++PARENTSRC = ../mf
++
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+ SOURCES = \
+ 	async_reader.c \
++	editor.c \
++	metadata.c \
+ 	version.rc \
+ 	wmvcore_main.c \
+ 	writer.c
+diff --git a/dlls/wmvcore/editor.c b/dlls/wmvcore/editor.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/wmvcore/editor.c
+@@ -0,0 +1,505 @@
++/*
++ * Metadata editor (reading only)
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include "wmvcore_private.h"
++
++#include "wmsdk.h"
++#include "asferr.h"
++#include "nserror.h"
++
++#include "metadata.h"
++
++WINE_DEFAULT_DEBUG_CHANNEL(wmvcore);
++
++struct metadata_editor
++{
++    IWMMetadataEditor2 IWMMetadataEditor2_iface;
++    IWMHeaderInfo3 IWMHeaderInfo3_iface;
++    LONG refcount;
++
++    BOOL open;
++    struct media_metadata metadata;
++};
++
++static void close_editor(struct metadata_editor *editor)
++{
++    media_metadata_clear(&editor->metadata);
++    editor->open = FALSE;
++}
++
++static HRESULT read_file(void *context, ULONGLONG offset, void *data, DWORD size, DWORD *ret_size)
++{
++    LARGE_INTEGER pos;
++
++    pos.QuadPart = offset;
++    if (SetFilePointerEx(context, pos, NULL, FILE_BEGIN) && ReadFile(context, data, size, ret_size, NULL)) return S_OK;
++    return HRESULT_FROM_WIN32(GetLastError());
++}
++
++static void add_dword(struct media_metadata *metadata, const WCHAR *name, DWORD value)
++{
++    media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_DWORD, &value, sizeof(value));
++}
++
++static void add_bool(struct media_metadata *metadata, const WCHAR *name, BOOL value)
++{
++    media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_BOOL, &value, sizeof(value));
++}
++
++static void add_qword(struct media_metadata *metadata, const WCHAR *name, QWORD value)
++{
++    media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_QWORD, &value, sizeof(value));
++}
++
++static void add_file_attributes(struct media_metadata *metadata, QWORD file_size)
++{
++    add_qword(metadata, L"Duration", metadata->duration);
++    add_dword(metadata, L"Bitrate", metadata->bitrate);
++    add_bool(metadata, L"Seekable", metadata->seekable);
++    add_bool(metadata, L"Stridable", FALSE);
++    add_bool(metadata, L"Broadcast", FALSE);
++    add_bool(metadata, L"Is_Protected", metadata->protected);
++    add_bool(metadata, L"Is_Trusted", FALSE);
++    add_bool(metadata, L"HasAudio", metadata->audio);
++    add_bool(metadata, L"HasImage", FALSE);
++    add_bool(metadata, L"HasScript", FALSE);
++    add_bool(metadata, L"HasVideo", metadata->video);
++    add_dword(metadata, L"CurrentBitrate", metadata->bitrate);
++    add_dword(metadata, L"OptimalBitrate", metadata->bitrate);
++    add_qword(metadata, L"FileSize", file_size);
++}
++
++static struct metadata_editor *impl_from_IWMMetadataEditor2(IWMMetadataEditor2 *iface)
++{
++    return CONTAINING_RECORD(iface, struct metadata_editor, IWMMetadataEditor2_iface);
++}
++
++static HRESULT WINAPI editor_QueryInterface(IWMMetadataEditor2 *iface, REFIID iid, void **out)
++{
++    struct metadata_editor *editor = impl_from_IWMMetadataEditor2(iface);
++
++    TRACE("editor %p, iid %s, out %p.\n", editor, debugstr_guid(iid), out);
++
++    if (IsEqualGUID(iid, &IID_IUnknown) || IsEqualGUID(iid, &IID_IWMMetadataEditor)
++            || IsEqualGUID(iid, &IID_IWMMetadataEditor2))
++        *out = &editor->IWMMetadataEditor2_iface;
++    else if (IsEqualGUID(iid, &IID_IWMHeaderInfo) || IsEqualGUID(iid, &IID_IWMHeaderInfo2)
++            || IsEqualGUID(iid, &IID_IWMHeaderInfo3))
++        *out = &editor->IWMHeaderInfo3_iface;
++    else
++    {
++        *out = NULL;
++        FIXME("%s not implemented, returning E_NOINTERFACE.\n", debugstr_guid(iid));
++        return E_NOINTERFACE;
++    }
++
++    IUnknown_AddRef((IUnknown *)*out);
++    return S_OK;
++}
++
++static ULONG WINAPI editor_AddRef(IWMMetadataEditor2 *iface)
++{
++    return InterlockedIncrement(&impl_from_IWMMetadataEditor2(iface)->refcount);
++}
++
++static ULONG WINAPI editor_Release(IWMMetadataEditor2 *iface)
++{
++    struct metadata_editor *editor = impl_from_IWMMetadataEditor2(iface);
++    ULONG refcount = InterlockedDecrement(&editor->refcount);
++
++    if (!refcount)
++    {
++        close_editor(editor);
++        free(editor);
++    }
++    return refcount;
++}
++
++static HRESULT WINAPI editor_OpenEx(IWMMetadataEditor2 *iface, const WCHAR *filename, DWORD access, DWORD share)
++{
++    struct metadata_editor *editor = impl_from_IWMMetadataEditor2(iface);
++    struct media_reader reader;
++    LARGE_INTEGER size;
++    HANDLE file;
++    HRESULT hr;
++
++    TRACE("editor %p, filename %s, access %#lx, share %#lx.\n", editor, debugstr_w(filename), access, share);
++
++    if (!filename) return E_INVALIDARG;
++    close_editor(editor);
++
++    file = CreateFileW(filename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++            NULL, OPEN_EXISTING, 0, NULL);
++    if (file == INVALID_HANDLE_VALUE) return NS_E_FILE_OPEN_FAILED;
++
++    if (!GetFileSizeEx(file, &size)) size.QuadPart = 0;
++    reader.read = read_file;
++    reader.context = file;
++    reader.size = size.QuadPart;
++    hr = media_metadata_read(&editor->metadata, &reader, MEDIA_FORMAT_ASF | MEDIA_FORMAT_MPEG_AUDIO);
++    CloseHandle(file);
++
++    if (hr == S_FALSE) hr = NS_E_INVALID_INPUT_FORMAT;
++    if (SUCCEEDED(hr))
++    {
++        add_file_attributes(&editor->metadata, size.QuadPart);
++        editor->open = TRUE;
++    }
++    TRACE("returning %#lx, %u attributes.\n", hr, editor->metadata.count);
++    return hr;
++}
++
++static HRESULT WINAPI editor_Open(IWMMetadataEditor2 *iface, const WCHAR *filename)
++{
++    return editor_OpenEx(iface, filename, GENERIC_READ | GENERIC_WRITE, 0);
++}
++
++static HRESULT WINAPI editor_Close(IWMMetadataEditor2 *iface)
++{
++    struct metadata_editor *editor = impl_from_IWMMetadataEditor2(iface);
++
++    TRACE("editor %p.\n", editor);
++
++    close_editor(editor);
++    return S_OK;
++}
++
++static HRESULT WINAPI editor_Flush(IWMMetadataEditor2 *iface)
++{
++    TRACE("iface %p.\n", iface);
++    return S_OK; /* nothing can be changed */
++}
++
++static const IWMMetadataEditor2Vtbl editor_vtbl =
++{
++    editor_QueryInterface,
++    editor_AddRef,
++    editor_Release,
++    editor_Open,
++    editor_Close,
++    editor_Flush,
++    editor_OpenEx,
++};
++
++static struct metadata_editor *impl_from_IWMHeaderInfo3(IWMHeaderInfo3 *iface)
++{
++    return CONTAINING_RECORD(iface, struct metadata_editor, IWMHeaderInfo3_iface);
++}
++
++static HRESULT WINAPI header_info_QueryInterface(IWMHeaderInfo3 *iface, REFIID iid, void **out)
++{
++    return editor_QueryInterface(&impl_from_IWMHeaderInfo3(iface)->IWMMetadataEditor2_iface, iid, out);
++}
++
++static ULONG WINAPI header_info_AddRef(IWMHeaderInfo3 *iface)
++{
++    return editor_AddRef(&impl_from_IWMHeaderInfo3(iface)->IWMMetadataEditor2_iface);
++}
++
++static ULONG WINAPI header_info_Release(IWMHeaderInfo3 *iface)
++{
++    return editor_Release(&impl_from_IWMHeaderInfo3(iface)->IWMMetadataEditor2_iface);
++}
++
++/* the attributes belong to the file, not to one of its streams */
++static WORD get_stream_attribute_count(struct metadata_editor *editor, WORD stream)
++{
++    return !stream || stream == 0xffff ? editor->metadata.count : 0;
++}
++
++static HRESULT copy_attribute(const struct media_attribute *attr, WCHAR *name, WORD *name_len,
++        WMT_ATTR_DATATYPE *type, BYTE *value, DWORD *size)
++{
++    static const WMT_ATTR_DATATYPE types[] =
++    {
++        [MEDIA_ATTRIBUTE_STRING] = WMT_TYPE_STRING,
++        [MEDIA_ATTRIBUTE_BINARY] = WMT_TYPE_BINARY,
++        [MEDIA_ATTRIBUTE_BOOL]   = WMT_TYPE_BOOL,
++        [MEDIA_ATTRIBUTE_DWORD]  = WMT_TYPE_DWORD,
++        [MEDIA_ATTRIBUTE_QWORD]  = WMT_TYPE_QWORD,
++        [MEDIA_ATTRIBUTE_WORD]   = WMT_TYPE_WORD,
++    };
++    DWORD capacity = *size;
++    HRESULT hr = S_OK;
++
++    if (type) *type = types[attr->type];
++    if (name_len)
++    {
++        WORD len = wcslen(attr->name) + 1;
++
++        if (name && *name_len < len) hr = ASF_E_BUFFERTOOSMALL;
++        else if (name) memcpy(name, attr->name, len * sizeof(WCHAR));
++        *name_len = len;
++    }
++    *size = attr->size;
++    if (value && capacity < attr->size) return ASF_E_BUFFERTOOSMALL;
++    if (value) memcpy(value, attr->value, attr->size);
++    return hr;
++}
++
++static HRESULT WINAPI header_info_GetAttributeCount(IWMHeaderInfo3 *iface, WORD stream, WORD *count)
++{
++    struct metadata_editor *editor = impl_from_IWMHeaderInfo3(iface);
++
++    TRACE("editor %p, stream %u, count %p.\n", editor, stream, count);
++
++    if (!count) return E_INVALIDARG;
++    if (!editor->open) return NS_E_INVALID_REQUEST;
++    *count = get_stream_attribute_count(editor, stream);
++    return S_OK;
++}
++
++static HRESULT WINAPI header_info_GetAttributeByIndex(IWMHeaderInfo3 *iface, WORD index, WORD *stream,
++        WCHAR *name, WORD *name_len, WMT_ATTR_DATATYPE *type, BYTE *value, WORD *size)
++{
++    struct metadata_editor *editor = impl_from_IWMHeaderInfo3(iface);
++    DWORD full_size;
++    HRESULT hr;
++
++    TRACE("editor %p, index %u, stream %p, name %p, name_len %p, type %p, value %p, size %p.\n",
++            editor, index, stream, name, name_len, type, value, size);
++
++    if (!name_len || !type || !size) return E_INVALIDARG;
++    if (!editor->open) return NS_E_INVALID_REQUEST;
++    if (index >= get_stream_attribute_count(editor, stream ? *stream : 0)) return E_INVALIDARG;
++    if (editor->metadata.attributes[index].size > 0xffff) return E_INVALIDARG;
++
++    full_size = *size;
++    hr = copy_attribute(&editor->metadata.attributes[index], name, name_len, type, value, &full_size);
++    *size = full_size;
++    if (stream) *stream = 0;
++    return hr;
++}
++
++static HRESULT WINAPI header_info_GetAttributeByName(IWMHeaderInfo3 *iface, WORD *stream, const WCHAR *name,
++        WMT_ATTR_DATATYPE *type, BYTE *value, WORD *size)
++{
++    struct metadata_editor *editor = impl_from_IWMHeaderInfo3(iface);
++    struct media_attribute *attr;
++    DWORD full_size;
++    HRESULT hr;
++
++    TRACE("editor %p, stream %p, name %s, type %p, value %p, size %p.\n",
++            editor, stream, debugstr_w(name), type, value, size);
++
++    if (!name || !type || !size) return E_INVALIDARG;
++    if (!editor->open) return NS_E_INVALID_REQUEST;
++    if (!get_stream_attribute_count(editor, stream ? *stream : 0) || !(attr = media_metadata_find(&editor->metadata, name))
++            || attr->size > 0xffff)
++        return ASF_E_NOTFOUND;
++
++    full_size = *size;
++    hr = copy_attribute(attr, NULL, NULL, type, value, &full_size);
++    *size = full_size;
++    if (stream) *stream = 0;
++    return hr;
++}
++
++static HRESULT WINAPI header_info_SetAttribute(IWMHeaderInfo3 *iface, WORD stream, const WCHAR *name,
++        WMT_ATTR_DATATYPE type, const BYTE *value, WORD size)
++{
++    FIXME("iface %p, stream %u, name %s, type %#x, value %p, size %u, stub!\n",
++            iface, stream, debugstr_w(name), type, value, size);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI header_info_GetMarkerCount(IWMHeaderInfo3 *iface, WORD *count)
++{
++    TRACE("iface %p, count %p.\n", iface, count);
++
++    if (!count) return E_INVALIDARG;
++    *count = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI header_info_GetMarker(IWMHeaderInfo3 *iface, WORD index, WCHAR *name, WORD *len, QWORD *time)
++{
++    TRACE("iface %p, index %u.\n", iface, index);
++    return E_INVALIDARG;
++}
++
++static HRESULT WINAPI header_info_AddMarker(IWMHeaderInfo3 *iface, const WCHAR *name, QWORD time)
++{
++    FIXME("iface %p, name %s, stub!\n", iface, debugstr_w(name));
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI header_info_RemoveMarker(IWMHeaderInfo3 *iface, WORD index)
++{
++    FIXME("iface %p, index %u, stub!\n", iface, index);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI header_info_GetScriptCount(IWMHeaderInfo3 *iface, WORD *count)
++{
++    TRACE("iface %p, count %p.\n", iface, count);
++
++    if (!count) return E_INVALIDARG;
++    *count = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI header_info_GetScript(IWMHeaderInfo3 *iface, WORD index, WCHAR *type, WORD *type_len,
++        WCHAR *command, WORD *command_len, QWORD *time)
++{
++    TRACE("iface %p, index %u.\n", iface, index);
++    return E_INVALIDARG;
++}
++
++static HRESULT WINAPI header_info_AddScript(IWMHeaderInfo3 *iface, const WCHAR *type, const WCHAR *command, QWORD time)
++{
++    FIXME("iface %p, type %s, command %s, stub!\n", iface, debugstr_w(type), debugstr_w(command));
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI header_info_RemoveScript(IWMHeaderInfo3 *iface, WORD index)
++{
++    FIXME("iface %p, index %u, stub!\n", iface, index);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI header_info_GetCodecInfoCount(IWMHeaderInfo3 *iface, DWORD *count)
++{
++    FIXME("iface %p, count %p, semi-stub!\n", iface, count);
++
++    if (!count) return E_INVALIDARG;
++    *count = 0;
++    return S_OK;
++}
++
++static HRESULT WINAPI header_info_GetCodecInfo(IWMHeaderInfo3 *iface, DWORD index, WORD *name_len, WCHAR *name,
++        WORD *desc_len, WCHAR *desc, WMT_CODEC_INFO_TYPE *type, WORD *size, BYTE *info)
++{
++    TRACE("iface %p, index %lu.\n", iface, index);
++    return E_INVALIDARG;
++}
++
++static HRESULT WINAPI header_info_GetAttributeCountEx(IWMHeaderInfo3 *iface, WORD stream, WORD *count)
++{
++    return header_info_GetAttributeCount(iface, stream, count);
++}
++
++static HRESULT WINAPI header_info_GetAttributeIndices(IWMHeaderInfo3 *iface, WORD stream, const WCHAR *name,
++        WORD *language, WORD *indices, WORD *count)
++{
++    struct metadata_editor *editor = impl_from_IWMHeaderInfo3(iface);
++    WORD i, found = 0, capacity;
++
++    TRACE("editor %p, stream %u, name %s, language %p, indices %p, count %p.\n",
++            editor, stream, debugstr_w(name), language, indices, count);
++
++    if (!count) return E_INVALIDARG;
++    if (!editor->open) return NS_E_INVALID_REQUEST;
++
++    capacity = *count;
++    for (i = 0; i < get_stream_attribute_count(editor, stream); ++i)
++    {
++        if (name && wcscmp(editor->metadata.attributes[i].name, name)) continue;
++        if (language && *language) continue;
++        if (indices && found < capacity) indices[found] = i;
++        ++found;
++    }
++    *count = found;
++    return indices && found > capacity ? ASF_E_BUFFERTOOSMALL : S_OK;
++}
++
++static HRESULT WINAPI header_info_GetAttributeByIndexEx(IWMHeaderInfo3 *iface, WORD stream, WORD index,
++        WCHAR *name, WORD *name_len, WMT_ATTR_DATATYPE *type, WORD *language, BYTE *value, DWORD *size)
++{
++    struct metadata_editor *editor = impl_from_IWMHeaderInfo3(iface);
++
++    TRACE("editor %p, stream %u, index %u, name %p, name_len %p, type %p, language %p, value %p, size %p.\n",
++            editor, stream, index, name, name_len, type, language, value, size);
++
++    if (!name_len || !size) return E_INVALIDARG;
++    if (!editor->open) return NS_E_INVALID_REQUEST;
++    if (index >= get_stream_attribute_count(editor, stream)) return E_INVALIDARG;
++    if (language) *language = 0;
++    return copy_attribute(&editor->metadata.attributes[index], name, name_len, type, value, size);
++}
++
++static HRESULT WINAPI header_info_ModifyAttribute(IWMHeaderInfo3 *iface, WORD stream, WORD index,
++        WMT_ATTR_DATATYPE type, WORD language, const BYTE *value, DWORD size)
++{
++    FIXME("iface %p, stream %u, index %u, stub!\n", iface, stream, index);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI header_info_AddAttribute(IWMHeaderInfo3 *iface, WORD stream, const WCHAR *name,
++        WORD *index, WMT_ATTR_DATATYPE type, WORD language, const BYTE *value, DWORD size)
++{
++    FIXME("iface %p, stream %u, name %s, stub!\n", iface, stream, debugstr_w(name));
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI header_info_DeleteAttribute(IWMHeaderInfo3 *iface, WORD stream, WORD index)
++{
++    FIXME("iface %p, stream %u, index %u, stub!\n", iface, stream, index);
++    return E_NOTIMPL;
++}
++
++static HRESULT WINAPI header_info_AddCodecInfo(IWMHeaderInfo3 *iface, const WCHAR *name, const WCHAR *desc,
++        WMT_CODEC_INFO_TYPE type, WORD size, BYTE *info)
++{
++    FIXME("iface %p, name %s, stub!\n", iface, debugstr_w(name));
++    return E_NOTIMPL;
++}
++
++static const IWMHeaderInfo3Vtbl header_info_vtbl =
++{
++    header_info_QueryInterface,
++    header_info_AddRef,
++    header_info_Release,
++    header_info_GetAttributeCount,
++    header_info_GetAttributeByIndex,
++    header_info_GetAttributeByName,
++    header_info_SetAttribute,
++    header_info_GetMarkerCount,
++    header_info_GetMarker,
++    header_info_AddMarker,
++    header_info_RemoveMarker,
++    header_info_GetScriptCount,
++    header_info_GetScript,
++    header_info_AddScript,
++    header_info_RemoveScript,
++    header_info_GetCodecInfoCount,
++    header_info_GetCodecInfo,
++    header_info_GetAttributeCountEx,
++    header_info_GetAttributeIndices,
++    header_info_GetAttributeByIndexEx,
++    header_info_ModifyAttribute,
++    header_info_AddAttribute,
++    header_info_DeleteAttribute,
++    header_info_AddCodecInfo,
++};
++
++HRESULT WINAPI WMCreateEditor(IWMMetadataEditor **editor)
++{
++    struct metadata_editor *object;
++
++    TRACE("editor %p.\n", editor);
++
++    if (!editor) return E_INVALIDARG;
++    if (!(object = calloc(1, sizeof(*object)))) return E_OUTOFMEMORY;
++
++    object->IWMMetadataEditor2_iface.lpVtbl = &editor_vtbl;
++    object->IWMHeaderInfo3_iface.lpVtbl = &header_info_vtbl;
++    object->refcount = 1;
++    *editor = (IWMMetadataEditor *)&object->IWMMetadataEditor2_iface;
++    return S_OK;
++}
+diff --git a/dlls/wmvcore/wmvcore_main.c b/dlls/wmvcore/wmvcore_main.c
+--- a/dlls/wmvcore/wmvcore_main.c
++++ b/dlls/wmvcore/wmvcore_main.c
+@@ -61,15 +61,6 @@ HRESULT WINAPI WMCheckURLScheme(const WCHAR *scheme)
+     return NS_E_INVALID_NAME;
+ }
+ 
+-HRESULT WINAPI WMCreateEditor(IWMMetadataEditor **editor)
+-{
+-    FIXME("(%p): stub\n", editor);
+-
+-    *editor = NULL;
+-
+-    return E_NOTIMPL;
+-}
+-
+ HRESULT WINAPI WMCreateBackupRestorer(IUnknown *callback, IWMLicenseBackup **licBackup)
+ {
+     FIXME("(%p %p): stub\n", callback, licBackup);
+diff --git a/include/wmsdkidl.idl b/include/wmsdkidl.idl
+--- a/include/wmsdkidl.idl
++++ b/include/wmsdkidl.idl
+@@ -683,6 +683,20 @@ interface IWMMetadataEditor : IUnknown
+     HRESULT Flush();
+ }
+ 
++[
++    object,
++    uuid(203cffe3-2e18-4fdf-b59d-6e71530534cf),
++    pointer_default(unique),
++    local
++]
++interface IWMMetadataEditor2 : IWMMetadataEditor
++{
++    HRESULT OpenEx(
++        [in] const WCHAR *filename,
++        [in] DWORD access,
++        [in] DWORD share);
++}
++
+ [
+     object,
+     uuid(96406bd6-2b2b-11d3-b36b-00c04f6108ff),

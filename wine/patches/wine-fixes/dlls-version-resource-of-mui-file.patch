@@ -1,0 +1,106 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] kernelbase, ntdll: Version resources of files with an MUI file
+
+Purpose: Windows Media Player 12 (Windows 7) finds its own version. It compares
+the version of wmp.dll with the one that it expects, and did not go on.
+Windows behavior: GetFileVersionInfoEx with FILE_VER_GET_LOCALISED gives the strings
+from the MUI file and the numbers (VS_FIXEDFILEINFO) from the file itself. FindResource
+for RT_VERSION gives the resource of the file itself.
+Wine before: both came from the MUI file, whose numbers can be those of another build.
+Change: FindResource does not look in the MUI file first for RT_VERSION;
+GetFileVersionInfoEx does, and takes the fixed part from the file.
+Evidence: tests/media-tags.c prints the versions of shell32.dll and wmp.dll in each
+way: the same on Windows 7.
+Scope: all programs, for files with an MUI file.
+---
+ dlls/kernelbase/version.c | 44 ++++++++++++++++++++++++++++++++++++++++++++
+ dlls/ntdll/resource.c     |  2 +-
+ 2 files changed, 45 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/kernelbase/version.c b/dlls/kernelbase/version.c
+--- a/dlls/kernelbase/version.c
++++ b/dlls/kernelbase/version.c
+@@ -783,6 +783,10 @@ DWORD WINAPI GetFileVersionInfoSizeExW( DWORD flags, LPCWSTR filename, LPDWORD r
+             hRsrc = FindResourceExW( hModule, (LPWSTR)VS_FILE_INFO,
+                                      MAKEINTRESOURCEW(VS_VERSION_INFO), english );
+         }
++        else
++            /* FindResourceW() takes the resource of the file itself, this one that of the MUI file */
++            hRsrc = FindResourceExW( hModule, (LPWSTR)VS_FILE_INFO, MAKEINTRESOURCEW(VS_VERSION_INFO),
++                                     GetUserDefaultUILanguage() );
+         if (!hRsrc)
+             hRsrc = FindResourceW( hModule, MAKEINTRESOURCEW(VS_VERSION_INFO),
+                                    (LPWSTR)VS_FILE_INFO );
+@@ -858,6 +862,41 @@ DWORD WINAPI GetFileVersionInfoSizeExA( DWORD flags, LPCSTR filename, LPDWORD ha
+     return retval;
+ }
+ 
++/* Windows takes the strings from the MUI file and the numbers (the fixed part)
++ * from the file itself. DATA holds the version resource at RESOURCE. */
++static void merge_fixed_info( HMODULE module, const void *resource, const WCHAR *filename,
++                              DWORD flags, void *data, DWORD size )
++{
++    const char *base = (const char *)((ULONG_PTR)module & ~(ULONG_PTR)3);
++    const IMAGE_NT_HEADERS *nt = RtlImageNtHeader( (HMODULE)base );
++    VS_FIXEDFILEINFO *fixed;
++    DWORD len, offset;
++    HANDLE handle;
++    union
++    {
++        VS_VERSION_INFO_STRUCT32 info;
++        char buffer[128];
++    } own;
++
++    if (!nt || ((const char *)resource >= base &&
++                (const char *)resource < base + nt->OptionalHeader.SizeOfImage)) return;
++    handle = CreateFileW( filename, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
++                          NULL, OPEN_EXISTING, 0, 0 );
++    if (handle == INVALID_HANDLE_VALUE) return;
++    if (find_version_resource( handle, &len, &offset, flags ) == IMAGE_NT_SIGNATURE &&
++        read_data( handle, offset, &own, min( len, sizeof(own) )) == min( len, sizeof(own) ) &&
++        size >= sizeof(own) && len >= sizeof(own))
++    {
++        const VS_FIXEDFILEINFO *from = (VS_FIXEDFILEINFO *)VersionInfo32_Value( &own.info );
++
++        fixed = (VS_FIXEDFILEINFO *)VersionInfo32_Value( (VS_VERSION_INFO_STRUCT32 *)data );
++        if (own.info.wValueLength == sizeof(*from) && from->dwSignature == VS_FFI_SIGNATURE &&
++            ((VS_VERSION_INFO_STRUCT32 *)data)->wValueLength == sizeof(*fixed) &&
++            fixed->dwSignature == VS_FFI_SIGNATURE) *fixed = *from;
++    }
++    CloseHandle( handle );
++}
++
+ /***********************************************************************
+  *           GetFileVersionInfoExW           (kernelbase.@)
+  */
+@@ -888,6 +927,10 @@ BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD ignored,
+             hRsrc = FindResourceExW( hModule, (LPWSTR)VS_FILE_INFO,
+                                      MAKEINTRESOURCEW(VS_VERSION_INFO), english );
+         }
++        else
++            /* FindResourceW() takes the resource of the file itself, this one that of the MUI file */
++            hRsrc = FindResourceExW( hModule, (LPWSTR)VS_FILE_INFO, MAKEINTRESOURCEW(VS_VERSION_INFO),
++                                     GetUserDefaultUILanguage() );
+         if (!hRsrc)
+             hRsrc = FindResourceW( hModule, MAKEINTRESOURCEW(VS_VERSION_INFO),
+                                    (LPWSTR)VS_FILE_INFO );
+@@ -897,6 +940,7 @@ BOOL WINAPI GetFileVersionInfoExW( DWORD flags, LPCWSTR filename, DWORD ignored,
+             magic = IMAGE_NT_SIGNATURE;
+             len = min( SizeofResource(hModule, hRsrc), datasize );
+             memcpy( data, LockResource( hMem ), len );
++            merge_fixed_info( hModule, LockResource( hMem ), filename, flags, data, len );
+             FreeResource( hMem );
+         }
+         FreeLibrary( hModule );
+diff --git a/dlls/ntdll/resource.c b/dlls/ntdll/resource.c
+--- a/dlls/ntdll/resource.c
++++ b/dlls/ntdll/resource.c
+@@ -520,7 +520,7 @@ static NTSTATUS find_entry_mui( HMODULE hmod, const LDR_RESOURCE_INFO *info,
+     HMODULE mui = 0;
+     BOOL looked = FALSE;
+ 
+-    if (level >= 2 && info->Type != 24 /* RT_MANIFEST */)
++    if (level >= 2 && info->Type != 24 /* RT_MANIFEST */ && info->Type != 16 /* RT_VERSION */)
+     {
+         looked = TRUE;
+         if (is_language_neutral( hmod ) && (mui = find_mui_file( hmod )) &&

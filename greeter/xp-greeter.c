@@ -82,9 +82,13 @@ static gboolean tick(gpointer unused)
 
 /* ---- authentication ----------------------------------------------------------------------- */
 
+/* The only account was chosen by begin(), and LightDM has not asked for its password yet. */
+static gboolean unasked;
+
 /* Choose an account (-1: none): LightDM is asked about it. */
 static void select_user(int index)
 {
+    unasked = FALSE;
     if (ldm_in_authentication())
         ldm_cancel();
     screen->selected = index;
@@ -101,6 +105,7 @@ static void select_user(int index)
 static void on_prompt(const char *text, gboolean secret, void *data)
 {
     (void)data;
+    unasked = FALSE;
     if (secret) {
         screen->prompt = TRUE;
         g_string_truncate(screen->password, 0);
@@ -157,6 +162,12 @@ static void on_complete(void *data)
     int index = screen->selected;
     if (index < 0)
         return;
+    if (unasked) {
+        /* An account without a password: nobody is logged on without a click. */
+        select_user(-1);
+        draw();
+        return;
+    }
     if (ldm_is_authenticated()) {
         logged_on(index);
         draw();
@@ -594,6 +605,12 @@ static void begin(void)
     screen->prompt = FALSE;
     screen->can_standby = ldm_can_suspend();
     screen->can_hibernate = ldm_can_hibernate();
+    /* XP (SP3, one account with a password): its password box is open from the start. */
+    if (account_count == 1) {
+        screen->selected = 0;
+        screen->caret = unasked = TRUE;
+        ldm_authenticate(accounts[0].name);
+    }
 }
 
 int main(int argc, char **argv)

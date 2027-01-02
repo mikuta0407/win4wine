@@ -65,10 +65,12 @@ GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、
 - 「ファイル名を指定して実行」とアドレス欄の入力候補（`CLSID_ACListISF`、browseui）は、自前の `C:\ros\roscomplete.dll`
   （`xp-explorer/helpers/roscomplete.c`）を通します。ReactOS 0.4.16 は、候補を読むスレッドの途中で一覧を作り直すので、入力中に
   シェルが落ちることがありました。この DLL は browseui のオブジェクトへの呼び出しを 1 つずつ通します。
-- ReactOS 0.4.16 の shell32.dll の 1 バイトを直します（`w4w reactos` の `fixes`。リリースのファイルと SHA-256 が
+- ReactOS 0.4.16 の shell32.dll の 2 か所を直します（`w4w reactos` の `fixes`。リリースのファイルと SHA-256 が
   一致するときだけ）。`CChangeNotifyServer::ShouldNotify` は「ドライブが増えた」（`SHCNE_DRIVEADD`）を全部の窓に送り、
   `CDefView::OnChangeNotify` はそれを自分の項目として足すため、ドライブが増えると開いているフォルダの窓に「E:\」の項目が
   出ていました。マスク `SHCNE_GLOBALEVENTS` からこのビットを外し、マイ コンピュータの窓とフォルダのツリーにだけ届けます。
+  もう 1 つは日本語の文字列で、フォルダの一覧のファイル名の列の見出しが「作成者」になっていたのを「名前」にします
+  （同じ文字列の表の続きを前に詰めます）。
   取り出したファイル（`w4w extract-reactos`）はそのままで、prefix の `C:\ros\native` の写しを直します。
 - ファイルの種類: `.txt`、`.bat`、`.reg`、`.bmp`、`.png`、`.dll` など、Wine が登録しない拡張子を、ReactOS の `registry.inf` から
   登録します（prefix にある拡張子は変えません）。画像はペイントで開きます（ReactOS の画像ビューア shimgvw.dll は取り出しません）。

@@ -1,0 +1,34 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: Give Windows Media Player 12 Windows 7's common controls
+
+Purpose: the library of Windows Media Player 12 has its background picture and groups
+as on Windows 7.
+Wine before: of the programs in Program Files, Windows NT and Microsoft Games got the
+Common Controls 6 of Windows 7 (ntdll-win7-system-properties-comctl32), the player
+Wine's, whose list view does not draw these.
+Change: the two folders of Windows Media Player are in the list.
+Evidence: the player on Windows 7 and here, side by side.
+Scope: the Windows 7 shell, programs of Windows 7 in these folders.
+---
+diff --git a/dlls/ntdll/loader.c b/dlls/ntdll/loader.c
+--- a/dlls/ntdll/loader.c
++++ b/dlls/ntdll/loader.c
+@@ -3321,8 +3321,8 @@ static BOOL pe_file( const WCHAR *path,
+ }
+ 
+ /* win4wine: whether PATH (LEN characters) is where Windows 7 keeps its own
+- * files: the Windows directory, C:\w7, its Accessories, games and data access
+- * components. Installers unpack their own programs in the Windows directory's
++ * files: the Windows directory, C:\w7, its Accessories, games, data access
++ * components and media player. Installers unpack their own programs in the Windows directory's
+  * Temp (when they run elevated) and Installer. */
+ static BOOL windows_place( const WCHAR *path, size_t len )
+ {
+@@ -3332,6 +3332,7 @@ static BOOL windows_place( const WCHAR *
+         L"C:\\Program Files (x86)\\Windows NT\\", L"C:\\Program Files\\Microsoft Games\\",
+         L"C:\\Program Files (x86)\\Microsoft Games\\", L"C:\\Program Files\\Common Files\\System\\",
+         L"C:\\Program Files (x86)\\Common Files\\System\\",
++        L"C:\\Program Files\\Windows Media Player\\", L"C:\\Program Files (x86)\\Windows Media Player\\",
+     };
+     static const WCHAR *const others[] = { L"C:\\windows\\Temp\\", L"C:\\windows\\Installer\\" };
+     unsigned int i;

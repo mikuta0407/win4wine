@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """session/logind-watch.c against a stand-in for logind on a private bus: the
-Lock signal, sleep delayed until the screen is locked or three seconds pass.
+Lock signal, sleep delayed until the screen is locked or three seconds pass, and
+a shutdown delayed until a command has ended or four seconds pass.
 
     tests/logind_watch.py
 
@@ -26,6 +27,7 @@ XML = '''<node><interface name="org.freedesktop.login1.Manager">
 <arg type="s" direction="in"/><arg type="h" direction="out"/></method>
 </interface></node>'''
 
+delayed = 'sleep'
 inhibitors = []  # the read end of each inhibitor's pipe: at its end when released
 
 
@@ -34,7 +36,7 @@ def call(connection, sender, path, interface, method, parameters, invocation):
         assert parameters.unpack() == ('1',)
         invocation.return_value(GLib.Variant('(o)', (SESSION_PATH,)))
     else:
-        assert parameters.unpack()[0] == 'sleep' and parameters.unpack()[3] == 'delay'
+        assert parameters.unpack()[0] == delayed and parameters.unpack()[3] == 'delay'
         read, write = os.pipe()
         descriptors = Gio.UnixFDList.new()
         index = descriptors.append(write)
@@ -110,6 +112,23 @@ try:
           2.5 < time.monotonic() - start < 4)
     watch.stdin.close()
     check('ends with its input', watch.wait(timeout=3) == 0)
+
+    delayed = 'shutdown'
+    for command, least, most in (('sleep 1; echo told', 0.8, 2), ('echo told; exec sleep 20', 3.5, 5)):
+        watch = subprocess.Popen([WATCH, '--shutdown', 'sh', '-c', command], stdout=subprocess.PIPE,
+                                 env=dict(os.environ, DBUS_SYSTEM_BUS_ADDRESS=address))
+        known, end = len(inhibitors), time.monotonic() + 5
+        while len(inhibitors) == known and time.monotonic() < end:
+            time.sleep(0.05)
+        time.sleep(0.3)
+        signal(PATH, NAME + '.Manager', 'PrepareForShutdown', GLib.Variant('(b)', (False,)))
+        check('a shutdown that is called off: nothing', line(0.5) is None)
+        start = time.monotonic()
+        signal(PATH, NAME + '.Manager', 'PrepareForShutdown', GLib.Variant('(b)', (True,)))
+        check('before a shutdown: the command', line(3) == 'told')
+        check('which it waits for, four seconds at most', released(inhibitors[-1], 6) and
+              least < time.monotonic() - start < most)
+        check('and ends', watch.wait(timeout=3) == 0)
 finally:
     if watch and watch.poll() is None:
         watch.kill()

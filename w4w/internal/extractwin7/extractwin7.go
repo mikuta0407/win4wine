@@ -45,7 +45,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 50
+const ExtractVersion = 52
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -347,6 +347,8 @@ type appGroup struct {
 // data access components (ADO, OLE DB), for programs with a database
 // (Windows 7 has no 64-bit Jet). "wow64" is the 32-bit component (wow64_
 // or x86_).
+// media: Windows Media Player 12, 64-bit and 32-bit (Windows 7 opens files
+// with the 32-bit one). Not its network sharing, DRM and disc encoder.
 // console: the management console with Services (servdeps.dll: the
 // Dependencies tab of a service) and Device Manager.
 // shortcuts: only the Start menu items of these components that open
@@ -374,8 +376,41 @@ var apps = []appGroup{
 		"msjetoledb40.dll", "msjint40.dll", "msjter40.dll", "msjtes40.dll", "mswstr10.dll", "mswdat10.dll",
 		"msrd2x40.dll", "msrd3x40.dll", "msrepl40.dll", "msexch40.dll", "msexcl40.dll", "msltus40.dll",
 		"mspbde40.dll", "mstext40.dll", "msxbde40.dll", "expsrv.dll", "vbajet32.dll")},
+	{"media", append(archApps("amd64", mediaPlayer...), archApps("wow64", mediaPlayer...)...)},
 	{"console", archApps("amd64", "mmc.exe", "mmcndmgr.dll", "filemgmt.dll", "services.msc", "servdeps.dll", "devmgr.dll")},
 	{shortcutsGroup, archApps("amd64", "notepad.exe", "explorer.exe")},
+}
+
+// mediaPlayer: a file of each of Windows Media Player's components.
+var mediaPlayer = []string{"wmplayer.exe", "wmpdxm.dll", "WmpDui.dll", "wmpeffects.dll", "wmpps.dll", "wmpshell.dll",
+	"wmpsrcwp.dll", "wmerror.dll", "wmpcm.dll", "mpvis.DLL", "wmidx.dll", "Revert.wmz", "setup_wm.exe", "wmlaunch.exe",
+	"wmprph.exe", "wmpmde.dll"}
+
+// appRegistry: components of a group of apps that have no files, only
+// registry entries and Start menu items: Windows Media Player's file types,
+// its item, and its handling of DVDs; and the lists of what Windows Explorer
+// shows of a song or a video (mediaFoundation).
+var appRegistry = map[string][]string{"media": {"microsoft-windows-m..player-wmpfileassoc",
+	"microsoft-windows-mediaplayer-shortcut", "microsoft-windows-m..yer-dvdregistration",
+	"microsoft-windows-mediaplayer-wmplayout", mediaFoundation}}
+
+// mediaFoundation: of this component, only the keys in fileAssociations are
+// kept: which properties the details pane, the details page and the tooltips
+// have for each type. Its classes are Wine's own mf.dll.
+const mediaFoundation = "microsoft-windows-mediafoundation"
+
+const fileAssociations = `HKEY_CLASSES_ROOT\SystemFileAssociations\`
+
+// keysUnder gives the sections of TEXT, the text of a .reg file, whose keys
+// start with PREFIX.
+func keysUnder(text, prefix string) string {
+	kept := ""
+	for _, section := range strings.Split(text, "\r\n\r\n") {
+		if strings.HasPrefix(section, "["+prefix) {
+			kept += strings.TrimRight(section, "\r\n") + "\r\n\r\n"
+		}
+	}
+	return kept
 }
 
 // shortcutsGroup is the group of apps whose components give their Start menu
@@ -828,6 +863,26 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 			}
 		}
 	}
+	for _, g := range apps {
+		for _, component := range appRegistry[g.group] {
+			for _, arch := range []struct {
+				name     string
+				prefixes []string
+			}{{"amd64", []string{"amd64"}}, {"wow64", []string{"wow64", "x86"}}} {
+				for _, prefix := range arch.prefixes {
+					found := sortByVersion(matching(manifestKeys, componentRe(prefix, component)))
+					if len(found) == 0 {
+						continue
+					}
+					real, _ := paths.Get(found[len(found)-1])
+					target := "manifests/apps/" + g.group + "/" + arch.name + "/" + filepath.Base(real)
+					s.wanted.Set(real, target)
+					s.apps = append(s.apps, appManifest{target, real})
+					break
+				}
+			}
+		}
+	}
 	for _, item := range []struct {
 		components []string
 		folder     string
@@ -1075,8 +1130,21 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 			if view.arch != "amd64" {
 				runtime = wow64Runtime
 			}
-			text, missing, err := manifests.Convert(views[view.arch], icons, runtime)
+			var whole, lists []string
+			for _, path := range views[view.arch] {
+				if strings.Contains(filepath.Base(path), "_"+mediaFoundation+"_") {
+					lists = append(lists, path)
+				} else {
+					whole = append(whole, path)
+				}
+			}
+			text, missing, err := manifests.Convert(whole, icons, runtime)
 			extract.Must(err)
+			if len(lists) > 0 {
+				associations, _, err := manifests.Convert(lists, icons, runtime)
+				extract.Must(err)
+				text += keysUnder(associations, fileAssociations)
+			}
 			text = extendedViewRe.ReplaceAllString(text, "")
 			writeUTF16(filepath.Join(output, "registry-apps-"+group+view.suffix+".reg"), text)
 			for _, item := range missing {
