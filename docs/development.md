@@ -160,6 +160,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/release_tag.py` | 導入の手順（README.md、INSTALL.md と英語版）が、すべて同じ、最新か出すところのリリースのタグを指す |
 | `tests/bridge_integration.py` | WM と proxy と XP のシェル |
 | `tests/native_frames.py` | Linux のウィンドウの XP の枠（Luna とクラシック） |
+| `tests/translucent_windows.py` | X11 で、Windows のプログラムの半透明の窓を下の絵と混ぜる（`blend` と `frames` の両方。色、移動、重なり、形、不透明度、クリック。Xvfb。Wine は要らない） |
 | `tests/xterm_redraw.py`, `tests/wm_latency.py` | 再描画と遅れ |
 | `tests/wayland_compositor.py` | Wayland のセッションの labwc を Wine なしで（入れ子、倍率 1.5）: X の空間、作業領域、IPC、枠の対応、重なり順（キーやクリックで並べ直さないことも）、最大化、最前面。`DISPLAY`（Xvfb）と `LABWC` を渡します |
 | `tests/tray_host.py` | トレイの仲介（StatusNotifierItem と XEmbed。libappindicator のオブジェクト パスの登録、通知と対応させる PID と Id も） |

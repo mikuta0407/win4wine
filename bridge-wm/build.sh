@@ -133,7 +133,11 @@ link_helpers() {
     done
 }
 # Whole pictures on the monitor, no tearing (the supervisor runs it where a graphics card draws).
-helper frames bridge-wm/frames.c "xcb xcb-composite xcb-damage xcb-present xcb-render xcb-shape xcb-xfixes"
+helper frames bridge-wm/frames.c "xcb xcb-composite xcb-damage xcb-present xcb-render xcb-shape xcb-xfixes" \
+    "$root/bridge-wm/translucent.c"
+# Translucent windows blended with what is under them (the supervisor runs it where frames does not run).
+helper blend bridge-wm/blend.c "xcb xcb-composite xcb-damage xcb-render xcb-shape xcb-xfixes" \
+    "$root/bridge-wm/translucent.c"
 # logind's Lock signal and sleep, for the lock screen.
 helper logind-watch session/logind-watch.c gio-unix-2.0
 # The keyboard's brightness keys.

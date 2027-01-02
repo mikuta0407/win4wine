@@ -102,6 +102,7 @@ static struct {
     GArray *due;
     bool composite;
     bool tear_free;
+    bool frames_unavailable; /* frames cannot work here, or keeps exiting */
     GArray *wm_starts;
     char **shutdown_command, **reboot_command;
     Screen *guard;
@@ -1206,18 +1207,39 @@ static bool tear_free(Json *config)
     return value && value->type != J_NULL ? json_truthy(config, "tear_free", false) : real_gpu();
 }
 
+/* Whether frames or blend can show translucent windows here (on a connection of its
+ * own: the environment is made before the session's). */
+static bool can_blend(void)
+{
+    static const char *const needed[] = { "Composite", "DAMAGE", "RENDER", "SHAPE", "XFIXES" };
+    char *program = bridge("blend");
+    bool can = is_executable(program);
+    xcb_connection_t *x = xcb_connect(NULL, NULL);
+    for (size_t i = 0; i < G_N_ELEMENTS(needed) && can; i++) {
+        xcb_query_extension_reply_t *r =
+            xcb_query_extension_reply(x, xcb_query_extension(x, strlen(needed[i]), needed[i]), NULL);
+        can = r && r->present;
+        free(r);
+    }
+    xcb_disconnect(x);
+    g_free(program);
+    return can;
+}
+
 /* X draws straight into the picture that the monitor is showing, so a moving
  * window's edges are out of line between two parts of the screen (tearing).
- * bridge-wm/frames.c shows whole pictures in step with the monitor. */
+ * bridge-wm/frames.c shows whole pictures in step with the monitor. Without it
+ * bridge-wm/blend.c shows the translucent windows, which both blend. */
 static Proc *start_frames(void)
 {
-    if (!S.tear_free || S.compositor)
+    if (S.compositor)
         return NULL;
-    char *program = bridge("frames");
+    const char *name = S.tear_free && !S.frames_unavailable ? "frames" : "blend";
+    char *program = bridge(name);
     Proc *p = NULL;
     if (is_executable(program)) {
         char **command = strv_new(program, NULL);
-        p = spawn(command, "frames");
+        p = spawn(command, name);
         g_strfreev(command);
     } else
         say("No %s: run bridge-wm/build.sh (scripts/setup.sh does)", program);
@@ -1225,21 +1247,27 @@ static Proc *start_frames(void)
     return p;
 }
 
-/* Again when it ended, at most three times in two minutes; X then draws by
- * itself. Not when it cannot work here (3), as with a compositing manager. */
+/* frames or blend again when it ended, at most three times in two minutes. Not
+ * when it cannot work here (3), as with a compositing manager. After frames
+ * comes blend, and after that X draws by itself. */
 static Proc *restart_frames(Proc *ended, GArray *restarts)
 {
+    bool was_frames = S.tear_free && !S.frames_unavailable;
+    const char *name = was_frames ? "frames" : "blend";
     if (ended->status == 3) {
-        say("whole pictures are not available here; see frames.log");
-        return NULL;
+        say("%s is not available here; see %s.log", name, name);
+        S.frames_unavailable = true;
+        return was_frames ? start_frames() : NULL;
     }
     double now = monotonic();
     g_array_append_val(restarts, now);
     while (restarts->len && now - g_array_index(restarts, double, 0) > 120)
         g_array_remove_index(restarts, 0);
     if (restarts->len > 3) {
-        say("frames keeps exiting; see frames.log");
-        return NULL;
+        say("%s keeps exiting; see %s.log", name, name);
+        S.frames_unavailable = true;
+        g_array_set_size(restarts, 0);
+        return was_frames ? start_frames() : NULL;
     }
     return start_frames();
 }
@@ -2641,9 +2669,9 @@ static void setup(const char *config_path)
     S.env = env_set(S.env, "WINEDEBUG", json_str(S.config, "debug", "+timestamp,fixme-all"));
     S.env = environment(S.env);
     S.env = terminal_defaults(S.env);
-    /* Under the compositor, layered windows' translucent pixels are blended by
-     * it; Wine leaves them as they are (Windows 7's Start button, patch dlls-external-win7-start-button). */
-    if (S.compositor)
+    /* Layered windows' translucent pixels are blended by the compositor, or by frames or
+     * blend (bridge-wm); Wine leaves them as they are (Windows 7's Start button, patch dlls-external-win7-start-button). */
+    if (S.compositor || can_blend())
         S.env = env_set(S.env, "WIN4WINE_COMPOSITED", "1");
     /* The proxy snaps windows to half of the screen (Win+arrows, dragging to an
      * edge), as Windows 7 does: on by default in every shell, "window_snap": false turns it off. */
