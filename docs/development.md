@@ -109,6 +109,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/raster-charset.c [出力先 [フォント]]` | ラスター フォント「Terminal」を、大きさと文字セットを変えて作り、選ばれたフォントの大きさと文字セットを書き出す（`win32u-external-oem-raster-fonts`。Windows でも動きます。Wine では 2 番目の引数に `app932.fon` を渡します。名前が Terminal で文字セットが 255、高さ 6〜22 の行が XP と同じなら正常） |
 | `tests/control-chars.c [出力先]` | CR・LF・TAB を含む文字列の幅、文字ごとの位置、描かれた列を書き出す（`gdi32-external-blank-controls`。Windows でも動きます。CR・LF・TAB の行が、`ansi` の値を除いて同じなら正常） |
 | `tests/link-blocks.c [出力先]` | ショートカットの追加データのブロックが、追加・保存・読み込み・対象の変更でどう残るかを書き出す（`shell32-shell-link-data-blocks`。Windows でも動きます。Windows が自分で足すブロック 3・5・9・b は、違っても正常） |
+| `tests/link-target.c ショートカット...` | 実行しているシェルの shell32 が、ショートカットの行き先をどこと読むか（読み込んだときと、行き先を探した後。何も書きません）。シェルのプレフィックスで、シェルのプログラムの名前（`xp-explorer.exe` など）にして動かします。詳しくはファイルの先頭にあります |
 | `tests/graph-callback.c ファイル [出力先]` | 動画を開くとき、quartz がどのフィルターを選び、作り、グラフに残すかを書き出す（`quartz-reuse-spare-filters`。Windows でも動きます。圧縮した AVI で、グラフの Video Renderer が最初に作られたものと同じ番号なら正常） |
 | `tests/dsa.c [6]` | `DSA_DeleteItem` の戻り値と、項目を消すごとの配列の大きさを書き出す（`comctl32-dsa-deleteitem`。Windows でも動きます。`6` を付けるとコモン コントロール 6 で動きます。`same` と `moved` の違いを除いて XP の出力と同じなら正常） |
 | `tests/drawcaptiontemp-return.c 出力先` | `DrawCaptionTempW` の戻り値を、フラグごとと幅ごとに書き出す（`win32u-drawcaptiontemp-return`。Windows でも動きます。文字幅 + 22 から TRUE） |

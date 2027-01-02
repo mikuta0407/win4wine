@@ -289,6 +289,7 @@ func (p Prefix) Use(shell, template string) error {
 	if err := p.spell(manifest); err != nil {
 		return err
 	}
+	p.shortcuts(manifest)
 	return p.record(template)
 }
 
