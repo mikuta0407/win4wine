@@ -172,6 +172,82 @@ const char *xwin_key(Display *d, XKeyEvent *event, unsigned int *character)
     return name ? name : "";
 }
 
+gboolean xwin_caps_lock(Display *d)
+{
+    XkbStateRec state;
+    return XkbGetState(d, XkbUseCoreKbd, &state) == Success && (state.locked_mods & LockMask);
+}
+
+/* ---- Sticky Keys and Filter Keys --------------------------------------------------------- */
+
+enum { FILTER_DELAY = 500 };   /* ms, Windows' default for repeated presses */
+enum { KEY_HELP_CONTROLS = XkbStickyKeysMask | XkbBounceKeysMask };
+
+/* The server's controls (to be freed), or NULL. */
+static XkbDescPtr controls(Display *d)
+{
+    XkbDescPtr keyboard = XkbGetMap(d, 0, XkbUseCoreKbd);
+    if (keyboard && XkbGetControls(d, XkbAllControlsMask, keyboard) != Success) {
+        XkbFreeKeyboard(keyboard, 0, True);
+        return NULL;
+    }
+    return keyboard;
+}
+
+/* What xwin_set_key_help changed, as it was */
+static struct {
+    gboolean saved;
+    unsigned int enabled;
+    unsigned short options, delay;
+} before;
+
+static void set_controls(Display *d, unsigned int enabled, unsigned short options, unsigned short delay)
+{
+    XkbDescPtr keyboard = controls(d);
+    if (!keyboard)
+        return;
+    XkbControlsPtr c = keyboard->ctrls;
+    c->enabled_ctrls = (c->enabled_ctrls & ~KEY_HELP_CONTROLS) | enabled;
+    c->ax_options = options;
+    c->debounce_delay = delay;
+    XkbSetControls(d, XkbControlsEnabledMask | KEY_HELP_CONTROLS, keyboard);
+    XFlush(d);
+    XkbFreeKeyboard(keyboard, 0, True);
+}
+
+unsigned int xwin_key_help(Display *d)
+{
+    XkbDescPtr keyboard = controls(d);
+    unsigned int enabled = keyboard ? keyboard->ctrls->enabled_ctrls : 0;
+    if (keyboard)
+        XkbFreeKeyboard(keyboard, 0, True);
+    return (enabled & XkbStickyKeysMask ? KEY_HELP_STICKY : 0) | (enabled & XkbBounceKeysMask ? KEY_HELP_FILTER : 0);
+}
+
+void xwin_set_key_help(Display *d, unsigned int help)
+{
+    XkbDescPtr keyboard = before.saved ? NULL : controls(d);
+    if (keyboard) {
+        before.enabled = keyboard->ctrls->enabled_ctrls & KEY_HELP_CONTROLS;
+        before.options = keyboard->ctrls->ax_options;
+        before.delay = keyboard->ctrls->debounce_delay;
+        before.saved = TRUE;
+        XkbFreeKeyboard(keyboard, 0, True);
+    }
+    if (before.saved)
+        set_controls(d,
+                     (help & KEY_HELP_STICKY ? XkbStickyKeysMask : 0) |
+                         (help & KEY_HELP_FILTER ? XkbBounceKeysMask : 0),
+                     before.options | XkbAX_TwoKeysMask | XkbAX_LatchToLockMask, FILTER_DELAY);
+}
+
+void xwin_restore_key_help(Display *d)
+{
+    if (before.saved)
+        set_controls(d, before.enabled, before.options, before.delay);
+    before.saved = FALSE;
+}
+
 gboolean printable(gunichar c)
 {
     GUnicodeType type = g_unichar_type(c);

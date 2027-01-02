@@ -40,6 +40,17 @@ Display *xwin_open(void);
 /* A key press as its X keysym name ("" without one) and the character it types
  * (0 for none; Ctrl, Alt and Win combinations type nothing). */
 const char *xwin_key(Display *d, XKeyEvent *event, unsigned int *character);
+/* Whether Caps Lock is on. */
+gboolean xwin_caps_lock(Display *d);
+/* What the X server's keyboard extension does for who cannot press keys as
+ * they are meant: Sticky Keys (Shift, Ctrl and Alt stay down until the next
+ * key, or, pressed twice, until pressed again) and Filter Keys (a key pressed
+ * again at once counts once). These are bits. */
+enum { KEY_HELP_STICKY = 1, KEY_HELP_FILTER = 2 };
+unsigned int xwin_key_help(Display *d);
+void xwin_set_key_help(Display *d, unsigned int help);
+/* As it was before the first xwin_set_key_help. */
+void xwin_restore_key_help(Display *d);
 /* Whether a password box takes CHARACTER. */
 gboolean printable(gunichar character);
 /* Whether NAME is one of the names after it. */

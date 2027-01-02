@@ -60,9 +60,15 @@ void refresh(void)
     dirty = TRUE;
 }
 
+Display *greeter_display(void)
+{
+    return d;
+}
+
 void draw(void)
 {
-    cairo_surface_t *surface = dirty ? screen->render() : NULL;
+    /* While the screen is made there is no window yet. */
+    cairo_surface_t *surface = dirty && window ? screen->render() : NULL;
     if (!surface)
         return;
     dirty = FALSE;
@@ -120,7 +126,12 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
             unsigned int character;
             const char *name = xwin_key(d, &e.xkey, &character);
             screen->key(name, character, e.xkey.state);
-        } else if (e.type == MotionNotify) {
+        }
+        if ((e.type == KeyPress || e.type == KeyRelease) && screen->caps_lock)
+            screen->caps_lock(xwin_caps_lock(d));
+        if (e.type == KeyPress || e.type == KeyRelease)
+            continue;
+        if (e.type == MotionNotify) {
             /* Only the last of the motions that wait, up to a button's event. */
             XEvent next;
             while (XPending(d) && (XPeekEvent(d, &next), next.type == MotionNotify))
@@ -287,6 +298,8 @@ int greeter_run(const GreeterScreen *given_screen, int argc, char **argv)
     if (screen->needs_users && !account_count)
         ldm_fallback(screen->name, screen->config, "cannot start (LightDM lists no users)");
     screen->begin();
+    if (screen->caps_lock)
+        screen->caps_lock(xwin_caps_lock(d));
 
     window = xwin_cover(d, KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
                            (screen->motion ? PointerMotionMask : 0), &width, &height);

@@ -137,8 +137,21 @@ if [[ ${1:-} == --win7 ]]; then
     for f in winlogon.exe.mui wininit.exe.mui; do
         [[ ! -f $assets/system32/$ui/$f ]] || sudo install -m644 "$assets/system32/$ui/$f" "$share/win7/$ui/"
     done
+    # The Ease of Access window (greeter/w7ease.c); extracted since EXTRACT_VERSION 51
+    [[ ! -f $assets/system32/$ui/Utilman.exe.mui ]] ||
+        sudo install -m644 "$assets/system32/$ui/Utilman.exe.mui" "$share/win7/$ui/"
+    for f in system32/Utilman.exe themes/Aero/aero.msstyles; do
+        [[ ! -f $assets/$f ]] || sudo install -m644 "$assets/$f" "$share/win7/"
+    done
     sudo install -m644 "$assets"/fonts/* "$share/win7/fonts/"
-    printf '{"assets": "%s/win7", "fallback": "lightdm-gtk-greeter"}\n' "$share" |
+    # Ctrl+Alt+Delete first, where this logon screen or XP's was set so
+    cad=false
+    for config in /etc/win4wine/{win7-greeter,greeter,win2k-greeter}.json; do
+        grep -qs '"ctrl_alt_del"' "$config" || continue
+        ! grep -Eq '"ctrl_alt_del"[[:space:]]*:[[:space:]]*true' "$config" || cad=true
+        break
+    done
+    printf '{"assets": "%s/win7", "fallback": "lightdm-gtk-greeter", "ctrl_alt_del": %s}\n' "$share" "$cad" |
         sudo install -Dm644 /dev/stdin /etc/win4wine/win7-greeter.json
     sudo install -Dm644 "$root/greeter/win7-greeter.desktop" /usr/share/xgreeters/win7-greeter.desktop
     use_greeter win7 "${3:-windows7-shell}"

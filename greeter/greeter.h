@@ -8,6 +8,8 @@
 #include <cairo.h>
 #include <glib.h>
 
+#include <X11/Xlib.h>
+
 #include "ldm.h"
 
 typedef struct {
@@ -28,6 +30,7 @@ typedef struct {
     /* A key by its X keysym name, with the character it types (0 for none). */
     void (*key)(const char *name, gunichar character, unsigned int state);
     void (*shift)(gboolean down);       /* a Shift key; or NULL */
+    void (*caps_lock)(gboolean on);     /* Caps Lock, now and after each key; or NULL */
     gboolean (*motion)(int x, int y);   /* the pointer moved; whether it is now a hand. Or NULL */
     void (*press)(int x, int y);        /* the left button */
     void (*release)(int x, int y);
@@ -48,6 +51,8 @@ void log_line(const char *format, ...) G_GNUC_PRINTF(1, 2);
 /* The screen changed: the next draw() shows it (after the events that wait). */
 void refresh(void);
 void draw(void);
+/* The display, for the keyboard's settings (xwin.h). */
+Display *greeter_display(void);
 /* SURFACE instead of the screen, at once. */
 void show_now(cairo_surface_t *surface);
 

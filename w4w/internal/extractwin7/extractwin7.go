@@ -45,7 +45,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 50
+const ExtractVersion = 51
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -682,6 +682,9 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 	for _, name := range []string{"winlogon.exe", "wininit.exe"} {
 		s.want("Windows/System32/"+langDir+"/"+name+".mui", "system32/"+langDir+"/"+name+".mui", false)
 	}
+	// Its strings and icons: the logon screen's Ease of Access window (greeter/w7ease.c)
+	s.want("Windows/System32/Utilman.exe", "system32/Utilman.exe", false)
+	s.want("Windows/System32/"+langDir+"/Utilman.exe.mui", "system32/"+langDir+"/Utilman.exe.mui", false)
 	s.want("Windows/"+langDir+"/explorer.exe.mui", "shell/"+langDir+"/explorer.exe.mui", true)
 	for _, name := range system32 {
 		s.want("Windows/System32/"+name, "system32/"+name, true)

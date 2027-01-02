@@ -123,6 +123,21 @@ Aero *aero_open(const char *path, char **problem)
     return aero;
 }
 
+void aero_free(Aero *aero)
+{
+    GHashTableIter each;
+    gpointer surface;
+    g_hash_table_iter_init(&each, aero->images);
+    while (g_hash_table_iter_next(&each, NULL, &surface))
+        cairo_surface_destroy(surface);
+    g_hash_table_destroy(aero->images);
+    g_hash_table_destroy(aero->properties);
+    res_free(aero->resources);
+    g_free(aero->missing);
+    g_free(aero->path);
+    g_free(aero);
+}
+
 const char *aero_missing(const Aero *aero)
 {
     return aero->missing;

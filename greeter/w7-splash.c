@@ -21,32 +21,17 @@
  * bridge-wm/build.sh builds it into .local/bridge/w7-splash. */
 #define _GNU_SOURCE
 #include <glib.h>
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "splash.h"
 #include "w7logon.h"
 
-/* imageres.dll's wait animation: frame sizes and their strips */
-static const int WAIT_SIZES[] = {12, 16, 20, 25, 30};
-static const int WAIT_STRIPS[] = {5000, 5001, 5002, 5003, 5004};
-#define FRAMES 18
-enum { FRAME_MS = 50 };
-/* authui's UIFILE 12400: the status element is at least 36 high, the animation
- * 20x20 with a 5 margin on its right; centred (flowlayout(0,0,2,2)). Its top
- * measured from the screen's centre. The animation is drawn 4 pixels left of
- * its place in that layout (measured with two lines of different widths; the
- * line is where the layout puts it). */
-enum { STATUS_HEIGHT = 36, WAIT_SIZE = 20, WAIT_MARGIN = 5, STATUS_Y = -66, WAIT_SHIFT = -4 };
-#define FONT W7_FONT_LARGE
-
 static W7Assets *assets;
 static W7Screen *screen;
 static Resources *winlogon, *wininit;
 static double scale;
-static int wait_size, place_x, place_y;
-static Bitmap *wait;
+static Rect place;              /* the animation's */
 static cairo_surface_t *base;   /* the screen last rendered */
 static char *assets_option;
 
@@ -62,51 +47,22 @@ static char *line(SplashWord word)
     return res_string(winlogon, word == SPLASH_LOGON ? 1002 : 1003);
 }
 
-static int scaled(double value)
-{
-    return (int)rint(value * scale);   /* halves to even, as the measured layout was fitted */
-}
-
 /* The screen without the animation, and the animation's place. */
 static cairo_surface_t *render(int width, int height, const char *text)
 {
-    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
-    cairo_t *cr = cairo_create(surface);
-    cairo_set_source_surface(cr, w7_background(assets, width, height), 0, 0);
-    cairo_paint(cr);
-    Bitmap *brand = w7_bitmap(assets, W7_BRANDING, TRUE);
-    if (brand) {
-        cairo_set_source_surface(cr, brand->surface, floor_div(width - brand->width, 2),
-                                 height - W7_OPTIONS_HEIGHT + floor_div(W7_OPTIONS_HEIGHT - brand->height, 2));
-        cairo_paint(cr);
-    }
-    int text_width, text_height;
-    w7_text_size(screen, text, FONT, &text_width, &text_height);
-    int margin = scaled(WAIT_MARGIN), top = floor_div(height, 2) + scaled(STATUS_Y);
-    int box = MAX(scaled(STATUS_HEIGHT), text_height);
-    int x = floor_div(width - (wait_size + margin + text_width), 2);
-    w7_text(screen, cr, text, FONT, x + wait_size + margin, top + floor_div(box - text_height, 2), NULL, -1, -1);
-    cairo_destroy(cr);
-    cairo_surface_flush(surface);
-    place_x = x + scaled(WAIT_SHIFT);
-    place_y = top + floor_div(box - wait_size, 2);
-    return base = surface;
+    return base = w7_status(screen, width, height, text, scale, &place);
 }
 
 /* The animation's frame PHASE over the background and the line. */
 static cairo_surface_t *moving(gint64 phase, int *x, int *y)
 {
-    cairo_surface_t *part = cairo_image_surface_create(CAIRO_FORMAT_RGB24, wait_size, wait_size);
+    cairo_surface_t *part = cairo_image_surface_create(CAIRO_FORMAT_RGB24, place.w, place.h);
     cairo_t *cr = cairo_create(part);
-    cairo_set_source_surface(cr, base, -place_x, -place_y);
+    cairo_set_source_surface(cr, base, -place.x, -place.y);
     cairo_paint(cr);
-    if (wait) {
-        cairo_set_source_surface(cr, wait->surface, -(double)(phase % FRAMES) * wait_size, 0);
-        cairo_rectangle(cr, 0, 0, wait_size, wait_size);
-        cairo_fill(cr);
-    }
+    w7_draw_wait(screen, cr, (Rect){0, 0, place.w, place.h}, phase);
     cairo_destroy(cr);
-    *x = place_x, *y = place_y;
+    *x = place.x, *y = place.y;
     return part;
 }
 
@@ -150,12 +106,6 @@ static gboolean open_files(gboolean logoff, int dpi)
         g_free(root);
     }
     scale = dpi / 96.0;
-    int best = 0;
-    for (gsize i = 1; i < G_N_ELEMENTS(WAIT_SIZES); i++)
-        if (fabs(WAIT_SIZES[i] - WAIT_SIZE * scale) < fabs(WAIT_SIZES[best] - WAIT_SIZE * scale))
-            best = (int)i;
-    wait_size = WAIT_SIZES[best];
-    wait = w7_imageres_bitmap(assets, WAIT_STRIPS[best]);
     screen = w7_screen_new(assets, "", NULL, NULL, 0);
     return TRUE;
 }
@@ -170,7 +120,8 @@ int main(int argc, char **argv)
         .name = "w7-splash", .usage = " [--assets DIR]", .options = options,
         .summary = "Show Windows 7's Welcome screen while its shell starts, or its log-off or shut-down screen while "
                    "the session ends.",
-        .frame_ms = FRAME_MS, .step = 1, .open = open_files, .line = line, .render = render, .moving = moving,
+        .frame_ms = W7_WAIT_MS, .step = 1, .keeps_frame = TRUE, .open = open_files, .line = line,
+        .render = render, .moving = moving,
     };
     return splash_run(&win7, argc, argv);
 }
