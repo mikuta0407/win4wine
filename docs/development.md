@@ -118,6 +118,8 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/jscript-semicolon-else.js` | `};else` を JScript が受け付けるかを書き出す（`jscript-semicolon-before-else`。`cscript //nologo` で動かす。Windows でも動きます。4・5 行目の式だけが error 1002 なら正常） |
 | `tests/dsa.c [6]` | `DSA_DeleteItem` の戻り値と、項目を消すごとの配列の大きさを書き出す（`comctl32-dsa-deleteitem`。Windows でも動きます。`6` を付けるとコモン コントロール 6 で動きます。`same` と `moved` の違いを除いて XP の出力と同じなら正常） |
 | `tests/drawcaptiontemp-return.c 出力先` | `DrawCaptionTempW` の戻り値を、フラグごとと幅ごとに書き出す（`win32u-drawcaptiontemp-return`。Windows でも動きます。文字幅 + 22 から TRUE） |
+| `tests/ddrawex-owndc.c` | DirectDrawEx の `DDSCAPS_OWNDC` の面で、DC を 2 度取り、持ったままロックする（`ddrawex-owndc-permanent-dc`。Windows でも動きます） |
+| `tests/layered-stacking.c` | 窓を半透明にしたり戻したりしても、重なりの順番が変わらない（`winex11-external-visual-stacking-place`。Windows でも動きます） |
 | `tests/noactivate-click.c 出力先 秒数` | `MA_NOACTIVATE` と答える窓を押している間の `GetForegroundWindow` を書き出す（`win32u-external-win2k-inactive-press`。窓の左半分と右半分を手でクリックします。右は `SetCapture` 付き。Windows 2000 では常に NULL） |
 | `tests/open-folders.c` | プログラムが `ShellExecute` で開くフォルダーの窓が出る（パス、`::{…}` の名前、`explore`、ID リスト。4 シェルのセッションで、フォルダーの窓を閉じてから動かす） |
 | `tests/shown-file-system.c` | プログラムには C: が NTFS のまま見え、シェルのプロパティに出す名前は Linux のもの（引数: `C:\ ext4 Z:\dev\shm tmpfs`） |

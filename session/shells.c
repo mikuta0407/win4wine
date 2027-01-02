@@ -54,8 +54,9 @@ char **shell_environment(char **env, const Shell *shell, const char *wine, const
      * every program but iexplore.exe, which gets XP's): an override here would
      * beat it and leave Internet Explorer 6 without its HTML engine. Windows
      * 2000's prefix does the same for w2k-explorer.exe, whose Web view needs
-     * its HTML engine (w4w win2k). */
-    bool registry = !strcmp(shell->module, "xp-explorer") || !strcmp(shell->module, "w2k-explorer");
+     * its HTML engine (w4w win2k), and Windows 7's for its desktop gadgets. */
+    bool registry = !strcmp(shell->module, "xp-explorer") || !strcmp(shell->module, "w2k-explorer") ||
+                    !strcmp(shell->module, "w7-explorer");
     char *overrides = g_strdup_printf("explorer=b;%s=n;%suxtheme=b;winemenubuilder.exe=d", shell->module,
                                       registry ? "" : "mshtml=;");
     env = g_environ_setenv(env, "WINEPREFIX", prefix, TRUE);

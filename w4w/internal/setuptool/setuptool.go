@@ -240,16 +240,24 @@ func save(path string, from any) error {
 	return write(path, append(data, '\n'))
 }
 
-// settings are the check marks of the window's first page.
+// settings are the check marks of the window.
 type settings struct {
 	Daily  bool `json:"daily"`
 	Master bool `json:"master"`
+	// Gadgets: Windows 7's desktop gadgets (on the shells' page).
+	Gadgets bool `json:"gadgets"`
 }
 
 func (t *Tool) settings() settings {
 	s := settings{Daily: true}
 	load(t.state("settings.json"), &s)
 	return s
+}
+
+// Gadgets says whether the user wants Windows 7's desktop gadgets.
+func Gadgets() bool {
+	t, err := open()
+	return err == nil && t.settings().Gadgets
 }
 
 // words are the messages for the user, in the language of the window.
@@ -381,6 +389,12 @@ func (t *Tool) status(w words, a *answer) {
 	a.add("version", t.inUse())
 	a.add("daily", flag(s.Daily))
 	a.add("master", flag(s.Master))
+	if sh := find("win7"); t.installed(sh) {
+		// Files of an earlier version do not have them.
+		if _, err := os.Stat(filepath.Join(t.Root, ".local", sh.assets, "apps/gadgets.json")); err == nil {
+			a.add("gadgets", flag(s.Gadgets))
+		}
+	}
 	if t.owner != nil {
 		a.add("managed", t.ownerText(w))
 	}
@@ -560,7 +574,11 @@ func (t *Tool) serve(r request) *answer {
 		t.check(w, a)
 	case "settings":
 		s := t.settings()
-		s.Daily, s.Master = r["daily"] == "1", r["master"] == "1"
+		for key, mark := range map[string]*bool{"daily": &s.Daily, "master": &s.Master, "gadgets": &s.Gadgets} {
+			if value, ok := r[key]; ok {
+				*mark = value == "1"
+			}
+		}
 		if err := save(t.state("settings.json"), s); err != nil {
 			fail(err.Error())
 		}

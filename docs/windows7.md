@@ -45,6 +45,8 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `Windows\Media`（サウンド スキームのフォルダも） | サウンド（`C:\windows\Media` に置きます）。サウンド スキームは既定のユーザーのハイブ（`Users\Default\NTUSER.DAT`。読むだけで残しません）の `AppEvents` と `Control Panel\Sound` を `registry-sounds.reg` にし、prefix に 1 回だけ入れます（そのあとは「サウンド」のダイアログでの利用者の設定です）。イメージは Windows を D: に置いて作られていて、スキームの音が `D:\Windows\Media\…` なので、インストールした Windows 7 と同じく `C:\Windows\Media\…` に直します（前の版が D: のまま入れた prefix は、次の `setup.sh` で C: に直します）。起動音は `imageres.dll` のリソース（WAVE 5080）です |
 | `mmc.exe`、`mmcndmgr.dll`、`filemgmt.dll`、`services.msc`、`servdeps.dll`、`devmgr.dll`、`WindowsShell.Manifest` | 管理コンソールと、「サービス」（`servdeps.dll` はプロパティの「依存関係」タブ）「デバイス マネージャー」。`WindowsShell.Manifest` は `C:\windows` に置きます（Windows 7 の comctl32 が、プロパティのシートをテーマで描くのに読みます） |
 | アクセサリ（`calc.exe`、`charmap.exe` と、文字の名前を持つ `getuname.dll`（無いと起動しません）、`mspaint.exe`、`wordpad.exe`、`SoundRecorder.exe`、`SnippingTool.exe`、`StikyNot.exe` と、この 2 つが使う手書きの部品 `InkObj.dll`、`rtscom.dll`、`InkDiv.dll`、`tpcps.dll`、`InkEd.dll`、`wisptis.exe`、外字エディター `eudcedit.exe` と、それが起動で作るヘルプ ウィンドウの代理 `HelpPaneProxy.dll`、`UIRibbon.dll`、`syncui.dll`、コマンド プロンプト `cmd.exe`（64bit と 32bit。32bit のプログラムのバッチ ファイルは syswow64 のもので動きます。prefix の Windows 10 ではなく Windows 7 のバージョンを見せ、起動時の著作権の行は Windows 7 の winbrand.dll で出します）、タスク マネージャー `taskmgr.exe`（64bit と 32bit。Ctrl+Shift+Esc で開くのは 64bit のもの。Linux のプロセスも並びます。CPU の使用率は Wine の `pcwum-processor-counters` の pcwum.dll が答えます。「サービス」のボタンは Windows 7 の「サービス」を開きます。「リソース モニター」は、開く先のプログラムを入れていないので何も開きません）、拡大鏡 `Magnify.exe`（「コンピューターの簡単操作」のフォルダ。描画は Wine の magnification.dll（Wine の `dlls-win7-magnifier`）で、Windows 7 の Magnification.dll は Wine の user32 にない win32k の呼び出しで描くので使いません。Windows 7 のバージョンを見せるのでデスクトップ コンポジションがなく、Windows 7 の Basic やクラシックと同じく画面の上にドッキングします。全画面とレンズは使えません））、ゲーム（ソリティア、スパイダ ソリティア、フリーセル、ハーツ、マインスイーパ、Purble Place、上海、Chess Titans）、Windows Media Player 12（64bit と 32bit。Windows 7 と同じく 32bit のもので開きます。ファイルの関連付けも。ネットワーク共有と DRM の部品は入れません）、Jet 4.0・DAO・32bit の ADO と OLE DB、`drivers\gm.dls` | Windows 7 自身のプログラム。それぞれのファイルを持つコンポーネント（WinSxS）と、その言語の文字列のコンポーネントを取り出し、マニフェストに書かれた置き場所（`apps/GROUP.json`）、スタート メニューの項目、レジストリ（`registry-apps-GROUP.reg` と `-wow64.reg`）を作ります（`w4w extract-win7` の `APPS`）。prefix は Windows 7 と同じ場所に置き、同じ名前の Wine のプログラム（WordPad、コマンド プロンプト、タスク マネージャー）は native にし、ペイントとワードパッドのリボン（`UIRibbon.dll`）も 64bit と 32bit の両方に置いて native にします。ワードパッドは MFC（`mfc42u.dll`）と Wine の `urlmon-unc-intranet`（設定の XML の DTD の既定値）も使います。項目は Linux のプログラムと同じフォルダ（「アクセサリ」「ゲーム」）に 1 回だけ作り、名前は Windows 7 と同じく desktop.ini で付けます（Windows 7 はそれを gameux.dll などのリソースで書きますが、prefix のその DLL は Wine のものなので、抽出のときにメディアの .mui から読んだ文字列を書きます）。フォルダも Windows 7 と同じく英語の名前（Accessories、Games）で作り、desktop.ini で日本語の名前を付けます（最初のログオンでスタート メニューのよく使うプログラムに入る電卓などを、Windows 7 はこの英語のパスで探します）。ゲームの項目はゲームそのものを開きます（Windows 7 では「ゲーム」フォルダを通します）。外字エディターの項目は、Windows 7 では新しいユーザーごとのスタート メニュー（Default のプロファイル）に作られますが、ここではほかの項目と同じ共通のフォルダ（「アクセサリ」の「システム ツール」）に作ります。外字の登録（`EUDCCodeRange` と `HKCU\EUDC`）は XP や Windows 2000 と同じものを入れ、描いた文字はほかのプログラムの文字にも出ます（Wine `comctl32-treeview-width-after-custom-draw`、`win32u-drawcaptiontemp-pushed-dither`）。`gm.dls` は MIDI のソフト シンセ（`swsynth.dll`、64bit と 32bit。Wine の `setupapi-win7-network-components` が Drivers32 から読みます）の音色です。Windows 7 の Common Controls 6 は Wine の `control-win7-system-page` が渡します |
+| `sidebar.exe` と、ガジェットの時計、CPU メーター、カレンダー、スライド ショー、ピクチャ パズル（`.local/assets-win7/apps/gadgets`） | デスクトップ ガジェット（下の「デスクトップ ガジェット」）。設定で入れたときだけ prefix に置きます |
+| Internet Explorer 8 の `mshtml`、`jscript`、`urlmon`、`dxtrans` など 19 個と `msxml3`（`.local/assets-win7/apps/gadgets-engine`）、Calibri | ガジェットの絵と文字を描く部品。`sidebar.exe` だけが使います |
 | `img0.jpg`、User Account Pictures、スタートメニューの `desktop.ini` | 壁紙、利用者の画像、スタートメニューのフォルダの日本語の名前 |
 | `Resources\Themes\*.theme`、`Resources\Ease of Access Themes\*.theme`、`Web\Wallpaper`、`Globalization\MCT`（国のテーマ。日本語なら「日本」）、`PhotoMetadataHandler.dll`、`mctres.dll` | 個人設定のテーマの一覧と背景の画像（Wine の prefix の小文字の `windows\resources\themes` に置きます。前の版が作った `Resources\Themes` はそこへ移します）。PhotoMetadataHandler.dll は画像の縮小版を作るクラスで、Windows 7 と同じくサムネイルのキャッシュの代理プロセス（dllhost.exe）で動きます（その結果のビットマップを Wine の `combase-rpcss-cross-process-calls-one-surrogate` が別のプロセスへ渡します）。mctres.dll は国のテーマの名前。`w4w win7 stage` が国のテーマを Windows 7 の既定と同じく `InstalledThemes\MCT` に登録します |
 
@@ -276,6 +278,23 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
 - `w4w win7 stage` は毎回のセッションの前に動き、Wine の更新で上書きされた DLL と登録（「コンピューター」「コントロール パネル」
   「ネットワーク」の名前など）を入れ直します。
 
+### デスクトップ ガジェット
+
+「win4wine の設定」の「シェル選択」で「Windows 7 でデスクトップ ガジェットを使う」を選ぶと、次のログインから使えます（最初は切です）。
+デスクトップの右クリックの「ガジェット」で一覧が開き、ダブルクリックで置きます。置いたものは次のログインでも出ます。
+
+- 入れるのは `w4w win7 stage`（`w4w/internal/win7/gadgets.go`）です。ガジェットは HTML とスクリプトのページで、描くには Internet
+  Explorer 8 の DLL が要ります。Wine はクラスを `system32` のパスで登録するので、DLL も `system32` に置き、`DllOverrides` で
+  `sidebar.exe` だけに使わせます。ほかのプログラムは Wine の DLL のままです。
+- レジストリには、prefix に無いものだけを足します。ある値は変えないので、HTML ファイルの種類なども前のままです。
+- 足したファイルとキーは prefix の `.w7-gadgets` に記録し、切にするとすべて外して Wine の DLL に戻します。利用者のガジェットの配置と
+  設定は残るので、もう一度入れると元の配置で出ます。
+- 取り出したファイルが前のバージョンのものなら、設定の項目は選べません。ISO を `--media` で指定してもう一度 `scripts/setup.sh` を
+  実行すると、ガジェットが加わります。
+- ガジェットは、ふつうのプログラムと同じ権限で動きます。Microsoft は安全上の問題からガジェットの配布を終え、無効にすることを勧めて
+  います（セキュリティ アドバイザリ 2719662）。付属のもの以外は、信頼できるものだけを入れてください。
+- 「天気」「通貨」「フィード ヘッドライン」は、接続先のサービスが終わっているか、Windows の別のサービスが要るので、入れていません。
+
 ### どのプログラムが Windows 7 の DLL を使うか
 
 Windows のアプリのファイルを開く・保存するダイアログを Windows 7 の形にするため、ダイアログが読み込む DLL は
@@ -286,6 +305,7 @@ Windows のアプリのファイルを開く・保存するダイアログを Wi
 | シェル（`w7-explorer.exe`） | 上の表のシェルの DLL すべて（14 個）と、Windows 7 の Common Controls 6 | AppDefaults で `native` |
 | Windows のアプリ（64bit と 32bit） | ファイルのダイアログの 10 個（`explorerframe`、`shell32`、`shlwapi`、`propsys`、`shdocvw`、`dui70`、`duser`、`profapi`、`thumbcache`、`linkinfo`） | DllOverrides で `native,builtin` |
 | Wine 自身のプログラム（デスクトップの `explorer.exe`、サービス、`start`、`winemenubuilder`、`winebrowser`、`control`、`rundll32`、`winecfg` など） | なし | AppDefaults で `builtin` |
+| ガジェット（`sidebar.exe`。入れたときだけ） | Internet Explorer 8 の DLL（ファイルのダイアログの 10 個も） | AppDefaults で `native` |
 | サムネイルを作る `dllhost.exe` | ファイルのダイアログの 10 個（Common Controls 6 は Wine のもの） | AppDefaults で comctl32 だけ `builtin` |
 
 アプリの中では、Windows 7 の DLL は Windows 7 の Common Controls 6 を、アプリ自身は Wine の Common Controls 6 を使います

@@ -1,0 +1,98 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ddrawex: surfaces with DDSCAPS_OWNDC keep their DC
+
+Purpose: the page effects (filters) of Internet Explorer's engine in Windows 7's
+desktop gadgets; elements with one that is not running, such as the slide
+show's pictures, stayed empty.
+Wine before: the DC that stays valid, can be had more than once and does not
+lock the surface was only for surfaces with both DDSCAPS_SYSTEMMEMORY and
+DDSCAPS_VIDEOMEMORY. The engine creates its own in system memory with
+DDSCAPS_OWNDC; its second GetDC() failed with DDERR_DCALREADYCREATED.
+Change: DDSCAPS_OWNDC gives that DC too. The surface still says what it was
+created with.
+Evidence: the documentation of DirectDrawEx (DDSCAPS_OWNDC: the application
+holds the DC "for as long as they require, without holding a lock on the
+surface"); a +ddraw,+ddrawex trace; tests/ddrawex-owndc.c (not run on Windows).
+Scope: all programs.
+---
+diff --git a/dlls/ddrawex/ddraw.c b/dlls/ddrawex/ddraw.c
+--- a/dlls/ddrawex/ddraw.c
++++ b/dlls/ddrawex/ddraw.c
+@@ -336,7 +336,7 @@
+     struct ddrawex *ddrawex = impl_from_IDirectDraw4(iface);
+     HRESULT hr;
+     const DWORD perm_dc_flags = DDSCAPS_VIDEOMEMORY | DDSCAPS_SYSTEMMEMORY;
+-    BOOL permanent_dc;
++    BOOL permanent_dc, own_dc = !!(desc->ddsCaps.dwCaps & DDSCAPS_OWNDC);
+     IDirectDrawSurface4 *inner_surface;
+ 
+     TRACE("iface %p, desc %p, surface %p, outer_unknown %p.\n",
+@@ -373,8 +373,10 @@
+     /* The wrapper created by dds_get_outer holds a reference to its inner surface. */
+     IDirectDrawSurface4_Release(inner_surface);
+ 
+-    if (permanent_dc)
+-        prepare_permanent_dc(*surface);
++    /* DDSCAPS_OWNDC: the application keeps the DC for as long as it wants,
++     * without a lock on the surface. */
++    if (permanent_dc || own_dc)
++        prepare_permanent_dc(*surface, permanent_dc);
+ 
+     return hr;
+ }
+diff --git a/dlls/ddrawex/ddrawex_private.h b/dlls/ddrawex/ddrawex_private.h
+--- a/dlls/ddrawex/ddrawex_private.h
++++ b/dlls/ddrawex/ddrawex_private.h
+@@ -75,7 +75,7 @@
+     /* The interface we're forwarding to */
+     IDirectDrawSurface4 *parent;
+ 
+-    BOOL permanent_dc;
++    BOOL permanent_dc, data_exchange;
+     HDC hdc;
+ 
+     /* An UUID we use to store the outer surface as private data in the inner surface */
+@@ -84,6 +84,6 @@
+ 
+ struct ddrawex_surface *unsafe_impl_from_IDirectDrawSurface4(IDirectDrawSurface4 *iface);
+ IDirectDrawSurface4 *dds_get_outer(IDirectDrawSurface4 *inner);
+-HRESULT prepare_permanent_dc(IDirectDrawSurface4 *iface);
++HRESULT prepare_permanent_dc(IDirectDrawSurface4 *iface, BOOL data_exchange);
+ 
+ #endif /* __WINE_DLLS_DDRAWEX_DDRAWEX_PRIVATE_H */
+diff --git a/dlls/ddrawex/surface.c b/dlls/ddrawex/surface.c
+--- a/dlls/ddrawex/surface.c
++++ b/dlls/ddrawex/surface.c
+@@ -616,7 +616,7 @@
+     TRACE("iface %p, desc %p.\n", iface, desc);
+ 
+     if (SUCCEEDED(hr = IDirectDrawSurface4_GetSurfaceDesc(surface->parent, desc))
+-            && surface->permanent_dc)
++            && surface->data_exchange)
+     {
+         desc->ddsCaps.dwCaps |= DDSCAPS_VIDEOMEMORY;
+         desc->ddsCaps.dwCaps &= ~DDSCAPS_OWNDC;
+@@ -701,7 +701,7 @@
+             iface, wine_dbgstr_rect(rect), desc, flags, h);
+ 
+     if (SUCCEEDED(hr = IDirectDrawSurface4_Lock(surface->parent, rect, desc, flags, h))
+-            && surface->permanent_dc)
++            && surface->data_exchange)
+     {
+         desc->ddsCaps.dwCaps |= DDSCAPS_VIDEOMEMORY;
+         desc->ddsCaps.dwCaps &= ~DDSCAPS_OWNDC;
+@@ -1231,12 +1231,13 @@
+     return outer;
+ }
+ 
+-HRESULT prepare_permanent_dc(IDirectDrawSurface4 *iface)
++HRESULT prepare_permanent_dc(IDirectDrawSurface4 *iface, BOOL data_exchange)
+ {
+     struct ddrawex_surface *surface = unsafe_impl_from_IDirectDrawSurface4(iface);
+     HRESULT hr;
+ 
+     surface->permanent_dc = TRUE;
++    surface->data_exchange = data_exchange;
+     if (FAILED(hr = IDirectDrawSurface4_GetDC(surface->parent, &surface->hdc)))
+         return hr;
+     return IDirectDrawSurface4_ReleaseDC(surface->parent, surface->hdc);

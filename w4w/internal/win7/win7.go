@@ -19,6 +19,7 @@ import (
 	"win4wine/w4w/internal/files"
 	"win4wine/w4w/internal/jsonfile"
 	"win4wine/w4w/internal/samefile"
+	"win4wine/w4w/internal/setuptool"
 	"win4wine/w4w/internal/shellprefix"
 	"win4wine/w4w/internal/winerun"
 )
@@ -360,6 +361,7 @@ func stage(dest, wine string) {
 		sounds(p, assets)
 		pointerSchemes(p, assets)
 		apps(p, assets)
+		gadgets(p, assets, setuptool.Gadgets())
 		settingsDialogs(p, assets)
 		licenses(p, assets)
 		registerFonts(p, assets)
