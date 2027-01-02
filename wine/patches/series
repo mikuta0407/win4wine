@@ -592,3 +592,9 @@ wine-fixes/jscript-semicolon-before-else.patch
 wine-fixes/quartz-graph-services.patch
 wine-fixes/evr-player-services.patch
 shell-base/dlls-external-layered-clicks.patch
+wine-fixes/rpcss-forget-ended-servers.patch
+wine-fixes/combase-initialize-spy-reference.patch
+wine-fixes/mf-media-property-writing.patch
+theme/uxtheme-drawthemetextex-colorprop.patch
+win7-shell/ntdll-win7-media-player-comctl32.patch
+win7-shell/user32-win7-edit-base-class.patch

@@ -22,6 +22,19 @@ static void print_string(const WCHAR *string)
     fprintf(out, " \"%s\"", text);
 }
 
+/* a picture: how long, and its first bytes */
+static void print_stream(IStream *stream)
+{
+    BYTE bytes[12];
+    STATSTG stat = {0};
+    ULONG i, size = 0;
+
+    IStream_Stat(stream, &stat, STATFLAG_NONAME);
+    IStream_Read(stream, bytes, sizeof(bytes), &size);
+    fprintf(out, " %lu bytes ", stat.cbSize.LowPart);
+    for (i = 0; i < size; i++) fprintf(out, "%02x", bytes[i]);
+}
+
 static void print_guid(const GUID *guid)
 {
     WCHAR text[50];
@@ -60,6 +73,7 @@ static void properties(const WCHAR *path, const WCHAR *name, get_store_t get)
         case VT_UI8: fprintf(out, " %lu ms", (ULONG)(value.uhVal.QuadPart / 10000)); break;
         case VT_BOOL: fprintf(out, " %d", value.boolVal); break;
         case VT_CLSID: print_guid(value.puuid); break;
+        case VT_STREAM: print_stream(value.pStream); break;
         default: fprintf(out, " %lu", value.ulVal); break;
         }
         fprintf(out, "\n");

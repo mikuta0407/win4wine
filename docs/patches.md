@@ -181,6 +181,9 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `jscript-semicolon-before-else` | jscript: `if (a) {…}; else …` を受け付ける（Windows 7 で測定。`tests/jscript-semicolon-else.js`）。ES5 のモードでは前と同じくエラー | なし |
 | `quartz-graph-services` | quartz: フィルター グラフの `IRegisterServiceProvider` と `IServiceProvider`。Windows Media Player 12 の動画に要る | なし |
 | `evr-player-services` | evr: `MFCreateVideoPresenter2`、`MR_VIDEO_MIXER_SERVICE`、プレゼンターのイベントをグラフへ渡す、`EC_VIDEO_SIZE_CHANGED`、ほかのアパートメントからの利用、`SetVideoPosition` の大きさに合わせた描画（前は窓を渡したときの大きさのままで、ぼやけた）。Windows Media Player 12 の動画に要る | なし |
+| `rpcss-forget-ended-servers` | rpcss: 終了したプロセスが登録していた COM のクラスを忘れる。前は、ローカル サーバーのプログラムを強制終了すると、次からの利用がサインアウトするまで全部失敗した（`0x800706ba`）。Windows Media Player 12 は、終了させると次のファイルを開けなかった（`tests/com-killed-server.c`） | なし |
+| `combase-initialize-spy-reference` | combase: `IInitializeSpy` を呼ぶあいだ、参照を 1 つ持つ（Windows 7 で測ったとおり。`tests/initialize-spy.c`）。Windows 7 の propsys.dll はその中で自分の登録を外すので、解放したメモリを使っていた | なし |
+| `mf-media-property-writing` | mf: `mf-media-property-handlers` の続き。タグの書き込み（MP3・ASF・MPEG-4。`tests/media-tags-write.c`）、MPEG-2（.mpg、.ts など）と ADTS（.aac）の読み取り、埋め込みの画像（`System.ThumbnailStream`）、FourCC、映像のビットレートなど残りのプロパティ。Windows 7 と違い、ID3v2.4 のタグは読んで 2.4 のまま書き、ASCII でない文字は UTF-16 で書く | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -371,6 +374,7 @@ XP と ReactOS のテーマ（形式 3）では挙動は変わりません。
 | `win32u-themed-menus` | win32u, user32, uxtheme: Windows 7 のテーマ付きメニュー。版 4 のスタイルの Menu クラスで、メニュー バーの背景、押された項目とマウスの下の項目（有効な窓だけ。無効な窓の文字は灰色）、ポップアップの枠・背景・ガター・選んだ項目・チェック・サブメニューの矢印・区切り線を描く（uxtheme の Win4WineMenuTheme を user32 のコールバックで呼ぶ）。項目の高さや文字・ショートカットの位置は Windows 7 SP1 の実機で測った規則。キーボードの手掛かりが切なら、アクセス キーの下線はキーボードでメニューを使う間だけ出す（DrawText の DT_HIDEPREFIX も実装） | Windows 7 のスタイル（ポップアップ メニューの部品があるとき） |
 | `uxtheme-drawthemetextex-callback` | uxtheme: DrawThemeTextEx の DTT_CALLBACK（呼び出し側の関数で描く）と DTT_COMPOSITED（アルファのある面に不透明に描く）。Windows 7 のスタートメニューの検索欄の「プログラムとファイルの検索」が出ていなかった | なし |
 | `uxtheme-min-part-size` | uxtheme: Windows 7 の最小パーツサイズ（TS_MIN = 内容余白の合計）。フォルダーウィンドウのアドレスバーと検索欄が 47 px と高すぎた | v4 のスタイル（Windows 7）のときだけ |
+| `uxtheme-drawthemetextex-colorprop` | uxtheme: `DrawThemeTextEx` の `DTT_COLORPROP`（文字の色をテーマのプロパティから取る。`DTT_TEXTCOLOR` より優先。`tests/theme-text-options.c`）。Windows Media Player 12 のアーティストの見出しが黒かった | なし |
 
 ### `xp-reactos`: XP と ReactOS のシェル
 
@@ -470,6 +474,8 @@ Windows 7 のシェルのセッション、見た目（Windows 7 SP1 の実機�
 | `comctl32-win7-shell-controls-in-programs` | comctl32: Common Controls 6 を使うプログラムの中でも、Windows 7 の DLL のダイアログに Wine の Static やボタンを渡す（win4wine-controls.dll が、読み込み済みの Wine の comctl32 と同じモジュールになるため登録を断っていた）。「バージョン情報」で、メモ帳は何も出さず、電卓は落ちていた | あり（`WIN4WINE_SHELL=win7`） |
 | `kernelbase-win7-about-version` | kernelbase: shell32.dll から呼ばれた GetVersionExW は 6.1.7601 を返す。「バージョン情報」が 6.2（ビルド 9200）と出していた | あり（`WIN4WINE_SHELL=win7`） |
 | `user32-win7-window-activation-context` | user32: ウィンドウの処理を、そのウィンドウを作ったときのアクティブ化コンテキスト（コモン コントロール 6 の指定）で実行する。Windows 7 の mmc.exe はメイン ウィンドウを作る間だけコンテキストを有効にするので、前は中のツリーや一覧が Wine のバージョン 5 になり、「新しいドキュメントを作成できません」で止まった | Windows 7 のシェル。.exe の中のマニフェストから作ったコンテキストだけ |
+| `ntdll-win7-media-player-comctl32` | ntdll: Windows Media Player 12 にも Windows 7 の Common Controls 6 を渡す（`ntdll-win7-system-properties-comctl32` の一覧に、そのフォルダーを足す）。ライブラリの背景とグループの見出しが Windows 7 と同じになる | Windows 7 のシェル |
+| `user32-win7-edit-base-class` | user32: `user32-external-win7-button-base-class` と同じことを Edit にも行う。Windows Media Player 12 の一覧で曲の情報を編集する欄が、作るときに落ちて開かなかった（`tests/button-base-class.c`） | Windows 7 のシェル |
 
 ### `win7-control-panel`: Windows 7 のコントロール パネルとユーザー アカウント
 

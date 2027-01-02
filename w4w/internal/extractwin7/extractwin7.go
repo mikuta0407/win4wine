@@ -45,7 +45,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 51
+const ExtractVersion = 52
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -388,10 +388,30 @@ var mediaPlayer = []string{"wmplayer.exe", "wmpdxm.dll", "WmpDui.dll", "wmpeffec
 
 // appRegistry: components of a group of apps that have no files, only
 // registry entries and Start menu items: Windows Media Player's file types,
-// its item, and its handling of DVDs.
+// its item, and its handling of DVDs; and the lists of what Windows Explorer
+// shows of a song or a video (mediaFoundation).
 var appRegistry = map[string][]string{"media": {"microsoft-windows-m..player-wmpfileassoc",
 	"microsoft-windows-mediaplayer-shortcut", "microsoft-windows-m..yer-dvdregistration",
-	"microsoft-windows-mediaplayer-wmplayout"}}
+	"microsoft-windows-mediaplayer-wmplayout", mediaFoundation}}
+
+// mediaFoundation: of this component, only the keys in fileAssociations are
+// kept: which properties the details pane, the details page and the tooltips
+// have for each type. Its classes are Wine's own mf.dll.
+const mediaFoundation = "microsoft-windows-mediafoundation"
+
+const fileAssociations = `HKEY_CLASSES_ROOT\SystemFileAssociations\`
+
+// keysUnder gives the sections of TEXT, the text of a .reg file, whose keys
+// start with PREFIX.
+func keysUnder(text, prefix string) string {
+	kept := ""
+	for _, section := range strings.Split(text, "\r\n\r\n") {
+		if strings.HasPrefix(section, "["+prefix) {
+			kept += strings.TrimRight(section, "\r\n") + "\r\n\r\n"
+		}
+	}
+	return kept
+}
 
 // shortcutsGroup is the group of apps whose components give their Start menu
 // items only.
@@ -1110,8 +1130,21 @@ func writeApps(output string, found []appManifest, icons map[string][]int, muis 
 			if view.arch != "amd64" {
 				runtime = wow64Runtime
 			}
-			text, missing, err := manifests.Convert(views[view.arch], icons, runtime)
+			var whole, lists []string
+			for _, path := range views[view.arch] {
+				if strings.Contains(filepath.Base(path), "_"+mediaFoundation+"_") {
+					lists = append(lists, path)
+				} else {
+					whole = append(whole, path)
+				}
+			}
+			text, missing, err := manifests.Convert(whole, icons, runtime)
 			extract.Must(err)
+			if len(lists) > 0 {
+				associations, _, err := manifests.Convert(lists, icons, runtime)
+				extract.Must(err)
+				text += keysUnder(associations, fileAssociations)
+			}
 			text = extendedViewRe.ReplaceAllString(text, "")
 			writeUTF16(filepath.Join(output, "registry-apps-"+group+view.suffix+".reg"), text)
 			for _, item := range missing {
