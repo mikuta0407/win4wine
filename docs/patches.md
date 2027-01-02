@@ -184,6 +184,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `rpcss-forget-ended-servers` | rpcss: 終了したプロセスが登録していた COM のクラスを忘れる。前は、ローカル サーバーのプログラムを強制終了すると、次からの利用がサインアウトするまで全部失敗した（`0x800706ba`）。Windows Media Player 12 は、終了させると次のファイルを開けなかった（`tests/com-killed-server.c`） | なし |
 | `combase-initialize-spy-reference` | combase: `IInitializeSpy` を呼ぶあいだ、参照を 1 つ持つ（Windows 7 で測ったとおり。`tests/initialize-spy.c`）。Windows 7 の propsys.dll はその中で自分の登録を外すので、解放したメモリを使っていた | なし |
 | `mf-media-property-writing` | mf: `mf-media-property-handlers` の続き。タグの書き込み（MP3・ASF・MPEG-4。`tests/media-tags-write.c`）、MPEG-2（.mpg、.ts など）と ADTS（.aac）の読み取り、埋め込みの画像（`System.ThumbnailStream`）、FourCC、映像のビットレートなど残りのプロパティ。Windows 7 と違い、ID3v2.4 のタグは読んで 2.4 のまま書き、ASCII でない文字は UTF-16 で書く | なし |
+| `ddrawex-owndc-permanent-dc` | ddrawex: `DDSCAPS_OWNDC` の面の DC を、何度でも取れ、持ったままロックできるものにする（DirectDrawEx の文書どおり）。前は 2 度目の `GetDC` が失敗し、Windows 7 のガジェットで、待機中の画面効果を持つ要素（スライド ショーの写真など）が空だった（`tests/ddrawex-owndc.c`） | すべて |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -305,6 +306,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-external-shell-hook-system-menu` | win32u: タスクバーの頼みで窓のシステム メニューを開いたとき、シェルに HSHELL_SYSMENU を送る。Windows 2000 のタスクバーは、これが無いと 2 秒後に「応答なし」とみなして、別のメニューを重ねていた。Windows 2000、XP、7 と同じ（`tests/system-menu-hook.c`） | あり |
 | `winex11-win32u-external-minimized-menu-keys` | winex11, win32u: 最小化した窓のタスクバーのメニューで、Esc や矢印キーを使えるようにする。メニューの間は前面の窓を変えず、キーを前面の窓に送る。最小化した窓にはフォーカスを渡さない（Windows と同じ） | あり |
 | `user32-external-taskbar-restore-animation` | user32: タスクバーのボタンで窓を元に戻すときも、タイトルバーのアニメーションを出す（XP と同じく WM_SYSCOMMAND を送る） | あり（XP と Windows 2000） |
+| `winex11-external-visual-stacking-place` | winex11: 半透明になる、または半透明でなくなるときに X の窓を作り直しても、重なりの順番を保つ。前は作り直した窓がいちばん上に出て、Windows 7 のガジェットの枠と中身の間に、ほかのプログラムの窓が挟まった（`tests/layered-stacking.c`） | 外部シェル |
 
 ### `text-gdi`: 文字と GDI の画素
 

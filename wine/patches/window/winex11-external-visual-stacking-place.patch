@@ -1,0 +1,83 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] winex11: Keep a window's place in the stacking order when it is made again
+
+Purpose: a gadget of Windows 7 consists of two windows, its shadow and frame (drawn with
+UpdateLayeredWindow) and its content. With another program's window over the gadget, that
+window came between the two: the frame was in front of it and the content behind.
+Windows behavior: UpdateLayeredWindow and WS_EX_LAYERED do not change the Z order.
+Wine before: an X window cannot change its visual, so winex11 destroys it and makes a new
+one when a window becomes layered with alpha or stops being so. X puts a new window on top
+of all others, and nothing moved it back: the next SetWindowPos had SWP_NOZORDER.
+Change: a window of our own, which is never shown, keeps the place while the X window is
+made again. The new one is put there without the window manager, which would take the
+request for one of the program.
+Evidence: tests/layered-stacking.c.
+Scope: opt-in. Not windows embedded in another program's (the notification area).
+---
+ dlls/winex11.drv/window.c | 36 +++++++++++++++++++++++++++++++++++-
+ 1 file changed, 35 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/winex11.drv/window.c b/dlls/winex11.drv/window.c
+--- a/dlls/winex11.drv/window.c
++++ b/dlls/winex11.drv/window.c
+@@ -3013,6 +3013,37 @@
+ }
+ 
+ 
++/* win4wine: a window of our own just above WINDOW, to find its place in the stacking order again */
++static Window mark_stacking_place( Display *display, Window window )
++{
++    XSetWindowAttributes attr = { .override_redirect = True };
++    XWindowChanges changes = { .sibling = window, .stack_mode = Above };
++    Window mark = XCreateWindow( display, root_window, -1, -1, 1, 1, 0, 0, InputOnly, CopyFromParent,
++                                 CWOverrideRedirect, &attr );
++
++    XConfigureWindow( display, mark, CWSibling | CWStackMode, &changes );
++    return mark;
++}
++
++/* put the new window there. The WM would take the request of a managed window
++ * for one of the program: it is not managed for that moment. */
++static void restore_stacking_place( struct x11drv_win_data *data, Window mark )
++{
++    XSetWindowAttributes attr = { .override_redirect = True };
++    XWindowChanges changes = { .sibling = mark, .stack_mode = Below };
++
++    if (data->whole_window)
++    {
++        if (data->managed) XChangeWindowAttributes( data->display, data->whole_window, CWOverrideRedirect, &attr );
++        XConfigureWindow( data->display, data->whole_window, CWSibling | CWStackMode, &changes );
++        attr.override_redirect = False;
++        if (data->managed) XChangeWindowAttributes( data->display, data->whole_window, CWOverrideRedirect, &attr );
++    }
++    XDestroyWindow( data->display, mark );
++    XFlush( data->display );
++}
++
++
+ /**********************************************************************
+  *		set_window_visual
+  *
+@@ -3021,18 +3052,21 @@
+ void set_window_visual( struct x11drv_win_data *data, const XVisualInfo *vis, BOOL use_alpha )
+ {
+     BOOL same_visual = (data->vis.visualid == vis->visualid);
+-    Window client_window = data->client_window;
++    Window client_window = data->client_window, mark = 0;
+ 
+     if (!data->use_alpha == !use_alpha && same_visual) return;
+     data->use_alpha = use_alpha;
+ 
+     if (same_visual) return;
+     client_window = data->client_window;
++    if (data->whole_window && !data->embedded && win4wine_external_shell())
++        mark = mark_stacking_place( data->display, data->whole_window );
+     /* detach the client before re-creating whole_window */
+     detach_client_window( data, client_window );
+     destroy_whole_window( data, FALSE );
+     data->vis = *vis;
+     create_whole_window( data );
++    if (mark) restore_stacking_place( data, mark );
+     /* attach the client back to the re-created whole_window */
+     attach_client_window( data, client_window );
+ }
