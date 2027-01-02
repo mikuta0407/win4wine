@@ -1,0 +1,83 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: AlphaBlend stops at white instead of running into the next channel
+
+Purpose: icons in XP's classic Start menu had black dots around their edges.
+Windows behavior: XP's comctl32 rounds up when it multiplies an icon's colors
+by their alpha for an image list, so that they are up to one above it. On
+XP SP3 a sum above 255 stays at 255 in a blend 8 or 16 pixels wide
+(tests/alpha-blend.c), and so XP shows no such dots.
+Wine before: the channels were added without a limit. A color of alpha + 1
+over white gave 256, which became 0 there and 1 in the next channel: every dot
+was a pixel of (1, 1, 0).
+Change: each channel stops at 255. Nothing changes for colors up to their alpha.
+Evidence: tests/image-list-alpha.c draws a 16x16 icon with 16 alphas and 16
+colors from an image list: over white, all 256 pixels are the same on XP SP3
+and, with XP's comctl32, on Wine.
+Limits: in a blend 1 to 5 pixels wide XP does carry into the next channel, and
+ignores a source with an alpha of 0. This is not imitated: only colors above
+their alpha show it, and the result is a wrong pixel. (6 and 7 are not measured.)
+Scope: every application.
+---
+ dlls/win32u/dibdrv/primitives.c | 29 ++++++++++++++++++-----------
+ 1 file changed, 18 insertions(+), 11 deletions(-)
+
+diff --git a/dlls/win32u/dibdrv/primitives.c b/dlls/win32u/dibdrv/primitives.c
+index 6b58853..13784f1 100644
+--- a/dlls/win32u/dibdrv/primitives.c
++++ b/dlls/win32u/dibdrv/primitives.c
+@@ -4644,16 +4644,23 @@ static inline DWORD blend_argb_no_src_alpha( DWORD dst, DWORD src, DWORD alpha )
+             blend_color( dst >> 24, 255, alpha ) << 24);
+ }
+ 
++/* a source color above its alpha is not premultiplied properly, but common:
++ * the sum stops at 255 instead of running into the next channel */
++static inline DWORD blend_premultiplied( BYTE dst, BYTE src, DWORD alpha )
++{
++    return min( src + (dst * (255 - alpha) + 127) / 255, 255 );
++}
++
+ static inline DWORD blend_argb( DWORD dst, DWORD src )
+ {
+     BYTE b = (BYTE)src;
+     BYTE g = (BYTE)(src >> 8);
+     BYTE r = (BYTE)(src >> 16);
+     DWORD alpha  = (BYTE)(src >> 24);
+-    return ((b     + ((BYTE)dst         * (255 - alpha) + 127) / 255) |
+-            (g     + ((BYTE)(dst >> 8)  * (255 - alpha) + 127) / 255) << 8 |
+-            (r     + ((BYTE)(dst >> 16) * (255 - alpha) + 127) / 255) << 16 |
+-            (alpha + ((BYTE)(dst >> 24) * (255 - alpha) + 127) / 255) << 24);
++    return (blend_premultiplied( dst, b, alpha ) |
++            blend_premultiplied( dst >> 8, g, alpha ) << 8 |
++            blend_premultiplied( dst >> 16, r, alpha ) << 16 |
++            blend_premultiplied( dst >> 24, alpha, alpha ) << 24);
+ }
+ 
+ static inline DWORD blend_argb_alpha( DWORD dst, DWORD src, DWORD alpha )
+@@ -4662,10 +4669,10 @@ static inline DWORD blend_argb_alpha( DWORD dst, DWORD src, DWORD alpha )
+     BYTE g = ((BYTE)(src >> 8)  * alpha + 127) / 255;
+     BYTE r = ((BYTE)(src >> 16) * alpha + 127) / 255;
+     alpha  = ((BYTE)(src >> 24) * alpha + 127) / 255;
+-    return ((b     + ((BYTE)dst         * (255 - alpha) + 127) / 255) |
+-            (g     + ((BYTE)(dst >> 8)  * (255 - alpha) + 127) / 255) << 8 |
+-            (r     + ((BYTE)(dst >> 16) * (255 - alpha) + 127) / 255) << 16 |
+-            (alpha + ((BYTE)(dst >> 24) * (255 - alpha) + 127) / 255) << 24);
++    return (blend_premultiplied( dst, b, alpha ) |
++            blend_premultiplied( dst >> 8, g, alpha ) << 8 |
++            blend_premultiplied( dst >> 16, r, alpha ) << 16 |
++            blend_premultiplied( dst >> 24, alpha, alpha ) << 24);
+ }
+ 
+ static inline DWORD blend_rgb( BYTE dst_r, BYTE dst_g, BYTE dst_b, DWORD src, BLENDFUNCTION blend )
+@@ -4677,9 +4684,9 @@ static inline DWORD blend_rgb( BYTE dst_r, BYTE dst_g, BYTE dst_b, DWORD src, BL
+         BYTE src_g = ((BYTE)(src >> 8)  * alpha + 127) / 255;
+         BYTE src_r = ((BYTE)(src >> 16) * alpha + 127) / 255;
+         alpha      = ((BYTE)(src >> 24) * alpha + 127) / 255;
+-        return ((src_b + (dst_b * (255 - alpha) + 127) / 255) |
+-                (src_g + (dst_g * (255 - alpha) + 127) / 255) << 8 |
+-                (src_r + (dst_r * (255 - alpha) + 127) / 255) << 16);
++        return (blend_premultiplied( dst_b, src_b, alpha ) |
++                blend_premultiplied( dst_g, src_g, alpha ) << 8 |
++                blend_premultiplied( dst_r, src_r, alpha ) << 16);
+     }
+     return (blend_color( dst_b, src, blend.SourceConstantAlpha ) |
+             blend_color( dst_g, src >> 8, blend.SourceConstantAlpha ) << 8 |

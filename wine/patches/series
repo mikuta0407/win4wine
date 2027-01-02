@@ -598,3 +598,7 @@ wine-fixes/mf-media-property-writing.patch
 theme/uxtheme-drawthemetextex-colorprop.patch
 win7-shell/ntdll-win7-media-player-comctl32.patch
 win7-shell/user32-win7-edit-base-class.patch
+wine-fixes/win32u-popup-menu-position.patch
+wine-fixes/win32u-alpha-blend-saturate.patch
+display/winex11-external-drop-shadow-refresh.patch
+wine-fixes/win32u-narrow-window-region.patch

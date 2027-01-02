@@ -1,0 +1,101 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: a popup menu that does not fit opens on the other side of its point
+
+Purpose: the taskbar's context menu always opened above the taskbar,
+away from the pointer.
+Windows behavior: on XP SP3 (tests/menu-position.c) a menu that does not fit
+below its point opens above it, one that does not fit to the right opens to
+the left, and the reverse with TPM_BOTTOMALIGN and TPM_RIGHTALIGN. Menus
+centered on the point are pushed back instead. The limit is the monitor, also
+for a point in the work area. Later versions limit such a menu to the work
+area (documentation of TPM_WORKAREA).
+Wine before: always the work area, and a menu that did not fit was pushed back
+until it did, so that it lay under the pointer.
+Change: the same rule. The limit is the monitor in the XP shell's session and
+for a point outside the work area, else the work area. Submenus and menu bars,
+which have their own rule, only get the monitor for a point outside the work
+area.
+Evidence: tests/menu-position.c on XP SP3 and on Wine, both 640x480 with a
+30-pixel taskbar: the same place in all 72 cases of 3 and 12 items with the
+first four alignments (Wine's menu is 2 pixels wider).
+Limits: XP makes a menu taller than the monitor 478 pixels high there, Wine 480.
+Scope: every application; the monitor for points in the work area only in the
+XP shell's session.
+---
+ dlls/win32u/menu.c | 40 ++++++++++++++++++++++++++++++++--------
+ 1 file changed, 32 insertions(+), 8 deletions(-)
+
+diff --git a/dlls/win32u/menu.c b/dlls/win32u/menu.c
+index 1ed5ee5..5ff6eb0 100644
+--- a/dlls/win32u/menu.c
++++ b/dlls/win32u/menu.c
+@@ -3625,8 +3625,9 @@ static BOOL show_popup( HWND owner, HMENU hmenu, UINT id, UINT flags,
+ {
+     struct menu *menu;
+     MONITORINFO info;
++    POINT pt = { x, y };
+     UINT max_height;
+-    RECT rect;
++    RECT rect, bounds;
+ 
+     TRACE( "owner=%p hmenu=%p id=0x%04x x=0x%04x y=0x%04x xa=0x%04x ya=0x%04x\n",
+            owner, hmenu, id, x, y, xanchor, yanchor );
+@@ -3643,8 +3644,13 @@ static BOOL show_popup( HWND owner, HMENU hmenu, UINT id, UINT flags,
+     /* FIXME: should use item rect */
+     SetRect( &rect, x, y, x, y );
+     info = monitor_info_from_rect( rect, get_thread_dpi() );
++    /* outside the work area, such as on the taskbar, the whole monitor is used;
++     * XP uses it for every popup menu */
++    if (PtInRect( &info.rcWork, pt ) &&
++        (xanchor || yanchor || win4wine_shell() != WIN4WINE_SHELL_XP)) bounds = info.rcWork;
++    else bounds = info.rcMonitor;
+ 
+-    max_height = info.rcWork.bottom - info.rcWork.top;
++    max_height = bounds.bottom - bounds.top;
+     if (menu->cyMax) max_height = min( max_height, menu->cyMax );
+     calc_popup_menu_size( menu, max_height );
+ 
+@@ -3657,19 +3663,37 @@ static BOOL show_popup( HWND owner, HMENU hmenu, UINT id, UINT flags,
+     if (flags & TPM_BOTTOMALIGN) y -= menu->Height;
+     if (flags & TPM_VCENTERALIGN) y -= menu->Height / 2;
+ 
+-    if (x + menu->Width > info.rcWork.right)
++    /* a menu that does not fit on its side of the point opens on the other side */
++    if (!xanchor && !yanchor)
++    {
++        if (flags & TPM_RIGHTALIGN)
++        {
++            if (x < bounds.left && pt.x + menu->Width <= bounds.right) x = pt.x;
++        }
++        else if (!(flags & TPM_CENTERALIGN) && x + menu->Width > bounds.right &&
++                 pt.x - menu->Width >= bounds.left) x = pt.x - menu->Width;
++
++        if (flags & TPM_BOTTOMALIGN)
++        {
++            if (y < bounds.top && pt.y + menu->Height <= bounds.bottom) y = pt.y;
++        }
++        else if (!(flags & TPM_VCENTERALIGN) && y + menu->Height > bounds.bottom &&
++                 pt.y - menu->Height >= bounds.top) y = pt.y - menu->Height;
++    }
++
++    if (x + menu->Width > bounds.right)
+     {
+         if (xanchor && x >= menu->Width - xanchor) x -= menu->Width - xanchor;
+-        if (x + menu->Width > info.rcWork.right) x = info.rcWork.right - menu->Width;
++        if (x + menu->Width > bounds.right) x = bounds.right - menu->Width;
+     }
+-    if (x < info.rcWork.left) x = info.rcWork.left;
++    if (x < bounds.left) x = bounds.left;
+ 
+-    if (y + menu->Height > info.rcWork.bottom)
++    if (y + menu->Height > bounds.bottom)
+     {
+         if (yanchor && y >= menu->Height + yanchor) y -= menu->Height + yanchor;
+-        if (y + menu->Height > info.rcWork.bottom) y = info.rcWork.bottom - menu->Height;
++        if (y + menu->Height > bounds.bottom) y = bounds.bottom - menu->Height;
+     }
+-    if (y < info.rcWork.top) y = info.rcWork.top;
++    if (y < bounds.top) y = bounds.top;
+ 
+     if (!top_popup)
+     {

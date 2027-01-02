@@ -76,7 +76,7 @@ func bridge() string { return filepath.Join(root(), ".local/bridge") }
 
 // Version is bumped when apply() changes; setup.sh applies it again on
 // existing prefixes.
-const Version = "74"
+const Version = "75"
 
 // Marker is the file that records the applied version.
 const Marker = ".xp-extras"
@@ -141,9 +141,6 @@ const (
 	// in: linuxshare.dll's.
 	localMachine   = "{60664caf-af0d-0005-a300-5c7d25ff22a0}"
 	connectionTray = "{7007ACCF-3202-11D1-AAD2-00805FC1270E}"
-	// XP's SP2 strings (assets/tray), in the system directory where XP's shell32
-	// looks for them: a network drive's name, "share on 'server'", among them.
-	sp2Strings = "xpsp2res.dll"
 	// Our network provider (xp-explorer/helpers/linuxnp.c): its service key, and
 	// the name XP's ntlanman.dll has, which XP's shell shows.
 	networkProvider = "linuxnp"
@@ -156,6 +153,10 @@ const (
 )
 
 var (
+	// XP's SP1 and SP2 strings (assets/tray), in the system directory where XP's
+	// shell32 looks for them: "Set Program Access and Defaults" in Customize Start
+	// Menu, and a network drive's name, "share on 'server'", among them.
+	spStrings = []string{"xpsp1res.dll", "xpsp2res.dll"}
 	// IE6's engine (assets/ie) for XP's wizards that show HTML:
 	// Add a network place (netplwiz.dll, started through rundll32) and Print
 	// pictures (photowiz.dll, in XP Explorer's own process).
@@ -1447,8 +1448,10 @@ func copyFiles(assets, prefix string) {
 			copyIf(filepath.Join(assets, "search", name), filepath.Join(native, name))
 		}
 	}
-	if files.IsFile(filepath.Join(assets, "tray", sp2Strings)) {
-		copyIf(filepath.Join(assets, "tray", sp2Strings), filepath.Join(native, sp2Strings))
+	for _, name := range spStrings {
+		if files.IsFile(filepath.Join(assets, "tray", name)) {
+			copyIf(filepath.Join(assets, "tray", name), filepath.Join(native, name))
+		}
 	}
 	if hasConnections(assets) {
 		for _, name := range connectionsDLLs {
@@ -1602,7 +1605,7 @@ func Stage(prefix string) {
 			must(os.Rename(temporary, target))
 		}
 	}
-	for _, name := range concat(intl, com, network, printDLLs, settings, connectionsDLLs, searchSystem, []string{sharing, sp2Strings, photoWizard}) {
+	for _, name := range concat(intl, com, network, printDLLs, settings, connectionsDLLs, searchSystem, spStrings, []string{sharing, photoWizard}) {
 		source, target := filepath.Join(prefix, "drive_c/xp/native", name), filepath.Join(system, name)
 		if files.IsFile(source) && !samefile.Same(source, target) {
 			temporary := filepath.Join(system, "."+name+".xp")

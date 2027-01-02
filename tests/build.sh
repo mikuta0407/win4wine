@@ -67,7 +67,7 @@ compile "$out/text-underline-test.exe" -municode "$root/tests/text-underline.c" 
 compile "$out/foreground-focus-test.exe" -mwindows "$root/tests/foreground-focus.c" -luser32
 compile "$out/alt-tab-test.exe" -municode "$root/tests/alt-tab.c" -luser32
 compile "$out/midi-synth-test.exe" "$root/tests/midi-synth.c" -lwinmm
-compile "$out/alpha-blend-test.exe" -municode "$root/tests/alpha-blend.c" -lgdi32
+compile "$out/alpha-blend-test.exe" -municode "$root/tests/alpha-blend.c" -lgdi32 -luser32
 compile "$out/part-black-test.exe" -municode "$root/tests/part-black.c" -luxtheme -lgdi32 -luser32
 compile "$out/notify-icon-test.exe" "$root/tests/notify-icon.c" -luxtheme -lshell32 -lgdi32 -luser32
 compile "$out/notification-balloon-test.exe" "$root/tests/notification-balloon.c" -lshell32 -luser32
@@ -75,6 +75,9 @@ compile "$out/theme-threads-test.exe" "$root/tests/theme-threads.c" -luxtheme -l
 compile "$out/menu-layout-test.exe" -municode "$root/tests/menu-layout.c" -luser32 -lgdi32
 compile "$out/menu-separator-test.exe" -municode "$root/tests/menu-separator.c" -luser32
 compile "$out/menu-height-test.exe" "$root/tests/menu-height.c" -lgdi32 -luser32
+compile "$out/menu-position-test.exe" -municode "$root/tests/menu-position.c" -luser32
+compile "$out/narrow-region-test.exe" -municode "$root/tests/narrow-region.c" -lgdi32 -luser32
+compile "$out/tooltip-shadow-test.exe" -municode "$root/tests/tooltip-shadow.c" -lgdi32 -luser32
 compile "$out/menu-theme-layout-test.exe" -municode -mwindows "$root/tests/menu-theme-layout.c" -lgdi32 -luser32
 compile "$out/status-height-test.exe" -municode -mwindows "$root/tests/status-height.c" -lcomctl32 -lgdi32 -luser32
 compile "$out/tab-focus-test.exe" -municode -mwindows "$root/tests/tab-focus.c" -lcomctl32 -lgdi32 -luser32
@@ -118,6 +121,8 @@ compile "$out/menu-owner-draw-test.exe" "$root/tests/menu-owner-draw.c" -lcomctl
 compile "$out/minimized-menu-test.exe" "$root/tests/minimized-menu.c" -luser32
 compile "$out/system-menu-hook-test.exe" "$root/tests/system-menu-hook.c" -luser32
 compile "$out/richedit-repaint-test.exe" "$root/tests/richedit-repaint.c" -luser32 -lgdi32
+compile "$out/image-list-alpha-test.exe" -municode "$root/tests/image-list-alpha.c" \
+    "$out/windows-folder-comctl32-res.o" -lcomctl32 -lgdi32 -luser32
 compile "$out/preview-temp-test.exe" -municode "$root/tests/preview-temp.c" -luser32 -lgdi32
 compile "$out/open-folders-test.exe" "$root/tests/open-folders.c" -lshell32 -lole32
 compile "$out/shown-file-system-test.exe" -municode "$root/tests/shown-file-system.c"

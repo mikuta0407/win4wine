@@ -184,6 +184,9 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `rpcss-forget-ended-servers` | rpcss: 終了したプロセスが登録していた COM のクラスを忘れる。前は、ローカル サーバーのプログラムを強制終了すると、次からの利用がサインアウトするまで全部失敗した（`0x800706ba`）。Windows Media Player 12 は、終了させると次のファイルを開けなかった（`tests/com-killed-server.c`） | なし |
 | `combase-initialize-spy-reference` | combase: `IInitializeSpy` を呼ぶあいだ、参照を 1 つ持つ（Windows 7 で測ったとおり。`tests/initialize-spy.c`）。Windows 7 の propsys.dll はその中で自分の登録を外すので、解放したメモリを使っていた | なし |
 | `mf-media-property-writing` | mf: `mf-media-property-handlers` の続き。タグの書き込み（MP3・ASF・MPEG-4。`tests/media-tags-write.c`）、MPEG-2（.mpg、.ts など）と ADTS（.aac）の読み取り、埋め込みの画像（`System.ThumbnailStream`）、FourCC、映像のビットレートなど残りのプロパティ。Windows 7 と違い、ID3v2.4 のタグは読んで 2.4 のまま書き、ASCII でない文字は UTF-16 で書く | なし |
+| `win32u-popup-menu-position` | win32u: 位置の下に収まらないメニューは上に、右に収まらないメニューは左に開く（TPM_BOTTOMALIGN・TPM_RIGHTALIGN はその逆、中央揃えは画面内へずらす）。XP SP3 で測ったとおり。Wine は収まるまでずらしていた。XP のセッションではモニターの中に、ほかでは位置が作業領域の中なら作業領域に、外（タスクバーの上など）ならモニターに収める | なし |
+| `win32u-alpha-blend-saturate` | win32u: AlphaBlend の各色を 255 で止める。アルファより明るい色（XP のイメージ リストのアイコンにある）を白の上に重ねると、桁があふれて隣の色に入り、黒い点になっていた | なし |
+| `win32u-narrow-window-region` | win32u: 窓のリージョンの細い部分（1 行が 8 ピクセルの 1 組の中で始まって終わる所）を正しく出す。前はその行の右側が代わりに出て、バルーンの吹き出しの先が欠けていた（`tests/narrow-region.c`） | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -272,6 +275,7 @@ bridge（WM と proxy）との連携、X11 での表示、日本語入力、Wayl
 | `win32u-external-maximized-on-one-monitor` | win32u: 最大化した窓の枠の外側を、その窓のあるモニターの端で切る（Vista 以降の Windows と同じ。本物の XP と 2000 では隣に見えていた）。前はモニターが 2 台のとき、隣のモニターに 8 ピクセルほど見えていた（Linux の窓の枠も） | 外部シェル、モニター 2 台以上 |
 | `win32u-external-host-modes-saved` | win32u: Linux 側（`xrandr`、Linux の画面の設定、モニターの抜き差し）で変わったモードを、レジストリの保存された設定にも書く。Windows 2000 のタスクバーは保存されたモードへの変更にだけついていく（本物も同じ。ゲームなどの一時的な変更では動かない）ので、前は Linux 側で解像度を変えると元の位置に残った。画面を元に戻すゲーム（`ChangeDisplaySettings(NULL)`）も、前はセッションの始めの解像度に戻していた。プログラム自身の変更から 3 秒以内の知らせは数えない | 外部シェル |
 | `winex11-win32u-flush-direct-drawing` | win32u, winex11: 窓のサーフェスを持たない窓（Direct3D、OpenGL、WPF など）に GDI で描いたものを、プログラムが待ちに入るときに X サーバーへ送る。送る前の描画が残り、タイトル バーが描きかけになっていた。`tests/direct-drawing.c` で確かめた（LunaticOS L0013） | なし |
+| `winex11-external-drop-shadow-refresh` | winex11: 影の下の窓が描き直されたら、影のその部分も作り直す（同じプロセスの窓だけ。形のある窓では形の中の画素だけ）。スタート ボタンはメニューが開いた後に押された形で描かれるので、影の中に前の明るい緑が残っていた。ツールチップは写さず、影ができたときと、窓が隠れたときに、その下のタスク バーと最前面の窓を影に写し直す（スタート ボタンのツールチップが出ているときにメニューを開くと、タスク バーに白や黒の線が、「新しいプログラムがインストールされました」の吹き出しの下にツールチップの一部が残っていた。`tests/tooltip-shadow.c`） | あり |
 
 ### `window`: ウィンドウの配置と動き
 

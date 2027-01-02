@@ -386,7 +386,7 @@ func Stage(prefix string) {
 
 // DefaultsVersion is bumped when xp_defaults() changes; xp.sh runs it again
 // on existing prefixes.
-const DefaultsVersion = "13"
+const DefaultsVersion = "14"
 
 const explorerKey = `SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer`
 
@@ -427,6 +427,15 @@ func reginst(path, encoding string) string {
 // wineEnv is dict(os.environ, WINEPREFIX=prefix, WINEDEBUG='-all', ...).
 func wineEnv(prefix string, more ...string) []string {
 	return winerun.Env(nil, append([]string{"WINEPREFIX=" + prefix, "WINEDEBUG=-all"}, more...)...)
+}
+
+// startPanelOptions is the list of Customize Start Menu's Advanced tab (the XP
+// Start menu's; the classic one's is in shell32's REGINST), which XP's setup
+// adds from SHELL.INF. Explorer's icons are XP Explorer's, not Wine's.
+func startPanelOptions(shellINF string) string {
+	return xpreg.HiveEntries(shellINF, "HKLM", []string{explorerKey + `\StartMenu\StartPanel`}, xpreg.Options{
+		Install: []string{"DefaultInstall"},
+		Renames: []xpreg.Rename{{Old: `%SystemRoot%\explorer.exe,`, New: `C:\xp\xp-explorer.exe,`}}})
 }
 
 // simplifiedChinese is whether ASSETS are from a Simplified Chinese XP.
@@ -531,6 +540,9 @@ func XPDefaults(assets, prefix, wine string) {
 			`SOFTWARE\Microsoft\Windows\CurrentVersion\Shell Extensions`,
 			`SOFTWARE\Microsoft\Windows\CurrentVersion\Controls Folder\Desk`},
 			xpreg.Options{Exclude: []string{explorerKey + `\Shell Folders`, explorerKey + `\User Shell Folders`, blankNetworkItem}}))
+	}
+	if files.IsFile(filepath.Join(inf, "shell.inf")) {
+		texts = append(texts, startPanelOptions(readINF(filepath.Join(inf, "shell.inf"))))
 	}
 	// Prefixes made before it was left out have it.
 	texts = append(texts, "Windows Registry Editor Version 5.00\r\n\r\n[-HKEY_LOCAL_MACHINE\\"+blankNetworkItem+"]\r\n")

@@ -1,0 +1,31 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u: show the narrow parts of a window's region
+
+Purpose: the tip of a balloon's tail was missing, and pixels beside it that
+do not belong to the balloon covered the window under it ("New programs
+installed" over XP's Start menu).
+Windows behavior: a window shows where its region is (SetWindowRgn's
+documentation).
+Wine before: the surface's shape is a bitmap of 1 bit per pixel. For a row of a
+region that starts and ends in the same byte, set_surface_shape_rect took the
+bits from the row's end on instead of those before it: 'r_mask' has the bits
+from the right edge on, as its use for longer rows shows.
+Change: use the inverse of 'r_mask' there too.
+Evidence: tests/narrow-region.c, rows of 1 to 16 pixels at each of 8 positions.
+Scope: every application.
+---
+ dlls/win32u/dce.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dlls/win32u/dce.c b/dlls/win32u/dce.c
+--- a/dlls/win32u/dce.c
++++ b/dlls/win32u/dce.c
+@@ -413,7 +413,7 @@
+     if (r_mask == 0xff) { r--; r_mask = 0; } /* avoid writing to the next byte */
+ 
+     if (rect->right - rect->left == 8 * stride) memset( begin, 0xff, end - begin );
+-    else if (l == r) for (bits = begin; bits < end; bits += stride) bits[l] |= l_mask & r_mask;
++    else if (l == r) for (bits = begin; bits < end; bits += stride) bits[l] |= l_mask & ~r_mask;
+     else if (l < r)
+     {
+         for (bits = begin; bits < end; bits += stride)
