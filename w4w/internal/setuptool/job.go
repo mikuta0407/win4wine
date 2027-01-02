@@ -54,7 +54,8 @@ var weights = [stages]int{5, 10, 45, 35, 5}
 // headings are scripts/setup.sh's steps ("=== NAME") by stage; the others
 // belong to the shell.
 var headings = map[string]int{"Packages": stagePackages, "Tools": stageWine, "Wine": stageWine, "Bridge": stageWine,
-	"Wayland compositor": stageWine, "Login screen and cursors": stageLogin, "Done": stageLogin}
+	"Wayland compositor": stageWine, "Login screen and cursors": stageLogin,
+	"The other logon screens": stageLogin, "Done": stageLogin}
 
 func (t *Tool) lock(wait bool) (*os.File, bool) {
 	path := t.state("job.lock")

@@ -24,6 +24,12 @@
 #   greeter/install.sh --remove  go back to the greeter LightDM used before
 #   greeter/install.sh --update  replace the Python greeter an earlier version (before 0.18)
 #                                installed with the C one, with the files it has already
+#   greeter/install.sh --renew [SHELL]
+#                                the programs, files, cursors and settings of all installed
+#                                logon screens but SHELL's (xp, win7, win2k or reactos), from
+#                                the files in .local. LightDM's configuration and the screen it
+#                                shows stay. A screen whose files are not there stays as it is,
+#                                and is named
 # With any of them the session can also lock the screen (/etc/pam.d/win4wine-lock).
 # Restart LightDM afterwards. Without the XP files the greeter starts lightdm-gtk-greeter.
 set -euo pipefail
@@ -44,17 +50,30 @@ install_lock_pam() {
     fi
 }
 keep=no
-if [[ ${1:-} == --keep ]]; then
-    keep=yes
-    shift
-fi
+case ${1:-} in
+    --keep) keep=yes; shift ;;
+    --files) keep=files; shift ;;   # only for --renew
+esac
+# missing FILE COMMAND: $assets lacks FILE, which COMMAND extracts. --renew knows this by the status.
+missing() {
+    printf 'Missing %s: extract again with w4w %s\n' "$assets/$1" "$2" >&2
+    exit 3
+}
 # use_greeter SHELL SESSION: LightDM shows SHELL's screen, whose users without a
 # last session of that shell get SESSION. LightDM reads its configuration only
 # when it starts, but the greeter's desktop file and login-session each time: so
 # the settings tool (session/setup-root.c login-screen) changes them for the next login.
 # With --keep the screen and the session stay the present ones; SHELL's own
 # desktop file, which says that its screen is installed, is there already.
+# With --files LightDM's configuration stays too, whatever it is.
 use_greeter() {
+    if [[ $keep == files ]]; then
+        local shown=/usr/share/xgreeters/win4wine-greeter.desktop
+        kept='LightDM shows the same screen as before'
+        # As below, for a LightDM started before v0.21.
+        [[ ! -e $shown ]] || sudo install -Dm644 "$shown" "/usr/share/xgreeters/$1-greeter.desktop"
+        return 0
+    fi
     if [[ $keep == yes ]]; then
         [[ -e $seat ]] || { kept='no LightDM configuration of win4wine'; return 0; }
         local shown=/usr/share/xgreeters/win4wine-greeter.desktop
@@ -92,6 +111,18 @@ installed() {
         printf 'Installed %s as %s. Settings: %s\n' "$1" "$seat" "$2"
     fi
 }
+# install_cursors NAME ARGUMENTS...: the cursor theme win4wine-NAME that
+# cursor-theme makes from ARGUMENTS ("THEME" is its folder)
+install_cursors() {
+    local name=win4wine-$1 theme
+    shift
+    theme=$(mktemp -d)
+    "$root/.local/bridge/cursor-theme" "${@/#THEME/$theme/$name}"
+    sudo rm -rf "/usr/share/icons/$name"
+    sudo cp -r "$theme/$name" /usr/share/icons/
+    sudo chmod -R a+rX "/usr/share/icons/$name"
+    rm -rf "$theme"
+}
 if [[ ${1:-} == --remove ]]; then
     sudo rm -f "$seat" /etc/pam.d/win4wine-lock /etc/win4wine/login-session /usr/share/xgreeters/win4wine-greeter.desktop
     printf 'Removed %s; LightDM uses its previous greeter after a restart.\n' "$seat"
@@ -115,12 +146,49 @@ if [[ ${1:-} == --update ]]; then
     sudo rm -rf "$share/code"
     exit 0
 fi
+if [[ ${1:-} == --renew ]]; then
+    # After --remove only files are left, which nothing shows.
+    [[ -e $seat || -e /etc/pam.d/win4wine-lock ]] || exit 0
+    for name in xp win7 win2k reactos; do
+        [[ $name != "${2:-}" && -x /usr/local/libexec/win4wine-$name-greeter ]] || continue
+        assets=$root/.local/assets-$name config=/etc/win4wine/$name-greeter.json media=' --media PATH'
+        case $name in
+            xp) title='Windows XP' assets=$root/.local/assets config=/etc/win4wine/greeter.json arguments=("$assets") ;;
+            win7) title='Windows 7' arguments=(--win7 "$assets") ;;
+            win2k) title='Windows 2000' arguments=(--win2k "$assets") ;;
+            reactos) title=ReactOS media= arguments=(--reactos "$assets") ;;
+        esac
+        [[ -f $config ]] || continue
+        # ReactOS's language is not in its files.
+        [[ $name != reactos ]] || arguments+=("$("$("$root/w4w/build.sh" --path)" json-get "$config" lang en)")
+        status=3
+        if [[ -f $assets/manifest.json ]]; then
+            status=0
+            "$root/greeter/install.sh" --files "${arguments[@]}" || status=$?
+        fi
+        if [[ $status == 3 ]]; then
+            printf '*** The logon screen of %s stays as it was: its files must be extracted again. To renew it:\n' "$title"
+            printf '    scripts/setup.sh --shell %s%s --greeter-keep\n' "$name" "$media"
+            continue
+        fi
+        [[ $status == 0 ]] || exit "$status"
+        # The cursors, which the logon screen has too; XP's came with the files.
+        case $name in
+            win7) [[ ! -f $assets/cursors/user32.dll ]] ||
+                install_cursors win7 --win7 "$assets/cursors/user32.dll" "$assets/cursors" THEME ;;
+            win2k | reactos) [[ ! -f $assets/resources/user32.dll ]] ||
+                install_cursors "$name" "$assets/resources/user32.dll" THEME --reactos ;;
+        esac
+    done
+    exit 0
+fi
 if [[ ${1:-} == --win7 ]]; then
     assets=${2:?Usage: greeter/install.sh --win7 ASSETS [SESSION]}
-    ui=$("$("$root/w4w/build.sh" --path)" json-get "$assets/media.json" ui_language)
+    ui=$("$("$root/w4w/build.sh" --path)" json-get "$assets/media.json" ui_language) || missing media.json extract-win7
     for f in system32/authui.dll "system32/$ui/authui.dll.mui" system32/imageres.dll branding/basebrd.dll pictures/user.bmp; do
-        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with w4w extract-win7\n' "$assets/$f" >&2; exit 1; }
+        [[ -f $assets/$f ]] || missing "$f" extract-win7
     done
+    compgen -G "$assets/fonts/*" >/dev/null || missing fonts extract-win7
     [[ -x $root/.local/bridge/win7-greeter ]] ||
         { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/win7-greeter" >&2; exit 1; }
     sudo rm -rf "$share/win7"
@@ -147,11 +215,11 @@ if [[ ${1:-} == --win7 ]]; then
 fi
 if [[ ${1:-} == --win2k ]]; then
     assets=${2:?Usage: greeter/install.sh --win2k ASSETS [SESSION]}
-    lang=$("$("$root/w4w/build.sh" --path)" json-get "$assets/media.json" lang en)
+    lang=$("$("$root/w4w/build.sh" --path)" json-get "$assets/media.json" lang en) || missing media.json extract-win2k
     fonts=(fonts/tahoma.ttf fonts/tahomabd.ttf)
     [[ $lang != ja ]] || fonts+=(fonts/msgothic.ttc)
     for f in system32/msgina.dll system32/winlogon.exe "${fonts[@]}"; do
-        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with w4w extract-win2k\n' "$assets/$f" >&2; exit 1; }
+        [[ -f $assets/$f ]] || missing "$f" extract-win2k
     done
     [[ -x $root/.local/bridge/win2k-greeter ]] ||
         { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/win2k-greeter" >&2; exit 1; }
@@ -164,9 +232,11 @@ if [[ ${1:-} == --win2k ]]; then
     # msgina's dialogs and winlogon's status lines.
     sudo install -m644 "$assets"/system32/{msgina.dll,winlogon.exe} "$share/win2k/system32/"
     for f in "${fonts[@]}"; do sudo install -m644 "$assets/$f" "$share/win2k/fonts/"; done
-    # "ctrl_alt_del": true shows "Press Ctrl-Alt-Delete to begin" first.
-    printf '{"assets": "%s/win2k", "lang": "%s", "ctrl_alt_del": false, "fallback": "lightdm-gtk-greeter"}\n' \
-        "$share" "$lang" | sudo install -Dm644 /dev/stdin /etc/win4wine/win2k-greeter.json
+    # "ctrl_alt_del": true shows "Press Ctrl-Alt-Delete to begin" first. What was chosen stays.
+    cad=false
+    ! grep -Eqs '"ctrl_alt_del"[[:space:]]*:[[:space:]]*true' /etc/win4wine/win2k-greeter.json || cad=true
+    printf '{"assets": "%s/win2k", "lang": "%s", "ctrl_alt_del": %s, "fallback": "lightdm-gtk-greeter"}\n' \
+        "$share" "$lang" "$cad" | sudo install -Dm644 /dev/stdin /etc/win4wine/win2k-greeter.json
     sudo install -Dm644 "$root/greeter/win2k-greeter.desktop" /usr/share/xgreeters/win2k-greeter.desktop
     use_greeter win2k "${3:-win2k-shell}"
     installed 'the Windows 2000 logon screen' /etc/win4wine/win2k-greeter.json
@@ -176,7 +246,7 @@ if [[ ${1:-} == --reactos ]]; then
     assets=${2:?Usage: greeter/install.sh --reactos ASSETS LANG [SESSION]}
     lang=${3:?Usage: greeter/install.sh --reactos ASSETS LANG [SESSION]}
     for f in system32/msgina.dll wallpaper/Nebula.bmp fonts/tahoma.ttf fonts/tahomabd.ttf fonts/DroidSansFallback.ttf; do
-        [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with w4w extract-reactos\n' "$assets/$f" >&2; exit 1; }
+        [[ -f $assets/$f ]] || missing "$f" extract-reactos
     done
     [[ -x $root/.local/bridge/reactos-greeter ]] ||
         { printf '%s is not built: run bridge-wm/build.sh first\n' "$root/.local/bridge/reactos-greeter" >&2; exit 1; }
@@ -197,7 +267,7 @@ if [[ ${1:-} == --reactos ]]; then
 fi
 assets=${1:?Usage: greeter/install.sh ASSETS | --reactos ASSETS LANG | --remove}
 for f in system32/logonui.exe system32/msgina.dll system32/winlogon.exe fonts/msgothic.ttc; do
-    [[ -f $assets/$f ]] || { printf 'Missing %s: extract again with w4w extract\n' "$assets/$f" >&2; exit 1; }
+    [[ -f $assets/$f ]] || missing "$f" extract
 done
 # LightDM runs the greeter as its own user, which cannot read a private home or checkout.
 [[ -x $root/.local/bridge/xp-greeter ]] ||
@@ -230,12 +300,7 @@ if [[ ! -f /etc/win4wine/greeter.json ]]; then
 fi
 # XP's cursors as an X cursor theme, for the greeter, Wine and Linux applications in the session.
 if [[ -f $assets/resources/user32.dll ]]; then
-    theme=$(mktemp -d)
-    "$root/.local/bridge/cursor-theme" "$assets/resources/user32.dll" "$theme/win4wine-xp"
-    sudo rm -rf /usr/share/icons/win4wine-xp
-    sudo cp -r "$theme/win4wine-xp" /usr/share/icons/
-    sudo chmod -R a+rX /usr/share/icons/win4wine-xp
-    rm -rf "$theme"
+    install_cursors xp "$assets/resources/user32.dll" THEME
 else
     printf 'No resources/user32.dll in %s: XP cursors are not installed (extract again)\n' "$assets" >&2
 fi
