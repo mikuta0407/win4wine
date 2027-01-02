@@ -157,8 +157,8 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/all_users.py` | すべてのユーザー用のインストール: `scripts/system-install.sh` のコピーと古いものの削除、`setup.sh` のオプション、`win4wine-wine` がシェルごとのインストールに渡すこと（仮のフォルダー。root は要らない） |
 | `tests/setup_tool.py` | win4wine の設定の Linux 側: 更新、シェルの追加と切り替え（ログイン画面が入っていないシェルへの切り替えを含む）、中断、1 日 1 回の確認（仮のリポジトリと `setup.sh`、root の代わりの `WIN4WINE_TEST_ROOT`） |
 | `tests/helper_requests.py [--wine WINE]` | 同時に送った 2 つの依頼が、それぞれ自分の答えを受け取ること（`xp-explorer/helpers/linuxhelper.h`、`tests/helper-requests.c`。プロセス ID と時刻が同じ 2 つのプログラム。専用の prefix と Xvfb） |
-| `tests/linux_update.py` | Linux Update の Linux 側（`session/linux-update.c`）: 一覧、確認、エラー、ディストリビューションの名前、PackageKit が無いとき、PackageKit が遅いときと答えないとき、PackageKit があるかの確認、端末に書くもの、試験用の一覧（私用の D-Bus に立てた PackageKit の代役に対して） |
-| `tests/linux_update_page.py [--wine WINE]` | Linux Update のページ（`session/linux-update-page.c`、`tests/linux-update-page.c`）: 一覧を読んでいる間の「更新の確認」、待っている間に閉じたページ、答えない PackageKit（上と同じ代役。専用の prefix と Xvfb。Windows のファイルは不要） |
+| `tests/linux_update.py` | Linux Update の Linux 側（`session/linux-update.c`）: 一覧、確認、エラー、ディストリビューションの名前、PackageKit が無いとき、PackageKit が遅いときと答えないとき、PackageKit があり一覧を出せるかの確認、更新でないもの、Ubuntu、端末に書くもの、試験用の一覧（私用の D-Bus に立てた PackageKit の代役に対して） |
+| `tests/linux_update_page.py [--wine WINE]` | Linux Update のページ（`session/linux-update-page.c`、`tests/linux-update-page.c`）: 一覧を読んでいる間の「更新の確認」、待っている間に閉じたページ、答えない PackageKit、重要な更新があるときと無いとき（上と同じ代役。専用の prefix と Xvfb。Windows のファイルは不要） |
 | `tests/account_setup.py` | root の補助プログラムと polkit のアクションの導入と削除 |
 | `tests/recovery_integration.py CONFIG.json` | シェルが落ちたときの切り替え |
 | `tests/reactos_session.py CONFIG.json` | ReactOS のシェルのセッション: タスクバーとデスクトップ、`explorer.exe` で開くフォルダ（`explorer-external-folder-shell`）、ログオフ（`user32-external-session-request`） |

@@ -2,7 +2,8 @@
  * PackageKit over D-Bus which updates there are. It installs nothing.
  *
  *   linux-update REQUEST
- *   linux-update --installed     nothing but the status: 0 if there is a PackageKit
+ *   linux-update --installed     nothing but the status: 0 if there is a PackageKit,
+ *                                unless it says that it cannot list updates
  *
  * REQUEST is the page's file (session/request.h). Its lines:
  *
@@ -10,6 +11,7 @@
  *   op=check      the same, after it has read the package lists again
  *   test=FILE     read the updates from FILE instead, without PackageKit
  *   seconds=N     give PackageKit so long instead of SECONDS, for tests
+ *   distribution=WORDS   ID and ID_LIKE instead of those in /etc/os-release, for tests
  *   debug=1       print the start of the answer; without it only what went wrong
  *
  * The answer after "ok" is:
@@ -28,6 +30,7 @@
  *   ▲ rsync 3.5.3-27.x86_64 [Solus]
  *
  * Important are the updates that PackageKit marks as security or as critical.
+ * On Ubuntu none are: see security_unknown.
  *
  * PackageKit may not ask for a password: the transaction is not interactive.
  * bridge-wm/build.sh builds it into .local/bridge/linux-update. */
@@ -43,18 +46,31 @@
 #define TRANSACTION PACKAGEKIT ".Transaction"
 
 /* PackageKit's enumerations (pk-enum.h), which are part of its D-Bus interface. */
+#define ROLE_GET_UPDATES 9
 #define ROLE_REFRESH_CACHE 13
 #define EXIT_SUCCESS_PK 1
 #define FILTER_NONE (1 << 1)
 /* In Package's "info", the kind of update is in the low 16 bits and, since
  * PackageKit 1.2.5, how severe it is in the high ones. */
 #define INFO_SECURITY 8
+#define INFO_BLOCKED 9
+#define INFO_INSTALLING 12
+#define INFO_REMOVING 13
+#define INFO_OBSOLETING 15
+#define INFO_DOWNGRADING 20
 #define INFO_CRITICAL 26
+/* Since 1.3.0, instead of the four with "ING". */
+#define INFO_INSTALL 27
+#define INFO_REMOVE 28
+#define INFO_OBSOLETE 29
+#define INFO_DOWNGRADE 30
 
 /* For all that PackageKit is asked, together. The page waits longer (HELPER_WAIT there). */
 #define SECONDS 280
 /* For the time of the last check, which the page can do without. */
 #define SINCE_SECONDS 5
+/* For what PackageKit can do: the login waits for it. */
+#define ROLES_MS 3000
 #define TOO_LONG "PackageKit took too long"
 
 typedef struct {
@@ -66,6 +82,7 @@ typedef struct {
     GPtrArray *updates;
     char *error;    /* NULL if all went well */
     bool missing;   /* no PackageKit */
+    bool unmarked;  /* what PackageKit says of security is not to be used */
     gint64 checked;
 } Answer;
 
@@ -118,13 +135,28 @@ static int time_left(void)
     return (int)(MAX(deadline - g_get_monotonic_time(), 0) / 1000);
 }
 
+/* Whether GetUpdates lists a package of this KIND only because the updates bring
+ * or remove it, or because it is held back (the apt backend). Everything else is
+ * an update: the dnf backends say "available" of one without an advisory. */
+static bool no_update(guint32 kind)
+{
+    switch (kind) {
+    case INFO_BLOCKED:
+    case INFO_INSTALLING: case INFO_REMOVING: case INFO_OBSOLETING: case INFO_DOWNGRADING:
+    case INFO_INSTALL: case INFO_REMOVE: case INFO_OBSOLETE: case INFO_DOWNGRADE:
+        return true;
+    }
+    return false;
+}
+
 static void add_package(Answer *answer, guint32 info, const char *id, const char *summary)
 {
     /* NAME;VERSION;ARCHITECTURE;REPOSITORY */
     char **parts = g_strsplit(id, ";", -1);
     guint32 kind = info & 0xffff, severity = info >> 16;
-    bool important = kind == INFO_SECURITY || kind == INFO_CRITICAL || severity == INFO_CRITICAL;
-    if (g_strv_length(parts) >= 2)
+    bool important = !answer->unmarked &&
+                     (kind == INFO_SECURITY || kind == INFO_CRITICAL || severity == INFO_CRITICAL);
+    if (!no_update(kind) && g_strv_length(parts) >= 2)
         add_update(answer, important, parts[0], parts[1], summary);
     g_strfreev(parts);
 }
@@ -198,6 +230,23 @@ static bool no_service(const GError *error)
     return g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN) ||
            g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER) ||
            g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_SPAWN_SERVICE_NOT_FOUND);
+}
+
+/* Whether this is Ubuntu or made from it; WORDS: ID and ID_LIKE, or NULL for the
+ * system's. Its security updates are in "-updates" too, and the apt backend looks
+ * only at the first place that has the version: it says "bug fix" of most of
+ * them, and "security" of those that are in "-security" alone. */
+static bool security_unknown(const char *words)
+{
+    char *id = g_get_os_info(G_OS_INFO_KEY_ID), *like = g_get_os_info("ID_LIKE");
+    char *all = words ? g_strdup(words) : g_strdup_printf("%s %s", id ? id : "", like ? like : "");
+    char **parts = g_strsplit(all, " ", -1);
+    bool ubuntu = g_strv_contains((const char *const *)parts, "ubuntu");
+    g_strfreev(parts);
+    g_free(all);
+    g_free(like);
+    g_free(id);
+    return ubuntu;
 }
 
 /* Run METHOD in a transaction of its own until it has finished. */
@@ -346,7 +395,8 @@ static bool answer_request(GHashTable *request, char **reply, Refusal *why)
     if (!check && strcmp(op, "list"))
         return refuse(why, ERROR_INVALID_PARAMETER, "unknown operation: %s", op);
 
-    Answer answer = { g_ptr_array_new_with_free_func(update_free), NULL, false, 0 };
+    Answer answer = { .updates = g_ptr_array_new_with_free_func(update_free),
+                      .unmarked = security_unknown(request_get(request, "distribution")) };
     if (test)
         read_test(&answer, test);
     else
@@ -376,7 +426,25 @@ static char *subject(GHashTable *request)
     return g_strdup(request_get(request, "test") ? "test list" : "PackageKit");
 }
 
-/* Whether PackageKit runs or D-Bus can start it. Asks only the bus, which starts nothing. */
+/* Whether PackageKit can list updates: some systems have it without a backend that
+ * does. This may start it. Yes also if it does not say so in time. */
+static bool lists_updates(GDBusConnection *bus)
+{
+    GVariant *value, *reply = g_dbus_connection_call_sync(bus, PACKAGEKIT, "/org/freedesktop/PackageKit",
+                                                         "org.freedesktop.DBus.Properties", "Get",
+                                                         g_variant_new("(ss)", PACKAGEKIT, "Roles"), G_VARIANT_TYPE("(v)"),
+                                                         G_DBUS_CALL_FLAGS_NONE, ROLES_MS, NULL, NULL);
+    if (!reply)
+        return true;
+    g_variant_get(reply, "(v)", &value);
+    bool lists = !g_variant_is_of_type(value, G_VARIANT_TYPE_UINT64) ||
+                 g_variant_get_uint64(value) & (G_GUINT64_CONSTANT(1) << ROLE_GET_UPDATES);
+    g_variant_unref(value);
+    g_variant_unref(reply);
+    return lists;
+}
+
+/* Whether PackageKit runs or D-Bus can start it, and it can list updates. */
 static bool installed(void)
 {
     GDBusConnection *bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, NULL);
@@ -394,6 +462,7 @@ static bool installed(void)
         g_free(names);
         g_variant_unref(reply);
     }
+    found = found && lists_updates(bus);
     g_clear_object(&bus);
     return found;
 }

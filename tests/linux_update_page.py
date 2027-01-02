@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """The pages of "Linux Update" (session/linux-update-page.c) while PackageKit is
-slow or never answers: tests/linux-update-page.c shows them, with the real
+slow or never answers, and with and without important updates: tests/linux-update-page.c shows them, with the real
 helper and the stand-in for PackageKit of tests/linux_update.py on a private
 bus.
 
@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 import linux_update
-from linux_update import HELPER, NEVER, NORMAL, ROOT
+from linux_update import BUGFIX, HELPER, NEVER, NORMAL, ROOT, SECURITY
 
 WINE = ROOT / '.local/wine-install/bin/wine'
 
@@ -49,10 +49,10 @@ class Pages(linux_update.Bus):
         subprocess.run([WINE, 'wineboot', '-i'], env=cls.env, check=True, timeout=300, stdout=subprocess.DEVNULL,
                        stderr=subprocess.DEVNULL)
 
-    def show(self, what, seconds=60):
+    def show(self, what, seconds=60, distribution='solus'):
         """Run the program; the page's texts at the end."""
         helper = self.base / 'linux-update'
-        helper.write_text(f'#!/bin/sh\necho seconds={seconds} >> "$1"\n'
+        helper.write_text(f'#!/bin/sh\nprintf "seconds={seconds}\\ndistribution={distribution}\\n" >> "$1"\n'
                           f'DBUS_SYSTEM_BUS_ADDRESS="{self.address}" exec "{HELPER}" "$1"\n')
         helper.chmod(0o755)
         done = subprocess.run([WINE, self.program, what], env=self.env, timeout=60, stdout=subprocess.PIPE, text=True,
@@ -90,6 +90,32 @@ class Pages(linux_update.Bus):
                 self.assertEqual(self.show('error', 3),
                                  {'head': 'Could not check for updates', 'why': 'PackageKit took too long'})
                 service.release()
+
+    def updates(self, distribution, *infos):
+        service = self.packagekit()
+        service.single = [(info, f'p{i};1;x86_64;R', '') for i, info in enumerate(infos)]
+        service.delays['GetUpdates Finished'] = 2    # the program looks at the busy page first
+        texts = self.show('list', distribution=distribution)
+        service.release()
+        self.assertEqual(texts.pop('why'), '')
+        return [texts.pop('head'), int(texts.pop('chosen')),
+                [value for key, value in texts.items() if not key.startswith('row')],
+                [value for key, value in texts.items() if key.startswith('row')]]
+
+    def test_important(self):
+        """Solus says which ones are."""
+        self.assertEqual(self.updates('solus', NORMAL, SECURITY, NORMAL),
+                         ['3 updates are available', 3,
+                          ['1 important update', '2 optional updates', '1 important, 2 optional'],
+                          ['Important updates (1)', 'p1', 'Optional updates (2)', 'p0', 'p2']])
+
+    def test_plain(self):
+        """One list, without "0 important", if none is or PackageKit cannot tell."""
+        for distribution, infos in (('solus', (NORMAL, NORMAL)), ('ubuntu debian', (BUGFIX, BUGFIX)),
+                                    ('ubuntu debian', (BUGFIX, SECURITY))):
+            with self.subTest(distribution, infos=infos):
+                self.assertEqual(self.updates(distribution, *infos),
+                                 ['2 updates are available', 0, ['View available updates', '2 updates'], ['p0', 'p1']])
 
 
 if __name__ == '__main__':

@@ -654,7 +654,7 @@ const (
 
 // linuxUpdate has "Linux Update" in the Control Panel, under System and
 // Security (category 5) as Windows Update is on Windows, while there is a
-// PackageKit; it is looked for again at each login. It is a folder of our own
+// PackageKit that lists updates; it is looked for again at each login. It is a folder of our own
 // (a shell namespace extension), which opens in the Control Panel's window.
 func linuxUpdate(p *prefix) {
 	bridge := filepath.Join(winerun.Root(), ".local/bridge")

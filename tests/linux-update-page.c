@@ -5,6 +5,7 @@
  *   linux-update-page-test.exe check    the same while it checks: no second check
  *   linux-update-page-test.exe close    the page is closed after the click; then there is another
  *   linux-update-page-test.exe error    no click: how the page ends
+ *   linux-update-page-test.exe list     the same, and then page 2
  *
  * tests/linux_update_page.py makes the helper and PackageKit's stand-in, and
  * counts what PackageKit was asked. It prints the page's texts, and the exit
@@ -81,6 +82,34 @@ static void click_check(HWND page, int times)
     }
 }
 
+/* The texts of PAGE that can be seen, and the rows of its list. */
+static void print_page(HWND page)
+{
+    static const struct { int id; const char *name; } texts[] =
+        { { ID_IMPORTANT, "important" }, { ID_OPTIONAL, "optional" }, { ID_DETAIL, "detail" } };
+    HWND list = GetDlgItem(page, ID_LIST);
+    LVITEMW row = { 0 };
+    WCHAR text[256];
+    int i, count;
+
+    for (i = 0; i < (int)ARRAYSIZE(texts); i++)
+    {
+        HWND control = GetDlgItem(page, texts[i].id);
+        if (!control || !IsWindowVisible(control)) continue;
+        GetWindowTextW(control, text, ARRAYSIZE(text));
+        printf("%s=%ls\n", texts[i].name, text);
+    }
+    count = list ? (int)SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) : 0;
+    for (i = 0; i < count; i++)
+    {
+        row.pszText = text;
+        row.cchTextMax = ARRAYSIZE(text);
+        SendMessageW(list, LVM_GETITEMTEXTW, i, (LPARAM)&row);
+        printf("row%d=%ls\n", i, text);
+    }
+    if (list) printf("chosen=%d\n", (int)SendMessageW(list, LVM_GETNEXTITEM, -1, LVNI_SELECTED));
+}
+
 int wmain(int argc, WCHAR **argv)
 {
     const WCHAR *what = argc > 1 ? argv[1] : L"";
@@ -122,6 +151,14 @@ int wmain(int argc, WCHAR **argv)
     printf("head=%ls\n", text);
     GetDlgItemTextW(page, ID_WHY, text, ARRAYSIZE(text));
     printf("why=%ls\n", IsWindowVisible(GetDlgItem(page, ID_WHY)) ? text : L"");
+    if (!wcscmp(what, L"list"))
+    {
+        print_page(page);
+        DestroyWindow(page);
+        page = page_create(parent, &rect, PLACE_OPTIONAL, NULL, NULL, TRUE);
+        run_for(200);
+        print_page(page);
+    }
     DestroyWindow(parent);
     return failures;
 }

@@ -389,11 +389,12 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   `linux-update-folder.c` が explorer の開くフォルダー（IShellFolder と IShellView）、`linux-update-page.c` がページの中身です。
   Microsoft の公開の資料だけで書いていて、Windows Update のファイルは使いません。
 - 「システムとセキュリティ」と、すべての項目の一覧に出ます。`w4w win7 stage` がログインのたびに
-  `linux-update --installed`（D-Bus に PackageKit の名前があるかだけを尋ね、起動はしません）で確かめ、あれば 2 つのファイルを
+  `linux-update --installed` で確かめ、あれば 2 つのファイルを
   `C:\w7\bin` に置いて項目を登録し、無ければ登録を消します（`w4w/internal/win7/parts.go` の `linuxUpdate`）。
+  確かめるのは、D-Bus に PackageKit の名前があることと、その `Roles` に `GetUpdates` があることです（たとえば NixOS の PackageKit には無く、一覧を出せません）。
+  `Roles` を読むと PackageKit が起動することがあるので、待つのは 3 秒までで、答えが無ければ項目を出します。
   ログインの後で PackageKit を入れたときは、次のログインから出ます。ほかのシェルにはまだ入れていません。
-  すべてのユーザー用のインストール（`--all-users`）では、ログインのときに `stage` を動かさないので、項目の有無は `setup.sh` を実行したときに決まります
-  （今は XP のシェルだけのものなので、Windows 7 のこの項目にはまだ当てはまりません）。
+  すべてのユーザー用のインストール（`--all-users`）では、ログインのときに `stage` を動かさないので、項目の有無は `setup.sh` を実行したときに決まります。
 - explorer の中で動くので、ページは待ちません。別のスレッドが隣の `linux-update` を動かし、それが D-Bus で PackageKit に尋ねます
   （`GetUpdates`。「更新の確認」では先に `RefreshCache`）。やり取りは `linuxhelper.h` の依頼ファイルです。
   `interactive=false` を渡すので、パスワードは聞かれません。答えは 1 つで、開いているすべてのページが同じものを出します。
@@ -403,7 +404,12 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   そのため、よそから開いたページは空のページへ行って戻ります（`linux-update-folder.c` の `step`）。履歴には残りません。
   開いた直後に、ツールバーが一瞬だけ見えます。
 - PackageKit が security または critical とする更新を「重要な更新」、残りを「オプションの更新」に入れます。
-  前回の確認の日時は PackageKit の `GetTimeSinceAction`、「更新の対象」は `/etc/os-release` の `NAME` です。
+  重要な更新が 1 つも無ければ、分けずに 1 つの一覧にし、「重要 0 個」とは書きません。
+  Ubuntu と、それを元にしたもの（`/etc/os-release` の `ID` と `ID_LIKE`）では、いつも 1 つの一覧です。PackageKit の apt のバックエンドは
+  パッケージの最初の入手元しか見ないので、`-updates` にもあるセキュリティの更新を不具合の修正とし、一部だけを security とすることもあるためです。
+- `GetUpdates` は、更新に伴って入るもの、消えるもの、古い版に戻るもの、保留中のものも返すので（apt）、数えません。
+  それ以外はすべて更新とします。dnf5 は、アドバイザリの無い更新を「available」として返します。新しく入るものも同じ値なので、Fedora ではそれも数えます。
+- 前回の確認の日時は PackageKit の `GetTimeSinceAction`、「更新の対象」は `/etc/os-release` の `NAME` です。
 - 試験用に、`HKCU\Software\win4wine\LinuxUpdate` の `TestFile`（REG_SZ、ファイルのパス）があれば、PackageKit の代わりにその一覧を出します
   （書式は `session/linux-update.c` の先頭）。端末やログには失敗だけを書きます。`Debug`（REG_DWORD）が 1 なら、答えの初めの 200 文字も書きます。
 - 絵は `resources/linux-update*.svg` です。16～32 ピクセルは `-small.svg`、それより大きいものは

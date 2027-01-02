@@ -29,8 +29,15 @@ XML = '''<node><interface name="org.freedesktop.PackageKit">
 </interface><interface name="org.freedesktop.PackageKit.Transaction">
 <method name="SetHints"><arg type="as" direction="in"/></method>
 <method name="RefreshCache"><arg type="b" direction="in"/></method>
-<method name="GetUpdates"><arg type="t" direction="in"/></method></interface></node>'''
-LOW, NORMAL, IMPORTANT, SECURITY, CRITICAL = 3, 5, 7, 8, 26
+<method name="GetUpdates"><arg type="t" direction="in"/></method>
+</interface><interface name="org.freedesktop.DBus.Properties">
+<method name="Get"><arg type="s" direction="in"/><arg type="s" direction="in"/><arg type="v" direction="out"/></method>
+</interface></node>'''
+AVAILABLE, LOW, ENHANCEMENT, NORMAL, BUGFIX, IMPORTANT, SECURITY, CRITICAL = 2, 3, 4, 5, 6, 7, 8, 26
+# What the apt backend lists besides the updates: blocked, and to be installed,
+# removed, obsoleted and downgraded, before PackageKit 1.3.0 and since.
+NO_UPDATES = [9, 12, 13, 15, 20, 27, 28, 29, 30]
+GET_UPDATES, REFRESH_CACHE = 1 << 9, 1 << 13    # in Roles
 SUCCESS, FAILED = 1, 2
 NEVER = -1
 
@@ -41,6 +48,7 @@ class PackageKit:
     def __init__(self, address):
         self.calls, self.hints = [], []
         self.since = 3600
+        self.roles = GET_UPDATES | REFRESH_CACHE
         self.single, self.plural = [], []
         self.errors = {}    # {method: what goes wrong}
         self.vanish = False
@@ -50,6 +58,7 @@ class PackageKit:
             None, None)
         node = Gio.DBusNodeInfo.new_for_xml(XML)
         self.bus.register_object(PATH, node.interfaces[0], self.on_call, None, None)
+        self.bus.register_object(PATH, node.interfaces[2], self.on_call, None, None)
         self.bus.register_object(TRANSACTION, node.interfaces[1], self.on_call, None, None)
         self.name('RequestName', GLib.Variant('(su)', (NAME, 0)))
 
@@ -79,6 +88,9 @@ class PackageKit:
         elif method == 'GetTimeSinceAction':
             assert values.unpack() == (13,)
             invocation.return_value(GLib.Variant('(u)', (self.since,)))
+        elif method == 'Get':
+            assert values.unpack() == (NAME, 'Roles')
+            invocation.return_value(GLib.Variant('(v)', (GLib.Variant('t', self.roles),)))
         elif method == 'SetHints':
             self.hints.append(values.unpack()[0])
             invocation.return_value(None)
@@ -134,10 +146,10 @@ class LinuxUpdate(Bus):
         return subprocess.run([HELPER, *arguments], timeout=30, stderr=subprocess.PIPE, text=True,
                               env={**os.environ, 'DBUS_SYSTEM_BUS_ADDRESS': self.address})
 
-    def ask(self, *lines):
+    def ask(self, *lines, distribution='solus'):
         """The answer's first line, its values, and its updates; what it printed is in self.printed."""
         request, result = self.top / 'request', self.top / 'result'
-        request.write_text('\n'.join([*lines, f'result={result}', '']))
+        request.write_text('\n'.join([*lines, f'distribution={distribution}', f'result={result}', '']))
         done = self.run_helper(str(request))
         self.assertEqual(done.returncode, 0, done.stderr)
         self.printed = done.stderr
@@ -168,6 +180,51 @@ class LinuxUpdate(Bus):
         updates = self.ask('op=list')[2]
         self.assertEqual([update.split('|')[:2] for update in updates],
                          [['important', name] for name in 'abcde'] + [['other', name] for name in 'fg'])
+
+    def kinds(self, distribution):
+        return [update.split('|')[:2] for update in self.ask('op=list', distribution=distribution)[2]]
+
+    def test_ubuntu(self):
+        """No update is important there, also when PackageKit marks some: it does not see the others."""
+        service = self.packagekit()
+        service.plural = [(SECURITY << 16 | SECURITY, 'a;1;amd64;ubuntu-noble-security-main', ''),
+                          (BUGFIX << 16 | BUGFIX, 'b;1;amd64;ubuntu-noble-updates-main', ''),
+                          (CRITICAL, 'c;1;amd64;ubuntu-noble-updates-main', '')]
+        for distribution in ('ubuntu debian', 'linuxmint ubuntu debian'):
+            with self.subTest(distribution):
+                self.assertEqual(self.kinds(distribution), [['other', 'a'], ['other', 'b'], ['other', 'c']])
+        for distribution in ('debian', 'fedora', 'solus'):
+            with self.subTest(distribution):
+                self.assertEqual(self.kinds(distribution), [['important', 'a'], ['other', 'b'], ['important', 'c']])
+
+    def test_only_updates(self):
+        """Not what the updates bring or remove, nor what is held back."""
+        service = self.packagekit()
+        for form in ('single', 'plural'):
+            with self.subTest(form):
+                service.single, service.plural = [], []
+                setattr(service, form, [(info, f'no{info};1;amd64;R', '') for info in NO_UPDATES] +
+                        [(NORMAL, 'yes;1;amd64;R', '')])
+                self.assertEqual(self.ask('op=list')[2], ['other|yes|1|'])
+
+    def test_every_update(self):
+        """All that the backends call an update (PackageKit 1.2.8 to 1.4.1): dnf and dnf5
+        say "available" of one without an advisory, and how severe it is in the high bits."""
+        service = self.packagekit()
+        backends = {'ubuntu': [LOW, ENHANCEMENT, NORMAL, BUGFIX, SECURITY],
+                    'fedora': [AVAILABLE, ENHANCEMENT, NORMAL, BUGFIX, SECURITY],
+                    'solus': [NORMAL, SECURITY]}
+        for distribution, infos in backends.items():
+            for severity in (0, LOW, NORMAL, IMPORTANT, CRITICAL):
+                with self.subTest(distribution, severity=severity):
+                    service.plural = [(severity << 16 | info, f'p{info};1;x86_64;R', '') for info in infos]
+                    self.assertEqual([name for kind, name in self.kinds(distribution)], [f'p{info}' for info in infos])
+
+    def test_solus(self):
+        """The eopkg backend tells security updates apart: 5 and 8 are all it says."""
+        service = self.packagekit()
+        service.single = [(NORMAL, 'nano;8.1-1;x86_64;Solus', ''), (SECURITY, 'openssl;3.5-1;x86_64;Solus', '')]
+        self.assertEqual(self.kinds('solus'), [['other', 'nano'], ['important', 'openssl']])
 
     def test_check(self):
         service = self.packagekit()
@@ -254,10 +311,21 @@ class LinuxUpdate(Bus):
         self.assertEqual(self.run_helper('--installed').returncode, 1)
         service = self.packagekit()
         self.assertEqual(self.run_helper('--installed').returncode, 0)
+        service.roles = REFRESH_CACHE
+        self.assertEqual(self.run_helper('--installed').returncode, 1)
         self.assertEqual(service.calls, [])
 
+    def test_installed_slow(self):
+        """It counts as one that lists updates if it does not say so in time, and the login goes on."""
+        service = self.packagekit()
+        service.roles = 0
+        service.delays['Get'] = NEVER
+        start = time.monotonic()
+        self.assertEqual(self.run_helper('--installed').returncode, 0)
+        self.assertLess(time.monotonic() - start, 4)
+
     def test_installed_not_running(self):
-        """D-Bus can start it, and does not."""
+        """D-Bus starts it to ask; it counts also if that fails."""
         services = self.top / 'services'
         services.mkdir()
         (services / f'{NAME}.service').write_text(f'[D-BUS Service]\nName={NAME}\nExec=/bin/touch {self.top}/started\n')
@@ -272,7 +340,7 @@ class LinuxUpdate(Bus):
                                        stdout=subprocess.PIPE, text=True)
         self.address = self.daemon.stdout.readline().strip()
         self.assertEqual(self.run_helper('--installed').returncode, 0)
-        self.assertFalse((self.top / 'started').exists())
+        self.assertTrue((self.top / 'started').exists())
 
     def test_system(self):
         """The distribution's name, whatever else the answer says."""

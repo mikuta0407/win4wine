@@ -429,15 +429,18 @@ static void fill_list(const struct page *page)
 
     SendMessageW(list, WM_SETREDRAW, FALSE, 0);
     SendMessageW(list, LVM_DELETEALLITEMS, 0, 0);
-    for (part = 1; part >= 0; part--)
+    for (part = answer->important ? 1 : 0; part >= 0; part--)
     {
         int there = part ? answer->important : answer->count - answer->important;
 
-        wsprintfW(head, part ? T("重要な更新 (%d)", "Important updates (%d)")
-                             : T("オプションの更新 (%d)", "Optional updates (%d)"), there);
-        heading = add_row(page, head, L"", L"", TRUE);
-        if (part == (page->place == PLACE_IMPORTANT)) start = heading;
-        if (!there) add_row(page, T("なし", "None"), L"", L"", FALSE);
+        if (answer->important) /* else one plain list */
+        {
+            wsprintfW(head, part ? T("重要な更新 (%d)", "Important updates (%d)")
+                                 : T("オプションの更新 (%d)", "Optional updates (%d)"), there);
+            heading = add_row(page, head, L"", L"", TRUE);
+            if (part == (page->place == PLACE_IMPORTANT)) start = heading;
+            if (!there) add_row(page, T("なし", "None"), L"", L"", FALSE);
+        }
         for (i = 0; i < answer->count; i++)
             if (answer->updates[i].important == part)
                 add_row(page, answer->updates[i].name, answer->updates[i].version,
@@ -450,7 +453,7 @@ static void fill_list(const struct page *page)
     /* From the end back up, so that the heading that was asked for is the first row. */
     SendMessageW(list, LVM_ENSUREVISIBLE, SendMessageW(list, LVM_GETITEMCOUNT, 0, 0) - 1, FALSE);
     SendMessageW(list, LVM_ENSUREVISIBLE, start, FALSE);
-    SendMessageW(list, LVM_SETITEMSTATE, start + 1, (LPARAM)&chosen);
+    SendMessageW(list, LVM_SETITEMSTATE, answer->important ? start + 1 : 0, (LPARAM)&chosen);
 }
 
 /* The state ------------------------------------------------------------------- */
@@ -521,6 +524,8 @@ static void show_rows(const struct page *page)
     set_text(page, ID_FOR, text);
 }
 
+/* With no important update there is no word of important or optional ones: PackageKit
+ * cannot always tell (session/linux-update.c, security_unknown). */
 static void show_updates(struct page *page)
 {
     int important = page->answer->important, optional = page->answer->count - important;
@@ -528,7 +533,8 @@ static void show_updates(struct page *page)
 
     if (page->place != PLACE_MAIN)
     {
-        wsprintfW(text, T("重要 %d 個、オプション %d 個", "%d important, %d optional"), important, optional);
+        if (important) wsprintfW(text, T("重要 %d 個、オプション %d 個", "%d important, %d optional"), important, optional);
+        else wsprintfW(text, optional == 1 ? T("%d 個の更新", "%d update") : T("%d 個の更新", "%d updates"), optional);
         set_text(page, ID_DETAIL, text);
         fill_list(page);
         return;
@@ -542,7 +548,8 @@ static void show_updates(struct page *page)
                                        : T("%d 個の重要な更新", "%d important updates"), important);
         set_text(page, ID_IMPORTANT, text);
     }
-    if (optional)
+    if (!important) set_text(page, ID_OPTIONAL, T("利用できる更新を表示", "View available updates"));
+    else if (optional)
     {
         wsprintfW(text, optional == 1 ? T("%d 個のオプションの更新", "%d optional update")
                                       : T("%d 個のオプションの更新", "%d optional updates"), optional);
