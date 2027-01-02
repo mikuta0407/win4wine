@@ -354,6 +354,12 @@ static gboolean is(const char *a, const char *b)
     return !strcmp(a, b);
 }
 
+/* LogonUI shows the full name of an account that has one. */
+static const char *shown_name(const char *name, const char *full)
+{
+    return full && *full ? full : name;
+}
+
 W7Screen *w7_screen_new(W7Assets *assets, const char *user, const char *picture_path, const W7User *users, int count)
 {
     W7Screen *s = g_new0(W7Screen, 1);
@@ -361,11 +367,12 @@ W7Screen *w7_screen_new(W7Assets *assets, const char *user, const char *picture_
     if (count > 0) {
         s->users = g_new0(W7User, count);
         for (int i = 0; i < count; i++)
-            s->users[i] = (W7User){g_strdup(users[i].name), g_strdup(users[i].picture), users[i].logged_on};
+            s->users[i] = (W7User){g_strdup(users[i].name), g_strdup(users[i].picture), users[i].logged_on,
+                                   g_strdup(users[i].full)};
         s->count = count;
     } else {
         s->users = g_new0(W7User, 1);
-        s->users[0] = (W7User){g_strdup(user ? user : ""), g_strdup(picture_path), FALSE};
+        s->users[0] = (W7User){g_strdup(user ? user : ""), g_strdup(picture_path), FALSE, NULL};
         s->count = 1;
     }
     s->user = g_strdup(user ? user : "");
@@ -377,6 +384,9 @@ W7Screen *w7_screen_new(W7Assets *assets, const char *user, const char *picture_
         s->user = g_strdup(s->users[0].name);
         s->picture = g_strdup(s->users[0].picture);
     }
+    for (int i = 0; i < s->count && !s->full; i++)
+        if (!strcmp(s->users[i].name, s->user))
+            s->full = g_strdup(s->users[i].full);
     s->password = g_string_new(NULL);
     w7_set(s->focus, s->listing ? "tiles" : "password");
     s->caret = TRUE;
@@ -411,7 +421,9 @@ void w7_choose(W7Screen *s, int index)
 {
     g_free(s->user);
     g_free(s->picture);
+    g_free(s->full);
     s->user = g_strdup(s->users[index].name);
+    s->full = g_strdup(s->users[index].full);
     s->picture = g_strdup(s->users[index].picture);
     s->selected = index, s->listing = FALSE;
     g_string_truncate(s->password, 0);
@@ -449,6 +461,12 @@ void w7_set_status(W7Screen *s, gboolean welcome)
         s->status = w7_welcome_line(s->assets);
     /* Without the line: the chosen user's screen, its field and buttons gone */
     s->busy = welcome && !s->status;
+}
+
+void w7_set_wait(W7Screen *s)
+{
+    w7_set_status(s, FALSE);
+    s->status = w7_string(s->assets, W7_IDS_WAIT);
 }
 
 void w7_set_attention(W7Screen *s, gboolean attention)
@@ -978,7 +996,7 @@ static void draw_list(W7Screen *s, cairo_t *cr, int width, int height)
                                                           : hot ? LIST_HOT : LIST_NORMAL, FALSE);
         if (frame)
             paint(cr, frame->surface, r.x, r.y);
-        char *shown = fit(s, s->users[i].name, W7_FONT_SMALL, LIST_STEP);
+        char *shown = fit(s, shown_name(s->users[i].name, s->users[i].full), W7_FONT_SMALL, LIST_STEP);
         w7_text(s, cr, shown, W7_FONT_SMALL, r.x + floor_div(r.w, 2) - 500,
                 r.y + r.w + s->assets->metrics->list_name_y, NULL, 1000, -1);
         g_free(shown);
@@ -1136,7 +1154,7 @@ static void draw_attention(W7Screen *s, cairo_t *cr, int width, int height)
     g_free(line);
     if (s->locked) {
         line = w7_string(s->assets, W7_IDS_LOCKED_BY);
-        char **parts = g_strsplit(line, "%1", 2), *by = g_strjoinv(s->user, parts);
+        char **parts = g_strsplit(line, "%1", 2), *by = g_strjoinv(shown_name(s->user, s->full), parts);
         w7_text(s, cr, by, W7_FONT_SMALL, 0, y + LOCKED_BY_Y, NULL, width, -1);
         g_free(by);
         g_strfreev(parts);
@@ -1269,7 +1287,7 @@ cairo_surface_t *w7_render(W7Screen *s, int width, int height)
         if (frame)
             paint(cr, frame->surface, tile.x, tile.y);
         int name_y = tile.y + TILE_SIZE + m->name_y;
-        char *shown = fit(s, s->user, W7_FONT_LARGE, width - 2 * OPTIONS_PADDING);
+        char *shown = fit(s, shown_name(s->user, s->full), W7_FONT_LARGE, width - 2 * OPTIONS_PADDING);
         w7_text(s, cr, shown, W7_FONT_LARGE, m->name_x - 1, name_y, NULL, width, -1);
         g_free(shown);
         if (s->locked) {

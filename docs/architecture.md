@@ -612,6 +612,12 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   suite mask と、prefix の複数セッションのライセンスの値）、`WinStationDisconnect` が `lock-request` に `switch` と書き、
   セッションはロックしてから同じくログオン画面を出します。ログオン画面で同じ利用者が入り直すと、LightDM が logind の
   `UnlockSession` を呼び、`logind-watch` がそれを伝えてロック画面を閉じます（パスワードを 2 度聞きません。どのシェルでも）。
+  Windows 7 のロック画面は、ユーザーの切り替えでは自分の画面の代わりに「Please wait...」を出します（起動するときは
+  `--switch`、すでにあるものには標準入力の `switch`。自分の「ユーザーの切り替え」ボタンでも同じです）。ほかの VT が画面に出ると
+  黒くし、1.5 秒より後のキーやクリック、15 秒間 VT が変わらないとき、自分の VT に戻って 4 秒間 `unlock` が来ないときは、
+  ロック画面に戻ります。Windows 7 のセッションでは、`session/screen.c` がロックの音（`WindowsLogoff`。最初の `locked` のとき。
+  スクリーンセーバーの後ろの `behind` では鳴らしません）と、その音を鳴らしたロックを解除したときの音（`WindowsLogon`）を
+  `playsound.exe` で鳴らします。
   ReactOS のものは msgina の「コンピュータはロック中です」と、Ctrl+Alt+Del の後の「コンピュータをアンロックする」
   （`greeter/rosdialog.c`）です。パスワードはどれも PAM（`/etc/pam.d/win4wine-lock`。`greeter/install.sh` が入れます）が確かめます。
 - Win+L と `LockWorkStation`（`user32-lock-work-station-request`）はファイル `lock-request` でロックを頼みます。WM はロック画面の窓（`_WIN4WINE_LOCK`）を
@@ -630,7 +636,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - サウンド: XP と Windows 7 のセッションでは、supervisor が `playsound.exe`（`session/playsound.c`）でサウンド スキームの音を
   鳴らします。起動してから最初のログオン（カーネルの boot id を状態のフォルダの `boot-id` と比べます）は起動音（XP は
   `SystemStart`、Windows 7 は `imageres.dll` の起動音）、2 回目からは `WindowsLogon`、ログオフは `WindowsLogoff`、
-  シャットダウンと再起動は `SystemExit` です。メッセージ ボックスと MessageBeep は Wine の `message-beep-sound-scheme` がスキームの音
+  シャットダウンと再起動は `SystemExit` です（Windows 7 のロックと解除の音は上の「スクリーンセーバーとロック画面」）。メッセージ ボックスと MessageBeep は Wine の `message-beep-sound-scheme` がスキームの音
   （`SystemHand` など）にします。ReactOS の prefix にはスキームが無いので、ReactOS は X のベルのままです。
 - XP の部品: XP のセッションでは、`w4w extract` が利用者の CD から次のものも取り出し、`w4w extras` と
   `w4w xp-components` が入れます（LunaticOS から）。Jet 4.0 と ADO（データベースを使う XP の時代のプログラムのため）、

@@ -1,6 +1,6 @@
 /* Lock the Windows 7, the ReactOS or the Windows 2000 session behind that shell's own locked screen.
  *
- *   shell-lock --shell win7|reactos|win2k --assets DIR [--lang ja|en] [--grace SECONDS] [--behind]
+ *   shell-lock --shell win7|reactos|win2k --assets DIR [--lang ja|en] [--grace SECONDS] [--behind] [--switch]
  *   shell-lock --shell win7|reactos|win2k --assets DIR --render OUT.png [--size WxH] [--state STATE]
  *
  * The session supervisor runs it (session/screen.c) as it runs XP's
@@ -31,8 +31,10 @@
  * With --behind a screen saver is starting: the window waits unmapped until
  * the screen saver ends, which within --grace seconds of the start unlocks
  * without a password. Lines on stdin: yield (a screen saver starts over the
- * locked screen), saver-ended, lock (no grace period any more), unlock (the
- * display manager's logon screen let the user back in); on stdout:
+ * locked screen), saver-ended, lock (no grace period any more), switch (the
+ * logon screen for another user comes next: as --switch, Windows 7's "Please
+ * wait..." instead of the locked screen), unlock (the display manager's logon
+ * screen let the user back in); on stdout:
  * locked (it holds the keyboard and the pointer), behind. Exit status: 0
  * unlocked, 2 it cannot lock on this machine, any other: it failed.
  *
@@ -720,6 +722,7 @@ static const Shell *load(const char *name, const char *assets, const char *lang,
             char *picture = user_picture(), *text = NULL;
             w7 = w7_screen_new(a, user, picture, NULL, 0);
             w7->locked = TRUE;
+            w7->full = full_name();
             /* As the logon screen's setting, which the lock screen has none of its own for */
             g_file_get_contents(config, &text, NULL, NULL);
             w7->secure = w7_secure(text);
@@ -778,6 +781,18 @@ static Pixmap pixmap;
 static gboolean shown, grabbed, reported;
 static double started, grace, caret_at;
 
+/* Switch User in Windows 7: no lock page before the logon screen, nor on the
+ * way back. "Please wait..." until the logon screen's virtual terminal is on
+ * the monitor, then black: what shows for a moment when the user is back, until
+ * the session is unlocked. The screen is locked all the time; a key or a click
+ * brings the lock page, and so does a switch or an unlock that does not come. */
+#define SWITCH_DEAF 1.5      /* seconds: keys and buttons still held from the request */
+#define SWITCH_WAIT 15.0     /* for the logon screen to take over */
+#define RETURN_WAIT 4.0      /* back here, for the unlock */
+#define AWAY_CHECK 0.5
+static enum { STAY, LEAVING, AWAY, BACK } switching;
+static double switch_at, switch_check;   /* when this state began; when to look next */
+
 static void draw(void)
 {
     cairo_surface_t *surface = shell->render(width, height);
@@ -820,10 +835,82 @@ static gboolean caps_lock(void)
     return changed;
 }
 
-static void front(void)
+/* Whether another virtual terminal is on the monitor: the logon screen's. */
+static gboolean elsewhere(void)
+{
+    const char *own = g_getenv("XDG_VTNR");
+    char *active = NULL;
+    gboolean other = FALSE;
+    if (own && *own && g_file_get_contents("/sys/class/tty/tty0/active", &active, NULL, NULL)) {
+        char *mine = g_strdup_printf("tty%s", own);
+        other = strcmp(g_strstrip(active), mine) != 0;
+        g_free(mine);
+    }
+    g_free(active);
+    return other;
+}
+
+static void show_black(void)
+{
+    XSetWindowBackground(d, window, BlackPixel(d, DefaultScreen(d)));
+    XClearWindow(d, window);
+    XFlush(d);
+}
+
+static void switch_to(int state)
+{
+    switching = state;
+    switch_at = monotonic();
+    switch_check = switch_at + (state == LEAVING ? W7_WAIT_MS / 1000.0 : AWAY_CHECK);
+}
+
+static void switch_begin(void)
+{
+    if (!w7 || !shown)
+        return;
+    shell->reset();
+    w7_set_wait(w7);
+    switch_to(LEAVING);
+    draw();
+}
+
+static void switch_end(void)
+{
+    switching = STAY;
+    shell->reset();
+    caps_lock();
+    draw();
+}
+
+/* At switch_check. */
+static void switch_look(void)
+{
+    gboolean away = elsewhere();
+    double since = monotonic() - switch_at;
+    if (away && switching != AWAY) {
+        switch_to(AWAY);
+        show_black();
+    } else if (!away && switching == AWAY)
+        switch_to(BACK);
+    else if (!away && since > (switching == BACK ? RETURN_WAIT : SWITCH_WAIT))
+        switch_end();
+    else if (switching == LEAVING) {
+        shell->move();
+        draw();
+        switch_check = monotonic() + W7_WAIT_MS / 1000.0;
+    } else
+        switch_check = monotonic() + AWAY_CHECK;
+}
+
+/* LEAVE: for Switch User, with its picture from the first moment. */
+static void front(gboolean leave)
 {
     shell->reset();
     caps_lock();
+    if (leave && w7) {
+        w7_set_wait(w7);
+        switch_to(LEAVING);
+    }
     draw();
     XMapWindow(d, window);
     XRaiseWindow(d, window);
@@ -833,6 +920,7 @@ static void front(void)
 
 static void behind(void)
 {
+    switching = STAY;
     ungrab();
     XUnmapWindow(d, window);
     XFlush(d);
@@ -854,7 +942,8 @@ static void switch_user(void)
                        NULL, &error)) {
         log_line("cannot run dm-tool: %s", error->message);
         g_error_free(error);
-    }
+    } else
+        switch_begin();
     g_free(tool);
 }
 
@@ -900,8 +989,11 @@ static gboolean act(Action action)
         shell->wrong();
     } else if (action == WRONG)
         shell->wrong();
-    else if (action == SWITCH)
+    else if (action == SWITCH) {
         switch_user();
+        if (switching)
+            return FALSE;
+    }
     draw();
     return FALSE;
 }
@@ -917,7 +1009,7 @@ static void on_signal(int number)
     }
 }
 
-static int run(gboolean start_behind)
+static int run(gboolean start_behind, gboolean start_switching)
 {
     int input = STDIN_FILENO;
     gboolean saver_ended = FALSE;
@@ -926,13 +1018,18 @@ static int run(gboolean start_behind)
     if (start_behind)
         report("behind");
     else
-        front();
+        front(start_switching);
     for (;;) {
         while (XPending(d)) {
             XEvent e;
             XNextEvent(d, &e);
             if (!shown)
                 continue;
+            if (switching && e.type != VisibilityNotify) {
+                if ((e.type == KeyPress || e.type == ButtonPress) && monotonic() - switch_at > SWITCH_DEAF)
+                    switch_end();
+                continue;
+            }
             Action action = NOTHING;
             if (e.type == KeyPress) {
                 unsigned int character, state = e.xkey.state;
@@ -965,18 +1062,21 @@ static int run(gboolean start_behind)
                 return 0;
         }
         double now = monotonic();
-        if (shown && now >= caret_at) {
+        if (switching && now >= switch_check)
+            switch_look();
+        if (shown && !switching && now >= caret_at) {
             caret_at = now + CARET_BLINK;
             if (shell->caret_shown()) {
                 shell->set_caret(!shell->caret());
                 draw();
             }
         }
-        if (shown && shell->due && now >= shell->due()) {
+        if (shown && !switching && shell->due && now >= shell->due()) {
             shell->tick(width, height);
             draw();
         }
-        double wait = MAX(0.0, (shown && shell->due ? MIN(caret_at, shell->due()) : caret_at) - now);
+        double wait = MAX(0.0, (switching ? switch_check
+                                : shown && shell->due ? MIN(caret_at, shell->due()) : caret_at) - now);
         if (shown && !grabbed)
             wait = MIN(wait, GRAB_RETRY);
         struct pollfd fds[3] = {{ConnectionNumber(d), POLLIN, 0}, {signal_pipe[0], POLLIN, 0}, {input, POLLIN, 0}};
@@ -1010,8 +1110,10 @@ static int run(gboolean start_behind)
                 else if (!strcmp(line, "lock")) {
                     grace = 0;
                     if (!shown)
-                        front();
-                } else if (!strcmp(line, "unlock")) {
+                        front(FALSE);
+                } else if (!strcmp(line, "switch") && !switching)
+                    switch_begin();
+                else if (!strcmp(line, "unlock")) {
                     g_free(line);
                     return 0;
                 }
@@ -1021,7 +1123,7 @@ static int run(gboolean start_behind)
                 saver_ended = FALSE;
                 if (monotonic() - started < grace)
                     return 0;
-                front();
+                front(FALSE);
             }
         }
     }
@@ -1032,7 +1134,7 @@ int main(int argc, char **argv)
     char *shell_name = NULL, *assets = NULL, *lang = NULL, *render_file = NULL, *size = NULL, *state = NULL,
          *user_option = NULL, *config = NULL, *problem = NULL;
     int dpi = 96;
-    gboolean start_behind = FALSE;
+    gboolean start_behind = FALSE, start_switching = FALSE;
     GOptionEntry entries[] = {
         {"shell", 0, 0, G_OPTION_ARG_STRING, &shell_name, "win7, reactos or win2k", "SHELL"},
         {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets, "the shell's extracted files", "DIR"},
@@ -1040,6 +1142,7 @@ int main(int argc, char **argv)
         {"dpi", 0, 0, G_OPTION_ARG_INT, &dpi, "not used: the screens are drawn at 96 DPI", "N"},
         {"grace", 0, 0, G_OPTION_ARG_DOUBLE, &grace, "seconds in which the screen saver's end unlocks", "SECONDS"},
         {"behind", 0, 0, G_OPTION_ARG_NONE, &start_behind, "a screen saver is starting", NULL},
+        {"switch", 0, 0, G_OPTION_ARG_NONE, &start_switching, "Windows 7: the logon screen comes next", NULL},
         {"render", 0, 0, G_OPTION_ARG_FILENAME, &render_file, "draw STATE into a PNG file", "OUT.png"},
         {"size", 0, 0, G_OPTION_ARG_STRING, &size, "the size to draw (1024x768)", "WxH"},
         {"state", 0, 0, G_OPTION_ARG_STRING, &state, "locked, unlock or wrong", "STATE"},
@@ -1119,7 +1222,7 @@ int main(int argc, char **argv)
     started = monotonic();
     caret_at = started + CARET_BLINK;
 
-    int status = run(start_behind);
+    int status = run(start_behind, start_switching);
     xwin_restore_key_help(d);
     ungrab();
     XDestroyWindow(d, window);

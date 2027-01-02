@@ -15,7 +15,7 @@ enum {
     W7_IDS_PASSWORD = 13001, W7_IDS_WRONG = 11601, W7_IDS_OK = 12125, W7_IDS_SWITCH_USER = 12123,
     W7_IDS_LOCKED = 13019, W7_IDS_LOGGED_ON = 13007, W7_IDS_CAPS_LOCK = 11403, W7_IDS_CANCEL = 12124,
     /* Ctrl+Alt+Delete first: to log on, to unlock, and who locked the computer ("%1 is logged on.") */
-    W7_IDS_PRESS_LOGON = 12007, W7_IDS_PRESS_UNLOCK = 12002, W7_IDS_LOCKED_BY = 12005,
+    W7_IDS_PRESS_LOGON = 12007, W7_IDS_PRESS_UNLOCK = 12002, W7_IDS_LOCKED_BY = 12005, W7_IDS_WAIT = 12001,
     /* The tooltips of the buttons along the bottom */
     W7_IDS_TIP_ACCESSIBILITY = 12122, W7_IDS_TIP_SHUTDOWN = 12128, W7_IDS_TIP_MORE = 12131,
     /* The shutdown options' menu: authui's names of the actions */
@@ -51,6 +51,7 @@ cairo_surface_t *w7_background(W7Assets *assets, int width, int height);
 typedef struct {
     char *name, *picture;   /* picture: a path, or NULL */
     gboolean logged_on;     /* has a session: "Logged on" below the name */
+    char *full;             /* the full name, which is shown; NULL: the name */
 } W7User;
 
 /* A menu's item: an action (NULL for a separator) and its text. */
@@ -67,6 +68,7 @@ typedef struct {
     W7User *users;
     int count;
     char *user, *picture;     /* the chosen user (picture: NULL for Windows 7's default) */
+    char *full;               /* and the full name, which is shown; NULL: USER */
     gboolean listing;         /* the users to choose from */
     int selected;             /* the listed user with the selection */
     Scroll scroll;            /* the list's */
@@ -130,6 +132,8 @@ cairo_surface_t *w7_status(W7Screen *screen, int width, int height, const char *
 void w7_draw_wait(W7Screen *screen, cairo_t *cr, Rect wait, gint64 phase);
 /* "Welcome" instead of the screen, or the screen again. */
 void w7_set_status(W7Screen *screen, gboolean welcome);
+/* LogonUI's "Please wait..." in the same way, before another user's logon screen; ends with w7_set_status(FALSE). */
+void w7_set_wait(W7Screen *screen);
 /* "Welcome" in the user's language (winlogon.exe.mui), or NULL without that file. */
 char *w7_welcome_line(const W7Assets *assets);
 /* TEXT in authui's font NUMBER at X, Y (centred in CENTER_WIDTH when that is

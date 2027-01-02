@@ -369,7 +369,7 @@ class Greeter(screens.Greeter):
         super().setUp()
         # Not in name order: the greeter sorts them.
         self.fake = {'users': [{'name': 'ben', 'password': 'b pw', 'session': 'xp-shell'},
-                               {'name': 'Anna', 'display': 'Anna Lee', 'password': 'apw',
+                               {'name': 'Anna', 'password': 'apw',
                                 'session': 'windows7-shell-wayland'}],
                      'sessions': ['windows7-shell', 'windows7-shell-wayland', 'xp-shell'], 'default': 'windows7-shell',
                      'can_suspend': True}
@@ -424,6 +424,21 @@ class Greeter(screens.Greeter):
         self.logged(['session Anna windows7-shell-wayland'])
         # The background stays on the root window while the session starts.
         self.assertIn('ESETROOT_PMAP_ID(PIXMAP)', self.tool('xprop', '-root'))
+
+    def test_full_names(self):
+        """The full name is shown; the order is by login name, which the session is started for."""
+        self.start(users=[{'name': 'zed', 'display': 'Adam Brown', 'password': 'z'},
+                          {'name': 'amy', 'display': 'Zoe Young', 'password': 'a'},
+                          {'name': 'ben', 'password': 'b'}])
+        # w7-render draws a user's name: here the one that is to be shown.
+        self.users = [['Zoe Young', None], ['ben', None], ['Adam Brown', None]]
+        self.check('full-list', focus='tiles', selected=0)
+        self.xdo('key', 'End', 'Return')
+        self.check('full-user', user='Adam Brown')
+        self.xdo('type', 'z')
+        self.xdo('key', 'Return')
+        self.assertEqual(self.greeter.wait(timeout=10), 0)
+        self.logged(['session zed windows7-shell'])
 
     def test_many_users(self):
         names = [f'user{i:02}' for i in range(26)] + ['w' * 60]

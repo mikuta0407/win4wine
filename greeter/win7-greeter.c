@@ -553,7 +553,7 @@ static void begin(void)
     const char *hint = ldm_select_user_hint(), *name = "", *picture = NULL;
     for (int i = 0; i < account_count; i++) {
         const LdmUser *u = &g_array_index(sorted, LdmUser, i);
-        listed[i] = (W7User){u->name, u->image, u->logged_in};
+        listed[i] = (W7User){u->name, u->image, u->logged_in, u->display};
         if (hint && !strcmp(hint, u->name))
             name = u->name, picture = u->image;
     }

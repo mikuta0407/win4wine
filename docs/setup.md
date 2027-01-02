@@ -257,6 +257,17 @@ export WINEPREFIX=$PWD/.local/shared WINE=$PWD/.local/wine-install/bin/wine
 ~/.local/bin/win4wine-wine 'C:\xp\linux-apps\win4wine-settings.exe'
 ```
 
+## ログオン画面の Ctrl+Alt+Delete（Windows 7）
+
+Windows 7 のログオン画面で、先に Ctrl+Alt+Delete を押すようにするには、`--greeter` で入れた
+`/etc/win4wine/win7-greeter.json` の `"ctrl_alt_del"` を `true`、やめるには `false` にします。`setup.sh` のオプションはありません。
+
+```sh
+sudo sed -i 's/"ctrl_alt_del": false/"ctrl_alt_del": true/' /etc/win4wine/win7-greeter.json
+```
+
+ロック画面も同じ設定に従います（[windows7.md](windows7.md)）。`greeter/install.sh --win7` をもう一度実行しても、値は引き継がれます。
+
 ## ファイルのアクセス権（XP）
 
 XP でファイルやフォルダのアクセス権を変更すると、Linux のアクセス権（POSIX ACL とモード）も変わります。「共有」タブや「このフォルダをプライベートにする」などが該当します。反対に、Linux の `chmod` などで変更した内容は、XP の表示にも反映されます。

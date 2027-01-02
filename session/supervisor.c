@@ -1379,11 +1379,21 @@ static void start_guard(void)
     char **saver = strv_new(S.wine, NULL);
     char **idle_command = S.screen_saver && idle_ok ? strv_new(idle, NULL) : NULL;
     char **agent = agent_command();
+    /* As Windows 7: the logoff sound at a lock and at Switch User, the logon
+     * sound when the user is back from either. */
+    char *player = bridge("playsound.exe");
+    bool sounds = S.win7 && is_file(player);
+    char **lock_sound = sounds ? strv_new(S.wine, player, "WindowsLogoff", NULL) : NULL;
+    char **unlock_sound = sounds ? strv_new(S.wine, player, "WindowsLogon", NULL) : NULL;
+    g_free(player);
     ScreenConfig c = { .prefix = S.prefix, .ipc = S.ipc, .logs = S.state, .env = S.env, .saver_command = saver,
                        .idle_command = idle_command, .lock_command = lock, .logind_command = logind,
-                       .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .win7 = S.win7, .batteries = -1 };
+                       .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .win7 = S.win7,
+                       .lock_sound_command = lock_sound, .unlock_sound_command = unlock_sound, .batteries = -1 };
     S.guard = screen_new(&c);
     screen_start(S.guard);
+    g_strfreev(lock_sound);
+    g_strfreev(unlock_sound);
     g_strfreev(saver);
     g_strfreev(idle_command);
     g_strfreev(agent);

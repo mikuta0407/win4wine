@@ -58,7 +58,7 @@ int main(int argc, char **argv)
             Json *name = u->items->pdata[0], *picture = u->items->pdata[1];
             W7User user = {name->type == J_STRING ? name->string : "",
                            picture->type == J_STRING ? picture->string : NULL,
-                           u->items->len > 2 && ((Json *)u->items->pdata[2])->boolean};
+                           u->items->len > 2 && ((Json *)u->items->pdata[2])->boolean, NULL};
             g_array_append_val(users, user);
         }
     Json *picture = json_get(state, "picture");

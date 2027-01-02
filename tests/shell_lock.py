@@ -9,6 +9,10 @@ went; here each state must draw, and the states must differ where the screen
 does. It runs .local/bridge/shell-lock (bridge-wm/build.sh). The logon screen's
 configuration (--config) and passwd, which says whether the user has a
 password, are the tests' own.
+
+Switch User is tried on an X server of its own (Xvfb, with xdotool and
+ImageMagick), where the lock screen is set up (/etc/pam.d/win4wine-lock); no
+password is typed and dm-tool is not run.
 """
 import hashlib
 import os
@@ -16,7 +20,11 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent / 'lib'))
+import screens  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = str(ROOT / '.local/bridge/shell-lock')
@@ -108,6 +116,74 @@ class Render(unittest.TestCase):
                                   text=True, env=dict(os.environ, XDG_CACHE_HOME=directory))
             self.assertEqual(done.returncode, 2)
             self.assertIn('/etc/pam.d/win4wine-lock is missing', done.stderr)
+
+@unittest.skipUnless(screens.TOOLS, 'no Xvfb, xdotool or ImageMagick')
+@unittest.skipUnless(Path('/etc/pam.d/win4wine-lock').is_file(), 'the lock screen is not set up on this computer')
+class SwitchUser(screens.Display):
+    """Windows 7's "Please wait..." instead of the lock page, until a key."""
+
+    def start(self, *options):
+        bin_ = self.dir / 'bin'
+        bin_.mkdir(exist_ok=True)
+        for name, line in (('passwd', 'echo "$2 P 01/01/2027 0 99999 7 -1"'), ('dm-tool', 'exit 0')):
+            (bin_ / name).write_text(f'#!/bin/sh\n{line}\n')
+            (bin_ / name).chmod(0o755)
+        env = dict(self.env, PATH=f'{bin_}:{os.environ["PATH"]}', XDG_CACHE_HOME=str(self.dir / 'cache'))
+        env.pop('XDG_VTNR', None)  # no look at the computer's virtual terminals
+        lock = subprocess.Popen([LOCK, '--shell', 'win7', '--assets', str(ASSETS['win7']), '--lang', 'en',
+                                 '--config', str(self.dir / 'none.json'), *options], env=env, text=True,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.addCleanup(lock.stdin.close)
+        self.addCleanup(lock.stdout.close)
+        self.addCleanup(self.stop, lock)
+        self.assertEqual(lock.stdout.readline(), 'locked\n')
+        return lock
+
+    def picture(self):
+        return screens.pixels(self.shown('now'))
+
+    def page(self):
+        """The lock page, with and without the caret."""
+        found = []
+        for _ in range(8):
+            now = self.picture()
+            if now not in found:
+                found.append(now)
+            time.sleep(0.15)
+        return found
+
+    def send(self, lock, word):
+        lock.stdin.write(word + '\n')
+        lock.stdin.flush()
+        time.sleep(0.4)
+
+    def unlock(self, lock):
+        self.send(lock, 'unlock')
+        self.assertEqual(lock.wait(timeout=10), 0)
+
+    def shows_page(self, page, wanted=True):
+        # Not assertIn: it would print the pictures.
+        self.assertEqual(self.picture() in page, wanted, 'the lock page is' + (' not' if wanted else '') + ' shown')
+
+    def test_switch(self):
+        lock = self.start()
+        time.sleep(0.5)
+        page = self.page()
+        self.unlock(lock)
+
+        lock = self.start('--switch')
+        self.xdo('key', 'a')  # still held from the request: nothing
+        self.shows_page(page, False)
+        time.sleep(1.5)
+        self.xdo('key', 'a')
+        self.shows_page(page)  # and the key is not in the password field
+        # The same for a lock screen that is there already.
+        self.send(lock, 'switch')
+        self.shows_page(page, False)
+        time.sleep(1.5)
+        self.xdo('key', 'a')
+        self.shows_page(page)
+        self.unlock(lock)
 
 
 if __name__ == '__main__':

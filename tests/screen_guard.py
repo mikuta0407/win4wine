@@ -10,6 +10,7 @@ which agent and lock screen the supervisor starts.
 import os
 from pathlib import Path
 import select
+import shutil
 import signal
 import struct
 import sys
@@ -135,7 +136,11 @@ class Guard(unittest.TestCase):
                              f'"ScreenSaveTimeOut"="{timeout}"\n"ScreenSaverIsSecure"="{secure}"\n' + power)
         temporary.replace(target)
 
-    def start(self, lock=True, logind=False, standby=False, agent=None, win7=False, power_supply=None):
+    def sound(self, word):
+        return ['/bin/sh', '-c', f'echo {word} >> "$0"', str(self.root / 'fake/sounds')]
+
+    def start(self, lock=True, logind=False, standby=False, agent=None, win7=False, power_supply=None,
+              sounds=False):
         if agent:
             (self.root / 'fake/agent.mode').write_text(agent)
         self.guard = screen.Screen(
@@ -144,7 +149,8 @@ class Guard(unittest.TestCase):
             lock_command=self.fake('lock') if lock else None,
             logind_command=self.fake('logind') if logind else None, dpms=0, standby=standby,
             agent_command=[sys.executable, str(self.root / 'agent.py'), str(self.root / 'fake')] if agent else None,
-            win7=win7, power_supply=power_supply)
+            win7=win7, power_supply=power_supply, lock_sound_command=self.sound('lock') if sounds else None,
+            unlock_sound_command=self.sound('unlock') if sounds else None)
         self.guard.start()
         if agent and not agent.startswith('exit'):
             self.pump(lambda: self.read('agent.args'))
@@ -176,9 +182,20 @@ class Guard(unittest.TestCase):
         temporary.write_text(''.join(line + '\n' for line in lines))
         temporary.replace(self.root / 'fake' / f'{role}.ctl')
 
-    def request(self):
+    def dm_tool(self):
+        """A stand-in for dm-tool, and nothing else on PATH: the computer's must never run."""
+        bin_ = self.root / 'bin'
+        bin_.mkdir()
+        (bin_ / 'dm-tool').write_text(f'#!/bin/sh\necho "$*" >> {self.root}/fake/dm-tool\n')
+        (bin_ / 'dm-tool').chmod(0o755)
+        path = os.environ['PATH']
+        os.environ['PATH'] = str(bin_)
+        self.addCleanup(os.environ.__setitem__, 'PATH', path)
+        self.assertEqual(shutil.which('dm-tool'), str(bin_ / 'dm-tool'))
+
+    def request(self, word='lock'):
         temporary = self.root / 'ipc/lock-request.tmp'
-        temporary.write_text('lock\n')
+        temporary.write_text(word + '\n')
         temporary.replace(self.root / 'ipc/lock-request')
 
     @property
@@ -291,6 +308,73 @@ class Guard(unittest.TestCase):
         self.tell('lock', 'exit 2')
         self.pump(lambda: self.read('lock.args') and self.guard.lock is None)
         self.assertFalse(self.locked)
+
+    def test_win7_switch_user(self):
+        self.dm_tool()
+        self.start(win7=True)
+        self.request('switch')
+        self.pump(lambda: self.read('lock.args') == ['--grace 0 --switch'])
+        self.assertEqual(self.read('dm-tool'), [], 'only once the screen is locked')
+        self.tell('lock', 'say locked')
+        self.pump(lambda: self.read('dm-tool') == ['switch-to-greeter'])
+
+    def test_switch_user_elsewhere(self):
+        self.dm_tool()
+        self.start()
+        self.request('switch')
+        self.pump(lambda: self.read('lock.args') == ['--grace 0'])
+        self.tell('lock', 'say locked')
+        self.pump(lambda: self.read('dm-tool') == ['switch-to-greeter'])
+        self.settle()
+        self.assertEqual(self.read('lock.in'), [])
+
+    def test_win7_switch_user_when_locked(self):
+        self.dm_tool()
+        self.start(win7=True)
+        self.request()
+        self.pump(lambda: self.read('lock.args') == ['--grace 0'])
+        self.tell('lock', 'say locked')
+        self.request('switch')
+        self.pump(lambda: self.read('lock.in') == ['lock', 'switch'])
+        self.pump(lambda: self.read('dm-tool') == ['switch-to-greeter'])
+
+    def test_lock_sounds(self):
+        self.start(win7=True, sounds=True)
+        for count in (1, 2):
+            self.request()
+            self.pump(lambda: len(self.read('lock.args')) == count)
+            self.assertEqual(len(self.read('sounds')), 2 * count - 2, 'not before it is locked')
+            self.tell('lock', 'say locked')
+            self.pump(lambda: self.read('sounds') == ['lock', 'unlock'] * (count - 1) + ['lock'])
+            self.tell('lock', 'exit 0')
+            self.pump(lambda: self.read('sounds') == ['lock', 'unlock'] * count)
+
+    def test_no_sound_behind_a_screen_saver(self):
+        self.registry(secure='1')
+        self.start(win7=True, sounds=True)
+        self.tell('idle', 'say idle')
+        self.pump(lambda: self.read('lock.args') == ['--grace 5 --behind'])
+        self.tell('lock', 'say behind')
+        self.tell('saver', 'exit 0')
+        self.pump(lambda: self.read('lock.in') == ['saver-ended'])
+        self.tell('lock', 'exit 0')  # within the grace period
+        self.pump(lambda: not self.locked)
+        self.settle()
+        self.assertEqual(self.read('sounds'), [])
+
+    def test_one_lock_sound_when_started_again(self):
+        self.start(win7=True, sounds=True)
+        self.request()
+        self.pump(lambda: self.read('lock.args'))
+        self.tell('lock', 'say locked')
+        self.pump(lambda: self.read('sounds') == ['lock'])
+        self.tell('lock', 'exit 1')
+        self.pump(lambda: len(self.read('lock.args')) == 2)
+        self.tell('lock', 'say locked')
+        self.settle()
+        self.assertEqual(self.read('sounds'), ['lock'])
+        self.tell('lock', 'exit 0')
+        self.pump(lambda: self.read('sounds') == ['lock', 'unlock'])
 
     def test_no_lock_screen(self):
         self.registry(secure='1')

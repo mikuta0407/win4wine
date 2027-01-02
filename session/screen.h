@@ -25,6 +25,8 @@ typedef struct {
     int dpms;
     bool standby;
     bool win7;
+    char **lock_sound_command;      /* run when the screen is locked; NULL for none */
+    char **unlock_sound_command;    /* and when the user is back */
     int batteries;          /* -1: as the machine says; 0/1 for tests */
     const char *power_supply; /* NULL: /sys/class/power_supply; another for tests */
 } ScreenConfig;
