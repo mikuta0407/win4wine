@@ -174,6 +174,16 @@ char *w7_string(const W7Assets *a, guint32 number)
     return res_string(a->strings, number);
 }
 
+gboolean w7_japanese(const W7Assets *a)
+{
+    GArray *languages = res_languages(a->strings, RT_STRING);
+    gboolean found = FALSE;
+    for (guint i = 0; i < languages->len; i++)
+        found = found || g_array_index(languages, guint32, i) == 0x411;
+    g_array_unref(languages);
+    return found;
+}
+
 char *w7_file(const W7Assets *a, const char *name)
 {
     /* Installed, the MUI files are in a folder of their language; extracted, below system32. */

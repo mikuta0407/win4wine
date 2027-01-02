@@ -14,8 +14,8 @@
  *                    asked for in DIR/lock-request as Win+L does
  *   Log Off...       msgina's "Log Off Windows" (2250), then the session ends
  *   Shut Down...     msgina's Shut Down dialog with the session's choices
- *   Change Password  passwd in a terminal (Windows 2000's own dialog is not
- *                    drawn: the password is Linux's)
+ *   Change Password  on XP, msgina's Change Password dialog, which changes the
+ *                    Linux password through passwd; else passwd in a terminal
  *   Task Manager     Wine's, as other shells' Ctrl+Alt+Delete
  *   Cancel           back to the desktop
  *
@@ -25,6 +25,10 @@
  * prefix's (win2k-shell.json's "assets" and "lang"). For tests: --assets DIR
  * [--lang LANG] stands for them, and --render OUT.png --size WxH [--page
  * security|logoff|shutdown] draws the dialog without a display.
+ *
+ * --xp --assets DIR is XP's with its Welcome screen turned off (the WM runs it
+ * so): XP's msgina over the user's desktop (WINEPREFIX's wallpaper), and Task
+ * Manager instead when it has no such dialog.
  *
  * bridge-wm/build.sh builds it into .local/bridge/win2k-security. */
 #define _GNU_SOURCE
@@ -39,7 +43,9 @@
 #include <X11/Xlib.h>
 #include <X11/Xutil.h>
 
+#include "passwd.h"
 #include "w2kdialog.h"
+#include "wallpaper.h"
 #include "xwin.h"
 
 #define NAME "win2k-security"
@@ -51,6 +57,8 @@ static XwinFrame frame;
 static int width, height;
 static char *ipc;
 static GMainLoop *loop;
+static gboolean xp;
+static gboolean changed_password;   /* the message box says so: OK goes back */
 
 /* DATA into DIR/NAME through a temporary file, as the WM writes there. */
 static gboolean write_ipc(const char *name, const char *data)
@@ -102,12 +110,55 @@ static void leave(void)
 
 static void go(W2kPage page, guint32 focus)
 {
-    screen->page = page;
-    if (page != W2K_SECURITY)
-        w2k_place(screen, page);
-    screen->focus = focus;
-    screen->pressed = 0;
+    /* What Windows Security opens shows over it. */
+    if (page == W2K_SECURITY && screen->under == W2K_SECURITY)
+        w2k_close_over(screen, focus);
+    else if (screen->page == W2K_SECURITY && page != W2K_SECURITY)
+        w2k_open_over(screen, page, focus);
+    else
+        w2k_turn_to(screen, page, focus);
     screen->combo_open = FALSE;
+}
+
+static void clear_passwords(void)
+{
+    for (int i = 0; i < 3; i++) {
+        memset(screen->change[i]->str, 0, screen->change[i]->len);
+        g_string_truncate(screen->change[i], 0);
+    }
+}
+
+static void draw(void);
+
+static void try_change(void)
+{
+    W2kScreen *s = screen;
+    char *problem = NULL;
+    if (strcmp(s->change[1]->str, s->change[2]->str)) {
+        w2k_set_message(s, "Change Password",
+                        "The two new passwords differ.");
+        g_string_truncate(s->change[1], 0);
+        g_string_truncate(s->change[2], 0);
+        s->focus = W2K_IDC_NEW_PASSWORD;
+        return;
+    }
+    draw();   /* XP greys nothing meanwhile */
+    changed_password = password_change(s->change[0]->str, s->change[1]->str, &problem);
+    if (changed_password)
+        w2k_set_information(s, "Change Password", "The password is changed.");
+    else
+        w2k_set_message(s, "Change Password", problem);
+    g_free(problem);
+    clear_passwords();
+    s->focus = W2K_IDC_OLD_PASSWORD;
+}
+
+static void close_message(void)
+{
+    w2k_set_message(screen, NULL, NULL);
+    if (changed_password)
+        go(W2K_SECURITY, W2K_IDC_CHANGE_PASSWORD);
+    changed_password = FALSE;
 }
 
 static void activate(guint32 id)
@@ -126,8 +177,13 @@ static void activate(guint32 id)
             go(W2K_SHUTDOWN, W2K_IDC_ACTION);
             break;
         case W2K_IDC_CHANGE_PASSWORD:
-            change_password();
-            leave();
+            if (xp && w2k_has_password_page(s)) {
+                clear_passwords();
+                go(W2K_PASSWORD, W2K_IDC_OLD_PASSWORD);
+            } else {
+                change_password();
+                leave();
+            }
             break;
         case W2K_IDC_TASK_MANAGER:
             tell_proxy("task-manager");
@@ -137,8 +193,12 @@ static void activate(guint32 id)
             leave();
             break;
         }
-    } else if (id == W2K_IDCANCEL)
-        go(W2K_SECURITY, s->page == W2K_LOGOFF ? W2K_IDC_LOGOFF : W2K_IDC_SHUTDOWN_DIALOG);
+    } else if (id == W2K_IDCANCEL) {
+        clear_passwords();
+        go(W2K_SECURITY, s->page == W2K_LOGOFF ? W2K_IDC_LOGOFF
+                         : s->page == W2K_PASSWORD ? W2K_IDC_CHANGE_PASSWORD : W2K_IDC_SHUTDOWN_DIALOG);
+    } else if (id == W2K_IDOK && s->page == W2K_PASSWORD)
+        try_change();
     else if (id == W2K_IDOK && s->page == W2K_LOGOFF) {
         tell_proxy("logoff");
         leave();
@@ -153,6 +213,14 @@ static void key(const char *name, gunichar character, unsigned int state)
 {
     W2kScreen *s = screen;
     gboolean alt = state & Mod1Mask;
+    if (s->message) {
+        if (is(name, "Return", "KP_Enter") || is(name, "space", "Escape"))
+            close_message();
+        return;
+    }
+    if (!alt && !is(name, "Return", "KP_Enter") && !is(name, "Escape", "Tab") &&
+        w2k_edit_key(s, name, character, state & ControlMask, state & ShiftMask))
+        return;
     if (s->page == W2K_SHUTDOWN && s->combo_open) {
         if (is(name, "Up", "Down"))
             s->combo_highlight = CLAMP(s->combo_highlight + (!strcmp(name, "Down") ? 1 : -1), 0, s->action_count - 1);
@@ -171,10 +239,10 @@ static void key(const char *name, gunichar character, unsigned int state)
             if (order[i] == s->focus)
                 at = i;
         if (count)
-            s->focus = order[((at + step) % count + count) % count];
+            w2k_set_focus(s, order[((at + step) % count + count) % count]);
     } else if (is(name, "Return", "KP_Enter"))
-        /* The focused button; the default (OK) from the drop-down. */
-        activate(s->focus == W2K_IDC_ACTION ? W2K_IDOK : s->focus);
+        /* The focused button; the default (OK) from the drop-down and the fields. */
+        activate(s->focus == W2K_IDC_ACTION || w2k_field(s) ? W2K_IDOK : s->focus);
     else if (!strcmp(name, "space") && s->focus != W2K_IDC_ACTION)
         activate(s->focus);
     else if (!strcmp(name, "Escape"))
@@ -193,9 +261,15 @@ static void key(const char *name, gunichar character, unsigned int state)
     }
 }
 
-static void press(int x, int y)
+static void press(int x, int y, gboolean shift)
 {
     W2kScreen *s = screen;
+    if (w2k_pointer_press(s, width, height, x, y, shift))
+        return;
+    if (s->message) {
+        s->message_pressed = w2k_message_ok_hit(s, width, height, x, y);
+        return;
+    }
     if (s->page == W2K_SHUTDOWN) {
         int target = w2k_combo_target(s, width, height, x, y);
         if (s->combo_open) {
@@ -211,8 +285,6 @@ static void press(int x, int y)
             return;
         }
     }
-    if (w2k_drag_press(s, width, height, x, y))
-        return;
     guint32 target = w2k_hit(s, width, height, x, y);
     if (target)
         s->focus = s->pressed = target;
@@ -220,12 +292,33 @@ static void press(int x, int y)
 
 static void release(int x, int y)
 {
+    if (w2k_pointer_release(screen))
+        return;
+    if (screen->message) {
+        gboolean held = screen->message_pressed;
+        screen->message_pressed = FALSE;
+        if (held && w2k_message_ok_hit(screen, width, height, x, y))
+            close_message();
+        return;
+    }
     guint32 pressed = screen->pressed;
     screen->pressed = 0;
-    if (w2k_drag_release(screen))
-        return;
     if (pressed && w2k_hit(screen, width, height, x, y) == pressed)
         activate(pressed);
+}
+
+static gboolean on_x(gint fd, GIOCondition condition, gpointer unused);
+
+/* Xlib reads the events that arrive while it sends a picture into its queue, where the connection's being
+ * readable no longer tells of them (as in greeter.c). */
+static guint drain_source;
+
+static gboolean drain(gpointer unused)
+{
+    (void)unused;
+    drain_source = 0;
+    on_x(-1, G_IO_IN, NULL);
+    return G_SOURCE_REMOVE;
 }
 
 static void draw(void)
@@ -234,6 +327,8 @@ static void draw(void)
     xwin_present(d, window, &frame, surface);
     cairo_surface_destroy(surface);
     XFlush(d);
+    if (!drain_source && XEventsQueued(d, QueuedAlready))
+        drain_source = g_idle_add(drain, NULL);
 }
 
 static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
@@ -255,19 +350,26 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
             key(name, character, e.xkey.state);
             changed = TRUE;
         } else if (e.type == ButtonPress && e.xbutton.button == 1) {
-            press(e.xbutton.x, e.xbutton.y);
+            press(e.xbutton.x, e.xbutton.y, (e.xbutton.state & ShiftMask) != 0);
             changed = TRUE;
         } else if (e.type == ButtonRelease && e.xbutton.button == 1) {
             release(e.xbutton.x, e.xbutton.y);
             changed = TRUE;
-        } else if (e.type == MotionNotify && screen->page == W2K_SHUTDOWN && screen->combo_open) {
-            int target = w2k_combo_target(screen, width, height, e.xmotion.x, e.xmotion.y);
+        } else if (e.type == MotionNotify) {
+            /* Only the last of the motions that wait, up to another event. */
+            XEvent next;
+            while (XPending(d) && (XPeekEvent(d, &next), next.type == MotionNotify))
+                XNextEvent(d, &e);
+            if (w2k_pointer_move(screen, width, height, e.xmotion.x, e.xmotion.y) ||
+                w2k_hover(screen, width, height, e.xmotion.x, e.xmotion.y))
+                changed = TRUE;
+            int target = screen->page == W2K_SHUTDOWN && screen->combo_open
+                             ? w2k_combo_target(screen, width, height, e.xmotion.x, e.xmotion.y)
+                             : -1;
             if (target >= 0 && target != screen->combo_highlight) {
                 screen->combo_highlight = target;
                 changed = TRUE;
             }
-        } else if (e.type == MotionNotify) {
-            changed |= w2k_drag_motion(screen, e.xmotion.x, e.xmotion.y);
         } else if (e.type == MapNotify && e.xmap.window != window) {
             /* Stay above what the session maps meanwhile, as winlogon's desktop does. */
             XRaiseWindow(d, window);
@@ -321,13 +423,16 @@ int main(int argc, char **argv)
 {
     char *assets_option = NULL, *lang_option = NULL, *render_file = NULL, *render_size = NULL, *page = NULL;
     gint64 since = 0;
+    gboolean desktop_only = FALSE;
     GOptionEntry entries[] = {
         {"ipc", 0, 0, G_OPTION_ARG_FILENAME, &ipc, "the session's IPC directory", "DIR"},
         {"logon-time", 0, 0, G_OPTION_ARG_INT64, &since, "when the session started (seconds since 1970)", "SECONDS"},
+        {"xp", 0, 0, G_OPTION_ARG_NONE, &xp, "XP's, with the Welcome screen turned off", NULL},
         {"assets", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &assets_option, NULL, NULL},
         {"lang", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &lang_option, NULL, NULL},
         {"render", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &render_file, NULL, NULL},
         {"size", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_size, NULL, NULL},
+        {"desktop", 0, 0, G_OPTION_ARG_NONE, &desktop_only, "show the wallpaper on the root window and exit", NULL},
         {"page", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &page, NULL, NULL},
         {NULL, 0, 0, 0, NULL, NULL, NULL},
     };
@@ -335,7 +440,7 @@ int main(int argc, char **argv)
     GError *error = NULL;
     g_option_context_set_summary(context, "Windows 2000's Windows Security dialog (Ctrl+Alt+Delete).");
     g_option_context_add_main_entries(context, entries, NULL);
-    if (!g_option_context_parse(context, &argc, &argv, &error) || argc != 1 || (!ipc && !render_file)) {
+    if (!g_option_context_parse(context, &argc, &argv, &error) || argc != 1 || (!ipc && !render_file && !desktop_only)) {
         fprintf(stderr, "%s\nusage: " NAME " --ipc DIR [--logon-time SECONDS]\n", error ? error->message : "");
         return 2;
     }
@@ -346,16 +451,41 @@ int main(int argc, char **argv)
         lang = g_strdup(lang_option);
     } else
         w2k_session_assets(&root, &lang);
+    if (desktop_only) {
+        Display *display = xwin_open();
+        if (!display)
+            return 1;
+        Screen *whole = DefaultScreenOfDisplay(display);
+        cairo_surface_t *desktop = wallpaper_desktop(g_getenv("WINEPREFIX"), WidthOfScreen(whole),
+                                                     HeightOfScreen(whole));
+        if (desktop)
+            xwin_set_root_background(display, desktop);
+        XSync(display, False);
+        XCloseDisplay(display);
+        return desktop ? 0 : 1;
+    }
     char *cache = g_build_filename(g_get_user_cache_dir(), "win4wine", "win2k-security", NULL);
-    W2kAssets *assets = root ? w2k_assets_open(root, lang ? lang : "ja", cache, &problem) : NULL;
-    if (!assets) {
-        fprintf(stderr, NAME ": %s\n", problem ? problem : "no Windows 2000 files (win2k-shell.json)");
+    W2kAssets *assets = !root ? NULL
+                        : xp ? w2k_assets_open_xp(root, cache, &problem)
+                             : w2k_assets_open(root, lang ? lang : "ja", cache, &problem);
+    ResDialog *security = assets ? res_dialog(assets->msgina, RES_NUMBER(W2K_IDD_SECURITY), assets->language) : NULL;
+    if (!security) {
+        fprintf(stderr, NAME ": %s\n", problem ? problem : assets ? "msgina has no security dialog"
+                                                                  : "no files (win2k-shell.json, --assets)");
+        if (xp && ipc)
+            tell_proxy("task-manager");
         return 2;
     }
+    res_dialog_free(security);
     screen = w2k_screen_new(assets, g_get_user_name(), NULL);
     /* The session's choices: Log Off first, Shut Down chosen (as Windows 2000 does). */
     w2k_set_actions(screen, TRUE, FALSE, FALSE);
     logged_on(since ? (time_t)since : time(NULL));
+    char host[256] = "";
+    gethostname(host, sizeof(host) - 1);
+    host[strcspn(host, ".")] = 0;
+    g_free(screen->domain);
+    screen->domain = g_utf8_strup(host, -1);
     go(W2K_SECURITY, W2K_IDC_LOCK);
 
     if (render_file) {
@@ -365,6 +495,10 @@ int main(int argc, char **argv)
             go(W2K_LOGOFF, W2K_IDOK);
         else if (page && !strcmp(page, "shutdown"))
             go(W2K_SHUTDOWN, W2K_IDC_ACTION);
+        else if (page && !strcmp(page, "password"))
+            go(W2K_PASSWORD, W2K_IDC_OLD_PASSWORD);
+        if (xp)
+            screen->desktop = wallpaper_desktop(g_getenv("WINEPREFIX"), width, height);
         cairo_surface_t *surface = w2k_render(screen, width, height);
         return cairo_surface_write_to_png(surface, render_file) == CAIRO_STATUS_SUCCESS ? 0 : 1;
     }
@@ -378,6 +512,8 @@ int main(int argc, char **argv)
     XGetInputFocus(d, &previous, &revert);
     window = xwin_cover(d, KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask, &width, &height);
     XSelectInput(d, DefaultRootWindow(d), SubstructureNotifyMask);
+    if (xp)
+        screen->desktop = wallpaper_desktop(g_getenv("WINEPREFIX"), width, height);
     XStoreName(d, window, NAME);
     XClassHint hint = {NAME, NAME};
     XSetClassHint(d, window, &hint);

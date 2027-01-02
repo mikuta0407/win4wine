@@ -1,0 +1,378 @@
+// The boot screen of the Windows shell in use and, at shutdown and restart, its "shutting down" screen.
+// The pictures are made by boot/install.sh from the user's own files, with the shell's name before each.
+mode = Plymouth.GetMode();
+ending = mode == "shutdown" || mode == "reboot";
+
+shells[0] = "xp";
+shells[1] = "win7";
+shells[2] = "win2k";
+shells[3] = "reactos";
+shell_count = 4;
+
+// Where the moving strip of a shell's shutdown picture is, and the picture's size.
+xp_strip.frames = 0;
+win7_strip.frames = 0;
+win2k_strip.frames = 0;
+// PLACES: the installer puts the real ones here.
+
+Window.SetBackgroundTopColor(0, 0, 0);
+Window.SetBackgroundBottomColor(0, 0, 0);
+
+width = Window.GetWidth();
+height = Window.GetHeight();
+
+// A tick is 40 ms, or 20 where the rate cannot be set.
+tick_ms = 20;
+if (Plymouth.SetRefreshRate)
+    {
+    Plymouth.SetRefreshRate(25);
+    tick_ms = 40;
+    }
+
+// ---- which shell -----------------------------------------------------------------------------
+// A script can only read pictures. So the shell in use is the one that a small picture is named after:
+// session/setup-root.c makes that at each change.
+fun marked (place)
+    {
+    for (i = 0; i < shell_count; i++)
+        if (Image(place + shells[i] + ".png"))
+            return shells[i];
+    return "";
+    }
+
+// "" while it is not known. LAST: there is no time to wait any more.
+fun find_shell (last)
+    {
+    name = "";
+    // The session that ends, where another shell was chosen in it: that one is for the next start.
+    if (ending)
+        name = marked("../../../../../run/win4wine-shutdown-");
+    // From /boot, while the disk may still be locked (boot/initramfs/init-top).
+    else
+        name = marked("../../../../../run/win4wine-boot-screen/");
+    // Later the root file system is there.
+    if (name == "")
+        name = marked("../../../../../etc/win4wine/boot-screen/");
+    // The one at the installation, or any.
+    if (name == "" && last)
+        name = marked("default-");
+    if (name == "" && last)
+        name = marked("drawn-");
+    return name;
+    }
+
+// Whether the root file system is there, looked for five times a second. Where it cannot be told, 8 seconds without a
+// question will do.
+fun root_there ()
+    {
+    if (asking)
+        global.asked_ms = now_ms;
+    if (now_ms < next_look_ms)
+        return 0;
+    global.next_look_ms = now_ms + 200;
+    return marked("../../../../../etc/win4wine/boot-screen/") != "" || (!asking && now_ms >= asked_ms + 8000);
+    }
+
+fun only_shell ()
+    {
+    count = 0;
+    for (i = 0; i < shell_count; i++)
+        if (Image("drawn-" + shells[i] + ".png"))
+            {
+            count++;
+            name = shells[i];
+            }
+    if (count == 1)
+        return name;
+    return "";
+    }
+
+fun number (i)
+    {
+    if (i < 10)
+        return "0" + i;
+    return "" + i;
+    }
+
+// ---- starting --------------------------------------------------------------------------------
+// XP: 640x480, as large as the screen takes it, a frame of the bar every 80 ms.
+fun start_xp ()
+    {
+    scale = Math.Min(width / 640, height / 480);
+    left = Window.GetX() + Math.Int((width - 640 * scale) / 2);
+    top = Window.GetY() + Math.Int((height - 480 * scale) / 2);
+    global.logo = Sprite(Image("xp-background.png").Scale(Math.Int(640 * scale), Math.Int(480 * scale)));
+    logo.SetPosition(left, top, 0);
+    for (i = 0; i < 18; i++)
+        {
+        part = Image("xp-bar-" + number(i) + ".png");
+        global.frames[i] = part.Scale(Math.Int(part.GetWidth() * scale), Math.Int(part.GetHeight() * scale));
+        }
+    global.bar = Sprite(frames[0]);
+    bar.SetPosition(left + Math.Int(261 * scale), top + Math.Int(354 * scale), 1);
+    }
+
+fun tick_xp ()
+    {
+    bar.SetImage(frames[Math.Int(time_ms / 80) % 18]);
+    }
+
+// Windows 2000: 640x480 on the whole screen. The band goes round to the right, and the bar fills.
+// Measured on SP4 (English) in a virtual machine: the band is rows 416 to 425 and moves 4 pixels every 50 ms,
+// the bar 18 cells of 8x8 from (274, 437), 9 apart.
+fun start_win2k ()
+    {
+    if (Plymouth.SetRefreshRate)
+        {
+        Plymouth.SetRefreshRate(20);
+        global.tick_ms = 50;
+        }
+    global.scale_x = width / 640;
+    global.scale_y = height / 480;
+    global.logo = Sprite(Image("win2k-background.png").Scale(width, height));
+    logo.SetPosition(Window.GetX(), Window.GetY(), 0);
+    band_height = Math.Int(426 * scale_y) - Math.Int(416 * scale_y);
+    // Twice, so that a part of it is the band at any place.
+    global.band_image = Image("win2k-band.png").Scale(width, band_height).Tile(width * 2, band_height);
+    global.band = Sprite(band_image.Crop(0, 0, width, band_height));
+    band.SetPosition(Window.GetX(), Window.GetY() + Math.Int(416 * scale_y), 1);
+    cell = Image("win2k-cell.png");
+    for (i = 0; i < 18; i++)
+        {
+        left = Math.Int((274 + 9 * i) * scale_x);
+        right = Math.Int((282 + 9 * i) * scale_x);
+        top = Math.Int(437 * scale_y);
+        global.cells[i] = Sprite(cell.Scale(right - left, Math.Int(445 * scale_y) - top));
+        cells[i].SetPosition(Window.GetX() + left, Window.GetY() + top, 1);
+        cells[i].SetOpacity(0);
+        }
+    global.cells_lit = 0;
+    }
+
+fun tick_win2k ()
+    {
+    moved = Math.Int(Math.Int(time_ms / 50) * 4 * scale_x) % width;
+    band.SetImage(band_image.Crop((width - moved) % width, 0, width, band_image.GetHeight()));
+    while (cells_lit < 18 && cells_lit < Math.Int(boot_progress * 18 + 0.5))
+        {
+        cells[cells_lit].SetOpacity(1);
+        global.cells_lit++;
+        }
+    }
+
+// Windows 7: 1024x768 on the whole screen. 105 pictures, 15 a second: the flag comes together (to 59) and then
+// glows (60 to 104, again and again). Seen so on SP1 in a virtual machine; its place is (412, 284).
+// The flag waits until the disk is open, so not before the right password: until then only the text shows.
+fun start_win7 ()
+    {
+    if (Plymouth.SetRefreshRate)
+        {
+        Plymouth.SetRefreshRate(15);
+        global.tick_ms = 1000 / 15;
+        }
+    global.logo = Sprite(Image("win7-background.png").Scale(width, height));
+    logo.SetPosition(Window.GetX(), Window.GetY(), 0);
+    global.flag_width = Math.Int(200 * width / 1024);
+    global.flag_height = Math.Int(200 * height / 768);
+    global.flag_from = 0;
+    global.flag = Sprite();
+    flag.SetPosition(Window.GetX() + Math.Int(412 * width / 1024), Window.GetY() + Math.Int(284 * height / 768), 1);
+    }
+
+fun tick_win7 ()
+    {
+    if (!flag_from)
+        {
+        if (!root_there())
+            return;
+        global.flag_from = now_ms;
+        }
+    i = Math.Int((now_ms - flag_from) * 15 / 1000 + 0.1);
+    if (i > 104)
+        i = 60 + (i - 60) % 45;
+    // Read when it is its turn: all at once would hold up the first picture.
+    if (!global.frames[i])
+        global.frames[i] = Image("win7-frame-" + number(i) + ".png").Scale(flag_width, flag_height);
+    flag.SetImage(frames[i]);
+    }
+
+fun start_screen (name)
+    {
+    global.shell = name;
+    global.started_ms = now_ms;
+    // Without pictures of its own it stays black, with the questions of the boot.
+    global.drawn = 0;
+    if (Image("drawn-" + name + ".png"))
+        global.drawn = 1;
+    if (drawn && name == "xp")
+        start_xp();
+    if (drawn && name == "win7")
+        start_win7();
+    if (drawn && name == "win2k")
+        start_win2k();
+    // In this screen's color and place.
+    if (message_text != "")
+        message(message_text);
+    }
+
+fun tick_start ()
+    {
+    global.now_ms += tick_ms;
+    global.time_ms = now_ms - started_ms;
+    if (shell == "")
+        {
+        // Looked for five times a second, for 8 seconds at most.
+        if (now_ms >= next_look_ms)
+            {
+            global.next_look_ms = now_ms + 200;
+            name = find_shell(now_ms >= 8000);
+            if (name != "")
+                start_screen(name);
+            }
+        }
+    else if (drawn && shell == "xp")
+        tick_xp();
+    else if (drawn && shell == "win7")
+        tick_win7();
+    else if (drawn && shell == "win2k")
+        tick_win2k();
+    }
+
+fun boot_progress_changed (time, progress)
+    {
+    global.boot_progress = progress;
+    }
+
+// ---- going off -------------------------------------------------------------------------------
+// The session's shutdown screen, drawn for the whole screen. PLACE: of its dialog's moving strip, if it has one.
+fun end_screen (picture, folder, place)
+    {
+    global.screen = Sprite(Image(picture).Scale(width, height));
+    screen.SetX(Window.GetX());
+    screen.SetY(Window.GetY());
+    global.strip_frames = place.frames;
+    global.strip_ms = place.ms;
+    if (strip_frames > 0)
+        {
+        scale_x = width / place.width;
+        scale_y = height / place.height;
+        for (i = 0; i < strip_frames; i++)
+            {
+            part = Image(folder + "strip-" + number(i) + ".png");
+            global.strips[i] = part.Scale(Math.Int(part.GetWidth() * scale_x), Math.Int(part.GetHeight() * scale_y));
+            }
+        global.strip = Sprite(strips[0]);
+        strip.SetPosition(Window.GetX() + Math.Int(place.x * scale_x), Window.GetY() + Math.Int(place.y * scale_y), 1);
+        }
+    }
+
+fun tick_end ()
+    {
+    global.now_ms += tick_ms;
+    // As fast as in the session
+    if (strip_frames > 0)
+        strip.SetImage(strips[Math.Int(now_ms / strip_ms) % strip_frames]);
+    }
+
+// ---- questions of the boot (a disk's password) and messages ----------------------------------
+// Below the picture; Windows 2000's fills the screen and is white there, above its band.
+fun text_color ()
+    {
+    return !(drawn && shell == "win2k");
+    }
+
+fun prompt_y ()
+    {
+    if (drawn && shell == "win2k")
+        return Window.GetY() + Math.Int(height * 0.765);
+    return Window.GetY() + Math.Int(height * 0.82);
+    }
+
+fun text_line (text, y)
+    {
+    sprite = Sprite();
+    if (text != "")
+        {
+        image = Image.Text(text, text_color(), text_color(), text_color());
+        sprite.SetImage(image);
+        sprite.SetPosition(Window.GetX() + Math.Int((width - image.GetWidth()) / 2), y, 2);
+        }
+    return sprite;
+    }
+
+fun question (prompt, answer)
+    {
+    // Somebody reads this for a while: the picture belongs there already.
+    if (shell == "" && prompt != "")
+        start_screen(find_shell(1));
+    global.asking = prompt != "";
+    global.prompt_sprite = text_line(prompt, prompt_y());
+    global.answer_sprite = text_line(answer, prompt_y() + 24);
+    }
+
+fun password (prompt, length)
+    {
+    dots = "";
+    for (i = 0; i < length && i < 40; i++)
+        dots = dots + "*";
+    question(prompt, dots);
+    }
+
+fun normal ()
+    {
+    question("", "");
+    }
+
+fun message (text)
+    {
+    global.message_text = text;
+    global.message_sprite = text_line(text, prompt_y() + 52);
+    }
+
+fun hide_message (text)
+    {
+    message("");
+    }
+
+// ----------------------------------------------------------------------------------------------
+now_ms = 0;
+started_ms = 0;
+next_look_ms = 0;
+asking = 0;
+asked_ms = 0;
+boot_progress = 0;
+drawn = 0;
+strip_frames = 0;
+none.frames = 0;
+message_text = "";
+shell = find_shell(ending);
+// Where that is not known yet, there may be only one to show.
+if (shell == "")
+    shell = only_shell();
+if (ending)
+    {
+    // XP has two: the Welcome screen's, and the classic logon's. greeter/last-picture.c leaves the file while that one is on.
+    if (shell == "xp" && xp_strip.frames > 0 && Image("../../../../../run/win4wine-classic.png"))
+        end_screen("xp-shutdown-classic.png", "xp-", xp_strip);
+    else if (shell == "xp" && Image("drawn-xp.png"))
+        end_screen("xp-shutdown.png", "xp-", none);
+    else if (shell == "win7" && Image("drawn-win7.png"))
+        end_screen("win7-shutdown.png", "win7-", win7_strip);
+    else if (shell == "win2k" && Image("drawn-win2k.png"))
+        end_screen("win2k-shutdown.png", "win2k-", win2k_strip);
+    Plymouth.SetRefreshFunction(tick_end);
+    }
+else
+    {
+    if (shell != "")
+        start_screen(shell);
+    Plymouth.SetBootProgressFunction(boot_progress_changed);
+    Plymouth.SetRefreshFunction(tick_start);
+    }
+
+Plymouth.SetDisplayQuestionFunction(question);
+Plymouth.SetDisplayPasswordFunction(password);
+Plymouth.SetDisplayNormalFunction(normal);
+Plymouth.SetDisplayMessageFunction(message);
+if (Plymouth.SetHideMessageFunction)
+    Plymouth.SetHideMessageFunction(hide_message);

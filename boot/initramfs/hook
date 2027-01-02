@@ -1,0 +1,22 @@
+#!/bin/sh
+# For Debian's and Ubuntu's update-initramfs: where /boot is, for init-top beside this file, which reads the
+# chosen shell from it before an encrypted disk is unlocked. Without a /boot of its own there is nothing to do:
+# the theme then waits for the root file system. It never fails: a boot image without this is a good one.
+# boot/install.sh installs it as /etc/initramfs-tools/hooks/win4wine-boot-screen.
+case ${1:-} in
+    prereqs) echo; exit 0 ;;
+esac
+[ -n "${DESTDIR:-}" ] && [ -r /usr/share/initramfs-tools/hook-functions ] || exit 0
+. /usr/share/initramfs-tools/hook-functions
+command -v findmnt >/dev/null || exit 0
+set -- $(findmnt -n -o UUID,FSTYPE --mountpoint /boot 2>/dev/null)
+[ $# -eq 2 ] || exit 0
+case $2 in
+    # Only read, also not its journal.
+    ext2) options=ro ;;
+    ext3 | ext4) options=ro,noload ;;
+    *) exit 0 ;;
+esac
+manual_add_modules "$2"
+mkdir -p "$DESTDIR/etc" && echo "$1 $2 $options" >"$DESTDIR/etc/win4wine-boot-screen"
+exit 0

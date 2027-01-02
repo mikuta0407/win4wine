@@ -22,6 +22,8 @@
 |---|---|
 | ログイン画面 | `--greeter` を付けると LightDM に切り替わります。ログイン画面が無い環境では、付けなくても LightDM をインストールします |
 | セッション | `/usr/share/xsessions` などに各シェルのセッションを登録します |
+| 起動画面（XP、7、2000） | `--boot-screen` を付けると、Plymouth のテーマを `win4wine-xp` に変更し、initramfs を作り直します。使うシェルの印を `/etc/win4wine/boot-screen/` に置きます。Debian 系（initramfs-tools）では `/boot/win4wine-shell` と、`/etc/initramfs-tools/hooks/` と `scripts/init-top/` の `win4wine-boot-screen` も追加します |
+| ログイン画面の画像（XP） | `/var/lib/win4wine/pictures` を作ります。どのユーザーも自分の画像を置けます |
 | すべてのユーザー用のインストール（XP） | `--all-users` を付けると `/opt/win4wine` にコピーします（[下記](#すべてのユーザー用のインストールxp)） |
 | Samba（XP） | 共有用に `/etc/samba/smb.conf` を変更します（下記） |
 | ユーザーアカウント（XP、7） | Windows の画面から Linux のアカウントを変更するための補助プログラムを追加します |
@@ -45,12 +47,21 @@
 | ファイル | 用途 |
 |---|---|
 | `/usr/local/libexec/win4wine-account` | ユーザーアカウントの変更 |
-| `/usr/local/libexec/win4wine-setup-root` | アップデート、シェルの追加、ログイン画面の切り替え |
+| `/usr/local/libexec/win4wine-setup-root` | アップデート、シェルの追加、ログイン画面と起動画面の切り替え |
 | `/usr/share/polkit-1/actions/org.win4wine.*.policy` | 上の 2 つを実行するための認証の設定 |
 
 どちらも管理者のパスワードが必要です。ただし、インストール済みのシェルのログイン画面に切り替える操作だけは、パスワードなしで行えます。
 
-「ユーザーアカウント」で作成したアカウントは共有フォルダ用です。ログイン画面には表示されません。
+「ユーザーアカウント」で作成したアカウントは、Linux にもログインできます。パスワードを設定するまではロックされていて、ログインできません。「パスワードを削除する」は使えません。
+
+安全でない XP の動作を残すには、`scripts/setup.sh` に `--retain-xp-insecure-behaviors` を付けてください。XP と同じく、次の 2 つが変わります。
+
+- パスワードのないアカウントでログインできます。パスワードを設定するまで、このマシンを使える人は誰でもそのアカウントで（Linux にも）ログインでき、「パスワードを削除する」も使えます。
+- ログオン画面とロック画面のパスワード欄で、消したパスワードを Ctrl+Z で戻せます。入力の途中で席を離れると、次に来た人がそれを戻してログインやロックの解除をできます。
+
+設定は `/etc/win4wine/retain-xp-insecure-behaviors` に残り、次回からオプションなしで実行しても変わりません。元に戻すには、このファイルを削除してください。パスワードのないアカウントが既にあれば、先にパスワードを設定してください。
+
+「ファイルの保持」で削除したアカウントのホームフォルダは、root だけが読めるフォルダとして残ります。
 
 ### プリンタ
 
@@ -156,7 +167,10 @@ Wine と bridge は、次のように用意します。
 | `--wine-install DIR` | 別のマシンでビルドした Wine を使う |
 | `--build-wine` | リリースでも Wine をビルドする |
 | `--jobs N` | ビルドの並列数（既定は CPU の数） |
+| `--ctrl-alt-del`、`--no-ctrl-alt-del` | XP のクラシック ログオンと Windows 2000 のログオンの前に Ctrl+Alt+Delete を求める / 求めない（既定）。設定は共通 |
+| `--boot-palettes`、`--boot-palette N` | 起動画面の色の表を選ぶ（[詳細](xp-classic-boot.md)、英語） |
 | `--no-shadowfb` | 仮想マシンの画面設定を変更しない |
+| `--retain-xp-insecure-behaviors` | 安全でない XP の動作を残す: [パスワードのないアカウント](#管理者用の補助プログラム)でログインでき、消したパスワードを Ctrl+Z で戻せる |
 | `--box64-libs DIR` | ARM64 で、ダウンロードするライブラリの代わりに使う x86-64 のライブラリの場所 |
 
 ## 設定ファイル

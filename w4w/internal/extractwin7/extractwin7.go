@@ -45,7 +45,7 @@ const rtGroupIcon = 14
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 52
+const ExtractVersion = 53
 
 // languages: the image's language -> our language (the session's and the prefix's).
 var languages = map[string]string{"ja-JP": "ja", "en-US": "en"}
@@ -840,6 +840,9 @@ func selectFiles(paths *omap.Map[string, string], langDir, lang string) (*omap.M
 	s.want("Windows/System32/drivers/gm.dls", "midi/gm.dls", true)
 	// Only read: the names of the games' Start menu items (apps)
 	s.want("Windows/System32/"+langDir+"/gameux.dll.mui", "strings/"+langDir+"/gameux.dll.mui", false)
+	// The boot screen (boot/boot-art.c): the moving flag is in bootres.dll (bootAnimation), its line here
+	s.want("Windows/System32/bootres.dll", "strings/bootres.dll", false)
+	s.want("Windows/System32/"+langDir+"/winload.exe.mui", "boot/winload.exe.mui", false)
 	s.want("Windows/Web/Wallpaper/Windows/img0.jpg", "web/img0.jpg", true)
 	for _, folder := range startMenu {
 		s.want("ProgramData/Microsoft/Windows/"+folder+"/desktop.ini", "startmenu/"+folder+"/desktop.ini", false)
@@ -1341,6 +1344,28 @@ func zoneNames(mui string, ok bool) []any {
 	return out
 }
 
+// bootAnimation is activity.bmp, the pictures of the boot screen's moving flag
+// below each other. bootres.dll has no code: its one RCDATA resource is a WIM
+// file with that bitmap in it. nil when it is not there.
+func bootAnimation(bootres, temp string) []byte {
+	const rtRCData = 10
+	languages, err := media.ResourceLanguages(bootres, rtRCData)
+	if err != nil || len(languages) == 0 {
+		return nil
+	}
+	resources, err := media.ResourcePayloads(bootres, rtRCData, languages[0])
+	if err != nil || len(resources) == 0 {
+		return nil
+	}
+	packed := filepath.Join(temp, "activity.wim")
+	extract.Must(os.WriteFile(packed, resources[0].Data, 0o666))
+	out, _, err := winerun.Output(winerun.Opts{Check: true}, "7z", "e", "-so", packed, "-r", "activity.bmp")
+	if err != nil {
+		return nil
+	}
+	return out
+}
+
 func run(source, output string) {
 	source = files.ResolveExisting(source)
 	output = files.Resolve(output)
@@ -1459,6 +1484,16 @@ func run(source, output string) {
 	for source, target := range wanted.All() {
 		if strings.HasPrefix(target, "strings/") {
 			muis.Set(strings.ToLower(filepath.Base(target)), imagePath(source))
+		}
+	}
+	if bootres, ok := muis.Get("bootres.dll"); ok {
+		if data := bootAnimation(bootres, temp); len(data) > 0 {
+			const target = "boot/activity.bmp"
+			extract.MkdirAll(filepath.Join(output, "boot"))
+			extract.Must(os.WriteFile(filepath.Join(output, target), data, 0o666))
+			manifest = append(manifest, extract.Entry(target, index+"/Windows/System32/bootres.dll", extract.SHA256(data)))
+		} else {
+			fmt.Fprintln(os.Stderr, "Warning: the boot screen's animation was not found")
 		}
 	}
 	icons := map[string][]int{"shell32.dll": ids}

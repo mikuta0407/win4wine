@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -159,6 +160,45 @@ class Splash(unittest.TestCase):
                     shutil.copy(path, OUT / f'splash-{word}.png')
             self.assertEqual(pictures['logoff'], pictures['saving'])
             self.assertEqual(len(set(pictures.values())), 3)
+
+    def test_ring_for_the_boot_theme(self):
+        """boot/install.sh's pictures of the ring: a round of 18, and their place."""
+        with tempfile.TemporaryDirectory() as directory:
+            moving = Path(directory) / 'ring'
+            done = subprocess.run([SPLASH, 'logoff', '--assets', str(ASSETS), '--render', f'{directory}/a.png',
+                                   '--size', '1280x800', '--word', 'shutdown', '--render-moving', str(moving)],
+                                  env=dict(os.environ, XDG_CACHE_HOME=directory), capture_output=True, text=True,
+                                  check=True, timeout=60)
+            pictures = sorted(Path(directory).glob('ring-*.png'))
+            self.assertEqual([p.name for p in pictures], [f'ring-{i:02d}.png' for i in range(18)])
+            self.assertEqual(len({p.read_bytes() for p in pictures}), 18)
+            x, y = map(int, done.stdout.split())
+            self.assertTrue(0 <= x < 1280 and 0 <= y < 800, done.stdout)
+
+    def test_starting_up(self):
+        """"Please wait..." and its ring, which greeter/last-picture.c shows between the boot and logon screens."""
+        if not next(ASSETS.rglob('winlogon.exe.mui'), None):
+            self.skipTest('no winlogon.exe.mui in ASSETS')
+        with tempfile.TemporaryDirectory() as directory:
+            file = Path(directory) / 'starting-up'
+            env = dict(os.environ, XDG_CACHE_HOME=directory)
+            subprocess.run([SPLASH, 'starting-up', str(ASSETS), '1280x800', str(file)], env=env, check=True,
+                           timeout=60)
+            data = file.read_bytes()
+            magic, _, w, h, x, y, strip_w, strip_h, frames = struct.unpack_from('=9I', data)
+            self.assertEqual(magic.to_bytes(4, 'little'), b'WSU1')
+            self.assertEqual((w, h, frames), (1280, 800, 45))
+            size = 4 * strip_w * strip_h
+            self.assertEqual(len(data), 36 + 4 * w * h + size * frames)
+            self.assertTrue(x + strip_w <= w and y + strip_h <= h)
+            ring = [data[36 + 4 * w * h + size * i:][:size] for i in range(frames)]
+            # 50 ms a picture of the ring, 20 ms a frame of the file.
+            self.assertEqual(ring[0], ring[1])
+            self.assertEqual(ring[0], ring[2])
+            self.assertGreater(len(set(ring)), 1)
+            wrong = subprocess.run([SPLASH, 'starting-up', str(ASSETS), 'large', str(file)], env=env,
+                                   capture_output=True, timeout=60)
+            self.assertNotEqual(wrong.returncode, 0)
 
     @unittest.skipIf(Path('/etc/win4wine/win7-greeter.json').is_file(), 'the greeter is set up on this computer')
     def test_without_the_files(self):

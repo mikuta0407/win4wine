@@ -1,6 +1,6 @@
 /* Lock the XP session behind XP's Welcome screen, as Fast User Switching shows it.
  *
- *   xp-lock [--dpi N] [--assets DIR] [--behind] [--grace SECONDS] [--standby]
+ *   xp-lock [--dpi N] [--assets DIR] [--behind] [--grace SECONDS] [--switch] [--standby]
  *
  * The session supervisor runs this (session/screen.c). It covers the screen
  * with a window of its own, which the WM keeps on top (_WIN4WINE_LOCK), holds
@@ -17,14 +17,18 @@
  * when the screen saver's window goes. Within --grace seconds of the start that
  * unlocks without a password, as XP's grace period does.
  *
+ * With --switch the display manager's logon screen is about to take over (Switch
+ * User): the locked screen is black, not this one for a moment before that. It
+ * shows itself when that does not come, or at a key or a click later.
+ *
  * With --standby it is started ahead of the lock: it loads and draws what it
  * can without the display, then waits on stdin for "start", followed by any
- * of --behind and --grace, and locks. It holds no X connection while it waits,
+ * of --behind, --grace and --switch, and locks. It holds no X connection while it waits,
  * so nothing wakes it, and it reads the keyboard layout and the screen's size
  * when it locks.
  *
  * Lines on stdin:  yield (a screen saver starts over the locked screen),
- * saver-ended, lock (no grace period any more), unlock (the display manager's
+ * saver-ended, lock (no grace period any more), switch (as --switch), unlock (the display manager's
  * logon screen let the user back in).  Lines on stdout: locked (it
  * holds the keyboard and the pointer), behind.
  *
@@ -63,6 +67,7 @@
 #include <X11/Xutil.h>
 
 #include "lockpam.h"
+#include "textedit.h"
 #include "welcome.h"
 
 #define CONFIG "/etc/win4wine/greeter.json"
@@ -71,6 +76,8 @@
 #define GRAB_SLOW_US 500000
 #define GRAB_HURRY_US 2000000
 #define CARET_BLINK_US 530000                 /* Windows' default */
+#define BLANK_DEAF_US 1500000                 /* keys still held from Win+L, on a black screen */
+#define BLANK_US 10000000                     /* for the logon screen to take over */
 #define LONGEST 127                           /* characters of a password, as XP's box takes */
 
 
@@ -107,11 +114,7 @@ typedef struct {
 } LockScreen;
 
 static LockScreen screen;
-
-static char *string(int number)
-{
-    return assets_string(assets, MODULE_LOGONUI, number);
-}
+static TextEdit password_edit;
 
 /* The state into the Welcome screen, before it is asked or drawn. */
 static void sync_screen(void)
@@ -123,6 +126,8 @@ static void sync_screen(void)
     welcome->prompt = screen.prompt;
     welcome->error = screen.error;
     welcome->caret = screen.caret;
+    text_edit_selection(&password_edit, welcome->password, &welcome->selected_from, &welcome->selected_to);
+    welcome->caret_at = password_edit.at;
     if (screen.picture_path) {   /* given once; one that cannot be read is given up by the screen */
         g_free(user->picture);
         user->picture = screen.picture_path;
@@ -208,23 +213,29 @@ static gboolean setup(const char *assets_option, int dpi)
     return TRUE;
 }
 
-/* The note under the name: "N programs running." */
 static void set_note(int count)
 {
-    char *text = string(count == 1 ? 29 : 30), **parts;
+    welcome_set_programs(welcome, 0, count);
+}
 
-    if (count && *text) {
-        char *number = g_strdup_printf("%d", count), *note;
-        parts = g_strsplit(text, "%d", -1);
-        note = g_strjoinv(number, parts);
-        welcome_set_note(welcome, 0, note);
-        g_free(note);
-        g_strfreev(parts);
-        g_free(number);
+/* The number of programs for the logon screen's note under this user's name:
+ * COUNT, or -1 when the session is no longer locked. Failing is harmless. */
+static void tell_programs(int count)
+{
+    char *path = g_strdup_printf(WELCOME_SHARED "/.programs-%s", screen.name), text[16];
+
+    if (count < 0) {
+        unlink(path);
     } else {
-        welcome_set_note(welcome, 0, "");
+        int file = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0644);
+        int length = snprintf(text, sizeof text, "%d\n", count);
+        if (file >= 0) {
+            if (fchmod(file, 0644) || write(file, text, length) != length)
+                unlink(path);
+            close(file);
+        }
     }
-    g_free(text);
+    g_free(path);
 }
 
 /* Draw off screen what the lock screen will show, so that its images and fonts
@@ -255,7 +266,9 @@ static State state = WAIT;
 static gboolean grabbed, hand, dirty = TRUE;
 static gint64 grab_at, grab_since, blink_at, settle_at, started;
 static double grace;
-static Cursor cursor_default, cursor_pointer;
+static gboolean switching;           /* --switch: the next time in front is black */
+static gint64 blank_since, blank_check;
+static Cursor cursor_default, cursor_pointer, cursor_none;
 static Pixmap pixmap;
 static GC gc;
 static cairo_surface_t *frames[2];   /* the screen with the caret off and on */
@@ -282,6 +295,17 @@ static void refresh(void)
     dirty = TRUE;
 }
 
+static cairo_surface_t *black(int w, int h)
+{
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, w, h);
+    cairo_t *cr = cairo_create(surface);
+
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    return surface;
+}
+
 /* Draw the screen, and send the X server the rows that changed. */
 static void draw_screen(void)
 {
@@ -291,6 +315,8 @@ static void draw_screen(void)
 
     dirty = FALSE;
     /* A blinking caret goes between two images. */
+    if (!frames[caret] && blank_since)
+        frames[caret] = black(width, height);
     if (!frames[caret])
         frames[caret] = render(width, height);
     data = cairo_image_surface_get_data(frames[caret]);
@@ -432,7 +458,7 @@ static void grab(void)
     grab_at = 0;
     keyboard = XGrabKeyboard(d, window, True, GrabModeAsync, GrabModeAsync, CurrentTime);
     pointer = XGrabPointer(d, window, True, ButtonPressMask | ButtonReleaseMask | PointerMotionMask, GrabModeAsync,
-                           GrabModeAsync, None, cursor_default, CurrentTime);
+                           GrabModeAsync, None, blank_since ? cursor_none : cursor_default, CurrentTime);
     if (keyboard == GrabSuccess && pointer == GrabSuccess) {
         XSetInputFocus(d, window, RevertToPointerRoot, CurrentTime);
         hand = FALSE;
@@ -457,15 +483,48 @@ static void ungrab(void)
     grab_at = 0;
 }
 
+/* Whether another virtual terminal is on the monitor: the logon screen's. */
+static gboolean elsewhere(void)
+{
+    const char *own = g_getenv("XDG_VTNR");
+    char *active = NULL, *mine;
+    gboolean other = FALSE;
+
+    if (own && *own && g_file_get_contents("/sys/class/tty/tty0/active", &active, NULL, NULL)) {
+        mine = g_strdup_printf("tty%s", own);
+        other = strcmp(g_strstrip(active), mine) != 0;
+        g_free(mine);
+    }
+    g_free(active);
+    return other;
+}
+
+/* The black screen before the logon screen takes over, or the end of it. */
+static void blank(gboolean on)
+{
+    blank_since = on ? g_get_monotonic_time() : 0;
+    blank_check = on ? blank_since + BLANK_US : 0;
+    if (grabbed)
+        XChangeActivePointerGrab(d, ButtonPressMask | ButtonReleaseMask | PointerMotionMask,
+                                 on ? cursor_none : cursor_default, CurrentTime);
+    hand = FALSE;
+    refresh();
+}
+
 static void front(void)
 {
+    int count = programs();
+
     state = FRONT;
+    blank(switching);
+    switching = FALSE;
     saver = 0;
     settle_at = 0;
     /* XP (SP3, one account): each lock shows the password box, ready to type in. */
     select_user(TRUE);
     screen.hover = FALSE;
-    set_note(programs());
+    set_note(count);
+    tell_programs(count);
     draw_screen();
     XMapRaised(d, window);
     XSync(d, False);
@@ -533,6 +592,7 @@ static void unlock(void)
     XUnmapWindow(d, window);
     ungrab();
     XSync(d, False);
+    tell_programs(-1);
     exit(0);
 }
 
@@ -552,6 +612,11 @@ static void command(const char *word)
         state = BEHIND; /* its window raises itself above */
         saver = 0;
         draw_screen();
+    } else if (!strcmp(word, "switch") && state == FRONT && !checking) {
+        /* Should the user come back to it, it asks for the password as at each lock. */
+        select_user(TRUE);
+        screen.hover = FALSE;
+        blank(TRUE);
     } else if (!strcmp(word, "lock")) {
         grace = 0;
     } else if (!strcmp(word, "saver-ended") && state != FRONT) {
@@ -613,31 +678,19 @@ static void checked(void)
     }
 }
 
-static gboolean printable(gunichar c)
-{
-    GUnicodeType type = g_unichar_type(c);
-    return c == ' ' || !(type == G_UNICODE_CONTROL || type == G_UNICODE_FORMAT || type == G_UNICODE_UNASSIGNED ||
-                         type == G_UNICODE_PRIVATE_USE || type == G_UNICODE_SURROGATE ||
-                         type == G_UNICODE_LINE_SEPARATOR || type == G_UNICODE_PARAGRAPH_SEPARATOR ||
-                         type == G_UNICODE_SPACE_SEPARATOR);
-}
-
 /* The keys of the Welcome screen (as greeter/xp-greeter.c's key), for the lock's one user. */
-static void key(const char *name, gunichar character)
+static void key(const char *name, gunichar character, gboolean ctrl, gboolean shift)
 {
     if (screen.selected && screen.prompt) {
         if (!strcmp(name, "Return") || !strcmp(name, "KP_Enter")) {
             submit();
         } else if (!strcmp(name, "Escape")) {
             select_user(FALSE);
-        } else if (!strcmp(name, "BackSpace")) {
-            if (screen.password->len) {
-                const char *last = g_utf8_prev_char(screen.password->str + screen.password->len);
-                g_string_truncate(screen.password, last - screen.password->str);
-            }
-        } else if (character && printable(character) && g_utf8_strlen(screen.password->str, -1) < LONGEST) {
-            g_string_append_unichar(screen.password, character);
-            screen.error = FALSE;
+        } else {
+            gsize before = screen.password->len;
+            text_edit_key(&password_edit, screen.password, name, character, ctrl, shift, LONGEST, TRUE);
+            if (screen.password->len > before)
+                screen.error = FALSE;
         }
         screen.caret = TRUE;
         refresh();
@@ -671,7 +724,9 @@ static void keyboard(XKeyEvent *event)
     if (event->state & (ControlMask | Mod1Mask | Mod4Mask))
         code = 0; /* Win+L's own L, Alt and Ctrl combinations type nothing (AltGr is Mod5) */
     name = XKeysymToString(keysym);
-    key(name ? name : "", code);
+    if (event->state & (Mod1Mask | Mod4Mask) && !(event->state & ControlMask))
+        name = NULL;
+    key(name ? name : "", code, (event->state & ControlMask) != 0, (event->state & ShiftMask) != 0);
 }
 
 /* What is under the pointer: 1 the user, 2 the go button, 0 nothing. */
@@ -688,8 +743,38 @@ static int target(int x, int y)
 
 static int pressed = -1;
 
+/* The password box was pressed, if X, Y is in it. */
+static void press_password(const XButtonEvent *e)
+{
+    static Time last;
+    static int last_x, last_y, clicks;
+    Rect box, go;
+    int x = e->x_root, y = e->y_root;
+
+    if (!screen.selected || !screen.prompt)
+        return;
+    password_rects(width, height, &box, &go);
+    if (x < box.x || x >= box.x + box.w || y < box.y || y >= box.y + box.h)
+        return;
+    /* Windows' double click: half a second, 4 pixels. */
+    clicks = e->time - last < 500 && ABS(x - last_x) <= 2 && ABS(y - last_y) <= 2 ? clicks + 1 : 1;
+    last = e->time, last_x = x, last_y = y;
+    text_edit_press(&password_edit, screen.password, welcome_password_at(welcome, width, height, x),
+                    (e->state & ShiftMask) != 0, clicks, TRUE);
+    screen.caret = TRUE;
+    refresh();
+}
+
 static void event(XEvent *e)
 {
+    if (blank_since && state == FRONT &&
+        (e->type == KeyPress || e->type == ButtonPress || e->type == ButtonRelease || e->type == MotionNotify)) {
+        /* Someone is at this screen after all. */
+        if ((e->type == KeyPress || e->type == ButtonPress) &&
+            g_get_monotonic_time() - blank_since > BLANK_DEAF_US)
+            blank(FALSE);
+        return;
+    }
     if (e->type == KeyPress && state == FRONT) {
         keyboard(&e->xkey);
     } else if ((e->type == ButtonPress || e->type == ButtonRelease) && state == FRONT) {
@@ -697,6 +782,10 @@ static void event(XEvent *e)
             return;
         if (e->type == ButtonPress) {
             pressed = target(e->xbutton.x_root, e->xbutton.y_root);
+            press_password(&e->xbutton);
+        } else if (password_edit.held) {
+            password_edit.held = FALSE;
+            pressed = -1;
         } else {
             int now = target(e->xbutton.x_root, e->xbutton.y_root), was = pressed;
             pressed = -1;
@@ -715,6 +804,9 @@ static void event(XEvent *e)
             }
             refresh();
         }
+    } else if (e->type == MotionNotify && state == FRONT && password_edit.held && screen.prompt) {
+        text_edit_move(&password_edit, screen.password, welcome_password_at(welcome, width, height, e->xmotion.x_root));
+        refresh();
     } else if (e->type == MotionNotify && state == FRONT) {
         int now = target(e->xmotion.x_root, e->xmotion.y_root);
         gboolean over = now == 1, is_hand;
@@ -784,6 +876,13 @@ static void run(gboolean start_behind)
             else
                 saver_gone();
         }
+        if (blank_check && now >= blank_check) {
+            blank_check = 0;
+            /* Gone to the logon screen: black until the user is back, which
+             * ends this program, or until a key. */
+            if (state == FRONT && !elsewhere())
+                blank(FALSE);
+        }
         /* The caret blinks only while the password box shows. */
         if (state == FRONT && screen.selected && screen.prompt) {
             if (!blink_at) {
@@ -802,8 +901,8 @@ static void run(gboolean start_behind)
         if (XPending(d))
             continue;
         {
-            gint64 times[] = {grab_at, settle_at, blink_at};
-            for (int i = 0; i < 3; i++)
+            gint64 times[] = {grab_at, settle_at, blink_at, blank_check};
+            for (int i = 0; i < 4; i++)
                 if (times[i] && (!wake || times[i] < wake))
                     wake = times[i];
         }
@@ -893,6 +992,13 @@ static gboolean open_display(void)
     cursor_pointer = XcursorLibraryLoadCursor(d, "pointer");
     if (!cursor_pointer)
         cursor_pointer = XcursorLibraryLoadCursor(d, "hand2");
+    {
+        static const char nothing[1];
+        XColor color = {0};
+        Pixmap empty = XCreateBitmapFromData(d, root, nothing, 1, 1);
+        cursor_none = XCreatePixmapCursor(d, empty, empty, &color, &color, 0, 0);
+        XFreePixmap(d, empty);
+    }
     attributes.override_redirect = True;
     attributes.event_mask =
         KeyPressMask | ButtonPressMask | ButtonReleaseMask | PointerMotionMask | VisibilityChangeMask;
@@ -955,6 +1061,7 @@ int main(int argc, char **argv)
          "w4w extract's output, without the greeter's configuration", "DIR"},
         {"behind", 0, 0, G_OPTION_ARG_NONE, &start_behind, "below the screen saver that is starting", NULL},
         {"grace", 0, 0, G_OPTION_ARG_DOUBLE, &grace, "seconds in which no password is asked for", "SECONDS"},
+        {"switch", 0, 0, G_OPTION_ARG_NONE, &switching, "black: the logon screen is about to take over", NULL},
         {"standby", 0, 0, G_OPTION_ARG_NONE, &standby, "get ready, then wait on stdin for \"start [OPTIONS]\"", NULL},
         {"render", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &render_file, NULL, NULL},
         {"size", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_STRING, &render_size, NULL, NULL},
@@ -999,6 +1106,8 @@ int main(int argc, char **argv)
         for (char **w = words + 1; *w; w++) {
             if (!strcmp(*w, "--behind"))
                 start_behind = TRUE;
+            else if (!strcmp(*w, "--switch"))
+                switching = TRUE;
             else if (!strcmp(*w, "--grace") && w[1])
                 grace = g_ascii_strtod(*++w, NULL);
         }

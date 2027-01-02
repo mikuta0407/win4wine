@@ -55,7 +55,12 @@ static void on_complete(void *data)
         return;
     }
     /* msgina: "The system could not log you on..." in a message box; the password is cleared. */
-    char *title = ros_string(screen->assets, ROS_IDS_LOGONTITLE), *text = ros_string(screen->assets, ROS_IDS_WRONG);
+    char *title = ros_string(screen->assets, ROS_IDS_LOGONTITLE), *text;
+    gboolean japanese = screen->assets->language == 0x411;
+    if (no_password_yet(screen->user->str))
+        text = g_strconcat(NO_PASSWORD_TITLE(japanese), "\n", NO_PASSWORD_TEXT(japanese), NULL);
+    else
+        text = ros_string(screen->assets, ROS_IDS_WRONG);
     ros_set_message(screen, title, text);
     g_free(title);
     g_free(text);

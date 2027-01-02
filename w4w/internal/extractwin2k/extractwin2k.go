@@ -48,7 +48,7 @@ const (
 
 // ExtractVersion is EXTRACT_VERSION: bump when the extracted files change;
 // setup.sh then extracts again.
-const ExtractVersion = 50
+const ExtractVersion = 51
 
 type bitmap struct{ stem, ja, en string }
 
@@ -107,6 +107,8 @@ var shellFiles = concat(
 	// The Hardware tab's mice and keyboards (`w4w win2k`).
 	group("setup", "msmouse.inf"), group("setup", "keyboard.inf"), group("setup", "input.inf"),
 	group("windows", "explorer.exe"),
+	// The boot screen's bitmaps are read from the kernel (boot/boot-art.c).
+	group("boot", "ntoskrnl.exe"),
 	// The Getting Started program the Start menu names;
 	// setup installs it beside explorer.exe.
 	group("windows", "welcome.exe"),
@@ -330,7 +332,8 @@ var shellFiles = concat(
 	// shell or an application names that is missing here renders
 	// in a host substitute with different glyphs.
 	fromKeys(keys("8514fix.fon", "8514oem.fon", "8514sys.fon", "app850.fon", "app932.fon", "arial.ttf", "arialbd.ttf", "arialbi.ttf", "ariali.ttf", "ariblk.ttf", "cga40850.fon", "cga40woa.fon", "cga80850.fon", "cga80woa.fon", "comic.ttf", "comicbd.ttf", "cour.ttf", "courbd.ttf", "courbi.ttf", "coure.fon", "courf.fon", "couri.ttf", "dosapp.fon", "ega40850.fon", "ega40woa.fon", "ega80850.fon", "ega80woa.fon", "georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf", "impact.ttf", "j8514fix.fon", "j8514oem.fon", "j8514sys.fon", "jsmalle.fon", "jsmallf.fon", "jvgafix.fon", "jvgasys.fon", "l_10646.ttf", "lucon.ttf", "marlett.ttf", "micross.ttf", "modern.fon", "msgothic.ttc", "msmincho.ttc", "pala.ttf", "palab.ttf", "palabi.ttf", "palai.ttf", "roman.fon", "script.fon", "serife.fon", "seriff.fon", "smalle.fon", "smallf.fon", "sserife.fon", "sseriff.fon", "symbol.ttf", "symbole.fon", "tahoma.ttf", "tahomabd.ttf", "times.ttf", "timesbd.ttf", "timesbi.ttf", "timesi.ttf", "trebuc.ttf", "trebucbd.ttf", "trebucbi.ttf", "trebucit.ttf", "verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf", "vga850.fon", "vga860.fon", "vga863.fon", "vga865.fon", "vga932.fon", "vgafix.fon", "vgaoem.fon", "vgasys.fon", "webdings.ttf", "wingding.ttf"), "fonts"),
-	// Only the cursors are read from user32.dll (greeter/cursors.c); it is kept out of
+	// Only the cursors (greeter/cursors.c) and the message boxes' icons (greeter/w2kdialog.c)
+	// are read from user32.dll; it is kept out of
 	// system32, whose DLLs `w4w win2k` copies into the prefix.
 	group("resources", "user32.dll"),
 	// Read class and status icons as resources, never as system SetupAPI code.

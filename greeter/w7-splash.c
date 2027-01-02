@@ -5,6 +5,10 @@
  *
  *   w7-splash logon|logoff [--dpi N] [--assets DIR]
  *
+ * For greeter/install.sh: "starting-up ASSETS WxH FILE" writes "Please wait..." with its ring, which
+ * greeter/last-picture.c shows between the boot screen and the logon screen, as Windows 7 does (SP1, seen in a
+ * virtual machine; there the screen is black before it for as long as Windows needs).
+ *
  * LogonUI shows these as its status (authui's UIFILE 12400, atom(Status)): the
  * wait animation (imageres.dll's BITMAP 5000-5004, 18 frames of 12 to 30
  * pixels; 20 at 96 DPI) and, 5 pixels on, the line of winlogon.exe.mui or
@@ -26,6 +30,7 @@
 #include <string.h>
 
 #include "splash.h"
+#include "starting-up.h"
 #include "w7logon.h"
 
 /* imageres.dll's wait animation: frame sizes and their strips */
@@ -160,8 +165,35 @@ static gboolean open_files(gboolean logoff, int dpi)
     return TRUE;
 }
 
+/* The animation in the frames of starting-up.h, which are shorter. */
+static cairo_surface_t *moving_at(gint64 frame, int *x, int *y)
+{
+    return moving(frame * STARTING_UP_MS / FRAME_MS, x, y);
+}
+
+/* "starting-up ASSETS WxH FILE": the screen while the computer starts (starting-up.h). */
+static int write_starting_up(char *root, const char *size, const char *file)
+{
+    int width, height, frames = FRAMES * FRAME_MS / STARTING_UP_MS;   /* once round */
+    assets_option = root;
+    if (sscanf(size, "%dx%d", &width, &height) != 2 || width <= 0 || height <= 0) {
+        fputs("w7-splash: no such size\n", stderr);
+        return 1;
+    }
+    if (!open_files(FALSE, 96))
+        return 1;
+    char *text = res_string(winlogon, 1008);
+    if (!text) {
+        fputs("w7-splash: no \"Please wait...\" in winlogon.exe.mui\n", stderr);
+        return 1;
+    }
+    return splash_write_starting_up(file, render(width, height, text), 0, 0, width, height, moving_at, frames, 1);
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 5 && !strcmp(argv[1], "starting-up"))
+        return write_starting_up(argv[2], argv[3], argv[4]);
     static const GOptionEntry options[] = {
         {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets_option, "w4w extract-win7's output", "DIR"},
         {NULL, 0, 0, 0, NULL, NULL, NULL},
@@ -170,7 +202,7 @@ int main(int argc, char **argv)
         .name = "w7-splash", .usage = " [--assets DIR]", .options = options,
         .summary = "Show Windows 7's Welcome screen while its shell starts, or its log-off or shut-down screen while "
                    "the session ends.",
-        .frame_ms = FRAME_MS, .step = 1, .open = open_files, .line = line, .render = render, .moving = moving,
+        .frame_ms = FRAME_MS, .step = 1, .round = FRAMES, .open = open_files, .line = line, .render = render, .moving = moving,
     };
     return splash_run(&win7, argc, argv);
 }

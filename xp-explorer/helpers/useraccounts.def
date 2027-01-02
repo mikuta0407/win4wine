@@ -1,0 +1,4 @@
+LIBRARY useraccounts.dll
+EXPORTS
+    DllGetClassObject@12 PRIVATE
+    DllCanUnloadNow@0 PRIVATE
