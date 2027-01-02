@@ -621,6 +621,9 @@ static void forget_picture(const char *name)
     char path[PATH_MAX];
     snprintf(path, sizeof(path), "%s/var/lib/win4wine/pictures/%s", test_root ? test_root : "", name);
     unlink(path);
+    /* and Windows 7's larger one (greeter/account-picture.h) */
+    snprintf(path, sizeof(path), "%s/var/lib/win4wine/pictures/.large-%s", test_root ? test_root : "", name);
+    unlink(path);
     /* and what its lock screen said there (greeter/xp-lock.c) */
     snprintf(path, sizeof(path), "%s/var/lib/win4wine/pictures/.programs-%s", test_root ? test_root : "", name);
     unlink(path);

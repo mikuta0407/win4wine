@@ -2494,7 +2494,7 @@ static void run(void)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
     if (!all_users)
         use_template("prepare"); /* with what the stage brought, after an update */
-    if (S.xp)
+    if (S.xp || S.win7)
         share_picture();
     hold_update(); /* before the session's first Wine program there */
     if (S.xp)

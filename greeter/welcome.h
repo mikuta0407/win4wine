@@ -185,6 +185,11 @@ int welcome_add_user(WelcomeScreen *s, const char *name, const char *display, co
 #endif
 /* The picture that NAME chose in User Accounts there (to be freed), or NULL. */
 char *welcome_chosen_picture(const char *name);
+
+/* The bitmap in that PATH for Windows 7's screens (to be freed): the larger
+ * one that Windows 7 keeps beside it where it is the same picture. NULL for
+ * another path, or where there is none. */
+guint8 *welcome_large_picture(const char *path, gsize *size);
 /* The note "N programs running." under USER's name; none for 0. */
 void welcome_set_programs(WelcomeScreen *s, int user, int count);
 void welcome_set_note(WelcomeScreen *s, int user, const char *note);

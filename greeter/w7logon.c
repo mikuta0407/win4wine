@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "pixbuf.h"
+#include "welcome.h"
 
 /* imageres.dll's logon backgrounds: IMAGE 5031... and their sizes (5044... are another set) */
 static const struct {
@@ -259,8 +260,8 @@ cairo_surface_t *w7_background(W7Assets *a, int width, int height)
     return a->background;
 }
 
-/* The user's picture (an image LightDM knows of) or Windows 7's default
- * user.bmp, scaled to SIZE; NULL without either. */
+/* The user's picture (chosen in User Accounts, or an image LightDM knows of)
+ * or Windows 7's default user.bmp, scaled to SIZE; NULL without either. */
 static cairo_surface_t *picture(W7Assets *a, const char *path, int size)
 {
     char *key = g_strdup_printf("%d %s", size, path ? path : "");
@@ -272,8 +273,13 @@ static cairo_surface_t *picture(W7Assets *a, const char *path, int size)
     const char *candidates[2] = {path, a->default_picture};
     cairo_surface_t *surface = NULL;
     for (int i = 0; i < 2 && !surface; i++) {
-        GdkPixbuf *pixbuf = candidates[i] && g_file_test(candidates[i], G_FILE_TEST_IS_REGULAR)
+        gsize length;
+        gboolean shared = candidates[i] && g_str_has_prefix(candidates[i], WELCOME_SHARED "/");
+        guint8 *data = shared ? welcome_large_picture(candidates[i], &length) : NULL;
+        GdkPixbuf *pixbuf = data ? pixbuf_load(data, length)
+                            : candidates[i] && !shared && g_file_test(candidates[i], G_FILE_TEST_IS_REGULAR)
                                 ? gdk_pixbuf_new_from_file(candidates[i], NULL) : NULL;
+        g_free(data);
         if (pixbuf) {
             GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pixbuf, size, size, GDK_INTERP_HYPER);
             surface = pixbuf_surface(scaled);

@@ -125,12 +125,13 @@ struct Shell {
 
 static const char *user;
 
-/* The user's picture, as Linux keeps it (AccountsService, ~/.face), or NULL. */
+/* The user's picture: chosen in User Accounts, or as Linux keeps it
+ * (AccountsService, ~/.face), or NULL. */
 static char *user_picture(void)
 {
     char *paths[] = {g_build_filename("/var/lib/AccountsService/icons", user, NULL),
                      g_build_filename(g_get_home_dir(), ".face", NULL)};
-    char *found = NULL;
+    char *found = welcome_chosen_picture(user);
     for (int i = 0; i < 2; i++) {
         if (!found && g_file_test(paths[i], G_FILE_TEST_IS_REGULAR))
             found = g_strdup(paths[i]);

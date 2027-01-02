@@ -293,7 +293,8 @@ else
 fi
 # Sessions may still map these PE files. Publish new inodes without truncating
 # an executable that another Wine process is using.
-job compile proxy.exe "$root/bridge-wm/proxy.c" "$root/bridge-wm/hung.c" -luser32 -lgdi32 -lshell32 -luxtheme -ladvapi32
+job compile proxy.exe "$root/bridge-wm/proxy.c" "$root/bridge-wm/hung.c" "$root/bridge-wm/picture.c" \
+    -luser32 -lgdi32 -lshell32 -luxtheme -ladvapi32
 job compile inspect.exe "$root/bridge-wm/inspect.c" -luser32 -lgdi32 -lole32 -lshell32 -luuid
 job compile menu-settings.exe "$root/prefix/menu-settings.c" -lshell32
 job compile theme-settings.exe "$root/prefix/theme-settings.c" -luxtheme

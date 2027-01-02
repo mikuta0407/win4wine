@@ -6,6 +6,7 @@
  * layout, the fonts and most images with the DPI. */
 #define _GNU_SOURCE
 #include "welcome.h"
+#include "account-picture.h"
 
 #include <fcntl.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
@@ -424,48 +425,58 @@ static Bitmap *bitmap(Assets *a, int number, int key, gboolean alpha, gboolean d
     return assets_bitmap(a, MODULE_LOGONUI, RES_NUMBER(number), key, alpha, dimmed);
 }
 
-/* What User Accounts writes to WELCOME_SHARED (xp-explorer/helpers/useraccounts.c):
- * a 24-bit bitmap of this side. */
-#define CHOSEN_SIDE 48
-#define CHOSEN_BYTES (54 + CHOSEN_SIDE * CHOSEN_SIDE * 3)
-
-static guint32 little(const guint8 *at, int bytes)
+/* The picture of SIDE (account-picture.h) in PATH, a file of NAME's in
+ * WELCOME_SHARED (to be freed), or NULL. Every user may write there, and this
+ * is read before anyone has logged on: only a file of the account it is named
+ * after counts, and only the one kind of bitmap, as the root helper checks it
+ * (session/account-root.c is_picture). It is checked as it is read, so that
+ * nothing can take its place in between. */
+static guint8 *shared_picture(const char *name, const char *path, int side)
 {
-    guint32 value = 0;
-    while (bytes--)
-        value = value << 8 | at[bytes];
-    return value;
-}
-
-/* The CHOSEN_BYTES of PATH, a file of WELCOME_SHARED (to be freed), or NULL.
- * Every user may write there, and this is read before anyone has logged on: only
- * a file of the account it is named after counts, and only the one kind of
- * bitmap, as the root helper checks it (session/account-root.c is_picture). It
- * is checked as it is read, so that nothing can take its place in between. */
-static guint8 *chosen_picture(const char *path)
-{
-    char *name = g_path_get_basename(path);
+    const gsize size = PICTURE_BYTES(side);
     struct passwd *entry = getpwnam(name);
     struct stat found;
-    guint8 *data = g_malloc(CHOSEN_BYTES + 1);
+    guint8 *data = g_malloc(size + 1);
     gsize length = 0;
     gssize n;
     int fd = entry ? open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : -1;
 
-    g_free(name);
     if (fd >= 0) {
         if (!fstat(fd, &found) && S_ISREG(found.st_mode) && found.st_uid == entry->pw_uid)
-            while (length <= CHOSEN_BYTES && (n = read(fd, data + length, CHOSEN_BYTES + 1 - length)) > 0)
+            while (length <= size && (n = read(fd, data + length, size + 1 - length)) > 0)
                 length += n;
         close(fd);
     }
-    if (length == CHOSEN_BYTES && data[0] == 'B' && data[1] == 'M' && little(data + 2, 4) == CHOSEN_BYTES &&
-        little(data + 10, 4) == 54 && little(data + 14, 4) == 40 && little(data + 18, 4) == CHOSEN_SIDE &&
-        little(data + 22, 4) == CHOSEN_SIDE && little(data + 26, 2) == 1 && little(data + 28, 2) == 24 &&
-        little(data + 30, 4) == 0)
+    if (length == size && picture_valid(data, side))
         return data;
     g_free(data);
     return NULL;
+}
+
+/* PATH, a file of WELCOME_SHARED, as XP's User Accounts writes it, or NULL. */
+static guint8 *chosen_picture(const char *path)
+{
+    char *name = g_path_get_basename(path);
+    guint8 *data = shared_picture(name, path, PICTURE_SMALL);
+    g_free(name);
+    return data;
+}
+
+guint8 *welcome_large_picture(const char *path, gsize *size)
+{
+    guint8 *small = g_str_has_prefix(path, WELCOME_SHARED "/") ? chosen_picture(path) : NULL;
+    if (!small)
+        return NULL;
+    char *name = g_path_get_basename(path), *beside = g_strdup_printf("%s/.large-%s", WELCOME_SHARED, name);
+    guint8 *large = shared_picture(name, beside, PICTURE_LARGE), shrunk[PICTURE_BYTES(PICTURE_SMALL)];
+    if (large)
+        picture_shrink(large, shrunk);
+    gboolean same = large && !memcmp(shrunk, small, sizeof(shrunk));
+    *size = PICTURE_BYTES(same ? PICTURE_LARGE : PICTURE_SMALL);
+    g_free(same ? small : large);
+    g_free(beside);
+    g_free(name);
+    return same ? large : small;
 }
 
 Bitmap *assets_picture(Assets *a, const char *path, gboolean dimmed)
@@ -476,7 +487,7 @@ Bitmap *assets_picture(Assets *a, const char *path, gboolean dimmed)
 
     if (!b && g_str_has_prefix(path, WELCOME_SHARED "/")) {
         data = (char *)chosen_picture(path);
-        size = CHOSEN_BYTES;
+        size = PICTURE_BYTES(PICTURE_SMALL);
     } else if (!b)
         g_file_get_contents(path, &data, &size, NULL);
     if (!data) {
