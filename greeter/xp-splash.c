@@ -3,8 +3,10 @@
  *
  *   xp-splash logon|logoff [--dpi N] [--assets DIR]
  *
- * The session supervisor runs this. 'logon' shows XP's big "welcome" until it
- * is terminated; 'logoff' shows "Logging off..." and changes its line for each
+ * The session supervisor runs this. 'logon' goes on with the logon
+ * screen's last picture (xp-greeter.c), as XP keeps it until the desktop is
+ * there: "welcome", the account and winlogon's status line, until it is
+ * terminated; 'logoff' shows "Logging off..." and changes its line for each
  * word read from stdin ('logoff', 'updating', 'saving', 'shutdown'). It exits with status 2
  * when the Welcome screen's files are not set up (greeter/install.sh), so the
  * session goes on without it. The window stays above the windows mapped after
@@ -35,7 +37,7 @@ static int print_string;
 /* winlogon's lines. */
 static char *line(SplashWord word)
 {
-    static const int numbers[] = {1679, 1691, 1687, 1684};
+    static const int numbers[] = {1682, 1691, 1687, 1684};
     return word == SPLASH_UPDATING ? NULL : assets_string(screen->assets, MODULE_WINLOGON, numbers[word]);
 }
 
@@ -72,11 +74,14 @@ static gboolean open_files(gboolean logoff, int dpi)
     for (int i = 0; i < 2; i++)
         if (!picture && g_file_test(own[i], G_FILE_TEST_IS_REGULAR) && !access(own[i], R_OK))
             picture = g_strdup(own[i]);
+    if (!picture)   /* as xp-greeter.c */
+        picture = welcome_chosen_picture(name);
     if (!picture)   /* the picture of users without their own: XP's beach.bmp */
         picture = g_build_filename(root, "pictures", picture_name ? picture_name : "beach.bmp", NULL);
     screen = welcome_screen_new(assets, dpi);
     welcome_add_user(screen, name, gecos[0] && *gecos[0] ? gecos[0] : NULL, picture);
-    screen->mode = logoff ? MODE_STATUS : MODE_WELCOME;
+    screen->mode = logoff ? MODE_STATUS : MODE_LOGON;
+    screen->selected = logoff ? -1 : 0;
     return TRUE;
 }
 

@@ -154,7 +154,9 @@ typedef struct {
     GString *password;
     gboolean prompt;              /* whether the selected account shows its password box */
     gboolean error;
+    const char *error_title, *error_text;   /* the balloon's instead of the wrong password's; or NULL */
     char *status;
+    double slide;                 /* MODE_LOGON: 1 at the account's place in the list ... 0 in the middle */
     gboolean power;               /* whether "Turn off computer" is offered */
     gboolean power_hover;
     gboolean dialog;              /* the "Turn off computer" dialog */
@@ -173,6 +175,18 @@ typedef struct {
 WelcomeScreen *welcome_screen_new(Assets *assets, int dpi);
 /* Adds an account (the strings are copied; DISPLAY and PICTURE may be NULL); its index. */
 int welcome_add_user(WelcomeScreen *s, const char *name, const char *display, const char *picture);
+/* What the sessions tell the logon screen, which cannot enter a home folder:
+ * each user's picture (xp-explorer/helpers/useraccounts.c) under the login name,
+ * and the number of programs running in a locked session (xp-lock.c) under
+ * ".programs-NAME". Every user may write there: only a file of the account's
+ * own counts, and as a picture only a bitmap of the size User Accounts writes. */
+#ifndef WELCOME_SHARED
+#define WELCOME_SHARED "/var/lib/win4wine/pictures"
+#endif
+/* The picture that NAME chose in User Accounts there (to be freed), or NULL. */
+char *welcome_chosen_picture(const char *name);
+/* The note "N programs running." under USER's name; none for 0. */
+void welcome_set_programs(WelcomeScreen *s, int user, int count);
 void welcome_set_note(WelcomeScreen *s, int user, const char *note);
 void welcome_set_status(WelcomeScreen *s, const char *status);
 /* Forget the screens kept behind the shutdown dialog (when it opens). */

@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
 
@@ -197,6 +198,30 @@ void answer_prompt(const char *text, gboolean secret, void *data)
 void log_message(const char *text, void *data)
 {
     log_line("message: %s", text);
+}
+
+gboolean no_password_yet(const char *user)
+{
+    /* For tests, with LightDM's stand-in only: another folder than /etc. */
+    const char *etc = g_getenv("WIN4WINE_GREETER_FAKE") ? g_getenv("WIN4WINE_GREETER_ETC") : NULL;
+    char *list = g_build_filename(etc ? etc : "/etc", "win4wine/no-password-yet", NULL);
+    char *shadow = g_build_filename(etc ? etc : "/etc", "shadow", NULL), *text = NULL;
+    struct stat listed, changed;
+    gboolean found = FALSE;
+
+    /* A password set without the root helper is newer than its list. */
+    if (user && !stat(list, &listed) && !stat(shadow, &changed) &&
+        (listed.st_mtim.tv_sec > changed.st_mtim.tv_sec ||
+         (listed.st_mtim.tv_sec == changed.st_mtim.tv_sec && listed.st_mtim.tv_nsec >= changed.st_mtim.tv_nsec)) &&
+        g_file_get_contents(list, &text, NULL, NULL)) {
+        char **names = g_strsplit(text, "\n", -1);
+        found = *user && g_strv_contains((const char *const *)names, user);
+        g_strfreev(names);
+    }
+    g_free(text);
+    g_free(shadow);
+    g_free(list);
+    return found;
 }
 
 char *session_of(const char *user)

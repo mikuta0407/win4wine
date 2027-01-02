@@ -375,7 +375,12 @@ job compile linuxshare.dll -std=gnu11 -shared "$helpers/linuxshare.c" "$helpers/
 # its helper beside it (account, below), which runs the root helper through pkexec.
 job compile linuxaccounts.dll -std=gnu11 -shared "$helpers/linuxaccounts.c" \
     "$helpers/linuxaccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32
-# The same for Windows 7's 64-bit User Accounts (w4w win7 puts it in
+# The objects that the pages of XP's own User Accounts work on (Shell.Users and
+# the others of XP's shgina.dll), over the same accounts.
+job compile useraccounts.dll -std=gnu11 -shared "$helpers/useraccounts.c" \
+    "$helpers/useraccounts.def" -Wl,--kill-at -static-libgcc -lnetapi32 -ladvapi32 -lshell32 -lshlwapi \
+    -lole32 -loleaut32 -lgdi32 -luser32 -luuid
+# The account provider for Windows 7's 64-bit User Accounts (w4w win7 puts it in
 # C:\w7\bin as linuxaccounts.dll): its exports are undecorated.
 def64=$work/linuxaccounts64.def
 sed 's/@[0-9]*$//' "$helpers/linuxaccounts.def" > "$def64"
@@ -397,13 +402,17 @@ for name in hnetwiz.dll wzcdlg.dll; do
     job compile "$name" -std=gnu11 -shared "$helpers/notimpl.c" "$helpers/notimpl.def" \
         -Wl,--kill-at -static-libgcc -luser32 -lshell32 -lole32 -luuid
 done
-# Control Panel's User Accounts: a stand-in for XP's nusrmgr.cpl that opens the dialog
-# above (w4w extras puts it in the system directory).
+# Control Panel's User Accounts where XP's nusrmgr.cpl was not extracted, with the logon
+# options and the dialog above (w4w extras puts it in the system directory).
+i686-w64-mingw32-windres -I "$helpers" "$helpers/linuxusers.rc" -O coff -o "$work/linuxusers.res"
 job compile nusrmgr.cpl -std=gnu11 -shared "$helpers/linuxusers.c" "$helpers/linuxusers.def" \
-    -Wl,--kill-at -static-libgcc -luser32
+    "$work/linuxusers.res" -Wl,--kill-at -static-libgcc -luser32 -ladvapi32 -lcomctl32
 # XP's systray.exe, which Sounds and Audio Devices runs to show the volume icon
 # (xptray.exe's); in the system directory too.
 job compile systray.exe -std=gnu11 "$helpers/systray.c" -mwindows -luser32 -ladvapi32
+# mshta.exe of the system directory, which starts XP's own beside Internet
+# Explorer 6, for XP's User Accounts.
+job compile mshta.exe -std=gnu11 "$helpers/mshta.c" -mwindows
 link_helpers
 finish
 # For scripts/setup.sh, which builds again only after a change

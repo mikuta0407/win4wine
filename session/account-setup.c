@@ -5,6 +5,8 @@
  *   sudo account-setup --user USER           apply it (scripts/setup.sh runs it)
  *   sudo account-setup --user USER --check   exit 1 when it needs applying
  *   sudo account-setup --undo                take it back
+ *   ... --retain-xp-insecure-behaviors       with the first two: accounts may also
+ *                                            log on without a password
  *
  * USER is who logs on to the XP shell. It installs two files:
  *
@@ -26,6 +28,13 @@
  * And for the settings tool (session/setup-root.c): /usr/local/libexec/win4wine-setup-root
  * and /usr/share/polkit-1/actions/org.win4wine.setup.policy. Its update asks for the
  * password each time; choosing among the installed login screens asks for none.
+ *
+ * With --retain-xp-insecure-behaviors (the same option of scripts/setup.sh) it
+ * also makes /etc/win4wine/retain-xp-insecure-behaviors, which keeps XP behaviour
+ * that is insecure: with it win4wine-account lets a new account log on without a
+ * password and takes a password away. It stays when
+ * this runs again without the option, as an update does; deleting the file, or
+ * --undo, ends it.
  *
  * An earlier version also wrote
  * /etc/polkit-1/rules.d/50-win4wine-accounts.rules, which let USER change
@@ -61,6 +70,12 @@
 #define NETWORK_ACTION "usr/share/polkit-1/actions/org.win4wine.network.policy"
 #define SETUP_HELPER "usr/local/libexec/win4wine-setup-root"
 #define SETUP_ACTION "usr/share/polkit-1/actions/org.win4wine.setup.policy"
+/* Keep XP behaviour that is insecure (session/account-root.c RETAIN_XP_INSECURE). */
+#define RETAIN "etc/win4wine/retain-xp-insecure-behaviors"
+#define RETAIN_TEXT "Keep XP behaviour that is insecure: accounts without a password can log on.\n" \
+    "Delete this file to end that.\n"
+/* What win4wine-account writes for the logon screens. */
+#define LOCKED_LIST "etc/win4wine/no-password-yet"
 #define PROGRAMS 3
 #define FILES (PROGRAMS * 2)
 
@@ -236,7 +251,7 @@ static bool apply(const Wanted files[FILES])
 static void undo(void)
 {
     static const char *const names[] = { HELPER, ACTION, NETWORK_HELPER, NETWORK_ACTION, SETUP_HELPER, SETUP_ACTION,
-                                         OLD_RULE };
+                                         OLD_RULE, RETAIN, LOCKED_LIST };
     for (size_t i = 0; i < G_N_ELEMENTS(names); i++) {
         char *path = path_of(names[i]);
         if (unlink(path) && errno != ENOENT) {
@@ -249,11 +264,13 @@ static void undo(void)
 
 int main(int argc, char **argv)
 {
-    gboolean check = FALSE, take_back = FALSE;
+    gboolean check = FALSE, take_back = FALSE, retain = FALSE;
     char *user = NULL, *root = NULL, *helpers = NULL;
     GOptionEntry entries[] = {
         { "check", 0, 0, G_OPTION_ARG_NONE, &check, "exit 1 when it needs applying", NULL },
         { "undo", 0, 0, G_OPTION_ARG_NONE, &take_back, "take it back", NULL },
+        { "retain-xp-insecure-behaviors", 0, 0, G_OPTION_ARG_NONE, &retain,
+          "keep XP behaviour that is insecure: accounts without a password can log on", NULL },
         { "user", 0, 0, G_OPTION_ARG_STRING, &user, "who logs on to the XP shell", "USER" },
         { "root", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &root, NULL, NULL },
         { "helpers", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_FILENAME, &helpers, NULL, NULL },
@@ -264,8 +281,8 @@ int main(int argc, char **argv)
                                           "Connections' Repair clear an interface's neighbour cache. Run as root.");
     g_option_context_add_main_entries(context, entries, NULL);
     GError *error = NULL;
-    if (!g_option_context_parse(context, &argc, &argv, &error) || argc != 1 || (check && take_back)) {
-        fprintf(stderr, "%s\nusage: account-setup --user USER [--check] | --undo\n", error ? error->message : "");
+    if (!g_option_context_parse(context, &argc, &argv, &error) || argc != 1 || (take_back && (check || retain))) {
+        fprintf(stderr, "%s\nusage: account-setup --user USER [--check] [--retain-xp-insecure-behaviors] | --undo\n", error ? error->message : "");
         return 2;
     }
     if (root)
@@ -287,13 +304,20 @@ int main(int argc, char **argv)
     }
     Wanted files[FILES];
     wanted(helpers, files);
+    Wanted retained = { RETAIN, g_strdup(RETAIN_TEXT), strlen(RETAIN_TEXT), 0644 };
+    if (retain && holds(&retained))
+        retain = FALSE;
     if (check)
-        return needed(files) ? 1 : 0;
+        return needed(files) || retain ? 1 : 0;
     if (!strcmp(root_dir, "/") && geteuid()) {
         fputs("Run this as root\n", stderr);
         return 1;
     }
-    if (!apply(files)) {
+    if (retain) {
+        write_file(&retained);
+        puts("Accounts: XP's insecure behaviour is kept: they may log on without a password (/" RETAIN ")");
+    }
+    if (!apply(files) && !retain) {
         puts("Accounts: set up already");
         return 0;
     }
