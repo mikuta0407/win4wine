@@ -6,7 +6,8 @@ the pictures of their states (--render), and what it says where it cannot lock.
 
 The pictures were compared pixel for pixel with the Python version before it
 went; here each state must draw, and the states must differ where the screen
-does. It runs .local/bridge/shell-lock (bridge-wm/build.sh).
+does. Fast User Switching is read from /etc/win4wine/greeter.json: that test
+writes its own in a mount namespace (unshare -rm). It runs .local/bridge/shell-lock (bridge-wm/build.sh).
 """
 import hashlib
 import os
@@ -21,9 +22,28 @@ LOCK = str(ROOT / '.local/bridge/shell-lock')
 ASSETS = {}
 
 
-def picture(directory, shell, state, lang='en', size='1024x768', user='tester'):
+# In a mount namespace: /etc as it is, but with $2 as its win4wine/greeter.json. $1 is an empty folder.
+OWN_CONFIG = ('mount --rbind /etc "$1" && mount -t tmpfs tmpfs /etc && ln -s "$1"/* /etc/ && '
+              'rm -f /etc/win4wine && mkdir /etc/win4wine && cp "$2" /etc/win4wine/greeter.json && shift 2 && exec "$@"')
+
+
+def can_unshare():
+    try:
+        return not subprocess.run(['unshare', '-rm', 'mount', '-t', 'tmpfs', 'tmpfs', '/mnt'],
+                                  capture_output=True).returncode
+    except OSError:
+        return False
+
+
+def picture(directory, shell, state, lang='en', size='1024x768', user='tester', config=None):
     out = Path(directory) / f'{shell}-{state}-{lang}-{size}.png'
-    subprocess.run([LOCK, '--shell', shell, '--assets', str(ASSETS[shell]), '--lang', lang, '--render', str(out),
+    prefix = []
+    if config is not None:
+        etc, file = Path(directory) / 'etc', Path(directory) / 'greeter.json'
+        etc.mkdir(exist_ok=True)
+        file.write_text(config)
+        prefix = ['unshare', '-rm', 'sh', '-c', OWN_CONFIG, 'sh', str(etc), str(file)]
+    subprocess.run([*prefix, LOCK, '--shell', shell, '--assets', str(ASSETS[shell]), '--lang', lang, '--render', str(out),
                     '--size', size, '--state', state, '--user', user], check=True, timeout=60,
                    env=dict(os.environ, XDG_CACHE_HOME=str(Path(directory) / 'cache')))
     data = out.read_bytes()
@@ -40,6 +60,17 @@ class Render(unittest.TestCase):
             self.assertNotEqual(pictures['locked'], pictures['wrong'])
             self.assertNotEqual(picture(directory, 'win7', 'locked', size='1280x800'), pictures['locked'])
             self.assertNotEqual(picture(directory, 'win7', 'locked', user='ユーザー'), pictures['locked'])
+
+    @unittest.skipUnless(can_unshare(), 'cannot make a mount namespace (unshare -rm)')
+    def test_windows7_fast_user_switching(self):
+        with tempfile.TemporaryDirectory() as directory:
+            on, off, classic = (picture(directory, 'win7', 'locked', config=config) for config in (
+                '{"fast_user_switching": true, "classic_logon": false}\n',
+                '{"fast_user_switching": false, "classic_logon": false}\n',
+                '{"classic_logon": true}\n'))
+            # Without Fast User Switching there is no Switch User button.
+            self.assertNotEqual(on, off)
+            self.assertEqual(off, classic)
 
     def test_reactos(self):
         with tempfile.TemporaryDirectory() as directory:

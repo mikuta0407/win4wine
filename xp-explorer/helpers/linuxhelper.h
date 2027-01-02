@@ -69,11 +69,11 @@ static void add_line(struct request *request, const char *key, const WCHAR *valu
     SecureZeroMemory(utf8, sizeof(utf8));
 }
 
-/* Runs the helper NAME beside OWNER's file with REQUEST, and waits MS for it.
+/* Runs the helper NAME beside the Windows file BESIDE with REQUEST, and waits MS for it.
  * Returns 0 with what its answer says after "ok", lines of UTF-8, in REPLY, or
  * a Windows error. */
-static DWORD run_helper_for(HMODULE owner, const WCHAR *name, struct request *request, char *reply, size_t reply_size,
-                            DWORD ms)
+static DWORD run_helper_beside(const WCHAR *beside, const WCHAR *name, struct request *request, char *reply, size_t reply_size,
+                               DWORD ms)
 {
     static LONG serial;
     WCHAR script[MAX_PATH], path[MAX_PATH], answer[MAX_PATH], line[1024], *slash;
@@ -85,8 +85,7 @@ static DWORD run_helper_for(HMODULE owner, const WCHAR *name, struct request *re
     HANDLE file;
     int length;
 
-    size = GetModuleFileNameW(owner, script, MAX_PATH);
-    if (!size || size >= MAX_PATH || !(slash = wcsrchr(script, '\\')) ||
+    if (wcslen(beside) >= MAX_PATH || !(slash = wcsrchr(wcscpy(script, beside), '\\')) ||
         slash + 1 - script + wcslen(name) >= MAX_PATH || !user_id(&uid))
         return ERROR_NO_NETWORK;
     wcscpy(slash + 1, name);
@@ -156,6 +155,17 @@ static DWORD run_helper_for(HMODULE owner, const WCHAR *name, struct request *re
     }
     HeapFree(GetProcessHeap(), 0, text);
     return size;
+}
+
+/* The same beside OWNER's file. */
+static inline DWORD run_helper_for(HMODULE owner, const WCHAR *name, struct request *request, char *reply,
+                                   size_t reply_size, DWORD ms)
+{
+    WCHAR file[MAX_PATH];
+    DWORD size = GetModuleFileNameW(owner, file, MAX_PATH);
+
+    if (!size || size >= MAX_PATH) return ERROR_NO_NETWORK;
+    return run_helper_beside(file, name, request, reply, reply_size, ms);
 }
 
 static inline DWORD run_helper(HMODULE owner, const WCHAR *name, struct request *request, char *reply,

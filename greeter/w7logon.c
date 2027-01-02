@@ -643,7 +643,7 @@ static int places(W7Screen *s, int width, int height, Place **out)
         ADD("shutdown", shutdown);
         ADD("more", more);
     } else {
-        gboolean has_switch = s->count > 1 || s->locked;
+        gboolean has_switch = s->locked ? !s->no_switch : s->count > 1;
         cy += has_switch ? SWITCH_SHIFT : 0;
         ADD("tile", ((Rect){cx + TILE_X, cy + TILE_Y + (s->locked ? LOCKED_SHIFT : 0), TILE_SIZE, TILE_SIZE}));
         ADD("password", ((Rect){cx + EDIT_X, cy + EDIT_Y + 3, EDIT_W, EDIT_H}));

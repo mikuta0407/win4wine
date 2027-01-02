@@ -114,12 +114,15 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 - shell hook（HSHELL_WINDOWCREATED など）は、Wine のパッチ `user32-shell-hook-subscriptions` が記録した登録先に proxy が送ります。
 - 周期的には起きません。IPC ディレクトリの変更通知と、Win32 の WinEvent（前面化、最小化、窓の生成・破棄、題名の変更）で起きます。
 - 起動直後に 1 度だけ、タスクバーに今の大きさの `WM_SIZE` を送り、XP のシェル自身の配置で子の大きさを整えさせます。
-- Windows 7 のシェルだけ、別のスレッド（`bridge-wm/picture.c`）がセッションの利用者の画像を共有します。Windows 7 は画像を
+- Windows 7 のシェルだけ、別のスレッド（`bridge-wm/picture.c`）がアカウントの画像を共有します。Windows 7 は画像を
   `HKLM\Software\win4wine\SAM\<RID>` の `UserTile`（126x126、16 ビット）に持ち、XP のシェル、ログオン画面、Linux はファイル
   （prefix の User Account Pictures の `NAME.bmp`、`~/.face`、`/var/lib/win4wine/pictures/NAME`。48x48）を使います。
-  起動時と、そのキーが変わったとき（`RegNotifyChangeKeyValue`。周期的には調べません）に、Windows 7 で選んだものはファイルに、
+  起動時と、`SAM` キーの下が変わったとき（`RegNotifyChangeKeyValue`。周期的には調べません）に、Windows 7 で選んだものはファイルに、
   ほかで選んだものは `UserTile` に写します。最後に共有した中身は同じキーの `SharedPicture`（`UserTile` の値のハッシュと小さい画像）で、
-  どちらで選んだかをこれで見分けます。管理者がほかのアカウントに付けた画像は、その prefix の中だけに残ります。
+  どちらで選んだかをこれで見分けます。管理者がほかのアカウントに付けた画像は、48x48 に縮めてアカウントの補助プログラム `account`
+  （`picture`。XP の「ユーザー アカウント」と同じく管理者のパスワードを聞きます）がログオン画面と XP に渡し、その利用者の次のセッションで
+  supervisor の `share_picture()` が受け取ります。断られたものは Windows 7 の中だけに残り、もう一度は聞きません。起動時にはパスワードを
+  聞きません。XP がほかのアカウントに付けた画像は、起動時に `UserTile` に写します。
 
 ## IPC（WM・proxy・tray の間のファイル）
 
@@ -614,6 +617,10 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   また作ると、ホームフォルダは `NAME.000` です。
 - Win+L は、LightDM が XP のログオン画面を出すときだけ、ロックしてからログオン画面へ行きます（ユーザーの簡易切り替え）。
   ほかのログオン画面では、画面をロックするだけです。
+- ユーザーの簡易切り替えのオン・オフは `/etc/win4wine/greeter.json` の `fast_user_switching`（`classic_logon` が `true` でもオフ）で、
+  XP の「ユーザー アカウント」が書きます。supervisor の `set_logon_type()` が XP のセッションと、このファイルがあれば Windows 7 の
+  セッションで、`NoDisconnect`、`AllowMultipleTSSessions`、`HideFastUserSwitching` をレジストリに書きます。Windows 7 のロック画面
+  （`greeter/shell-lock.c`）も同じファイルを読み、オフならボタンを出しません。Windows 7 には次のログオンから効きます（windows7.md）。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
   ダイアログ（`greeter/permission.c`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
   ユーザー アカウント制御の見た目。`greeter/permission-w7.c`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
@@ -632,7 +639,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   （`greeter/xp-lock.c`）は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。Windows 7 と ReactOS のロック画面
   （`greeter/shell-lock.c`。同じやり取り）はロックのときに起動し、ロックしていない間はメモリーを使いません。Windows 7 のものは
   Win+L の画面（利用者のタイル、「ロックしています」、パスワード、「ユーザーの切り替え」。ログオン画面の `greeter/w7logon.c` で
-  描き、実機で測った位置）で、「ユーザーの切り替え」は LightDM のログオン画面をセッションの横に出します（`dm-tool switch-to-greeter`）。
+  描き、実機で測った位置。簡易切り替えがオフならボタンはありません）で、「ユーザーの切り替え」は LightDM のログオン画面をセッションの横に出します（`dm-tool switch-to-greeter`）。
   スタート メニューのシャットダウンの横のメニューにも「ユーザーの切り替え」があり（`ntdll-winsta-win7-switch-user`。Windows 7 の shlwapi が見る
   suite mask と、prefix の複数セッションのライセンスの値）、`WinStationDisconnect` が `lock-request` に `switch` と書き、
   セッションはロックしてから同じくログオン画面を出します。ログオン画面で同じ利用者が入り直すと、LightDM が logind の

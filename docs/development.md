@@ -171,7 +171,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/greeter_session.py` | ログイン画面が始めるセッション: 画面のシェルのもの。X11 と Wayland は前に使った方（python3-gi-cairo が要ります） |
 | `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）、ロック画面の長い名前（枠と欄の外に描かないこと）、起動・ログオフの画面（`greeter/ros-splash.c`）と、Xvfb と LightDM の代わり（`WIN4WINE_GREETER_FAKE`）で動かしたグリーター（`greeter/reactos-greeter.c`）のキーボード・マウス・パスワード・シャットダウン。ASSETS は `w4w extract-reactos` が取り出したもの |
 | `tests/win7_greeter.py ASSETS [OUTDIR]` | Windows 7 のログオン画面の配置（`greeter/w7logon.c`、1024x768 と 1280x800 の実測値）、起動・ログオフの画面（`greeter/w7-splash.c`）、Xvfb と LightDM の代わりで動かしたグリーター（`greeter/win7-greeter.c`）の利用者の一覧（多いときのスクロールも）・キーボード・マウス・パスワード・ユーザーの切り替え・シャットダウンのメニュー。ASSETS は `w4w extract-win7` が取り出したもの |
-| `tests/shell_lock.py WIN7_ASSETS REACTOS_ASSETS` | Windows 7 と ReactOS のロック画面（`greeter/shell-lock.c`）の各状態の絵（X なし）と、ファイルや PAM の設定がないときの終了コード |
+| `tests/shell_lock.py WIN7_ASSETS REACTOS_ASSETS` | Windows 7 と ReactOS のロック画面（`greeter/shell-lock.c`）の各状態の絵（X なし）、簡易切り替えがオフのときに Windows 7 の絵が変わること（`unshare -rm` の中で `/etc/win4wine/greeter.json` を差し替えます。できなければ飛ばします）と、ファイルや PAM の設定がないときの終了コード |
 | `tests/greeter_layout.py ASSETS`, `tests/cursor_theme.py ASSETS` | ようこそ画面の配置（96・120・144 DPI）、カーソル（32 と 64） |
 | `xvfb-run -a python3 tests/xsettings.py` | セッションの XSETTINGS（カーソルテーマ、GTK の倍率）。GTK 3 の Python バインディングがあれば、settings.ini より XSETTINGS が優先されること。`session/xsettings.c` をその場でライブラリにビルドして ctypes で呼びます（`tests/c_build.py`。gcc、pkg-config と開発用のファイルが要ります）。`tests/screen_guard.py`（`screen.c`）、`tests/logoff.py`（`logoff.c`）、`tests/dpi_settings.py`（`dpi.c`）も同じです |
 | `tests/session_wine.py` | セッションの端末からの `win4wine-wine` が、`PATH` の先頭に別の `wine` があっても、セッションの Wine を環境を変えずに起動する（仮の Wine と設定で） |

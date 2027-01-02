@@ -72,6 +72,7 @@ typedef struct {
     int menu_count, menu_hover;   /* menu_hover: an item's index, or -1 */
     gboolean subpixel;
     gboolean locked;          /* the locked computer: Switch User always, no shutdown buttons */
+    gboolean no_switch;       /* unless Fast User Switching is off */
 } W7Screen;
 
 /* USERS (COUNT of them, copied) to list; with one, or with USER (and its

@@ -227,6 +227,12 @@ XP の設定ファイルは `~/.config/win4wine/session.json` です。ほかの
 - `removable`: `forget_autoplay` を `true` にすると、自動再生の「常に選択した動作を実行する」をログインのたびにリセットします。
 - `network_places`: `show` は表示する種類（`web`、`printer`、`ssh`、`computer`）、`limit` は最大数（既定は 30）、`grace` は見つからなくなった機器を残す秒数（既定は 60）です。
 
+### ユーザーの簡易切り替え
+
+XP と Windows 7 で共通の、マシン全体の設定です（`/etc/win4wine/greeter.json`）。XP のセッションの「ユーザー アカウント」→
+「ユーザーのログオンやログオフの方法を変更する」で変えます。Windows 7 にはこの画面がなく、次のログオンから同じ設定に従います
+（[windows7.md](windows7.md#ユーザーの簡易切り替え)）。
+
 ### ウィンドウのスナップ
 
 Windows 7 と同じ操作を、すべてのシェルで使えます。

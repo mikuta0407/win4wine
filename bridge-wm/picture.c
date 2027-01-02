@@ -1,12 +1,17 @@
-/* The session user's account picture in Windows 7's shell.
+/* The accounts' pictures in Windows 7's shell.
  *
- * Windows 7 keeps it in the SAM, as Wine's samlib.dll does in
+ * Windows 7 keeps them in the SAM, as Wine's samlib.dll does in
  * HKLM\Software\win4wine\SAM\RID (UserTile); its Start menu and its User
  * Accounts show that one. XP's shell, the logon screens and Linux have files
  * (xp-explorer/helpers/useraccounts.c): NAME.bmp in the prefix's "User Account
  * Pictures", ~/.face, and /var/lib/win4wine/pictures/NAME. A thread of the
  * proxy gives the one what was chosen in the other: at the start, and
  * whenever User Accounts writes a picture.
+ *
+ * Another account's goes to the logon screen through the account helper
+ * (session/account.c, "picture"), which asks for an administrator's password,
+ * as XP's User Accounts does it; that user's next session takes it from there.
+ * Refused, it stays this Windows 7's alone.
  *
  * UserTile as Windows 7 SP1 wrote it (seen in its registry after choosing a
  * picture in the Control Panel): the numbers 1 and 3, then three fields, each
@@ -21,6 +26,7 @@
 #include <shlobj.h>
 #include <stdio.h>
 #include "../greeter/account-picture.h"
+#include "../xp-explorer/helpers/linuxhelper.h"
 #include "picture.h"
 
 #define TILE_LIMIT 32768 /* the SAM's */
@@ -33,7 +39,19 @@
 /* SHCNE_EXTENDED_EVENT that has the Start menu read the picture again, as in useraccounts.c. */
 #define PICTURE_CHANGED_EVENT 11
 
-static WCHAR user[256], own[MAX_PATH], sam[64];
+/* Longer than the helper's own limits: the password prompt may wait. */
+#define ACCOUNT_MS 420000
+#define SAM L"Software\\win4wine\\SAM"
+#define SESSION_RID 1000 /* the session's user, whatever the uid */
+#define LAST_RID 59999   /* as linuxaccounts.c */
+
+struct account
+{
+    BOOL other; /* not the session's user */
+    WCHAR name[256], file[MAX_PATH], sam[64];
+};
+
+static WCHAR folder[MAX_PATH]; /* XP's pictures */
 
 static void put(BYTE *at, DWORD value)
 {
@@ -174,8 +192,62 @@ static void remember(HKEY key, const BYTE *tile, DWORD length, const BYTE *small
     RegSetValueExW(key, L"SharedPicture", 0, REG_BINARY, shared, sizeof(shared));
 }
 
+/* Has the root helper put the picture FILE of the other account NAME on the logon screen: 0, or an error. */
+static DWORD send_picture(const WCHAR *name, const WCHAR *file)
+{
+    struct request request = {0};
+    WCHAR provider[MAX_PATH], wide[1024];
+    DWORD size = sizeof(provider);
+    char *path;
+    BOOL ok;
+
+    /* The helper is beside the account provider. */
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, L"Software\\win4wine", L"AccountProvider",
+                     RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, provider, &size)) return ERROR_MOD_NOT_FOUND;
+    if (!(path = unix_name(file))) return ERROR_PATH_NOT_FOUND;
+    ok = MultiByteToWideChar(CP_UNIXCP, 0, path, -1, wide, ARRAYSIZE(wide)) != 0;
+    HeapFree(GetProcessHeap(), 0, path);
+    if (!ok) return ERROR_INVALID_PARAMETER;
+    add_line(&request, "op", L"picture");
+    add_line(&request, "name", name);
+    add_line(&request, "file", wide);
+    return run_helper_beside(provider, L"account", &request, NULL, 0, ACCOUNT_MS);
+}
+
+/* XP's file of the account, or zeros without one. */
+static void read_small(const struct account *account, BYTE *small)
+{
+    if (!read_file(account->file, small, SMALL_BYTES)) memset(small, 0, SMALL_BYTES);
+}
+
+/* Chosen in Windows 7 for another account. */
+static void give_other(const struct account *account, HKEY key, const BYTE *tile, DWORD length)
+{
+    static BYTE large[LARGE_BYTES], small[SMALL_BYTES];
+    WCHAR draft[MAX_PATH + 6];
+    DWORD error = ERROR_INVALID_DATA;
+
+    if (from_tile(tile, length, large))
+    {
+        picture_shrink(large, small);
+        /* A draft until an administrator's password allows it. */
+        swprintf(draft, ARRAYSIZE(draft), L"%ls.draft", account->file);
+        error = write_file(draft, small, sizeof(small)) ? send_picture(account->name, draft) : GetLastError();
+        /* Without a logon screen of ours the picture is only this session's. */
+        if (error == ERROR_NOT_SUPPORTED) error = 0;
+        if (!error && !MoveFileExW(draft, account->file, MOVEFILE_REPLACE_EXISTING)) error = GetLastError();
+        if (error) DeleteFileW(draft);
+    }
+    if (error)
+    {
+        fprintf(stderr, "picture: %ls: not shared: error %lu\n", account->name, error);
+        read_small(account, small); /* not asked again about this one */
+    }
+    remember(key, tile, length, small);
+}
+
 /* Chosen in Windows 7: the files get it. */
-static void give(HKEY key, const BYTE *tile, DWORD length)
+static void give(const struct account *account, HKEY key, const BYTE *tile, DWORD length)
 {
     static BYTE large[LARGE_BYTES], small[SMALL_BYTES];
     WCHAR path[MAX_PATH], home[MAX_PATH];
@@ -188,8 +260,8 @@ static void give(HKEY key, const BYTE *tile, DWORD length)
         return;
     }
     picture_shrink(large, small);
-    if (!write_file(own, small, sizeof(small)))
-        fprintf(stderr, "picture: %ls: error %lu\n", own, GetLastError());
+    if (!write_file(account->file, small, sizeof(small)))
+        fprintf(stderr, "picture: %ls: error %lu\n", account->file, GetLastError());
     /* \??\...: Wine's name of the Linux home */
     if (got > 4 && got + 7 < ARRAYSIZE(home) && !wcsncmp(home, L"\\??\\", 4))
     {
@@ -198,12 +270,12 @@ static void give(HKEY key, const BYTE *tile, DWORD length)
         write_file(home, small, sizeof(small));
     }
     /* Only where the logon screen of XP or Windows 7 is installed: else there is no such folder. */
-    swprintf(path, ARRAYSIZE(path), LOGON_PICTURES L".large-%ls", user);
+    swprintf(path, ARRAYSIZE(path), LOGON_PICTURES L".large-%ls", account->name);
     write_file(path, large, sizeof(large));
-    swprintf(path, ARRAYSIZE(path), LOGON_PICTURES L"%ls", user);
+    swprintf(path, ARRAYSIZE(path), LOGON_PICTURES L"%ls", account->name);
     write_file(path, small, sizeof(small));
     /* XP's User Accounts marks the picture that this names: no longer the one. */
-    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, sam, 0, KEY_SET_VALUE | KEY_WOW64_32KEY, &xp))
+    if (!RegOpenKeyExW(HKEY_LOCAL_MACHINE, account->sam, 0, KEY_SET_VALUE | KEY_WOW64_32KEY, &xp))
     {
         RegDeleteValueW(xp, L"PictureSource");
         RegCloseKey(xp);
@@ -212,18 +284,19 @@ static void give(HKEY key, const BYTE *tile, DWORD length)
 }
 
 /* Chosen elsewhere: Windows 7 gets it. */
-static void take(HKEY key, const BYTE *small)
+static void take(const struct account *account, HKEY key, const BYTE *small)
 {
     static BYTE tile[TILE_LIMIT];
     SHChangeDWORDAsIDList event = {FIELD_OFFSET(SHChangeDWORDAsIDList, cbZero), PICTURE_CHANGED_EVENT, 0, 0};
-    DWORD length = to_tile(small, own, tile);
+    DWORD length = to_tile(small, account->file, tile);
 
     if (RegSetValueExW(key, L"UserTile", 0, REG_BINARY, tile, length)) return;
     remember(key, tile, length, small);
-    SHChangeNotify(SHCNE_EXTENDED_EVENT, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, &event, NULL);
+    if (!account->other) SHChangeNotify(SHCNE_EXTENDED_EVENT, SHCNF_IDLIST | SHCNF_FLUSHNOWAIT, &event, NULL);
 }
 
-static void share(HKEY key)
+/* STARTING: the session does; nobody is asked for a password then. */
+static void share(const struct account *account, HKEY key, BOOL starting)
 {
     static BYTE tile[TILE_LIMIT], small[SMALL_BYTES], shared[4 + SMALL_BYTES];
     DWORD length = sizeof(tile), last = sizeof(shared);
@@ -231,48 +304,88 @@ static void share(HKEY key)
     BOOL known = !RegQueryValueExW(key, L"SharedPicture", NULL, NULL, shared, &last) && last == sizeof(shared);
 
     if (chosen && (!known || picture_number(shared, 4) != sum(tile, length)))
-        give(key, tile, length);
-    else if (read_file(own, small, sizeof(small)) && picture_valid(small, PICTURE_SMALL) &&
+    {
+        if (!account->other) give(account, key, tile, length);
+        else if (!starting) give_other(account, key, tile, length);
+        else
+        {
+            read_small(account, small);
+            remember(key, tile, length, small);
+        }
+    }
+    else if (read_file(account->file, small, sizeof(small)) && picture_valid(small, PICTURE_SMALL) &&
              (!chosen || memcmp(small, shared + 4, sizeof(small))))
-        take(key, small);
+        take(account, key, small);
 }
 
-/* Names the session user's own file and key. */
-static BOOL find_user(void)
+/* Shares the picture of the account NAME, with the relative identifier RID. */
+static void share_account(const WCHAR *name, unsigned long rid, BOOL starting)
 {
-    DWORD length = ARRAYSIZE(user), size, domain = 0;
-    BYTE sid[SECURITY_MAX_SID_SIZE];
-    WCHAR folder[MAX_PATH], computer[256];
-    SID_NAME_USE use;
+    struct account account = {.other = rid != SESSION_RID};
+    HKEY key;
 
-    size = sizeof(sid);
-    domain = ARRAYSIZE(computer);
-    if (!GetUserNameW(user, &length) || wcspbrk(user, L"\\/:") ||
-        !LookupAccountNameW(NULL, user, sid, &size, computer, &domain, &use) ||
-        FAILED(SHGetFolderPathW(NULL, CSIDL_COMMON_APPDATA, NULL, 0, folder)))
-        return FALSE;
-    swprintf(sam, ARRAYSIZE(sam), L"Software\\win4wine\\SAM\\%lu",
-             *GetSidSubAuthority(sid, *GetSidSubAuthorityCount(sid) - 1));
-    return swprintf(own, ARRAYSIZE(own), L"%ls\\Microsoft\\User Account Pictures\\%ls.bmp", folder, user) > 0;
+    if (wcspbrk(name, L"\\/:") || lstrlenW(name) >= (int)ARRAYSIZE(account.name)) return;
+    lstrcpyW(account.name, name);
+    swprintf(account.sam, ARRAYSIZE(account.sam), SAM L"\\%lu", rid);
+    if (swprintf(account.file, ARRAYSIZE(account.file), L"%ls\\%ls.bmp", folder, name) <= 0) return;
+    /* Another account without a picture needs no key. Windows 7's shell is a 64-bit program, this one is not. */
+    if (account.other && GetFileAttributesW(account.file) == INVALID_FILE_ATTRIBUTES)
+    {
+        if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, account.sam, 0, KEY_ALL_ACCESS | KEY_WOW64_64KEY, &key)) return;
+    }
+    else if (RegCreateKeyExW(HKEY_LOCAL_MACHINE, account.sam, 0, NULL, 0, KEY_ALL_ACCESS | KEY_WOW64_64KEY, NULL,
+                             &key, NULL))
+        return;
+    share(&account, key, starting);
+    RegCloseKey(key);
+}
+
+/* The other accounts, numbered as the account provider numbers them
+ * (xp-explorer/helpers/linuxaccounts.c): Windows 7's is a 64-bit DLL, which
+ * this program cannot ask through LookupAccountSid. */
+static void share_others(const WCHAR *user, BOOL starting)
+{
+    FILE *file = _wfopen(L"Z:\\etc\\passwd", L"rb");
+    char line[1024];
+
+    while (file && fgets(line, sizeof(line), file))
+    {
+        char *password = strchr(line, ':'), *uid = password ? strchr(password + 1, ':') : NULL;
+        unsigned long rid = uid ? strtoul(uid + 1, NULL, 10) : 0;
+        WCHAR name[256];
+
+        if (rid <= SESSION_RID || rid > LAST_RID) continue;
+        *password = 0;
+        if (MultiByteToWideChar(CP_UTF8, 0, line, -1, name, ARRAYSIZE(name)) && lstrcmpiW(name, user))
+            share_account(name, rid, starting);
+    }
+    if (file) fclose(file);
 }
 
 static DWORD WINAPI watch(void *unused)
 {
     HANDLE changed = CreateEventW(NULL, FALSE, FALSE, NULL);
-    HKEY key;
+    WCHAR user[256], data[MAX_PATH];
+    DWORD length = ARRAYSIZE(user);
+    BOOL starting = TRUE;
+    HKEY all;
 
     (void)unused;
-    /* Windows 7's shell is a 64-bit program, this one is not. */
-    if (!changed || !find_user() ||
-        RegCreateKeyExW(HKEY_LOCAL_MACHINE, sam, 0, NULL, 0, KEY_ALL_ACCESS | KEY_WOW64_64KEY, NULL, &key, NULL))
+    if (!changed || !GetUserNameW(user, &length) ||
+        FAILED(SHGetFolderPathW(NULL, CSIDL_COMMON_APPDATA, NULL, 0, data)) ||
+        swprintf(folder, ARRAYSIZE(folder), L"%ls\\Microsoft\\User Account Pictures", data) <= 0 ||
+        RegCreateKeyExW(HKEY_LOCAL_MACHINE, SAM, 0, NULL, 0, KEY_ALL_ACCESS | KEY_WOW64_64KEY, NULL, &all, NULL))
     {
         fprintf(stderr, "picture: no account: it is not shared\n");
         return 1;
     }
     do
     {
-        if (RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_LAST_SET, changed, TRUE)) return 1;
-        share(key);
+        if (RegNotifyChangeKeyValue(all, TRUE, REG_NOTIFY_CHANGE_NAME | REG_NOTIFY_CHANGE_LAST_SET, changed, TRUE))
+            return 1;
+        share_account(user, SESSION_RID, starting);
+        share_others(user, starting);
+        starting = FALSE;
     } while (!WaitForSingleObject(changed, INFINITE));
     return 0;
 }

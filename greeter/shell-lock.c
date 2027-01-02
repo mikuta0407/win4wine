@@ -233,7 +233,10 @@ static gboolean w7_motion(int width, int height, int x, int y)
 
 static Action w7_key(const char *name, gunichar character, gboolean ctrl, gboolean alt, gboolean shift)
 {
-    static const char *order[] = {"password", "submit", "switch", "accessibility"};
+    const char *order[] = {"password", "submit", "accessibility", "switch"};
+    int count = w7->no_switch ? 3 : 4;
+    if (!w7->no_switch)
+        order[2] = "switch", order[3] = "accessibility";
     if (w7->message) {
         if (is(name, "Return", "KP_Enter") || is(name, "space", "Escape"))
             return w7_activate("ok");
@@ -241,11 +244,11 @@ static Action w7_key(const char *name, gunichar character, gboolean ctrl, gboole
     }
     if (is(name, "Tab", "ISO_Left_Tab")) {
         int step = !strcmp(name, "ISO_Left_Tab") || shift ? -1 : 1, current = 0;
-        for (int i = 0; i < 4; i++)
+        for (int i = 0; i < count; i++)
             if (!strcmp(order[i], w7->focus))
                 current = i;
-        w7_set(w7->focus, order[((current + step) % 4 + 4) % 4]);
-    } else if (alt && is(name, "w", "W"))
+        w7_set(w7->focus, order[((current + step) % count + count) % count]);
+    } else if (alt && is(name, "w", "W") && !w7->no_switch)
         return w7_activate("switch");
     else if (is(name, "Return", "KP_Enter")) {
         char focus[16];
@@ -595,6 +598,18 @@ static char *lock_message(const char *format, const char *domain)
     return g_string_free(out, FALSE);
 }
 
+/* Whether XP's User Accounts turned Fast User Switching off, for every shell
+ * (session/supervisor.c, user_switching()). */
+static gboolean no_user_switching(void)
+{
+    char *text = NULL;
+    gboolean off = g_file_get_contents("/etc/win4wine/greeter.json", &text, NULL, NULL) &&
+                   (g_regex_match_simple("\"fast_user_switching\"\\s*:\\s*false\\s*[,}]", text, 0, 0) ||
+                    g_regex_match_simple("\"classic_logon\"\\s*:\\s*true\\s*[,}]", text, 0, 0));
+    g_free(text);
+    return off;
+}
+
 /* The shell's screen, with fontconfig pointed at its fonts; NULL with *PROBLEM. */
 static const Shell *load(const char *name, const char *assets, const char *lang, char **problem)
 {
@@ -608,6 +623,7 @@ static const Shell *load(const char *name, const char *assets, const char *lang,
             char *picture = user_picture();
             w7 = w7_screen_new(a, user, picture, NULL, 0);
             w7->locked = TRUE;
+            w7->no_switch = no_user_switching();
             g_free(picture);
             shell = &WINDOWS7;
         }

@@ -1521,7 +1521,7 @@ static void start_guard(void)
                        .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .switch_sound_command = switch_sound,
                        .return_sound_command = return_sound, .win7 = S.win7, .batteries = -1,
                        .logon_config = S.xp ? "/etc/win4wine/greeter.json" : NULL,
-                       .lock_switches = S.xp && welcome_screen(), .no_switch = S.xp && !user_switching() };
+                       .lock_switches = S.xp && welcome_screen(), .no_switch = (S.xp || S.win7) && !user_switching() };
     S.guard = screen_new(&c);
     screen_start(S.guard);
     g_strfreev(switch_sound);
@@ -2497,7 +2497,9 @@ static void run(void)
     if (S.xp || S.win7)
         share_picture();
     hold_update(); /* before the session's first Wine program there */
-    if (S.xp)
+    /* Windows 7's Start menu reads the same policies. XP's User Accounts sets
+     * them: without XP's logon screen there is nothing to follow. */
+    if (S.xp || (S.win7 && is_file("/etc/win4wine/greeter.json")))
         set_logon_type();
     check_language(locale);
     if (layout && !proc_wait(layout, 30))
