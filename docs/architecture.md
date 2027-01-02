@@ -322,6 +322,9 @@ Python 版（`tray.py`）でした。`tests/tray_host.py` が、自前の Status
   C です（`greeter/xp-lock.c`。ログオン画面と同じ `greeter/welcome.c` で描きます）。ログオン画面、ロック画面、
   管理者のパスワードの画面、カーソルのテーマを作る道具も C です（`greeter/*.c`）。prefix の更新（`w4w stage` など
   シェルごとのもの）は Go の `w4w` で、セッションの中で動く Python はありません。
+- シェルを通さない終了と再起動（電源ボタン、`reboot`、システムの更新）では、systemd が Wine のプロセスを一度に終わらせます。
+  その前に、`logind-watch --shutdown` が logind に待ってもらい（最大 4 秒）、`session/end-programs.c` が Windows のプログラム全部に
+  `WM_QUERYENDSESSION` と `WM_ENDSESSION` を同時に送って、付箋などに保存させます。保存を尋ねるプログラムがあっても、終了は止まりません。
 - ログオフでは、logind のそのログイン セッションのほかのプロセス（スタートアップから起動した Linux のプログラムなど）も
   終わらせます（`session/logoff.c`。セッション自身の supervisor のときだけ）。
 - 全画面のゲームが画面のモードを変えてタスクバーが一時的に消えても、10 秒までは待ちます（シェルを再起動しません）。
