@@ -170,7 +170,7 @@ int main(int argc, char **argv)
         .name = "w7-splash", .usage = " [--assets DIR]", .options = options,
         .summary = "Show Windows 7's Welcome screen while its shell starts, or its log-off or shut-down screen while "
                    "the session ends.",
-        .frame_ms = FRAME_MS, .step = 1, .open = open_files, .line = line, .render = render, .moving = moving,
+        .frame_ms = FRAME_MS, .step = 1, .round = FRAMES, .open = open_files, .line = line, .render = render, .moving = moving,
     };
     return splash_run(&win7, argc, argv);
 }

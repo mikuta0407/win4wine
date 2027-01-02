@@ -35,6 +35,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `Cursors\*.cur`、`*.ani`、`user32.dll` | Windows 7 のカーソル。Aero の配色を X のカーソルのテーマ `win4wine-win7` にします（I ビームと十字は user32.dll のもの）。すべての配色のファイルを prefix の `Windows\Cursors` に置き、配色の一覧（SOFTWARE のハイブの `Control Panel\Cursors`）を `registry-cursors.reg` にします |
 | `Bubbles.scr`、`Mystify.scr`、`PhotoScreensaver.scr`、`Ribbons.scr`、`scrnsave.scr`、`ssText3d.scr` | スクリーン セーバーの設定が並べ、セッションが起動するスクリーン セーバー（`settings` と同じく `system32` に置きます） |
 | `Branding\Basebrd\basebrd.dll` | ログオン画面のエディションの名前 |
+| `bootres.dll`、`winload.exe.mui` | 起動画面（`--boot-screen`、`boot/boot-art.c`）。コードの無い bootres.dll の WIM のリソースにある 200x200 の 105 コマを `boot/activity.bmp` にし、「Windows を起動しています」は winload.exe.mui のメッセージ 9016 です（`EXTRACT_VERSION` 52） |
 | 上の DLL と `imageres` の 32bit 版（`SysWOW64`） | 32bit のプログラムのファイルのダイアログ、アイコンと名前 |
 | Common Controls 6（amd64 と x86） | Windows 7 の DLL だけが使う comctl32。`C:\w7\comctl32.dll`（32bit は `C:\w7\wow64\comctl32.dll`） |
 | user32.dll（データ） | システム アイコンだけを読む。`C:\w7\res\user32-w7.dll`（Wine の `user32-external-win7-system-icons`） |
@@ -353,6 +354,9 @@ Windows 7 の DLL でうまく動かないアプリには、Wine の DLL を使�
   「シャットダウンしています...」を、ログオン画面の背景に回る印と一緒に出します（`greeter/w7-splash.c`）。文字は
   winlogon.exe と wininit.exe の MUI、回る印は imageres.dll の BITMAP 5000〜5004（18 コマ）、並び方は authui のレイアウト（状態の表示）と
   実機で測ったものです。プレフィックスの元のファイル（`w4w extract-win7` の出力）を使うので、`--greeter` なしでも出ます（session.json の `welcome_screen` で止められます）。
+- コンピュータの起動と終了の画面（`setup.sh --shell win7 --boot-screen`、Plymouth）: 起動中の旗と文字、終了と再起動の
+  「シャットダウンしています...」と回る印です。起動画面とログオン画面の間は、実機と同じく黒のままです
+  （[詳細](xp-classic-boot.md#boot-and-shutdown-screens)、英語）。
 - 管理者のパスワード: Linux が管理者のパスワードを求めるとき（polkit。設定の画面で Linux の設定を変えるときなど）、X11 の
   セッションの polkit のエージェント（`session/polkit-agent.c`）が、Windows 7 のユーザー アカウント制御の資格情報の画面の形で
   聞きます（`greeter/permission-w7.c`）。セキュリティで保護されたデスクトップと同じく画面を暗くし（明るさ 80/255）、Basic の枠、

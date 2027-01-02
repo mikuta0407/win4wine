@@ -32,13 +32,13 @@ FAKES = {
     'xrandr': 'exit 1\n',
     'plymouth-set-default-theme': '[[ $# -gt 0 ]] || exec cat "$FAKE/theme"\n[[ $1 != --reset ]] || set -- distribution\necho "$1" >"$FAKE/theme"\n',
 }
-# boot-art [--win2k | --home] --prefix SHELL- KERNEL OUTDIR. With $FAKE/fail-SHELL it fails, after a picture.
+# boot-art [--win2k | --win7 | --home] --prefix SHELL- KERNEL-or-ASSETS OUTDIR. With $FAKE/fail-SHELL it fails, after a picture.
 BOOT_ART = '''for ((i = 1; i < $#; i++)); do [[ ${!i} != --prefix ]] || { j=$((i + 1)); prefix=${!j}; }; done
 cat "$FAKE/drawing" >"${@: -1}/${prefix}background.png"
 [[ ! -e $FAKE/fail-${prefix%-} ]]
 '''
-# w2k-splash logoff [--xp] --assets A [--lang L] --render FILE --size S --word shutdown --render-moving PREFIX
-W2K_SPLASH = '''echo "$*" >>"$FAKE/w2k-splash"
+# w2k-splash or w7-splash logoff [--xp] --assets A [--lang L] --render FILE --size S --word shutdown --render-moving PREFIX
+SPLASH = '''echo "$*" >>"$FAKE/$(basename "$0")"
 while (($#)); do
     case $1 in --render) out=$2 ;; --render-moving) moving=$2 ;; esac
     shift
@@ -86,7 +86,8 @@ class BootInstall(unittest.TestCase):
         for name, text in FAKES.items():
             self.program(self.bin / name, text)
         self.program(self.checkout / '.local/bridge/boot-art', BOOT_ART)
-        self.program(self.checkout / '.local/bridge/w2k-splash', W2K_SPLASH)
+        for name in ('w2k-splash', 'w7-splash'):
+            self.program(self.checkout / '.local/bridge' / name, SPLASH)
         self.program(self.checkout / '.local/bridge/win4wine-setup-root', SETUP_ROOT)
         # xp-splash logoff --assets A --render FILE ...
         self.program(self.checkout / '.local/bridge/xp-splash', 'cat "$FAKE/drawing" >"$5"\n')
@@ -102,6 +103,7 @@ class BootInstall(unittest.TestCase):
         self.early = [self.system / 'etc/initramfs-tools' / name / 'win4wine-boot-screen'
                       for name in ('hooks', 'scripts/init-top')]
         self.win2k = self.checkout / '.local/assets-win2k'
+        self.win7 = self.checkout / '.local/assets-win7'
 
     @staticmethod
     def program(path, text):
@@ -141,6 +143,10 @@ class BootInstall(unittest.TestCase):
         (self.win2k / 'boot/ntoskrnl.exe').write_text('kernel')
         (self.win2k / 'media.json').write_text('{"extract_version": 51, "lang": "ja"}')
 
+    def add_win7(self):
+        (self.win7 / 'boot').mkdir(parents=True)
+        (self.win7 / 'boot/activity.bmp').write_text('flag')
+
     def installed(self, *arguments, **options):
         done = self.run_install(*arguments, **options)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -166,23 +172,28 @@ class BootInstall(unittest.TestCase):
         self.write('initramfs', 'win4wine-xp flat shutdown.png\n')
         return {p.name: p.read_text() for p in self.theme.iterdir()}
 
-    def test_both_shells(self):
+    def test_all_shells(self):
         self.add_win2k()
+        self.add_win7()
         self.installed('--size', '800x600')
-        self.assertEqual(self.names('drawn-*'), ['drawn-win2k.png', 'drawn-xp.png'])
-        self.assertEqual(self.names('*shutdown*'), ['win2k-shutdown.png', 'xp-shutdown-classic.png', 'xp-shutdown.png'])
-        self.assertEqual(self.names('*background.png'), ['win2k-background.png', 'xp-background.png'])
-        self.assertEqual(self.names('*strip-*'),
-                         ['win2k-strip-00.png', 'win2k-strip-01.png', 'xp-strip-00.png', 'xp-strip-01.png'])
+        self.assertEqual(self.names('drawn-*'), ['drawn-win2k.png', 'drawn-win7.png', 'drawn-xp.png'])
+        self.assertEqual(self.names('*shutdown*'), ['win2k-shutdown.png', 'win7-shutdown.png', 'xp-shutdown-classic.png',
+                                                    'xp-shutdown.png'])
+        self.assertEqual(self.names('*background.png'),
+                         ['win2k-background.png', 'win7-background.png', 'xp-background.png'])
+        self.assertEqual(self.names('*strip-*'), [f'{shell}-strip-{i:02d}.png' for shell in ('win2k', 'win7', 'xp')
+                                                  for i in (0, 1)])
         self.assertTrue((self.theme / 'mark.png').read_bytes().startswith(b'\x89PNG\r\n\x1a\n'))
         self.assertEqual(self.names('default-*'), ['default-xp.png'])
         script = self.picture('win4wine-xp.script')
-        for shell in ('xp', 'win2k'):
-            for line in ('frames = 2', 'x = 10', 'y = 20', 'width = 800', 'height = 600'):
+        # 7's ring has a picture every 50 ms.
+        for shell, ms in (('xp', 40), ('win2k', 40), ('win7', 50)):
+            for line in ('frames = 2', f'ms = {ms}', 'x = 10', 'y = 20', 'width = 800', 'height = 600'):
                 self.assertIn(f'\n{shell}_strip.{line};\n', script)
         # The installer's values are after the script's own.
         self.assertLess(script.index('\nxp_strip.frames = 0;'), script.index('\nxp_strip.frames = 2;'))
         self.assertIn(f'--assets {self.win2k} --lang ja ', self.read('w2k-splash'))
+        self.assertIn(f'--assets {self.win7} --render ', self.read('w7-splash'))
         self.assertEqual(self.boot_shell.read_text(), 'xp\n')
         self.assertEqual(self.marked(), ['xp.png'])
 
@@ -200,6 +211,24 @@ class BootInstall(unittest.TestCase):
         self.assertNotEqual(done.returncode, 0)
         self.assertIn('run scripts/setup.sh --shell xp', done.stderr)
         self.assertEqual(self.names('default-*'), ['default-win2k.png'])
+
+    def test_win7(self):
+        # --shell win7 needs its boot screen's pictures, whatever else is there.
+        done = self.run_install('--shell', 'win7')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f'Missing {self.win7}/boot/activity.bmp', done.stderr)
+        self.assert_old()
+        self.add_win7()
+        self.write('fail-win7', '')
+        done = self.run_install('--shell', 'win7')
+        self.assertIn('The screens of win7 could not be drawn', done.stderr)
+        self.assert_old()
+        (self.work / 'fail-win7').unlink()
+        (self.checkout / '.local/assets/boot/ntoskrnl.exe').unlink()
+        self.installed('--shell', 'win7')
+        self.assertEqual(self.names('drawn-*'), ['drawn-win7.png'])
+        self.assertEqual(self.names('default-*'), ['default-win7.png'])
+        self.assertEqual(self.boot_shell.read_text(), 'win7\n')
 
     def test_kernel_gone(self):
         self.add_win2k()

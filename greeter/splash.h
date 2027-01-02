@@ -18,6 +18,7 @@ typedef struct {
     const GOptionEntry *options;   /* besides the shared ones */
     int frame_ms, step;            /* the time between frames (0: nothing moves), and how far each moves PHASE */
     gint64 (*now)(void);           /* PHASE at this moment, instead of STEP a frame; may be NULL */
+    int round;                     /* the frames of a round, PHASE by 1 (--render-moving); 0: PHASE is a place in a strip */
     gboolean keeps_frame;          /* what stays after a log-off has the moving part too */
     /* Read the files; FALSE after a message when there are none. */
     gboolean (*open)(gboolean logoff, int dpi);

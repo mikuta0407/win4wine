@@ -3,10 +3,10 @@
 # follows the shell of win4wine's logon screen, so that chosen in win4wine Settings, without another run of this
 # (session/setup-root.c).
 #   boot/install.sh [--shell SHELL] [--home] [--size WxH] [--palette OFFSET] [ASSETS]
-#                     SHELL is xp (the default) or win2k: its screens must come out. Those of the other
+#                     SHELL is xp (the default), win7 or win2k: its screens must come out. Those of the other
 #                     shells are drawn too, where their files are there, or stay as they were;
-#                     ASSETS is w4w extract's output (default: .local/assets), and Windows 2000's files are in
-#                     ASSETS-win2k;
+#                     ASSETS is w4w extract's output (default: .local/assets), and the files of Windows 7 and
+#                     2000 are in ASSETS-win7 and ASSETS-win2k;
 #                     --home takes XP Home Edition's progress bar; --size is the
 #                     shutdown screens' (default: the screen's now, or 1024x768)
 #                     If it asks for a color table: boot/install.sh --palettes
@@ -27,7 +27,7 @@ root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 system=${WIN4WINE_BOOT_ROOT:-}
 [[ -n $system ]] || PATH=$PATH:/usr/sbin:/sbin
 name=win4wine-xp   # since it was only XP's
-shells=(xp win2k)
+shells=(xp win7 win2k)
 theme=$system/usr/share/plymouth/themes/$name
 state=$system/etc/win4wine/plymouth-previous
 remembered=$system/etc/win4wine/plymouth-palette   # "NUMBER SHA256-of-ntoskrnl.exe"
@@ -97,7 +97,7 @@ fi
 shell=xp edition=() palette=() size= list=no assets=$root/.local/assets
 while (($#)); do
     case $1 in
-        --shell) shell=${2:?--shell needs xp or win2k}; shift 2 ;;
+        --shell) shell=${2:?--shell needs xp, win7 or win2k}; shift 2 ;;
         --home) edition=(--home); shift ;;
         --palette) palette=(--palette "${2:?--palette needs the number of a picture}"); shift 2 ;;
         --palettes) list=yes; shift ;;
@@ -108,14 +108,16 @@ while (($#)); do
 done
 [[ " ${shells[*]} " == *" $shell "* ]] || die "--shell is one of: ${shells[*]}"
 [[ $EUID -ne 0 ]] || die 'Run it as yourself, not as root: it asks for sudo'
-for program in boot-art xp-splash w2k-splash win4wine-setup-root; do
+for program in boot-art xp-splash w7-splash w2k-splash win4wine-setup-root; do
     [[ -x $root/.local/bridge/$program ]] || die "$root/.local/bridge/$program is not built: run bridge-wm/build.sh first"
 done
 # files_of SHELL: the folder of its files.
 files_of() { if [[ $1 == xp ]]; then printf '%s' "$assets"; else printf '%s-%s' "$assets" "$1"; fi; }
 kernel_of() { printf '%s/boot/ntoskrnl.exe' "$(files_of "$1")"; }
-[[ -f $(kernel_of "$shell") ]] ||
-    die "Missing $(kernel_of "$shell"): run scripts/setup.sh --shell $shell with your Windows media (--media) again"
+# source_of SHELL: the file with its boot screen's pictures.
+source_of() { if [[ $1 == win7 ]]; then printf '%s/boot/activity.bmp' "$(files_of win7)"; else kernel_of "$1"; fi; }
+[[ -f $(source_of "$shell") ]] ||
+    die "Missing $(source_of "$shell"): run scripts/setup.sh --shell $shell with your Windows media (--media) again"
 if [[ $list == yes ]]; then
     "$root/.local/bridge/boot-art" --palettes "$assets/boot/ntoskrnl.exe" "$HOME/xp-palettes"
     printf 'Open the pictures in %s. With the NUMBER of the right one, palette-NUMBER.png:\n' "$HOME/xp-palettes"
@@ -167,12 +169,13 @@ mkdir "$new"
 mark() {
     printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\x0bIDATx\x9cc\x60\0\x02\0\0\x05\0\x01z^\xab\x3f\0\0\0\0IEND\xaeB\x60\x82'
 }
-# place SHELL: what the theme must know of the moving strip that w2k-splash wrote to SHELL-strip-*.
+# place SHELL MS: what the theme must know of the moving strip that SHELL's splash wrote to SHELL-strip-*:
+# also how long each of its pictures shows.
 place() {
     local x y count
     read -r x y <"$work/place" || return 0
     count=$(compgen -G "$new/$1-strip-*.png" | wc -l)
-    printf '%s_strip.%s;\n' "$1" "frames = $count" "$1" "x = $x" "$1" "y = $y" \
+    printf '%s_strip.%s;\n' "$1" "frames = $count" "$1" "ms = $2" "$1" "x = $x" "$1" "y = $y" \
         "$1" "width = ${size%%x*}" "$1" "height = ${size#*x}" >"$new/$1-place.script"
 }
 draw_xp() {
@@ -190,7 +193,7 @@ draw_xp() {
         --size "$size" --word shutdown || return
     "$root/.local/bridge/w2k-splash" logoff --xp --assets "$assets" --render "$new/xp-shutdown-classic.png" --size "$size" \
         --word shutdown --render-moving "$new/xp-strip" >"$work/place" || : >"$work/place"
-    place xp
+    place xp 40
 }
 draw_win2k() {
     local files lang
@@ -199,10 +202,18 @@ draw_win2k() {
     "$root/.local/bridge/boot-art" --win2k --prefix win2k- "$(kernel_of win2k)" "$new" || return
     "$root/.local/bridge/w2k-splash" logoff --assets "$files" --lang "${lang:-en}" --render "$new/win2k-shutdown.png" \
         --size "$size" --word shutdown --render-moving "$new/win2k-strip" >"$work/place" || return
-    place win2k
+    place win2k 40
+}
+draw_win7() {
+    local files
+    files=$(files_of win7)
+    "$root/.local/bridge/boot-art" --win7 --prefix win7- "$files" "$new" || return
+    "$root/.local/bridge/w7-splash" logoff --assets "$files" --render "$new/win7-shutdown.png" \
+        --size "$size" --word shutdown --render-moving "$new/win7-strip" >"$work/place" || return
+    place win7 50
 }
 for name_of in "${shells[@]}"; do
-    if [[ -f $(kernel_of "$name_of") ]] && "draw_$name_of"; then
+    if [[ -f $(source_of "$name_of") ]] && "draw_$name_of"; then
         mark >"$new/drawn-$name_of.png"
     elif [[ $name_of == "$shell" ]]; then
         die "The screens of $shell could not be drawn; nothing was changed"

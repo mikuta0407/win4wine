@@ -160,6 +160,20 @@ class Splash(unittest.TestCase):
             self.assertEqual(pictures['logoff'], pictures['saving'])
             self.assertEqual(len(set(pictures.values())), 3)
 
+    def test_ring_for_the_boot_theme(self):
+        """boot/install.sh's pictures of the ring: a round of 18, and their place."""
+        with tempfile.TemporaryDirectory() as directory:
+            moving = Path(directory) / 'ring'
+            done = subprocess.run([SPLASH, 'logoff', '--assets', str(ASSETS), '--render', f'{directory}/a.png',
+                                   '--size', '1280x800', '--word', 'shutdown', '--render-moving', str(moving)],
+                                  env=dict(os.environ, XDG_CACHE_HOME=directory), capture_output=True, text=True,
+                                  check=True, timeout=60)
+            pictures = sorted(Path(directory).glob('ring-*.png'))
+            self.assertEqual([p.name for p in pictures], [f'ring-{i:02d}.png' for i in range(18)])
+            self.assertEqual(len({p.read_bytes() for p in pictures}), 18)
+            x, y = map(int, done.stdout.split())
+            self.assertTrue(0 <= x < 1280 and 0 <= y < 800, done.stdout)
+
     @unittest.skipIf(Path('/etc/win4wine/win7-greeter.json').is_file(), 'the greeter is set up on this computer')
     def test_without_the_files(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -1,10 +1,11 @@
-/* Cut XP's or Windows 2000's boot screen out of the user's own ntoskrnl.exe into the pictures of
- * a Plymouth theme (boot/install.sh runs it). It reads the bitmap resources
+/* Cut XP's or Windows 2000's boot screen out of the user's own ntoskrnl.exe, or make Windows 7's
+ * from its files, into the pictures of a Plymouth theme (boot/install.sh runs it). It reads the bitmap resources
  * and, for the colors (below), looks through the file's bytes for a table of 16
  * colors. Nothing in the file is run or disassembled.
  *
  *   boot-art [--home] [--palette OFFSET] [--prefix TEXT] NTOSKRNL.EXE OUTDIR
  *   boot-art --win2k [--prefix TEXT] NTOSKRNL.EXE OUTDIR
+ *   boot-art --win7 [--prefix TEXT] ASSETS OUTDIR
  *   boot-art --palettes NTOSKRNL.EXE OUTDIR
  *   boot-art --dump NTOSKRNL.EXE OUTDIR
  *
@@ -18,6 +19,12 @@
  * the blue band of it that goes round, and cell.png, a cell of the progress bar.
  * Their places are measured on Windows 2000 SP4 running in a virtual machine.
  *
+ * With --win7: ASSETS is w4w extract-win7's output. frame-00.png to frame-104.png
+ * are the moving flag (boot/activity.bmp: 200x200 pictures below each other), and
+ * background.png has the two lines of text, 1024x768. Windows 7 SP1 running in a virtual
+ * machine showed the places, the colors and the copyright line; the other is
+ * winload.exe.mui's message 9016. The font is Segoe UI or, for Japanese, Meiryo.
+ *
  * XP's bitmaps have all-black color tables: the kernel holds the screen's 16
  * colors apart from them, as plain data. Without a full-screen bitmap that has
  * them, the file is searched for tables that look like one. A single find is
@@ -29,6 +36,7 @@
  * this screen; they have not been compared with XP running.
  *
  * bridge-wm/build.sh builds it into .local/bridge/boot-art. */
+#include <cairo-ft.h>
 #include <glib.h>
 #include <stdio.h>
 #include <string.h>
@@ -40,6 +48,8 @@ enum { LOGO = 1, BAR_PROFESSIONAL = 8, BAR_HOME = 9 };
 enum { WIDTH = 640, HEIGHT = 480 };
 /* Windows 2000's band, and the size of a cell. boot/win4wine-xp.script has the same. */
 enum { BAND_TOP = 416, BAND_HEIGHT = 10, CELL = 8 };
+/* Windows 7's screen, and the flag's pictures. The theme's script has the same. */
+enum { WIDTH_7 = 1024, HEIGHT_7 = 768, FLAG = 200, FLAG_FRAMES = 105, RT_MESSAGETABLE = 11, STARTING_WINDOWS = 9016 };
 /* The bar's inside is at (261, 354) of the screen; boot/win4wine-xp.script has the same. */
 enum { BAR_WIDTH = 118, BAR_STEP = 8, BAR_FRAMES = 18 };
 
@@ -338,9 +348,153 @@ static int win2k_screen(const Resources *r, const char *directory)
            save(cell, directory, "cell.png") ? 0 : 1;
 }
 
+static guint32 le16(const guint8 *p)
+{
+    return p[0] | p[1] << 8;
+}
+
+/* Message ID of the first message table as UTF-8 without its line end, or NULL. */
+static char *message(const Resources *r, guint32 id)
+{
+    gsize size;
+    const guint8 *table = res_find(r, RT_MESSAGETABLE, 1, &size);
+    guint32 blocks = table && size >= 4 ? le32(table) : 0;
+    for (gsize at = 4; blocks && at + 12 <= size; at += 12, blocks--) {
+        guint32 low = le32(table + at), high = le32(table + at + 4);
+        if (id < low || id > high)
+            continue;
+        gsize entry = le32(table + at + 8);
+        for (guint32 i = low; entry + 4 <= size; i++) {
+            guint32 length = le16(table + entry), unicode = le16(table + entry + 2);
+            if (length < 4 || entry + length > size)
+                return NULL;
+            if (i < id) {
+                entry += length;
+                continue;
+            }
+            if (unicode != 1)
+                return NULL;
+            guint32 count = (length - 4) / 2;
+            gunichar2 *text = g_new0(gunichar2, count + 1);
+            for (guint32 j = 0; j < count; j++)
+                text[j] = le16(table + entry + 4 + 2 * j);
+            char *line = g_utf16_to_utf8(text, -1, NULL, NULL, NULL);
+            g_free(text);
+            return line ? g_strchomp(line) : NULL;
+        }
+    }
+    return NULL;
+}
+
+/* The first of the FONTS in ASSETS that has all of TEXT. */
+static FT_Face font_for(FT_Library library, const char *assets, const char *text)
+{
+    static const char *const FONTS[] = {"segoeui.ttf", "meiryo.ttc"};
+    for (gsize i = 0; i < G_N_ELEMENTS(FONTS); i++) {
+        char *path = g_build_filename(assets, "fonts", FONTS[i], NULL);
+        FT_Face face;
+        gboolean opened = !FT_New_Face(library, path, 0, &face);
+        g_free(path);
+        if (!opened)
+            continue;
+        const char *p = text;
+        while (*p && FT_Get_Char_Index(face, g_utf8_get_char(p)))
+            p = g_utf8_next_char(p);
+        if (!*p)
+            return face;
+        FT_Done_Face(face);
+    }
+    return NULL;
+}
+
+/* TEXT in the middle of the screen. */
+static gboolean centered(cairo_t *cr, FT_Library library, const char *assets, const char *text, double size, int baseline,
+                         double gray)
+{
+    FT_Face face = font_for(library, assets, text);
+    if (!face) {
+        fprintf(stderr, "boot-art: no font in %s has all of \"%s\"\n", assets, text);
+        return FALSE;
+    }
+    cairo_font_face_t *font = cairo_ft_font_face_create_for_ft_face(face, FT_LOAD_NO_HINTING);
+    cairo_font_options_t *options = cairo_font_options_create();
+    cairo_font_options_set_antialias(options, CAIRO_ANTIALIAS_GRAY);
+    cairo_font_options_set_hint_style(options, CAIRO_HINT_STYLE_NONE);
+    cairo_set_font_options(cr, options);
+    cairo_set_font_face(cr, font);
+    cairo_set_font_size(cr, size);
+    cairo_text_extents_t extents;
+    cairo_text_extents(cr, text, &extents);
+    cairo_set_source_rgb(cr, gray, gray, gray);
+    cairo_move_to(cr, (int)((WIDTH_7 - extents.x_advance) / 2), baseline);
+    cairo_show_text(cr, text);
+    cairo_font_options_destroy(options);
+    /* The face stays: cairo may keep the font until the program ends. */
+    cairo_font_face_destroy(font);
+    return cairo_status(cr) == CAIRO_STATUS_SUCCESS;
+}
+
+static gboolean win7_text(const char *assets, const char *directory)
+{
+    char *path = g_build_filename(assets, "boot", "winload.exe.mui", NULL);
+    Resources *r = res_open(path);
+    char *starting = r ? message(r, STARTING_WINDOWS) : NULL;
+    if (!starting)
+        fprintf(stderr, "boot-art: no text for the boot screen in %s\n", path);
+    g_free(path);
+    if (r)
+        res_free(r);
+    FT_Library library;
+    if (!starting || FT_Init_FreeType(&library))
+        return FALSE;
+    cairo_surface_t *screen = cairo_image_surface_create(CAIRO_FORMAT_RGB24, WIDTH_7, HEIGHT_7);
+    cairo_t *cr = cairo_create(screen);
+    gboolean ok = centered(cr, library, assets, starting, 24, 543, 1) &&
+                  centered(cr, library, assets, "\302\251 Microsoft Corporation", 44 / 3., 731, 127 / 255.) &&
+                  save(screen, directory, "background.png");
+    cairo_destroy(cr);
+    cairo_surface_destroy(screen);
+    g_free(starting);
+    return ok;
+}
+
+static int win7_screen(const char *assets, const char *directory)
+{
+    char *path = g_build_filename(assets, "boot", "activity.bmp", NULL), *contents = NULL;
+    gsize size = 0;
+    enum { HEADERS = 54, STRIDE = FLAG * 3, LINES = FLAG * FLAG_FRAMES };
+    gboolean read = g_file_get_contents(path, &contents, &size, NULL);
+    const guint8 *data = (const guint8 *)contents;
+    gsize pixels = read && size >= HEADERS ? le32(data + 10) : 0;
+    if (!pixels || data[0] != 'B' || data[1] != 'M' || le32(data + 18) != FLAG || le32(data + 22) != LINES ||
+        le16(data + 28) != 24 || le32(data + 30) || size < (gsize)STRIDE * LINES || pixels > size - (gsize)STRIDE * LINES) {
+        fprintf(stderr, "boot-art: %s is not the %d pictures of Windows 7's boot screen\n", path, FLAG_FRAMES);
+        return 1;
+    }
+    gboolean ok = TRUE;
+    for (int i = 0; ok && i < FLAG_FRAMES; i++) {
+        cairo_surface_t *frame = cairo_image_surface_create(CAIRO_FORMAT_RGB24, FLAG, FLAG);
+        guint8 *out = cairo_image_surface_get_data(frame);
+        int stride = cairo_image_surface_get_stride(frame);
+        for (int y = 0; y < FLAG; y++) {
+            const guint8 *line = data + pixels + (gsize)STRIDE * (LINES - 1 - (i * FLAG + y));   /* the last line is first */
+            for (int x = 0; x < FLAG; x++)
+                ((guint32 *)(out + y * stride))[x] = line[3 * x] | line[3 * x + 1] << 8 | (guint32)line[3 * x + 2] << 16;
+        }
+        cairo_surface_mark_dirty(frame);
+        char *name = g_strdup_printf("frame-%02d.png", i);
+        ok = save(frame, directory, name);
+        g_free(name);
+        cairo_surface_destroy(frame);
+    }
+    g_free(contents);
+    g_free(path);
+    return ok && win7_text(assets, directory) ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
-    gboolean win2k = FALSE, home = FALSE, all = FALSE, list = FALSE;
+    gboolean win2k = FALSE, win7 = FALSE, home = FALSE, all = FALSE, list = FALSE;
     const char *chosen = NULL;
     int i = 1;
     for (; i < argc && g_str_has_prefix(argv[i], "--"); i++) {
@@ -354,23 +508,28 @@ int main(int argc, char **argv)
             chosen = argv[++i];
         else if (!strcmp(argv[i], "--win2k"))
             win2k = TRUE;
+        else if (!strcmp(argv[i], "--win7"))
+            win7 = TRUE;
         else if (!strcmp(argv[i], "--prefix") && i + 1 < argc)
             prefix = argv[++i];
         else
             break;
     }
     if (argc - i != 2) {
-        fputs("usage: boot-art [--win2k | --home] [--palette OFFSET | --palettes | --dump] [--prefix TEXT] NTOSKRNL.EXE OUTDIR\n", stderr);
+        fputs("usage: boot-art [--win2k | --home] [--palette OFFSET | --palettes | --dump] [--prefix TEXT] NTOSKRNL.EXE OUTDIR\n"
+              "       boot-art --win7 [--prefix TEXT] ASSETS OUTDIR\n", stderr);
         return 2;
     }
     const char *kernel = argv[i], *directory = argv[i + 1];
+    if (g_mkdir_with_parents(directory, 0755)) {
+        fprintf(stderr, "boot-art: cannot make %s\n", directory);
+        return 1;
+    }
+    if (win7)
+        return win7_screen(kernel, directory);
     Resources *r = res_open(kernel);
     if (!r) {
         fprintf(stderr, "boot-art: %s is not a Windows program\n", kernel);
-        return 1;
-    }
-    if (g_mkdir_with_parents(directory, 0755)) {
-        fprintf(stderr, "boot-art: cannot make %s\n", directory);
         return 1;
     }
     if (all)

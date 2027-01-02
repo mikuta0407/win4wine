@@ -1,11 +1,12 @@
 #!/usr/bin/python3
-"""XP's classic logon and the boot screens (also Windows 2000's), from synthetic resource files
+"""XP's classic logon and the boot screens (also Windows 2000's and 7's), from synthetic resource files
 (tests/lib/fake_xp.py): no Windows files are needed.
 
   tests/xp_classic.py      after bridge-wm/build.sh
 """
 import json
 import os
+import shutil
 import struct
 import subprocess
 import sys
@@ -189,6 +190,53 @@ with tempfile.TemporaryDirectory() as temporary:
     fake_xp.ntoskrnl_win2k(kernel, 800)
     done = run(programs / 'boot-art', '--win2k', kernel, work / 'wide-screen')
     assert done.returncode == 1 and "not Windows 2000's boot screen" in done.stderr, done.stderr
+
+    # Windows 7's: the 105 pictures cut apart, and the two lines of text on black.
+    seven, out = work / 'assets-win7', work / 'win7'
+    fake_xp.win7_boot(seven)
+    done = run(programs / 'boot-art', '--win7', '--prefix', 'win7-', seven, out)
+    assert done.returncode == 0, done.stderr
+    frames = [f'win7-frame-{i:02d}.png' for i in range(105)]
+    assert sorted(p.name for p in out.iterdir()) == sorted(frames + ['win7-background.png'])
+    for i in (0, 1, 60, 104):
+        frame = pixels(out / frames[i])
+        assert (len(frame), len(frame[0])) == (200, 200 * 3), i
+        assert frame[:10] == [b'\xff' * 600] * 10, i
+        assert frame[10:] == [bytes((0, 0, 255)) * 10 + bytes((2 * i, 255 - i, 7)) * 190] * 190, i
+    screen = pixels(out / 'win7-background.png')
+    assert (len(screen), len(screen[0])) == (768, 1024 * 3)
+    # "Starting Windows" in white at baseline 543, the copyright line in gray at 731, nothing else.
+    lit = [y for y, row in enumerate(screen) if any(row)]
+    assert lit and all(515 <= y < 552 or 715 <= y < 736 for y in lit), lit
+    assert max(map(max, screen[515:552])) == 255 and max(map(max, screen[715:736])) == 127
+
+    def win7(name):
+        done = run(programs / 'boot-art', '--win7', seven, work / name)
+        return done, work / name / 'background.png'
+
+    # The text is message 9016: the same when it stands alone, another with another text.
+    mui = seven / 'boot/winload.exe.mui'
+    fake_xp.winload_mui(mui, (9016, ['Test system starting']))
+    done, alone = win7('alone')
+    assert done.returncode == 0 and alone.read_bytes() == (out / 'win7-background.png').read_bytes(), done.stderr
+    # A character that Segoe UI lacks (here a font without Hebrew): all of that line in Meiryo.
+    fake_xp.winload_mui(mui, (9016, ['Test \u05d0']))
+    done, whole = win7('whole')
+    assert done.returncode == 0, done.stderr
+    shutil.copy(fake_xp.FONT, seven / 'fonts/meiryo.ttc')
+    shutil.copy(Path(fake_xp.FONT).with_name('DejaVuSansMono.ttf'), seven / 'fonts/segoeui.ttf')
+    done, fallback = win7('fallback')
+    assert done.returncode == 0, done.stderr
+    assert pixels(fallback)[515:552] == pixels(whole)[515:552]
+    (seven / 'fonts/meiryo.ttc').unlink()
+    done, _ = win7('no-font')
+    assert done.returncode == 1 and 'no font' in done.stderr, done.stderr
+    mui.unlink()
+    done, _ = win7('no-text')
+    assert done.returncode == 1 and 'no text for the boot screen' in done.stderr, done.stderr
+    fake_xp.activity(seven / 'boot/activity.bmp', 104)
+    done, _ = win7('short')
+    assert done.returncode == 1 and "not the 105 pictures" in done.stderr, done.stderr
 
     # --prefix goes before XP's names too.
     done = run(programs / 'boot-art', '--prefix', 'xp-', work / 'ntoskrnl-False.exe', work / 'prefixed')

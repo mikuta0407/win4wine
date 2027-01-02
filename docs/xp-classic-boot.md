@@ -1,7 +1,7 @@
 # XP's classic logon and boot screens
 
 Two additions on top of v0.21.0. Both draw from your own Windows files; no Microsoft files are in the repository.
-The boot and shutdown screens are also Windows 2000's ([below](#boot-and-shutdown-screens)).
+The boot and shutdown screens are also Windows 7's and Windows 2000's ([below](#boot-and-shutdown-screens)).
 
 ## Requirements
 
@@ -19,7 +19,8 @@ scripts/setup.sh --shell xp --media /path/to/xp.iso --boot-screen               
 ```
 
 Give `--media` once more if XP was set up before the boot screens came: they need `ntoskrnl.exe`,
-which was not extracted then. The same goes for Windows 2000 (`--shell win2k`).
+which was not extracted then. The same goes for Windows 2000 (`--shell win2k`). Windows 7 (`--shell win7`) needs
+its ISO once more only for `--boot-screen`; without `--media`, the place of the last ISO is used.
 
 ## Classic logon
 
@@ -157,24 +158,25 @@ Keep the `assets` line your file already has. Log off and on for a change to tak
 ## Boot and shutdown screens
 
 ```sh
-scripts/setup.sh --shell xp --boot-screen       # install (and Plymouth with it), or draw again; or --shell win2k
+scripts/setup.sh --shell xp --boot-screen       # install (and Plymouth with it), or draw again; or --shell win7, win2k
 scripts/setup.sh --shell xp --no-boot-screen    # back to the previous theme (any shell)
 ```
 
-One Plymouth theme holds the screens of XP and of Windows 2000. The screens of the shell given with `--shell`
-must come out; the other's are drawn too if its `ntoskrnl.exe` is extracted, and otherwise stay as they were
-installed. Give Windows 2000's media once (`--shell win2k --media ...`) if it was set up earlier.
+One Plymouth theme holds the screens of XP, Windows 7 and Windows 2000. The screens of the shell given with
+`--shell` must come out; the others' are drawn too if their files are extracted (XP's and 2000's `ntoskrnl.exe`,
+7's `boot/activity.bmp`), and otherwise stay as they were installed. Give Windows 7's or 2000's media once
+(`--shell win7 --media ...`, `--shell win2k --media ...`) if it was set up earlier and the last ISO has moved.
 
 ### Which shell shows
 
 - With win4wine's logon screens installed, the boot and shutdown screens follow the shell chosen in win4wine
   Settings (or with `greeter/install.sh`), without installing again. Without them, they are those of the
   `--shell` of the last run with `--boot-screen`.
-- Windows 7 and ReactOS have none: the screen stays black, with the boot's questions.
+- ReactOS has none: the screen stays black, with the boot's questions.
 - `/etc/win4wine/boot-screen/` says which shell it is. The boot image cannot read it, so on Debian and Ubuntu,
   with a `/boot` of its own (ext2, ext3 or ext4), a small script in the boot image reads `/boot/win4wine-shell`,
   mounted read-only, also before an encrypted root is unlocked.
-- Elsewhere, with the screens of only one shell installed, those show. With both, the screen is black until the root file system is there, 8 seconds at most.
+- Elsewhere, with the screens of only one shell installed, those show. With more than one, the screen is black until the root file system is there, 8 seconds at most.
   If the boot asks something before that (a disk's password), the screen of the shell at installation shows.
 
 XP's kernel holds the screen's colors apart from the pictures, among other data that looks like them. The table
@@ -194,8 +196,8 @@ If that fails too, or `--no-boot-screen` does, solve what the messages say and r
 
 On Arch with both mkinitcpio and dracut, mkinitcpio is used if it has presets (`/etc/mkinitcpio.d`), else dracut.
 
-The shutdown pictures (XP's Welcome screen's and classic dialog, and Windows 2000's dialog) are drawn when you
-install, so use `--boot-screen` again after changing the screen resolution. Of XP's two, the theme shows the one
+The shutdown pictures (XP's Welcome screen's and classic dialog, Windows 7's screen and Windows 2000's dialog)
+are drawn when you install, so use `--boot-screen` again after changing the screen resolution. Of XP's two, the theme shows the one
 in use: while the classic one is, `greeter/last-picture.c` leaves `/run/win4wine-classic.png` for it.
 
 To look at the bitmaps in your kernel:
@@ -209,6 +211,19 @@ To look at the bitmaps in your kernel:
 Measured on Windows 2000 SP4 in a virtual machine: the picture is stretched to the full screen, as a monitor
 does with its 640x480; the band (rows 416 to 425) goes right 4 pixels at a time; the progress bar has 18 cells.
 Here the bar fills with Plymouth's boot progress.
+
+### Windows 7's
+
+`w4w extract-win7` takes the pictures of the moving flag from `bootres.dll` (a file without code, whose resource is
+a WIM archive with one bitmap: 105 pictures of 200x200) into `boot/activity.bmp`, and "Starting Windows" from
+`winload.exe.mui` (message 9016). `boot-art --win7` writes the pictures and a 1024x768 background with the two
+lines of text, in Segoe UI, or Meiryo for text that Segoe UI lacks characters of.
+
+The theme shows the pictures at 15 a second: 0 to 104 once, then 60 to 104 again and again, stretched to the full
+screen as Windows 7's 1024x768 mode is. Measured on Windows 7 SP1 x64 (English) in a virtual machine. Microsoft's
+article "Engineering the Windows 7 Boot Animation" also gives 15 frames a second and the full-screen stretching
+(about 14 a second were measured). The shutdown screen is `w7-splash`'s "Shutting down..." with the 18 pictures
+of its ring, 50 ms each. Between the boot screen and the logon screen the screen stays black, as on Windows 7.
 
 ## Encrypted disks
 
@@ -226,5 +241,5 @@ XP's has been used on Debian 13 with an encrypted disk; not tested on other dist
 ## Tests
 
 `tests/xp_classic.py` (after `bridge-wm/build.sh`) uses made-up resource files, also for Windows 2000's
-`boot-art`. `tests/boot_install.py` runs `boot/install.sh` in a temporary folder, with drawings and rebuilds
+and 7's `boot-art`. `tests/boot_install.py` runs `boot/install.sh` in a temporary folder, with drawings and rebuilds
 that fail. `tests/setup_tool.py` has the helper's part.

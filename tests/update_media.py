@@ -111,10 +111,20 @@ class UpdateMedia(unittest.TestCase):
             self.assertEqual((code, said), (2, f'This version needs more files from the ISO (it was {self.top}/gone.iso): '
                                             'give it with --media. Nothing was changed.'), version)
 
+    def test_win7_boot_screen(self):
+        """52 only added the files of Windows 7's boot screen."""
+        self.extracted('win7', 50, self.top / 'gone.iso')
+        for tool in (True, False):
+            said = self.run_setup('win7', tool)[1]
+            self.assertNotIn('ISO', said)
+            self.assertIn('=== Packages', said)
+        code, said = self.run_setup('win7', args=['--boot-screen'])
+        self.assertEqual((code, said), (2, f'This version needs more files from the ISO (it was {self.top}/gone.iso): '
+                                        'give it with --media. Nothing was changed.'))
+
     def test_boot_screen_shells(self):
-        for shell in ('win7', 'reactos'):
-            code, said = self.run_setup(shell, args=['--boot-screen'])
-            self.assertEqual((code, said), (2, '--boot-screen is for the XP and Windows 2000 shells'), shell)
+        code, said = self.run_setup('reactos', args=['--boot-screen'])
+        self.assertEqual((code, said), (2, '--boot-screen is for the XP, Windows 7 and Windows 2000 shells'))
         # Removing them is for any shell.
         self.assertIn('=== Packages', self.run_setup('reactos', args=['--no-boot-screen'])[1])
 

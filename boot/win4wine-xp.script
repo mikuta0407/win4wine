@@ -11,6 +11,7 @@ shell_count = 4;
 
 // Where the moving strip of a shell's shutdown picture is, and the picture's size.
 xp_strip.frames = 0;
+win7_strip.frames = 0;
 win2k_strip.frames = 0;
 // PLACES: the installer puts the real ones here.
 
@@ -144,6 +145,34 @@ fun tick_win2k ()
         }
     }
 
+// Windows 7: 1024x768 on the whole screen. 105 pictures, 15 a second: the flag comes together (to 59) and then
+// glows (60 to 104, again and again). Seen so on SP1 in a virtual machine; its place is (412, 284).
+fun start_win7 ()
+    {
+    if (Plymouth.SetRefreshRate)
+        {
+        Plymouth.SetRefreshRate(15);
+        global.tick_ms = 1000 / 15;
+        }
+    global.logo = Sprite(Image("win7-background.png").Scale(width, height));
+    logo.SetPosition(Window.GetX(), Window.GetY(), 0);
+    global.flag_width = Math.Int(200 * width / 1024);
+    global.flag_height = Math.Int(200 * height / 768);
+    global.flag = Sprite();
+    flag.SetPosition(Window.GetX() + Math.Int(412 * width / 1024), Window.GetY() + Math.Int(284 * height / 768), 1);
+    }
+
+fun tick_win7 ()
+    {
+    i = Math.Int(time_ms * 15 / 1000 + 0.1);
+    if (i > 104)
+        i = 60 + (i - 60) % 45;
+    // Read when it is its turn: all at once would hold up the first picture.
+    if (!global.frames[i])
+        global.frames[i] = Image("win7-frame-" + number(i) + ".png").Scale(flag_width, flag_height);
+    flag.SetImage(frames[i]);
+    }
+
 fun start_screen (name)
     {
     global.shell = name;
@@ -154,6 +183,8 @@ fun start_screen (name)
         global.drawn = 1;
     if (drawn && name == "xp")
         start_xp();
+    if (drawn && name == "win7")
+        start_win7();
     if (drawn && name == "win2k")
         start_win2k();
     // In this screen's color and place.
@@ -178,6 +209,8 @@ fun tick_start ()
         }
     else if (drawn && shell == "xp")
         tick_xp();
+    else if (drawn && shell == "win7")
+        tick_win7();
     else if (drawn && shell == "win2k")
         tick_win2k();
     }
@@ -195,6 +228,7 @@ fun end_screen (picture, folder, place)
     screen.SetX(Window.GetX());
     screen.SetY(Window.GetY());
     global.strip_frames = place.frames;
+    global.strip_ms = place.ms;
     if (strip_frames > 0)
         {
         scale_x = width / place.width;
@@ -212,9 +246,9 @@ fun end_screen (picture, folder, place)
 fun tick_end ()
     {
     global.now_ms += tick_ms;
-    // Round in 1.6 seconds, as in the session
+    // As fast as in the session
     if (strip_frames > 0)
-        strip.SetImage(strips[Math.Int(now_ms / 40) % strip_frames]);
+        strip.SetImage(strips[Math.Int(now_ms / strip_ms) % strip_frames]);
     }
 
 // ---- questions of the boot (a disk's password) and messages ----------------------------------
@@ -296,6 +330,8 @@ if (ending)
         end_screen("xp-shutdown-classic.png", "xp-", xp_strip);
     else if (shell == "xp" && Image("drawn-xp.png"))
         end_screen("xp-shutdown.png", "xp-", none);
+    else if (shell == "win7" && Image("drawn-win7.png"))
+        end_screen("win7-shutdown.png", "win7-", win7_strip);
     else if (shell == "win2k" && Image("drawn-win2k.png"))
         end_screen("win2k-shutdown.png", "win2k-", win2k_strip);
     Plymouth.SetRefreshFunction(tick_end);

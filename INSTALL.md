@@ -164,7 +164,7 @@ scripts/setup.sh --shell reactos --theme lautus        # ReactOS のテーマを
 | `--dpi N` | 画面の DPI。96（標準）、120 など、19〜480 |
 | `--font-smoothing NAME` | フォントのスムージング（XP のみ）。`standard`（既定）、`cleartype` |
 | `--classic-logon` / `--no-classic-logon` | ようこそ画面の代わりにクラシック ログオンを使う / ようこそ画面に戻す（XP のみ。[詳細](docs/xp-classic-boot.md)、英語） |
-| `--boot-screen` / `--no-boot-screen` | XP と Windows 2000 の起動・終了画面（Plymouth）を入れる / 元に戻す（入れるのは XP と Windows 2000 のシェル。initramfs を作り直します）。入れた後は「win4wine の設定」で選んだシェルの画面になります（[詳細](docs/xp-classic-boot.md#boot-and-shutdown-screens)、英語）。2000 を先に導入していた場合は、一度 `--media` が必要です |
+| `--boot-screen` / `--no-boot-screen` | XP、Windows 7、Windows 2000 の起動・終了画面（Plymouth）を入れる / 元に戻す（入れるのは XP、Windows 7、Windows 2000 のシェル。initramfs を作り直します）。入れた後は「win4wine の設定」で選んだシェルの画面になります（[詳細](docs/xp-classic-boot.md#boot-and-shutdown-screens)、英語）。2000 を先に導入していた場合は、一度 `--media` が必要です。7 を先に導入していた場合は、起動画面のためにもう一度 ISO が要ります（前回の場所に無ければ `--media`） |
 | `--all-users` | XP の X11 セッションをすべてのユーザー用にインストールする（[詳細](docs/setup.md#すべてのユーザー用のインストールxp)）。次回からは省略しても同じです |
 | `--this-user-only` | `--all-users` から自分だけのインストールに戻す |
 | `--lang ja\|en` | ReactOS の言語（省略すると OS の言語に合わせます） |

@@ -288,13 +288,14 @@ int splash_run(const Splash *given, int argc, char **argv)
         if (!render_word || !set_word(render_word))
             set_word(argv[1]);
         /* For the boot screen's theme (boot/install.sh): the moving part all the way round, in
-         * RENDER_MOVING-00.png to -40.png. Prints its place, or nothing when nothing moves. */
-        for (int i = 0; render_moving && splash->frame_ms && i < MOVING_FRAMES; i++) {
+         * RENDER_MOVING-00.png and on. Prints its place, or nothing when nothing moves. */
+        int count = splash->round ? splash->round : MOVING_FRAMES;
+        for (int i = 0; render_moving && splash->frame_ms && i < count; i++) {
             int x, y;
             cairo_surface_t *part = splash->moving(0, &x, &y);
             int w = cairo_image_surface_get_width(part);
             cairo_surface_destroy(part);
-            part = splash->moving((gint64)w * i / MOVING_FRAMES, &x, &y);
+            part = splash->moving(splash->round ? i : (gint64)w * i / count, &x, &y);
             char *file = g_strdup_printf("%s-%02d.png", render_moving, i);
             gboolean written = cairo_surface_write_to_png(part, file) == CAIRO_STATUS_SUCCESS;
             cairo_surface_destroy(part);

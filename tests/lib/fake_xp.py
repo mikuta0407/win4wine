@@ -1,4 +1,5 @@
-"""Stand-ins for the XP files that the classic logon and the boot screen read.
+"""Stand-ins for the XP files that the classic logon and the boot screen read,
+and for those of Windows 2000's and 7's boot screens.
 
 No Microsoft file is in the repository, so these PE files hold only resources,
 under XP's numbers, with made-up pictures and texts. They test that the code
@@ -9,7 +10,7 @@ from pathlib import Path
 import shutil
 import struct
 
-RT_BITMAP, RT_DIALOG, RT_STRING = 2, 5, 6
+RT_BITMAP, RT_DIALOG, RT_STRING, RT_MESSAGETABLE = 2, 5, 6, 11
 FONT = '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'
 
 
@@ -279,3 +280,44 @@ def ntoskrnl(path, black_logo_table=False, data_tables=0, screen_at=0):
                 else:
                     table = [(0, 0, 0)] + [(200, n + 1, 10 * i) for i in range(1, 16)]
                 file.write(b''.join(bytes((b, g, r, 0)) for r, g, b in table) + b'\xff' * 64)
+
+
+def messages(*blocks):
+    """A message table of BLOCKS: (first number, [text, ...])."""
+    head, entries = struct.pack('<I', len(blocks)), b''
+    for first, texts in blocks:
+        head += struct.pack('<III', first, first + len(texts) - 1, 4 + 12 * len(blocks) + len(entries))
+        for text in texts:
+            data = wide(text + '\r\n')
+            data += b'\0' * (-len(data) % 4)
+            entries += struct.pack('<HH', 4 + len(data), 1) + data
+    return head + entries
+
+
+def winload_mui(path, *blocks):
+    pe(path, {(RT_MESSAGETABLE, 1): messages(*blocks)})
+
+
+def activity(path, frames=105):
+    """Windows 7's 200x200 pictures below each other, 24 bit: picture I is (2 * I, 255 - I, 7),
+    its top 10 rows white and the left 10 pixels of the others blue."""
+    rows = []
+    for i in range(frames):
+        line = bytes((255, 0, 0)) * 10 + bytes((7, 255 - i, 2 * i)) * 190   # blue, green, red
+        rows += [b'\xff' * 600] * 10 + [line] * 190
+    pixels_ = b''.join(reversed(rows))
+    Path(path).write_bytes(struct.pack('<2sIHHI', b'BM', 54 + len(pixels_), 0, 0, 54)
+                           + struct.pack('<IiiHHIIiiII', 40, 200, 200 * frames, 1, 24, 0, len(pixels_), 0, 0, 0, 0)
+                           + pixels_)
+
+
+def win7_boot(root, text='Test system starting'):
+    """What `w4w extract-win7` gives boot-art --win7, under ROOT. Message 9016 is the third of its block,
+    which is the second."""
+    root = Path(root)
+    (root / 'boot').mkdir(parents=True, exist_ok=True)
+    (root / 'fonts').mkdir(exist_ok=True)
+    activity(root / 'boot/activity.bmp')
+    winload_mui(root / 'boot/winload.exe.mui', (1, ['Wrong one', 'Wrong two']),
+                (9014, ['Wrong three', 'Wrong four', text, 'Wrong five']))
+    shutil.copy(FONT, root / 'fonts/segoeui.ttf')
