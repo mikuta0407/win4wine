@@ -1,0 +1,3350 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] mf: Write the properties of media files, and read the other formats and properties
+
+Purpose: the title, artist, rating and so on of a song can be changed in Windows Media
+Player 12 and in the details of Windows 7's folder windows; the player shows the
+pictures inside the files; .mpg, .ts and .aac files have properties.
+Windows behavior: Windows 7's handlers of MP3, ASF and MPEG-4 files write 17 properties,
+those of MPEG-2 and ADTS files only read (0x80030005 when opened for writing). The
+picture of a file is System.ThumbnailStream, the file of the picture as it is.
+Wine before: mf-media-property-handlers read ASF, MP3, MPEG-4, AVI and WAV files, without
+the pictures, the FourCC, the bit rate of the video and whether it varies.
+Change: readers of program, transport and elementary streams and ADTS
+(metadata_mpeg.c), the missing properties, and writers of ID3v1 and ID3v2, of the ASF
+header and of the MPEG-4 boxes (metadata_writer.c). They write in the file itself; what
+follows a tag moves only if the tag does not fit in its place.
+Differences from Windows 7: an ID3v2.4 tag is read and keeps its version (Windows 7 does
+not read it and replaces it with an ID3v2.3 tag without its values), and text outside
+ASCII is written as UTF-16 (Windows 7 uses the ANSI code page where it can).
+Evidence: tests/media-tags.c and tests/media-tags-write.c on Windows 7 and here; Windows 7
+reads the files that this writes. The formats are from their public specifications
+(ID3v2, ASF, ISO 14496-12, ISO 13818-1, ISO 13818-7).
+Scope: all programs that use the properties of such a file.
+---
+diff --git a/dlls/mf/Makefile.in b/dlls/mf/Makefile.in
+--- a/dlls/mf/Makefile.in
++++ b/dlls/mf/Makefile.in
+@@ -1,7 +1,7 @@
+ MODULE    = mf.dll
+ IMPORTLIB = mf
+ IMPORTS   = advapi32 mfplat ole32 uuid mfuuid strmiids
+-DELAYIMPORTS = evr oleaut32 urlmon user32
++DELAYIMPORTS = evr oleaut32 shlwapi urlmon user32
+ 
+ EXTRADLLFLAGS = -Wb,--prefer-native
+ 
+@@ -11,6 +11,8 @@ SOURCES = \
+ 	evr.c \
+ 	main.c \
+ 	metadata.c \
++	metadata_mpeg.c \
++	metadata_writer.c \
+ 	mf.idl \
+ 	mf.rc \
+ 	property_handler.c \
+diff --git a/dlls/mf/main.c b/dlls/mf/main.c
+--- a/dlls/mf/main.c
++++ b/dlls/mf/main.c
+@@ -40,6 +40,8 @@ extern const GUID CLSID_AVIPropertyHandl
+ extern const GUID CLSID_MP3PropertyHandler;
+ extern const GUID CLSID_MPEG4PropertyHandler;
+ extern const GUID CLSID_WAVPropertyHandler;
++extern const GUID CLSID_MPEGPropertyHandler;
++extern const GUID CLSID_ADTSPropertyHandler;
+ extern const GUID CLSID_FileSchemePlugin;
+ 
+ struct activate_object
+@@ -557,6 +559,8 @@ static const IClassFactoryVtbl class_fac
+ static struct class_factory file_scheme_handler_factory = { { &class_factory_vtbl }, file_scheme_handler_construct };
+ static struct class_factory urlmon_scheme_handler_factory = { { &class_factory_vtbl }, urlmon_scheme_handler_construct };
+ 
++static struct class_factory adts_property_handler_factory = { { &class_factory_vtbl }, adts_property_handler_construct };
++static struct class_factory mpeg_property_handler_factory = { { &class_factory_vtbl }, mpeg_property_handler_construct };
+ static struct class_factory asf_property_handler_factory = { { &class_factory_vtbl }, asf_property_handler_construct };
+ static struct class_factory mp3_property_handler_factory = { { &class_factory_vtbl }, mp3_property_handler_construct };
+ static struct class_factory mp4_property_handler_factory = { { &class_factory_vtbl }, mp4_property_handler_construct };
+@@ -576,6 +580,8 @@ class_objects[] =
+     { &CLSID_AVIPropertyHandler, &riff_property_handler_factory.IClassFactory_iface },
+     { &CLSID_WAVPropertyHandler, &riff_property_handler_factory.IClassFactory_iface },
+     { &CLSID_MPEG4PropertyHandler, &mp4_property_handler_factory.IClassFactory_iface },
++    { &CLSID_MPEGPropertyHandler, &mpeg_property_handler_factory.IClassFactory_iface },
++    { &CLSID_ADTSPropertyHandler, &adts_property_handler_factory.IClassFactory_iface },
+ };
+ 
+ /*******************************************************************************
+diff --git a/dlls/mf/metadata.c b/dlls/mf/metadata.c
+--- a/dlls/mf/metadata.c
++++ b/dlls/mf/metadata.c
+@@ -18,6 +18,7 @@
+ 
+ #include <stdarg.h>
+ #include <stdlib.h>
++#include <wchar.h>
+ 
+ #define COBJMACROS
+ #include "windef.h"
+@@ -38,6 +39,7 @@ void media_metadata_clear(struct media_m
+         free(metadata->attributes[i].value);
+     }
+     free(metadata->attributes);
++    free(metadata->picture);
+     memset(metadata, 0, sizeof(*metadata));
+ }
+ 
+@@ -84,6 +86,25 @@ static void add_string(struct media_meta
+         media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_STRING, value, (wcslen(value) + 1) * sizeof(WCHAR));
+ }
+ 
++static void set_picture(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    free(metadata->picture);
++    metadata->picture_size = 0;
++    if (!size || !(metadata->picture = malloc(size))) return;
++    memcpy(metadata->picture, data, size);
++    metadata->picture_size = size;
++}
++
++/* the subtype of a video format with a FourCC */
++static void set_video_fourcc(struct media_metadata *metadata, DWORD fourcc)
++{
++    static const GUID base = {0x00000000, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
++
++    metadata->video_subtype = base;
++    metadata->video_subtype.Data1 = metadata->video_fourcc = fourcc;
++    metadata->aspect_x = metadata->aspect_y = 1;
++}
++
+ static BYTE *read_file(const struct media_reader *reader, ULONGLONG offset, DWORD size, DWORD *ret_size)
+ {
+     BYTE *data;
+@@ -156,6 +177,11 @@ static const WCHAR *const genres[] =
+     L"Polka", L"Retro", L"Musical", L"Rock & Roll", L"Hard Rock",
+ };
+ 
++const WCHAR *media_genre_name(unsigned int genre)
++{
++    return genre < ARRAY_SIZE(genres) ? genres[genre] : NULL;
++}
++
+ static const struct
+ {
+     char id[5], old_id[4];
+@@ -180,6 +206,7 @@ id3_frames[] =
+     {"TIT1", "TT1", L"WM/ContentGroupDescription"},
+     {"TIT3", "TT3", L"WM/SubTitle"},
+     {"TBPM", "TBP", L"WM/BeatsPerMinute"},
++    {"TSSE", "TSS", L"WM/EncodingSettings"},
+ };
+ 
+ static WCHAR *decode_id3_text(const BYTE *data, DWORD size)
+@@ -253,7 +280,7 @@ static DWORD get_syncsafe(const BYTE *p)
+     return (p[0] & 0x7f) << 21 | (p[1] & 0x7f) << 14 | (p[2] & 0x7f) << 7 | (p[3] & 0x7f);
+ }
+ 
+-static DWORD remove_unsynchronisation(BYTE *data, DWORD size)
++DWORD media_remove_unsynchronisation(BYTE *data, DWORD size)
+ {
+     DWORD i, j;
+ 
+@@ -265,12 +292,76 @@ static DWORD remove_unsynchronisation(BY
+     return j;
+ }
+ 
++/* skips a string that ends with a zero; its encoding is the one of a text frame */
++static BOOL skip_id3_string(BYTE encoding, const BYTE *data, DWORD size, DWORD *pos)
++{
++    DWORD width = encoding == 1 || encoding == 2 ? 2 : 1;
++
++    for (; *pos + width <= size; *pos += width)
++    {
++        if (data[*pos] || (width == 2 && data[*pos + 1])) continue;
++        *pos += width;
++        return TRUE;
++    }
++    return FALSE;
++}
++
++static void parse_id3_picture(struct media_metadata *metadata, BYTE version, const BYTE *data, DWORD size, BOOL *cover)
++{
++    DWORD pos = version == 2 ? 4 : 1;
++    BYTE type;
++
++    if (size < pos || (version > 2 && !skip_id3_string(0, data, size, &pos)) || pos >= size) return;
++    type = data[pos++];
++    if (!skip_id3_string(data[0], data, size, &pos)) return;
++    /* the front cover, or the first one */
++    if (metadata->picture && (*cover || type != 3)) return;
++    set_picture(metadata, data + pos, size - pos);
++    *cover = type == 3;
++}
++
++static void parse_id3_comment(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    DWORD pos = 4, bom = 0;
++    BYTE *text;
++    WCHAR *str;
++
++    /* encoding, language, description, text; programs keep data of their own in those with a description */
++    if (size < 5) return;
++    if ((data[0] == 1 || data[0] == 2) && size >= 8 && ((data[4] == 0xff && data[5] == 0xfe) || (data[4] == 0xfe && data[5] == 0xff)))
++        bom = 2;
++    pos += bom;
++    if (data[0] == 1 || data[0] == 2 ? size - pos < 2 || data[pos] || data[pos + 1] : data[pos]) return;
++    if (!skip_id3_string(data[0], data, size, &pos)) return;
++    if (!(text = malloc(size - pos + 1))) return;
++    text[0] = data[0];
++    memcpy(text + 1, data + pos, size - pos);
++    if ((str = decode_id3_text(text, size - pos + 1)))
++    {
++        add_string(metadata, L"Description", str);
++        free(str);
++    }
++    free(text);
++}
++
++static void parse_id3_rating(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    DWORD pos = 0, rating;
++
++    if (!skip_id3_string(0, data, size, &pos) || pos >= size || !data[pos]) return;
++    if (media_metadata_find(metadata, L"WM/SharedUserRating")) return;
++    rating = data[pos];
++    add_dword(metadata, L"WM/SharedUserRating", rating < 32 ? 1 : rating < 96 ? 25 : rating < 160 ? 50 : rating < 224 ? 75 : 99);
++}
++
+ static void parse_id3v2(struct media_metadata *metadata, BYTE version, BYTE flags, BYTE *data, DWORD size)
+ {
+-    DWORD pos = 0, header = version == 2 ? 6 : 10, frame_size, i;
++    DWORD pos = 0, header = version == 2 ? 6 : 10, frame_size, content_size, i;
++    BOOL cover = FALSE;
++    BYTE *content;
+     WCHAR *text;
+ 
+-    if ((flags & 0x80) && version < 4) size = remove_unsynchronisation(data, size);
++    if ((flags & 0x80) && version < 4) size = media_remove_unsynchronisation(data, size);
+     if ((flags & 0x40) && version > 2 && size >= 4)
+         pos = version == 3 ? get_be32(data) + 4 : get_syncsafe(data);
+ 
+@@ -283,20 +374,37 @@ static void parse_id3v2(struct media_met
+         else frame_size = get_syncsafe(frame + 4);
+         pos += header;
+         if (frame_size > size - pos) break;
++        content = data + pos;
++        content_size = frame_size;
++        pos += frame_size;
+ 
+-        for (i = 0; i < ARRAY_SIZE(id3_frames); ++i)
++        /* compressed or encrypted frames */
++        if ((version == 3 && (frame[9] & 0xc0)) || (version == 4 && (frame[9] & 0x4c))) continue;
++        if (version == 4 && (frame[9] & 1)) /* the length of the data comes first */
++        {
++            if (content_size < 4) continue;
++            content += 4;
++            content_size -= 4;
++        }
++        if (version == 4 && ((frame[9] & 2) || (flags & 0x80)))
++            content_size = media_remove_unsynchronisation(content, content_size);
++
++        if (!memcmp(frame, version == 2 ? "PIC" : "APIC", version == 2 ? 3 : 4))
++            parse_id3_picture(metadata, version, content, content_size, &cover);
++        else if (!memcmp(frame, version == 2 ? "COM" : "COMM", version == 2 ? 3 : 4))
++            parse_id3_comment(metadata, content, content_size);
++        else if (!memcmp(frame, version == 2 ? "POP" : "POPM", version == 2 ? 3 : 4))
++            parse_id3_rating(metadata, content, content_size);
++        else for (i = 0; i < ARRAY_SIZE(id3_frames); ++i)
+         {
+             if (version == 2 ? memcmp(frame, id3_frames[i].old_id, 3) : memcmp(frame, id3_frames[i].id, 4)) continue;
+-            /* compressed or encrypted frames */
+-            if ((version == 3 && (frame[9] & 0xc0)) || (version == 4 && (frame[9] & 0x0f))) break;
+-            if ((text = decode_id3_text(data + pos, frame_size)))
++            if ((text = decode_id3_text(content, content_size)))
+             {
+                 add_id3_text(metadata, id3_frames[i].name, text);
+                 free(text);
+             }
+             break;
+         }
+-        pos += frame_size;
+     }
+ }
+ 
+@@ -314,7 +422,7 @@ static void add_id3v1_text(struct media_
+     }
+ }
+ 
+-static BOOL parse_mpeg_header(const BYTE *p, DWORD *bitrate, DWORD *rate, DWORD *samples, DWORD *xing_offset, DWORD *frame_size)
++BOOL media_parse_mpeg_audio_header(const BYTE *p, DWORD *bitrate, DWORD *rate, DWORD *samples, DWORD *xing_offset, DWORD *frame_size)
+ {
+     static const WORD bitrates[2][3][15] =
+     {
+@@ -349,7 +457,7 @@ static HRESULT open_mpeg_audio(struct me
+     DWORD size, i, j, pos, tag_size = 0, bitrate, rate, samples, xing, frame_size, next[5], frames = 0;
+     BYTE header[10], *data, *tag = NULL;
+     ULONGLONG duration, audio_size;
+-    BOOL found = FALSE, mono = FALSE;
++    BOOL found = FALSE, mono = FALSE, layer3 = FALSE, variable = FALSE;
+ 
+     if (!(data = read_file(reader, 0, sizeof(header), &size))) return S_FALSE;
+     if (size == sizeof(header) && !memcmp(data, "ID3", 3) && data[3] >= 2 && data[3] <= 4)
+@@ -370,13 +478,14 @@ static HRESULT open_mpeg_audio(struct me
+     {
+         for (i = 0; i + 4 <= size && (tag_size || i < 4096); ++i)
+         {
+-            if (!parse_mpeg_header(data + i, &bitrate, &rate, &samples, &xing, &frame_size)) continue;
++            if (!media_parse_mpeg_audio_header(data + i, &bitrate, &rate, &samples, &xing, &frame_size)) continue;
+             /* several frames of the same kind must follow */
+             for (pos = i + frame_size, j = 0; j < 4 && pos + 4 <= size; ++j, pos += next[4])
+                 if (data[pos + 1] != data[i + 1] || ((data[pos + 2] ^ data[i + 2]) & 0x0c)
+-                        || !parse_mpeg_header(data + pos, &next[0], &next[1], &next[2], &next[3], &next[4])) break;
++                        || !media_parse_mpeg_audio_header(data + pos, &next[0], &next[1], &next[2], &next[3], &next[4])) break;
+             if (j < 4 && pos + 4 <= size) continue;
+             mono = (data[i + 3] >> 6) == 3;
++            layer3 = (data[i + 1] & 6) == 2;
+             found = TRUE;
+             break;
+         }
+@@ -391,15 +500,27 @@ static HRESULT open_mpeg_audio(struct me
+     audio_size = reader->size - min(reader->size, (ULONGLONG)tag_size + i);
+     if (i + xing + 12 <= size && (!memcmp(data + i + xing, "Xing", 4) || !memcmp(data + i + xing, "Info", 4)))
+     {
+-        if (data[i + xing + 7] & 1) frames = get_be32(data + i + xing + 8);
++        /* the frame with this header is not counted in it */
++        if ((data[i + xing + 7] & 1) && get_be32(data + i + xing + 8) < ~0u) frames = get_be32(data + i + xing + 8) + 1;
++        variable = data[i + xing] == 'X'; /* encoders write "Info" when the bitrate is constant */
++    }
++    else if (i + 36 + 18 <= size && !memcmp(data + i + 36, "VBRI", 4))
++    {
++        frames = get_be32(data + i + 36 + 14);
++        variable = TRUE;
+     }
+-    else if (i + 36 + 18 <= size && !memcmp(data + i + 36, "VBRI", 4)) frames = get_be32(data + i + 36 + 14);
+     free(data);
+ 
+     if (frames)
+     {
+         duration = (ULONGLONG)frames * samples * 10000000 / rate;
+-        if (duration) bitrate = audio_size * 8 * 10000000 / duration;
++        if (duration)
++        {
++            DWORD average = min(audio_size * 8 * 10000000 / duration, ~0u);
++
++            if (average > bitrate + bitrate / 32 || average < bitrate - bitrate / 32) variable = TRUE;
++            bitrate = average;
++        }
+     }
+     else duration = audio_size * 8 * 10000000 / bitrate;
+ 
+@@ -409,7 +530,8 @@ static HRESULT open_mpeg_audio(struct me
+     metadata->channels = mono ? 1 : 2;
+     metadata->sample_rate = rate;
+     metadata->sample_size = 16;
+-    metadata->format_tag = 0x55; /* WAVE_FORMAT_MPEGLAYER3 */
++    metadata->format_tag = layer3 ? 0x55 : 0x50; /* WAVE_FORMAT_MPEGLAYER3, WAVE_FORMAT_MPEG */
++    metadata->variable_bitrate = variable;
+ 
+     if (tag)
+     {
+@@ -424,6 +546,7 @@ static HRESULT open_mpeg_audio(struct me
+             add_id3v1_text(metadata, L"Author", data + 33, 30);
+             add_id3v1_text(metadata, L"WM/AlbumTitle", data + 63, 30);
+             add_id3v1_text(metadata, L"WM/Year", data + 93, 4);
++            add_id3v1_text(metadata, L"Description", data + 97, data[125] ? 30 : 28);
+             if (!data[125] && data[126] && !media_metadata_find(metadata, L"WM/TrackNumber"))
+                 add_dword(metadata, L"WM/TrackNumber", data[126]);
+             if (data[127] < ARRAY_SIZE(genres)) add_string(metadata, L"WM/Genre", genres[data[127]]);
+@@ -447,6 +570,12 @@ static const GUID asf_extended_content_d
+     {0xd2d0a440, 0xe307, 0x11d2, {0x97, 0xf0, 0x00, 0xa0, 0xc9, 0x5e, 0xa8, 0x50}};
+ static const GUID asf_content_encryption =
+     {0x2211b3fb, 0xbd23, 0x11d2, {0xb4, 0xb7, 0x00, 0xa0, 0xc9, 0x55, 0xfc, 0x6e}};
++static const GUID asf_header_extension =
++    {0x5fbf03b5, 0xa92e, 0x11cf, {0x8e, 0xe3, 0x00, 0xc0, 0x0c, 0x20, 0x53, 0x65}};
++static const GUID asf_extended_stream_properties =
++    {0x14e6a5cb, 0xc672, 0x4332, {0x83, 0x99, 0xa9, 0x69, 0x52, 0x06, 0x5b, 0x5a}};
++static const GUID asf_metadata_library =
++    {0x44231c94, 0x9498, 0x49d1, {0xa1, 0x41, 0x1d, 0x13, 0x4e, 0x45, 0x70, 0x54}};
+ static const GUID asf_audio_media =
+     {0xf8699e40, 0x5b4d, 0x11cf, {0xa8, 0xfd, 0x00, 0x80, 0x5f, 0x5c, 0x44, 0x2b}};
+ static const GUID asf_video_media =
+@@ -484,10 +613,58 @@ static void parse_content_description(st
+     }
+ }
+ 
++/* type, size, MIME type, description, picture */
++static void parse_asf_picture(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    DWORD pos = 5, picture_size;
++
++    if (size < 5) return;
++    picture_size = get_le32(data + 1);
++    if (!skip_id3_string(1, data, size, &pos) || !skip_id3_string(1, data, size, &pos)) return;
++    if (picture_size > size - pos || (metadata->picture && data[0] != 3)) return;
++    set_picture(metadata, data + pos, picture_size);
++}
++
++static void add_asf_attribute(struct media_metadata *metadata, const WCHAR *name, WORD type, const BYTE *data, DWORD size)
++{
++    WCHAR *str;
++
++    switch (type)
++    {
++    case 0:
++        if ((str = copy_asf_string(data, size)))
++        {
++            media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_STRING, str, (wcslen(str) + 1) * sizeof(WCHAR));
++            free(str);
++        }
++        break;
++    case 1: /* The layout of WM/Picture and similar ones differs from the one in the file. */
++        if (!wcscmp(name, L"WM/Picture")) parse_asf_picture(metadata, data, size);
++        else if (wcsncmp(name, L"WM/", 3)) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_BINARY, data, size);
++        break;
++    case 2:
++        if (size >= 2)
++        {
++            BOOL value = get_le16(data) != 0;
++            media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_BOOL, &value, sizeof(value));
++        }
++        break;
++    case 3:
++        if (size >= 4) add_dword(metadata, name, get_le32(data));
++        break;
++    case 4:
++        if (size >= 8) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_QWORD, data, 8);
++        break;
++    case 5:
++        if (size >= 2) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_WORD, data, 2);
++        break;
++    }
++}
++
+ static void parse_extended_content_description(struct media_metadata *metadata, const BYTE *data, DWORD size)
+ {
+     DWORD pos = 2, len, type;
+-    WCHAR *name, *str;
++    WCHAR *name;
+     WORD count;
+ 
+     if (size < 2) return;
+@@ -502,46 +679,65 @@ static void parse_extended_content_descr
+         type = get_le16(data + pos);
+         len = get_le16(data + pos + 2);
+         pos += 4;
+-        if (len > size - pos)
++        if (len <= size - pos) add_asf_attribute(metadata, name, type, data + pos, len);
++        free(name);
++        if (len > size - pos) return;
++        pos += len;
++    }
++}
++
++/* further values of an attribute, and what is longer than 64 KB */
++static void parse_metadata_library(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    DWORD pos = 2, name_len, len;
++    WCHAR *name;
++    WORD count;
++
++    if (size < 2) return;
++    for (count = get_le16(data); count; --count)
++    {
++        const BYTE *record = data + pos;
++
++        if (size - pos < 12) return;
++        pos += 12;
++        name_len = get_le16(record + 4);
++        len = get_le32(record + 8);
++        if (name_len > size - pos || len > size - pos - name_len) return;
++        if (!get_le16(record + 2) && (name = copy_asf_string(data + pos, name_len))) /* of no stream */
+         {
++            add_asf_attribute(metadata, name, get_le16(record + 6), data + pos + name_len, len);
+             free(name);
+-            return;
+         }
++        pos += name_len + len;
++    }
++}
+ 
+-        switch (type)
++static void parse_header_extension(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    ULONGLONG object_size;
++    DWORD pos = 22;
++
++    for (; pos < size && size - pos >= 24; pos += object_size)
++    {
++        object_size = get_le64(data + pos + 16);
++        if (object_size < 24 || object_size > size - pos) return;
++        if (!memcmp(data + pos, &asf_metadata_library, sizeof(GUID)))
++            parse_metadata_library(metadata, data + pos + 24, object_size - 24);
++        else if (!memcmp(data + pos, &asf_extended_stream_properties, sizeof(GUID)) && object_size >= 24 + 64)
+         {
+-        case 0:
+-            if ((str = copy_asf_string(data + pos, len)))
+-            {
+-                media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_STRING, str, (wcslen(str) + 1) * sizeof(WCHAR));
+-                free(str);
+-            }
+-            break;
+-        case 1: /* The layout of WM/Picture and similar ones differs from the one in the file. */
+-            if (wcsncmp(name, L"WM/", 3)) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_BINARY, data + pos, len);
+-            break;
+-        case 2:
+-            if (len >= 4) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_BOOL, data + pos, 4);
+-            break;
+-        case 3:
+-            if (len >= 4) add_dword(metadata, name, get_le32(data + pos));
+-            break;
+-        case 4:
+-            if (len >= 8) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_QWORD, data + pos, 8);
+-            break;
+-        case 5:
+-            if (len >= 2) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_WORD, data + pos, 2);
+-            break;
++            ULONGLONG time = get_le64(data + pos + 24 + 52); /* average time per frame */
++
++            if (time && get_le16(data + pos + 24 + 48) == metadata->video_stream)
++                metadata->frame_rate = 10000000000ull / time;
+         }
+-        free(name);
+-        pos += len;
+     }
+ }
+ 
+ static HRESULT open_asf(struct media_metadata *metadata, const struct media_reader *reader)
+ {
+     ULONGLONG object_size = 0, preroll;
+-    DWORD size, pos, len;
++    DWORD size, pos, len, extension_size = 0;
++    const BYTE *extension = NULL;
+     BYTE *data;
+     GUID guid;
+ 
+@@ -564,7 +760,12 @@ static HRESULT open_asf(struct media_met
+         object_size = get_le64(data + pos + 16);
+         if (object_size < 24 || object_size > size - pos) break;
+ 
+-        if (IsEqualGUID(&guid, &asf_content_description))
++        if (IsEqualGUID(&guid, &asf_header_extension))
++        {
++            extension = object;
++            extension_size = object_size - 24;
++        }
++        else if (IsEqualGUID(&guid, &asf_content_description))
+             parse_content_description(metadata, object, object_size - 24);
+         else if (IsEqualGUID(&guid, &asf_extended_content_description))
+             parse_extended_content_description(metadata, object, object_size - 24);
+@@ -580,19 +781,28 @@ static HRESULT open_asf(struct media_met
+         {
+             memcpy(&guid, object, sizeof(guid));
+             len = min(get_le32(object + 40), object_size - 24 - 54);
+-            if (IsEqualGUID(&guid, &asf_audio_media)) parse_wave_format(metadata, object + 54, len);
++            if (IsEqualGUID(&guid, &asf_audio_media))
++            {
++                if (!metadata->audio) metadata->audio_stream = get_le16(object + 48) & 0x7f;
++                parse_wave_format(metadata, object + 54, len);
++            }
+             else if (IsEqualGUID(&guid, &asf_video_media))
+             {
+                 metadata->video = TRUE;
++                metadata->video_stream = get_le16(object + 48) & 0x7f;
++                metadata->frame_rate = 30000; /* Windows 7's answer if the file does not say it */
+                 if (len >= 8)
+                 {
+                     metadata->width = get_le32(object + 54);
+                     metadata->height = get_le32(object + 58);
+                 }
++                if (len >= 11 + 20) set_video_fourcc(metadata, get_le32(object + 54 + 11 + 16));
+             }
+         }
+         else if (IsEqualGUID(&guid, &asf_content_encryption)) metadata->protected = TRUE;
+     }
++    /* last, so that the first value of an attribute comes first */
++    if (extension) parse_header_extension(metadata, extension, extension_size);
+ 
+     free(data);
+     return S_OK;
+@@ -641,7 +851,7 @@ static void parse_riff_info(struct media
+     }
+ }
+ 
+-static void parse_avi_stream(struct media_metadata *metadata, const BYTE *data, DWORD size)
++static void parse_avi_stream(struct media_metadata *metadata, const BYTE *data, DWORD size, WORD stream)
+ {
+     DWORD pos = 0, len, scale, rate;
+     char type[4] = {0};
+@@ -660,6 +870,7 @@ static void parse_avi_stream(struct medi
+             if (!memcmp(type, "vids", 4))
+             {
+                 metadata->video = TRUE;
++                metadata->video_stream = stream;
+                 if (scale && rate)
+                 {
+                     metadata->duration = (ULONGLONG)get_le32(chunk + 32) * scale * 10000000 / rate;
+@@ -669,11 +880,16 @@ static void parse_avi_stream(struct medi
+         }
+         else if (!memcmp(data + pos, "strf", 4))
+         {
+-            if (!memcmp(type, "auds", 4)) parse_wave_format(metadata, chunk, len);
++            if (!memcmp(type, "auds", 4))
++            {
++                if (!metadata->audio) metadata->audio_stream = stream;
++                parse_wave_format(metadata, chunk, len);
++            }
+             else if (!memcmp(type, "vids", 4) && len >= 12)
+             {
+                 metadata->width = get_le32(chunk + 4);
+                 metadata->height = abs((int)get_le32(chunk + 8));
++                if (len >= 20) set_video_fourcc(metadata, get_le32(chunk + 16));
+             }
+         }
+         pos += 8 + len;
+@@ -684,6 +900,7 @@ static void parse_avi_stream(struct medi
+ static void parse_avi_header(struct media_metadata *metadata, const BYTE *data, DWORD size)
+ {
+     DWORD pos = 0, len;
++    WORD stream = 1;
+ 
+     while (pos < size && size - pos >= 8)
+     {
+@@ -694,7 +911,7 @@ static void parse_avi_header(struct medi
+         if (!memcmp(data + pos, "avih", 4) && len >= 20)
+             metadata->duration = (ULONGLONG)get_le32(chunk) * get_le32(chunk + 16) * 10;
+         else if (!memcmp(data + pos, "LIST", 4) && len >= 4 && !memcmp(chunk, "strl", 4))
+-            parse_avi_stream(metadata, chunk + 4, len - 4);
++            parse_avi_stream(metadata, chunk + 4, len - 4, stream++);
+         pos += 8 + len;
+         if (len & 1) ++pos;
+     }
+@@ -725,7 +942,11 @@ static HRESULT open_riff(struct media_me
+         {
+             if ((data = read_file(reader, pos + 8, len, &size)))
+             {
+-                if (!avi) parse_wave_format(metadata, data, size);
++                if (!avi)
++                {
++                    parse_wave_format(metadata, data, size);
++                    metadata->audio_stream = 1;
++                }
+                 else if (size > 4 && !memcmp(data, "INFO", 4)) parse_riff_info(metadata, data + 4, size - 4);
+                 else if (size > 4 && !memcmp(data, "hdrl", 4)) parse_avi_header(metadata, data + 4, size - 4);
+                 free(data);
+@@ -764,6 +985,39 @@ static BOOL next_box(const BYTE *data, D
+     return TRUE;
+ }
+ 
++/* what Windows adds to the items: size, then name, count of values, and each value with its size and type */
++static void parse_mp4_xtra(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    DWORD pos = 0, entry, name_len, value, len, count;
++    WCHAR *name, *str;
++    WORD type;
++
++    for (; pos < size && size - pos >= 18; pos += entry)
++    {
++        entry = get_be32(data + pos);
++        if (entry < 18 || entry > size - pos) return;
++        name_len = get_be32(data + pos + 4);
++        if (name_len > entry - 18) continue;
++        if (!(name = malloc((name_len + 1) * sizeof(WCHAR)))) return;
++        MultiByteToWideChar(CP_ACP, 0, (const char *)data + pos + 8, name_len, name, name_len);
++        name[name_len] = 0;
++        count = media_metadata_find(metadata, name) ? 0 : get_be32(data + pos + 8 + name_len);
++        for (value = 12 + name_len; count && entry - value >= 6; --count, value += len)
++        {
++            len = get_be32(data + pos + value);
++            if (len < 6 || len > entry - value) break;
++            type = get_be16(data + pos + value + 4);
++            if (type == 8 && (str = copy_asf_string(data + pos + value + 6, len - 6)))
++            {
++                if (*str) media_metadata_add(metadata, name, MEDIA_ATTRIBUTE_STRING, str, (wcslen(str) + 1) * sizeof(WCHAR));
++                free(str);
++            }
++            else if (type == 0x13 && len >= 6 + 8) add_dword(metadata, name, get_le32(data + pos + value + 6));
++        }
++        free(name);
++    }
++}
++
+ static void parse_mp4_item(struct media_metadata *metadata, const BYTE *item, const BYTE *data, DWORD size)
+ {
+     static const struct
+@@ -787,6 +1041,14 @@ static void parse_mp4_item(struct media_
+         len -= 8;
+         if (!memcmp(item, "trkn", 4) && len >= 4 && get_be16(content + 2))
+             add_dword(metadata, L"WM/TrackNumber", get_be16(content + 2));
++        else if (!memcmp(item, "tmpo", 4) && len >= 2)
++        {
++            WCHAR number[6];
++
++            swprintf(number, ARRAY_SIZE(number), L"%u", get_be16(content));
++            add_string(metadata, L"WM/BeatsPerMinute", number);
++        }
++        else if (!memcmp(item, "covr", 4) && !metadata->picture) set_picture(metadata, content, len);
+         else if (!memcmp(item, "gnre", 4) && len >= 2 && get_be16(content) && get_be16(content) <= ARRAY_SIZE(genres))
+             add_string(metadata, L"WM/Genre", genres[get_be16(content) - 1]);
+         for (i = 0; i < ARRAY_SIZE(names); ++i)
+@@ -795,13 +1057,22 @@ static void parse_mp4_item(struct media_
+     }
+ }
+ 
++/* the track that is read */
++struct mp4_track
++{
++    char handler[4];
++    BOOL first; /* of its kind */
++    DWORD scale;
++    ULONGLONG duration;
++};
++
+ static void parse_mp4_boxes(struct media_metadata *metadata, const BYTE *data, DWORD size,
+-        const char *parent, char *handler)
++        const char *parent, struct mp4_track *track)
+ {
+     static const char containers[][5] = {"trak", "mdia", "minf", "stbl", "udta", "ilst"};
+     const BYTE *type, *content;
+-    DWORD pos = 0, len, scale, i;
+-    ULONGLONG duration;
++    DWORD pos = 0, len, scale, i, count;
++    ULONGLONG duration, total;
+ 
+     while (next_box(data, size, &pos, &type, &content, &len))
+     {
+@@ -816,31 +1087,63 @@ static void parse_mp4_boxes(struct media
+             duration = content[0] == 1 ? get_be64(content + 24) : get_be32(content + 16);
+             if (scale) metadata->duration = duration / scale * 10000000 + duration % scale * 10000000 / scale;
+         }
+-        else if (!memcmp(type, "hdlr", 4) && len >= 12 && !strcmp(parent, "mdia")) memcpy(handler, content + 8, 4);
++        else if (!memcmp(type, "hdlr", 4) && len >= 12 && !strcmp(parent, "mdia")) memcpy(track->handler, content + 8, 4);
++        else if (!memcmp(type, "mdhd", 4) && len >= 20 && (content[0] != 1 || len >= 32))
++        {
++            track->scale = get_be32(content + (content[0] == 1 ? 20 : 12));
++            track->duration = content[0] == 1 ? get_be64(content + 24) : get_be32(content + 16);
++        }
+         else if (!memcmp(type, "stsd", 4) && len >= 8 + 36)
+         {
+             const BYTE *entry = content + 8;
+ 
+-            if (!memcmp(handler, "vide", 4))
++            track->first = FALSE;
++            if (!memcmp(track->handler, "vide", 4) && !metadata->video)
+             {
+-                metadata->video = TRUE;
++                track->first = metadata->video = TRUE;
++                set_video_fourcc(metadata, !memcmp(entry + 4, "avc1", 4) ? 0x34363248 /* H264 */ : get_le32(entry + 4));
+                 metadata->width = get_be16(entry + 32);
+                 metadata->height = get_be16(entry + 34);
+             }
+-            else if (!memcmp(handler, "soun", 4) && !metadata->audio)
++            else if (!memcmp(track->handler, "soun", 4) && !metadata->audio)
+             {
+-                metadata->audio = TRUE;
++                track->first = metadata->audio = TRUE;
+                 metadata->channels = get_be16(entry + 24);
+                 metadata->sample_size = get_be16(entry + 26);
+                 metadata->sample_rate = get_be16(entry + 32);
+                 if (!memcmp(entry + 4, "mp4a", 4)) metadata->format_tag = 0x1610; /* WAVE_FORMAT_MPEG_HEAAC */
+             }
+         }
+-        else if (!memcmp(type, "meta", 4) && len > 4) parse_mp4_boxes(metadata, content + 4, len - 4, "meta", handler);
++        else if (!memcmp(type, "stts", 4) && len >= 8 && track->first && !memcmp(track->handler, "vide", 4))
++        {
++            total = 0;
++            count = min(get_be32(content + 4), (len - 8) / 8);
++            for (i = 0; i < count; ++i) total += get_be32(content + 8 + 8 * i);
++            if (track->duration && track->scale && total <= ~0u)
++                metadata->frame_rate = min(total * track->scale / track->duration, 1000000) * 1000
++                        + min(total * track->scale % track->duration * 1000 / track->duration, 999);
++        }
++        else if (!memcmp(type, "stsz", 4) && len >= 12 && track->first && track->scale && track->duration)
++        {
++            count = get_be32(content + 8);
++            if (get_be32(content + 4)) total = (ULONGLONG)get_be32(content + 4) * count;
++            else for (i = total = 0; i < min(count, (len - 12) / 4); ++i) total += get_be32(content + 12 + 4 * i);
++            duration = max(track->duration * 1000 / track->scale, 1);
++            total = total <= ~0ull / 8000 ? min(total * 8000 / duration, ~0u) : 0;
++            if (!memcmp(track->handler, "vide", 4)) metadata->video_bitrate = total;
++            else metadata->audio_bitrate = total;
++        }
++        else if (!memcmp(type, "Xtra", 4) && !strcmp(parent, "udta")) parse_mp4_xtra(metadata, content, len);
++        else if (!memcmp(type, "meta", 4) && len > 4)
++        {
++            /* QuickTime's has no version and flags */
++            i = len >= 12 && !memcmp(content + 4, "hdlr", 4) ? 0 : 4;
++            parse_mp4_boxes(metadata, content + i, len - i, "meta", track);
++        }
+         else for (i = 0; i < ARRAY_SIZE(containers); ++i)
+         {
+             if (memcmp(type, containers[i], 4)) continue;
+-            parse_mp4_boxes(metadata, content, len, containers[i], handler);
++            parse_mp4_boxes(metadata, content, len, containers[i], track);
+             break;
+         }
+     }
+@@ -848,7 +1151,7 @@ static void parse_mp4_boxes(struct media
+ 
+ static HRESULT open_mp4(struct media_metadata *metadata, const struct media_reader *reader)
+ {
+-    char handler[4] = {0};
++    struct mp4_track track = {0};
+     ULONGLONG pos = 0, len;
+     BYTE *header, *data;
+     BOOL found = FALSE;
+@@ -866,7 +1169,7 @@ static HRESULT open_mp4(struct media_met
+         {
+             if ((data = read_file(reader, pos + 8, len - 8, &size)))
+             {
+-                parse_mp4_boxes(metadata, data, size, "moov", handler);
++                parse_mp4_boxes(metadata, data, size, "moov", &track);
+                 free(data);
+                 found = TRUE;
+             }
+@@ -877,6 +1180,10 @@ static HRESULT open_mp4(struct media_met
+     }
+     free(header);
+     metadata->seekable = TRUE;
++    /* Windows 7's numbers; they are not the file's */
++    metadata->audio_stream = 1;
++    metadata->video_stream = metadata->audio ? 2 : 1;
++    if (metadata->video) metadata->bitrate = metadata->audio_bitrate + metadata->video_bitrate;
+     return found ? S_OK : S_FALSE;
+ }
+ 
+@@ -893,5 +1200,7 @@ HRESULT media_metadata_read(struct media
+     if (hr != S_OK) media_metadata_clear(metadata);
+     else if (!metadata->bitrate && metadata->duration)
+         metadata->bitrate = min(reader->size * 8 * 1000 / max(metadata->duration / 10000, 1), ~0u);
++    if (hr == S_OK && metadata->video && !metadata->video_bitrate && metadata->bitrate > metadata->audio_bitrate)
++        metadata->video_bitrate = metadata->bitrate - metadata->audio_bitrate;
+     return hr;
+ }
+diff --git a/dlls/mf/metadata.h b/dlls/mf/metadata.h
+--- a/dlls/mf/metadata.h
++++ b/dlls/mf/metadata.h
+@@ -47,6 +47,14 @@ struct media_metadata
+     WORD format_tag;
+     DWORD channels, sample_rate, sample_size, audio_bitrate;
+     DWORD width, height, frame_rate; /* frames in 1000 s */
++    GUID audio_subtype; /* of what has no format tag */
++    GUID video_subtype;
++    DWORD video_fourcc, video_bitrate, aspect_x, aspect_y;
++    WORD audio_stream, video_stream;
++    BOOL variable_bitrate;
++    const WCHAR *mime_type;
++    BYTE *picture; /* a picture file */
++    DWORD picture_size;
+     struct media_attribute *attributes;
+     unsigned int count;
+ };
+@@ -62,6 +70,8 @@ struct media_reader
+ #define MEDIA_FORMAT_MPEG_AUDIO 2
+ #define MEDIA_FORMAT_RIFF       4
+ #define MEDIA_FORMAT_MP4        8
++#define MEDIA_FORMAT_MPEG       16 /* only in mf */
++#define MEDIA_FORMAT_ADTS       32
+ 
+ /* returns S_FALSE if the file has none of the formats */
+ HRESULT media_metadata_read(struct media_metadata *metadata, const struct media_reader *reader, unsigned int formats);
+@@ -69,5 +79,23 @@ void media_metadata_clear(struct media_m
+ struct media_attribute *media_metadata_find(const struct media_metadata *metadata, const WCHAR *name);
+ void media_metadata_add(struct media_metadata *metadata, const WCHAR *name,
+         enum media_attribute_type type, const void *value, DWORD size);
++extern const WCHAR *media_genre_name(unsigned int genre);
++extern BOOL media_parse_mpeg_audio_header(const BYTE *p, DWORD *bitrate, DWORD *rate, DWORD *samples,
++        DWORD *xing_offset, DWORD *frame_size);
++extern DWORD media_remove_unsynchronisation(BYTE *data, DWORD size);
++
++/* mf only */
++
++extern HRESULT mpeg_metadata_read(struct media_metadata *metadata, const struct media_reader *reader, unsigned int formats);
++
++struct media_tag
++{
++    const WCHAR *name;
++    WCHAR **strings;    /* NULL for a number */
++    unsigned int count; /* 0 removes the tag */
++    DWORD number;
++};
++
++extern HRESULT media_tags_write(IStream *stream, unsigned int format, const struct media_tag *tags, unsigned int count);
+ 
+ #endif
+diff --git a/dlls/mf/metadata_mpeg.c b/dlls/mf/metadata_mpeg.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/mf/metadata_mpeg.c
+@@ -0,0 +1,608 @@
++/*
++ * Duration and format of MPEG streams and of AAC files
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include <stdlib.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "ole2.h"
++
++#include "metadata.h"
++
++/* read at the start and at the end of a file */
++#define CHUNK_SIZE (1024 * 1024)
++/* kept of a stream to find its headers */
++#define HEADER_SIZE 65536
++
++static const GUID mpeg1_video = {0xe436eb81, 0x524f, 0x11ce, {0x9f, 0x53, 0x00, 0x20, 0xaf, 0x0b, 0xa7, 0x70}};
++static const GUID mpeg2_video = {0xe06d8026, 0xdb46, 0x11cf, {0xb4, 0xd1, 0x00, 0x80, 0x5f, 0x6c, 0xbb, 0xea}};
++static const GUID dolby_ac3 = {0xe06d802c, 0xdb46, 0x11cf, {0xb4, 0xd1, 0x00, 0x80, 0x5f, 0x6c, 0xbb, 0xea}};
++static const GUID h264_video = {0x34363248, 0x0000, 0x0010, {0x80, 0x00, 0x00, 0xaa, 0x00, 0x38, 0x9b, 0x71}};
++
++enum codec
++{
++    CODEC_UNKNOWN,
++    CODEC_MPEG_VIDEO,
++    CODEC_H264,
++    CODEC_MPEG_AUDIO,
++    CODEC_AAC,
++    CODEC_AC3,
++};
++
++struct stream
++{
++    enum codec codec;
++    DWORD id;
++    BYTE *data;
++    DWORD size;
++    ULONGLONG bytes; /* in the part that was read */
++};
++
++struct demuxer
++{
++    struct stream video, audio;
++    BOOL mpeg2;
++    BOOL have_time;
++    ULONGLONG first_time, last_time; /* 90 kHz */
++    DWORD pmt_pid;
++};
++
++static WORD get_be16(const BYTE *p)
++{
++    return p[0] << 8 | p[1];
++}
++
++static BYTE *read_chunk(const struct media_reader *reader, ULONGLONG offset, DWORD *size)
++{
++    BYTE *data;
++
++    *size = 0;
++    if (!(data = malloc(CHUNK_SIZE))) return NULL;
++    if (SUCCEEDED(reader->read(reader->context, offset, data, min(CHUNK_SIZE, reader->size - offset), size))) return data;
++    free(data);
++    *size = 0;
++    return NULL;
++}
++
++static void add_time(struct demuxer *demuxer, ULONGLONG time)
++{
++    if (!demuxer->have_time) demuxer->first_time = demuxer->last_time = time;
++    demuxer->have_time = TRUE;
++    /* the clock has 33 bits and can start anew */
++    if (((time - demuxer->first_time) & 0x1ffffffffull) > 0x180000000ull) demuxer->first_time = time;
++    else if (((time - demuxer->last_time) & 0x1ffffffffull) < 0x100000000ull) demuxer->last_time = time;
++}
++
++static void add_data(struct stream *stream, const BYTE *data, DWORD size)
++{
++    stream->bytes += size;
++    size = min(size, HEADER_SIZE - stream->size);
++    if (!size || (!stream->data && !(stream->data = malloc(HEADER_SIZE)))) return;
++    memcpy(stream->data + stream->size, data, size);
++    stream->size += size;
++}
++
++static ULONGLONG get_time(const BYTE *p)
++{
++    return (ULONGLONG)((p[0] >> 1) & 7) << 30 | (DWORD)(get_be16(p + 1) >> 1) << 15 | get_be16(p + 3) >> 1;
++}
++
++/* skips the header of a packet, which begins after its length */
++static DWORD parse_packet_header(struct demuxer *demuxer, const BYTE *data, DWORD size)
++{
++    DWORD pos = 0;
++
++    if (size >= 3 && (data[0] & 0xc0) == 0x80)
++    {
++        demuxer->mpeg2 = TRUE;
++        if ((data[1] & 0x80) && size >= 8) add_time(demuxer, get_time(data + 3));
++        return min(size, 3 + data[2]);
++    }
++    while (pos < size && data[pos] == 0xff) ++pos;
++    if (size - pos >= 2 && (data[pos] & 0xc0) == 0x40) pos += 2;
++    if (size - pos >= 5 && (data[pos] & 0xe0) == 0x20)
++    {
++        add_time(demuxer, get_time(data + pos));
++        pos += (data[pos] & 0x10) ? 10 : 5;
++    }
++    else ++pos;
++    return min(size, pos);
++}
++
++static void parse_program_stream(struct demuxer *demuxer, const BYTE *data, DWORD size)
++{
++    DWORD pos = 0, len, header;
++    struct stream *stream;
++    enum codec codec;
++    BYTE id;
++
++    while (size - pos >= 14)
++    {
++        if (data[pos] || data[pos + 1] || data[pos + 2] != 1 || data[pos + 3] < 0xb9)
++        {
++            ++pos;
++            continue;
++        }
++        id = data[pos + 3];
++        if (id == 0xb9)
++        {
++            pos += 4;
++            continue;
++        }
++        if (id == 0xba)
++        {
++            pos += (data[pos + 4] & 0xc0) == 0x40 ? 14 + (data[pos + 13] & 7) : 12;
++            if (pos > size) return;
++            continue;
++        }
++        len = get_be16(data + pos + 4);
++        pos += 6;
++        if (len > size - pos) return;
++
++        stream = NULL;
++        codec = CODEC_UNKNOWN;
++        if ((id & 0xf0) == 0xe0)
++        {
++            stream = &demuxer->video;
++            codec = CODEC_MPEG_VIDEO;
++        }
++        else if ((id & 0xe0) == 0xc0)
++        {
++            stream = &demuxer->audio;
++            codec = CODEC_MPEG_AUDIO;
++        }
++        else if (id == 0xbd) stream = &demuxer->audio;
++        if (stream)
++        {
++            header = parse_packet_header(demuxer, data + pos, len);
++            if (id == 0xbd) /* DVD: the kind of audio, and three bytes more */
++            {
++                if (len - header > 4 && (data[pos + header] & 0xf8) == 0x80) codec = CODEC_AC3;
++                header += 4;
++            }
++            if (codec && !stream->codec)
++            {
++                stream->codec = codec;
++                stream->id = id;
++            }
++            if (codec && stream->id == id && header < len) add_data(stream, data + pos + header, len - header);
++        }
++        pos += len;
++    }
++}
++
++static void parse_program_map(struct demuxer *demuxer, const BYTE *data, DWORD size)
++{
++    DWORD pos, end, info;
++    struct stream *stream;
++    enum codec codec;
++
++    if (size < 12 || data[0] != 2) return;
++    end = min(size, 3 + (get_be16(data + 1) & 0xfff));
++    if (end < 4) return;
++    end -= 4; /* checksum */
++    for (pos = 12 + (get_be16(data + 10) & 0xfff); pos < end && end - pos >= 5; pos += 5 + info)
++    {
++        info = get_be16(data + pos + 3) & 0xfff;
++        switch (data[pos])
++        {
++        case 0x01: case 0x02: codec = CODEC_MPEG_VIDEO; break;
++        case 0x1b: codec = CODEC_H264; break;
++        case 0x03: case 0x04: codec = CODEC_MPEG_AUDIO; break;
++        case 0x0f: codec = CODEC_AAC; break;
++        case 0x81: codec = CODEC_AC3; break;
++        default: continue;
++        }
++        stream = codec == CODEC_MPEG_VIDEO || codec == CODEC_H264 ? &demuxer->video : &demuxer->audio;
++        if (stream->codec) continue;
++        stream->codec = codec;
++        stream->id = get_be16(data + pos + 1) & 0x1fff;
++    }
++}
++
++static BOOL is_transport_stream(const BYTE *data, DWORD size, DWORD packet, DWORD offset)
++{
++    unsigned int i;
++
++    for (i = 0; i < 4; ++i)
++        if (i * packet + offset >= size || data[i * packet + offset] != 0x47) return FALSE;
++    return TRUE;
++}
++
++static void parse_transport_stream(struct demuxer *demuxer, const BYTE *data, DWORD size, DWORD packet_size, DWORD offset)
++{
++    const BYTE *packet, *payload;
++    struct stream *stream;
++    DWORD pid, pos, len;
++    BOOL start;
++
++    for (pos = 0; pos < packet_size && !is_transport_stream(data + pos, size - pos, packet_size, offset); ++pos)
++        if (pos >= size) return;
++
++    for (pos += offset; pos < size && size - pos >= 188; pos += packet_size)
++    {
++        packet = data + pos;
++        if (packet[0] != 0x47) return;
++        pid = get_be16(packet + 1) & 0x1fff;
++        start = packet[1] & 0x40;
++        if (!(packet[3] & 0x10)) continue;
++        len = 4;
++        if (packet[3] & 0x20) len += 1 + packet[4];
++        if (len >= 188) continue;
++        payload = packet + len;
++        len = 188 - len;
++
++        if (!pid || (demuxer->pmt_pid && pid == demuxer->pmt_pid))
++        {
++            if (!start || 1u + payload[0] >= len) continue;
++            len -= 1 + payload[0];
++            payload += 1 + payload[0];
++            if (pid) parse_program_map(demuxer, payload, len);
++            else if (!payload[0])
++            {
++                DWORD i;
++
++                for (i = 8; !demuxer->pmt_pid && i + 4 <= len; i += 4) /* program 0 is the network */
++                    if (get_be16(payload + i)) demuxer->pmt_pid = get_be16(payload + i + 2) & 0x1fff;
++            }
++            continue;
++        }
++        if (demuxer->video.codec && pid == demuxer->video.id) stream = &demuxer->video;
++        else if (demuxer->audio.codec && pid == demuxer->audio.id) stream = &demuxer->audio;
++        else continue;
++        if (start)
++        {
++            DWORD header;
++
++            if (len < 9 || payload[0] || payload[1] || payload[2] != 1) continue;
++            header = 6 + parse_packet_header(demuxer, payload + 6, len - 6);
++            payload += header;
++            len -= header;
++        }
++        add_data(stream, payload, len);
++    }
++}
++
++static void parse_mpeg_video(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    static const DWORD rates[] = {0, 23976, 24000, 25000, 29970, 30000, 50000, 59940, 60000};
++    DWORD pos, bitrate, x, y, a, b;
++
++    for (pos = 0; pos + 12 <= size; ++pos)
++        if (!data[pos] && !data[pos + 1] && data[pos + 2] == 1 && data[pos + 3] == 0xb3) break;
++    if (pos + 12 > size) return;
++    data += pos + 4;
++    size -= pos + 4;
++
++    metadata->video = TRUE;
++    metadata->video_subtype = mpeg1_video;
++    metadata->width = data[0] << 4 | data[1] >> 4;
++    metadata->height = (data[1] & 15) << 8 | data[2];
++    if ((data[3] & 15) < ARRAY_SIZE(rates)) metadata->frame_rate = rates[data[3] & 15];
++    bitrate = data[4] << 10 | data[5] << 2 | data[6] >> 6;
++    if (bitrate != 0x3ffff) metadata->video_bitrate = bitrate * 400;
++    metadata->aspect_x = metadata->aspect_y = 1;
++
++    for (pos = 8; pos + 5 <= size && pos < 8 + 2 * 64 + 4; ++pos)
++        if (!data[pos] && !data[pos + 1] && data[pos + 2] == 1) break;
++    if (pos + 5 > size || data[pos + 3] != 0xb5 || data[pos + 4] >> 4 != 1) return;
++
++    metadata->video_subtype = mpeg2_video;
++    /* the ratio of the picture: 4:3, 16:9, 2.21:1 */
++    switch (data[3] >> 4)
++    {
++    case 2: x = 4; y = 3; break;
++    case 3: x = 16; y = 9; break;
++    case 4: x = 221; y = 100; break;
++    default: return;
++    }
++    if (!metadata->width || !metadata->height) return;
++    x *= metadata->height;
++    y *= metadata->width;
++    for (a = x, b = y; b; )
++    {
++        DWORD rest = a % b;
++        a = b;
++        b = rest;
++    }
++    metadata->aspect_x = x / a;
++    metadata->aspect_y = y / a;
++}
++
++struct bits
++{
++    const BYTE *data;
++    DWORD size, pos;
++};
++
++static DWORD get_bits(struct bits *bits, unsigned int count)
++{
++    DWORD value = 0;
++
++    for (; count; --count, ++bits->pos)
++    {
++        value <<= 1;
++        if (bits->pos / 8 < bits->size) value |= bits->data[bits->pos / 8] >> (7 - bits->pos % 8) & 1;
++    }
++    return value;
++}
++
++static DWORD get_golomb(struct bits *bits)
++{
++    unsigned int zeros = 0;
++
++    while (zeros < 32 && bits->pos / 8 < bits->size && !get_bits(bits, 1)) ++zeros;
++    return zeros >= 32 ? 0 : (1u << zeros) - 1 + get_bits(bits, zeros);
++}
++
++/* the sequence parameter set of ITU-T H.264, 7.3.2.1.1 */
++static void parse_h264(struct media_metadata *metadata, const BYTE *data, DWORD size)
++{
++    DWORD pos, i, j, len, profile, chroma = 1, type, width, height, interlaced, left = 0, right = 0, top = 0, bottom = 0;
++    struct bits bits;
++    BYTE sps[256];
++
++    metadata->video = TRUE;
++    metadata->video_subtype = h264_video;
++    metadata->video_fourcc = h264_video.Data1;
++
++    for (pos = 0; pos + 8 <= size; ++pos)
++        if (!data[pos] && !data[pos + 1] && data[pos + 2] == 1 && (data[pos + 3] & 31) == 7) break;
++    if (pos + 8 > size) return;
++    for (i = pos + 4, len = 0; i < size && len < sizeof(sps); ++i)
++    {
++        if (i + 2 < size && !data[i] && !data[i + 1] && data[i + 2] == 1) break;
++        if (len >= 2 && data[i] == 3 && !data[i - 1] && !data[i - 2]) continue;
++        sps[len++] = data[i];
++    }
++
++    bits.data = sps;
++    bits.size = len;
++    bits.pos = 0;
++    profile = get_bits(&bits, 8);
++    get_bits(&bits, 16);
++    get_golomb(&bits);
++    if (profile == 100 || profile == 110 || profile == 122 || profile == 244 || profile == 44 || profile == 83 || profile == 86)
++    {
++        if ((chroma = get_golomb(&bits)) == 3) get_bits(&bits, 1);
++        get_golomb(&bits);
++        get_golomb(&bits);
++        get_bits(&bits, 1);
++        if (get_bits(&bits, 1)) /* scaling lists */
++        {
++            for (i = 0; i < (chroma == 3 ? 12 : 8); ++i)
++            {
++                int last = 8, next = 8;
++
++                if (!get_bits(&bits, 1)) continue;
++                for (j = 0; j < (i < 6 ? 16 : 64) && next; ++j)
++                {
++                    DWORD delta = get_golomb(&bits);
++                    next = (last + (int)((delta & 1) ? (delta + 1) / 2 : 0 - delta / 2)) & 0xff;
++                    if (next) last = next;
++                }
++            }
++        }
++    }
++    get_golomb(&bits);
++    type = get_golomb(&bits);
++    if (!type) get_golomb(&bits);
++    else if (type == 1)
++    {
++        get_bits(&bits, 1);
++        get_golomb(&bits);
++        get_golomb(&bits);
++        for (i = get_golomb(&bits); i && bits.pos / 8 < bits.size; --i) get_golomb(&bits);
++    }
++    get_golomb(&bits);
++    get_bits(&bits, 1);
++    width = get_golomb(&bits) + 1;
++    height = get_golomb(&bits) + 1;
++    interlaced = !get_bits(&bits, 1);
++    if (interlaced) get_bits(&bits, 1);
++    get_bits(&bits, 1);
++    if (get_bits(&bits, 1))
++    {
++        left = get_golomb(&bits);
++        right = get_golomb(&bits);
++        top = get_golomb(&bits);
++        bottom = get_golomb(&bits);
++    }
++    if (bits.pos / 8 >= bits.size || width > 1024 || height > 1024) return;
++    width *= 16;
++    height *= interlaced ? 32 : 16;
++    left = (left + right) * (chroma == 1 || chroma == 2 ? 2 : 1);
++    top = (top + bottom) * (chroma == 1 ? 2 : 1) * (interlaced ? 2 : 1);
++    if (left >= width || top >= height) return;
++    metadata->width = width - left;
++    metadata->height = height - top;
++}
++
++static BOOL parse_adts_header(const BYTE *p, DWORD *rate, DWORD *channels, DWORD *frame_size)
++{
++    static const DWORD rates[] = {96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350};
++    unsigned int index = p[2] >> 2 & 15;
++
++    if (p[0] != 0xff || (p[1] & 0xf6) != 0xf0 || index >= ARRAY_SIZE(rates)) return FALSE;
++    *rate = rates[index];
++    *channels = (p[2] & 1) << 2 | p[3] >> 6;
++    if (*channels == 7) *channels = 8;
++    *frame_size = (p[3] & 3) << 11 | p[4] << 3 | p[5] >> 5;
++    return *frame_size >= 7;
++}
++
++static void parse_audio(struct media_metadata *metadata, enum codec codec, const BYTE *data, DWORD size)
++{
++    static const WORD ac3_rates[] = {48000, 44100, 32000};
++    static const WORD ac3_bitrates[] = {32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384, 448, 512, 576, 640};
++    static const BYTE ac3_channels[] = {2, 1, 2, 3, 3, 4, 4, 5};
++    DWORD pos, bitrate, rate, channels, samples, xing, frame_size;
++
++    for (pos = 0; pos + 8 <= size; ++pos)
++    {
++        const BYTE *p = data + pos;
++
++        if (codec == CODEC_MPEG_AUDIO)
++        {
++            if (!media_parse_mpeg_audio_header(p, &bitrate, &rate, &samples, &xing, &frame_size)) continue;
++            metadata->format_tag = (p[1] & 6) == 2 ? 0x55 : 0x50; /* WAVE_FORMAT_MPEGLAYER3, WAVE_FORMAT_MPEG */
++            metadata->audio_bitrate = bitrate;
++            channels = p[3] >> 6 == 3 ? 1 : 2;
++        }
++        else if (codec == CODEC_AAC)
++        {
++            if (!parse_adts_header(p, &rate, &channels, &frame_size)) continue;
++            metadata->format_tag = 0x1600; /* WAVE_FORMAT_MPEG_ADTS_AAC */
++        }
++        else
++        {
++            unsigned int mode = p[6] >> 5;
++
++            if (p[0] != 0x0b || p[1] != 0x77 || p[4] >> 6 == 3 || (p[4] & 63) / 2 >= ARRAY_SIZE(ac3_bitrates)) continue;
++            metadata->audio_subtype = dolby_ac3;
++            metadata->audio_bitrate = ac3_bitrates[(p[4] & 63) / 2] * 1000;
++            rate = ac3_rates[p[4] >> 6];
++            channels = ac3_channels[mode];
++            /* the bit for the bass comes after what the mode needs */
++            pos = 3;
++            if ((mode & 1) && mode != 1) pos += 2;
++            if (mode & 4) pos += 2;
++            if (mode == 2) pos += 2;
++            if ((get_be16(p + 6) >> (15 - pos)) & 1) ++channels;
++        }
++        metadata->audio = TRUE;
++        metadata->sample_rate = rate;
++        metadata->channels = channels;
++        metadata->sample_size = 16;
++        return;
++    }
++}
++
++static HRESULT read_streams(struct media_metadata *metadata, const struct media_reader *reader)
++{
++    DWORD size, packet_size = 0, offset = 0;
++    struct demuxer demuxer = {0};
++    BYTE *data;
++
++    if (!(data = read_chunk(reader, 0, &size))) return S_FALSE;
++    if (is_transport_stream(data, size, 188, 0)) packet_size = 188;
++    else if (is_transport_stream(data, size, 192, 4))
++    {
++        packet_size = 192;
++        offset = 4;
++    }
++    else if (size < 12 || data[0] || data[1] || data[2] != 1 || (data[3] != 0xba && data[3] != 0xb3 && data[3] != 0xbb))
++    {
++        free(data);
++        return S_FALSE;
++    }
++
++    if (packet_size) parse_transport_stream(&demuxer, data, size, packet_size, offset);
++    else if (data[3] == 0xb3) /* a video stream of its own */
++    {
++        demuxer.video.codec = CODEC_MPEG_VIDEO;
++        add_data(&demuxer.video, data, size);
++    }
++    else parse_program_stream(&demuxer, data, size);
++
++    if (demuxer.video.codec == CODEC_MPEG_VIDEO) parse_mpeg_video(metadata, demuxer.video.data, demuxer.video.size);
++    else if (demuxer.video.codec == CODEC_H264) parse_h264(metadata, demuxer.video.data, demuxer.video.size);
++    if (demuxer.audio.codec) parse_audio(metadata, demuxer.audio.codec, demuxer.audio.data, demuxer.audio.size);
++    if (metadata->audio && !metadata->audio_bitrate && demuxer.last_time != demuxer.first_time)
++        metadata->audio_bitrate = demuxer.audio.bytes * 8 * 90000 / ((demuxer.last_time - demuxer.first_time) & 0x1ffffffffull);
++
++    if (reader->size > CHUNK_SIZE && demuxer.have_time)
++    {
++        free(data);
++        data = read_chunk(reader, reader->size - CHUNK_SIZE, &size);
++        if (data && packet_size) parse_transport_stream(&demuxer, data, size, packet_size, offset);
++        else if (data) parse_program_stream(&demuxer, data, size);
++    }
++    free(data);
++    free(demuxer.video.data);
++    free(demuxer.audio.data);
++    if (!metadata->audio && !metadata->video) return S_FALSE;
++
++    metadata->duration = ((demuxer.last_time - demuxer.first_time) & 0x1ffffffffull) * 1000 / 9;
++    if (!demuxer.have_time && metadata->video_bitrate) metadata->duration = reader->size * 8 * 10000000 / metadata->video_bitrate;
++    /* the time of the last picture is the one of its start */
++    else if (demuxer.have_time && metadata->frame_rate) metadata->duration += 10000000000ull / metadata->frame_rate;
++
++    if (metadata->video_bitrate) metadata->bitrate = metadata->video_bitrate + metadata->audio_bitrate;
++    else if (metadata->duration)
++    {
++        metadata->bitrate = min(reader->size * 8 * 1000 / max(metadata->duration / 10000, 1), ~0u);
++        if (metadata->video && metadata->bitrate > metadata->audio_bitrate)
++            metadata->video_bitrate = metadata->bitrate - metadata->audio_bitrate;
++    }
++
++    /* Windows 7's numbers; they are not the file's */
++    if (demuxer.mpeg2) metadata->audio_stream = 1;
++    else metadata->audio_stream = metadata->video ? 2 : 1;
++    metadata->video_stream = demuxer.mpeg2 && metadata->audio ? 2 : 1;
++    metadata->mime_type = packet_size == 192 ? L"video/vnd.dlna.mpeg-tts" : L"video/mpeg";
++    metadata->seekable = TRUE;
++    return S_OK;
++}
++
++static HRESULT read_adts(struct media_metadata *metadata, const struct media_reader *reader)
++{
++    DWORD size, pos = 0, start, rate, channels, frame_size, frames = 0, tag = 0, next_rate, next_channels;
++    ULONGLONG samples;
++    BYTE *data;
++
++    if (!(data = read_chunk(reader, 0, &size))) return S_FALSE;
++    if (size >= 10 && !memcmp(data, "ID3", 3))
++    {
++        tag = ((data[6] & 0x7f) << 21 | (data[7] & 0x7f) << 14 | (data[8] & 0x7f) << 7 | (data[9] & 0x7f)) + 10;
++        free(data);
++        if (tag >= reader->size || !(data = read_chunk(reader, tag, &size))) return S_FALSE;
++    }
++    while (pos + 7 <= size && pos < 4096 && !parse_adts_header(data + pos, &rate, &channels, &frame_size)) ++pos;
++    for (start = pos; pos + 7 <= size && parse_adts_header(data + pos, &next_rate, &next_channels, &frame_size)
++            && next_rate == rate; pos += frame_size) frames += 1 + (data[pos + 6] & 3);
++    free(data);
++    if (!frames || (frames < 3 && pos < size)) return S_FALSE;
++
++    samples = (ULONGLONG)frames * 1024;
++    if (pos > size || reader->size - tag > pos) /* from the part that was read to the whole */
++        samples = samples * (reader->size - tag - start) / (pos - start);
++    metadata->duration = samples * 10000000 / rate;
++    metadata->audio = metadata->seekable = TRUE;
++    metadata->format_tag = 0x1610; /* WAVE_FORMAT_MPEG_HEAAC */
++    metadata->channels = channels;
++    metadata->sample_rate = rate;
++    metadata->sample_size = 16;
++    metadata->audio_stream = 1;
++    metadata->bitrate = metadata->audio_bitrate =
++            min((reader->size - tag) * 8 * 1000 / max(metadata->duration / 10000, 1), ~0u);
++    return S_OK;
++}
++
++HRESULT mpeg_metadata_read(struct media_metadata *metadata, const struct media_reader *reader, unsigned int formats)
++{
++    HRESULT hr;
++
++    memset(metadata, 0, sizeof(*metadata));
++    hr = formats & MEDIA_FORMAT_ADTS ? read_adts(metadata, reader) : read_streams(metadata, reader);
++    if (hr != S_OK) media_metadata_clear(metadata);
++    if (hr == S_FALSE && (formats & MEDIA_FORMAT_MPEG)) return media_metadata_read(metadata, reader, MEDIA_FORMAT_MPEG_AUDIO);
++    return hr;
++}
+diff --git a/dlls/mf/metadata_writer.c b/dlls/mf/metadata_writer.c
+new file mode 100644
+--- /dev/null
++++ b/dlls/mf/metadata_writer.c
+@@ -0,0 +1,1241 @@
++/*
++ * Changes the tags of media files
++ *
++ * This library is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * This library is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
++ * Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with this library; if not, write to the Free Software
++ * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
++ */
++
++#include <stdarg.h>
++#include <stdlib.h>
++#include <wchar.h>
++
++#define COBJMACROS
++#include "windef.h"
++#include "winbase.h"
++#include "winnls.h"
++#include "winerror.h"
++#include "ole2.h"
++
++#include "metadata.h"
++
++#define MAX_TAG_SIZE (64 * 1024 * 1024)
++/* free space after a tag that had to grow: the next change does not have to move the rest of the file */
++#define ID3_PADDING 4096
++#define ASF_PADDING 1024
++#define MP4_PADDING 1024
++/* what Windows 7 returns for several genres in an MPEG-4 file */
++#define E_SEVERAL_GENRES ((HRESULT)0xc00d32ca)
++
++struct buffer
++{
++    BYTE *data;
++    DWORD size, capacity;
++    BOOL failed;
++};
++
++static void append(struct buffer *buffer, const void *data, DWORD size)
++{
++    DWORD capacity;
++    BYTE *grown;
++
++    if (buffer->failed) return;
++    if (size > buffer->capacity - buffer->size)
++    {
++        if (size > 2 * MAX_TAG_SIZE - buffer->size)
++        {
++            buffer->failed = TRUE;
++            return;
++        }
++        capacity = max(buffer->size + size, buffer->capacity + buffer->capacity / 2 + 256);
++        if (!(grown = realloc(buffer->data, capacity)))
++        {
++            buffer->failed = TRUE;
++            return;
++        }
++        buffer->data = grown;
++        buffer->capacity = capacity;
++    }
++    if (data) memcpy(buffer->data + buffer->size, data, size);
++    else memset(buffer->data + buffer->size, 0, size);
++    buffer->size += size;
++}
++
++static void append_byte(struct buffer *buffer, BYTE value)
++{
++    append(buffer, &value, 1);
++}
++
++static void append_le16(struct buffer *buffer, WORD value)
++{
++    append_byte(buffer, value);
++    append_byte(buffer, value >> 8);
++}
++
++static void append_le32(struct buffer *buffer, DWORD value)
++{
++    append_le16(buffer, value);
++    append_le16(buffer, value >> 16);
++}
++
++static void append_be16(struct buffer *buffer, WORD value)
++{
++    append_byte(buffer, value >> 8);
++    append_byte(buffer, value);
++}
++
++static void append_be32(struct buffer *buffer, DWORD value)
++{
++    append_be16(buffer, value >> 16);
++    append_be16(buffer, value);
++}
++
++static WORD get_le16(const BYTE *p)
++{
++    return p[0] | p[1] << 8;
++}
++
++static DWORD get_le32(const BYTE *p)
++{
++    return get_le16(p) | (DWORD)get_le16(p + 2) << 16;
++}
++
++static ULONGLONG get_le64(const BYTE *p)
++{
++    return get_le32(p) | (ULONGLONG)get_le32(p + 4) << 32;
++}
++
++static void set_le32(BYTE *p, DWORD value)
++{
++    p[0] = value;
++    p[1] = value >> 8;
++    p[2] = value >> 16;
++    p[3] = value >> 24;
++}
++
++static DWORD get_be32(const BYTE *p)
++{
++    return (DWORD)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3];
++}
++
++static ULONGLONG get_be64(const BYTE *p)
++{
++    return (ULONGLONG)get_be32(p) << 32 | get_be32(p + 4);
++}
++
++static void set_be32(BYTE *p, DWORD value)
++{
++    p[0] = value >> 24;
++    p[1] = value >> 16;
++    p[2] = value >> 8;
++    p[3] = value;
++}
++
++static HRESULT read_at(IStream *stream, ULONGLONG offset, void *data, DWORD size)
++{
++    LARGE_INTEGER pos;
++    ULONG count = 0;
++    HRESULT hr;
++
++    pos.QuadPart = offset;
++    if (FAILED(hr = IStream_Seek(stream, pos, STREAM_SEEK_SET, NULL))) return hr;
++    if (FAILED(hr = IStream_Read(stream, data, size, &count))) return hr;
++    return count == size ? S_OK : STG_E_READFAULT;
++}
++
++static HRESULT write_at(IStream *stream, ULONGLONG offset, const void *data, DWORD size)
++{
++    LARGE_INTEGER pos;
++    ULONG count = 0;
++    HRESULT hr;
++
++    pos.QuadPart = offset;
++    if (FAILED(hr = IStream_Seek(stream, pos, STREAM_SEEK_SET, NULL))) return hr;
++    if (FAILED(hr = IStream_Write(stream, data, size, &count))) return hr;
++    return count == size ? S_OK : STG_E_WRITEFAULT;
++}
++
++static HRESULT read_block(IStream *stream, ULONGLONG offset, DWORD size, BYTE **data)
++{
++    HRESULT hr;
++
++    if (!(*data = malloc(size ? size : 1))) return E_OUTOFMEMORY;
++    if (FAILED(hr = read_at(stream, offset, *data, size)))
++    {
++        free(*data);
++        *data = NULL;
++    }
++    return hr;
++}
++
++/* makes room, or takes it away, before what begins at OFFSET */
++static HRESULT move_rest(IStream *stream, ULONGLONG offset, ULONGLONG file_size, LONGLONG distance)
++{
++    static const DWORD block_size = 1024 * 1024;
++    ULONGLONG left = file_size - offset, pos;
++    ULARGE_INTEGER size;
++    HRESULT hr = S_OK;
++    BYTE *block;
++    DWORD len;
++
++    if (!distance) return S_OK;
++    size.QuadPart = file_size + distance;
++    if (!(block = malloc(block_size))) return E_OUTOFMEMORY;
++    /* before anything is changed: this fails if the disk is full */
++    if (distance > 0) hr = IStream_SetSize(stream, size);
++    for (pos = offset; SUCCEEDED(hr) && left; left -= len)
++    {
++        len = min(left, block_size);
++        if (distance > 0) pos = offset + left - len;
++        if (SUCCEEDED(hr = read_at(stream, pos, block, len))) hr = write_at(stream, pos + distance, block, len);
++        pos += len;
++    }
++    if (SUCCEEDED(hr) && distance < 0) hr = IStream_SetSize(stream, size);
++    free(block);
++    return hr;
++}
++
++static const struct media_tag *find_tag(const struct media_tag *tags, unsigned int count, const WCHAR *name)
++{
++    unsigned int i;
++
++    for (i = 0; i < count; ++i)
++        if (!wcscmp(tags[i].name, name)) return &tags[i];
++    return NULL;
++}
++
++/* the value as text; numbers and several values become one string */
++static WCHAR *get_tag_text(const struct media_tag *tag, const WCHAR *separator)
++{
++    unsigned int i, len = 12;
++    WCHAR *text;
++
++    if (tag->strings) for (i = 0; i < tag->count; ++i) len += wcslen(tag->strings[i]) + wcslen(separator);
++    if (!(text = malloc(len * sizeof(WCHAR)))) return NULL;
++    *text = 0;
++    if (!tag->strings) swprintf(text, len, L"%u", tag->number);
++    else for (i = 0; i < tag->count; ++i)
++    {
++        if (i) wcscat(text, separator);
++        wcscat(text, tag->strings[i]);
++    }
++    return text;
++}
++
++static unsigned int find_genre(const WCHAR *name)
++{
++    unsigned int i;
++
++    for (i = 0; media_genre_name(i); ++i)
++        if (!wcsicmp(name, media_genre_name(i))) return i;
++    return ~0u;
++}
++
++/* ID3, see https://id3.org */
++
++static const struct
++{
++    const WCHAR *name;
++    char id[5], old_id[4];
++}
++id3_frames[] =
++{
++    {L"Title",                 "TIT2", "TT2"},
++    {L"Author",                "TPE1", "TP1"},
++    {L"WM/AlbumTitle",         "TALB", "TAL"},
++    {L"WM/AlbumArtist",        "TPE2", "TP2"},
++    {L"WM/Genre",              "TCON", "TCO"},
++    {L"WM/TrackNumber",        "TRCK", "TRK"},
++    {L"WM/Year",               "TYER", "TYE"},
++    {L"WM/Year",               "TDRC", "   "},
++    {L"WM/Composer",           "TCOM", "TCM"},
++    {L"WM/Conductor",          "TPE3", "TP3"},
++    {L"WM/PartOfSet",          "TPOS", "TPA"},
++    {L"WM/Writer",             "TEXT", "TXT"},
++    {L"WM/SubTitle",           "TIT3", "TT3"},
++    {L"WM/Publisher",          "TPUB", "TPB"},
++    {L"WM/BeatsPerMinute",     "TBPM", "TBP"},
++    {L"Description",           "COMM", "COM"},
++    {L"WM/SharedUserRating",   "POPM", "POP"},
++};
++
++static const char wmp_rating[] = "Windows Media Player 9 Series";
++
++static DWORD get_syncsafe(const BYTE *p)
++{
++    return (p[0] & 0x7f) << 21 | (p[1] & 0x7f) << 14 | (p[2] & 0x7f) << 7 | (p[3] & 0x7f);
++}
++
++static void set_syncsafe(BYTE *p, DWORD value)
++{
++    p[0] = value >> 21 & 0x7f;
++    p[1] = value >> 14 & 0x7f;
++    p[2] = value >> 7 & 0x7f;
++    p[3] = value & 0x7f;
++}
++
++static void append_id3_frame(struct buffer *tag, BYTE version, unsigned int index, const struct buffer *content)
++{
++    BYTE header[10] = {0};
++
++    if (version == 2)
++    {
++        memcpy(header, id3_frames[index].old_id, 3);
++        header[3] = content->size >> 16;
++        header[4] = content->size >> 8;
++        header[5] = content->size;
++        append(tag, header, 6);
++    }
++    else
++    {
++        memcpy(header, id3_frames[index].id, 4);
++        if (version == 4) set_syncsafe(header + 4, content->size);
++        else set_be32(header + 4, content->size);
++        append(tag, header, 10);
++    }
++    append(tag, content->data, content->size);
++    if (content->failed) tag->failed = TRUE;
++}
++
++/* Windows 7 writes the ANSI code page if it has all characters. Other programs take that for
++ * Latin-1, so that only ASCII is written this way here; Windows reads UTF-16 too. */
++static BYTE get_id3_encoding(BYTE version, const WCHAR *text)
++{
++    for (; *text; ++text)
++        if (*text >= 0x80) return version == 4 ? 3 : 1;
++    return 0;
++}
++
++static void append_id3_text(struct buffer *buffer, BYTE encoding, const WCHAR *text)
++{
++    static const BYTE bom[] = {0xff, 0xfe};
++    int len;
++
++    if (encoding == 1)
++    {
++        append(buffer, bom, sizeof(bom));
++        for (; *text; ++text) append_le16(buffer, *text);
++        return;
++    }
++    len = WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL) - 1;
++    if (len <= 0) return;
++    append(buffer, NULL, len);
++    if (!buffer->failed) WideCharToMultiByte(CP_UTF8, 0, text, wcslen(text),
++            (char *)buffer->data + buffer->size - len, len, NULL, NULL);
++}
++
++static void append_id3_tag(struct buffer *buffer, BYTE version, unsigned int index, const struct media_tag *tag)
++{
++    struct buffer content = {0};
++    unsigned int genre;
++    WCHAR *text, number[8];
++    BYTE encoding;
++
++    if (!tag->count) return;
++    if (!wcscmp(tag->name, L"WM/SharedUserRating"))
++    {
++        append(&content, wmp_rating, sizeof(wmp_rating));
++        append_byte(&content, tag->number < 13 ? 1 : tag->number < 38 ? 64 : tag->number < 63 ? 128 : tag->number < 88 ? 196 : 255);
++    }
++    else
++    {
++        if (!wcscmp(tag->name, L"WM/Genre"))
++        {
++            /* as Windows 7 does it: the first one only, by its number if it has one */
++            if ((genre = find_genre(tag->strings[0])) != ~0u) swprintf(number, ARRAY_SIZE(number), L"(%u)", genre);
++            text = wcsdup(genre != ~0u ? number : tag->strings[0]);
++        }
++        else text = get_tag_text(tag, L"/");
++        if (!text)
++        {
++            buffer->failed = TRUE;
++            return;
++        }
++        encoding = get_id3_encoding(version, text);
++        append_byte(&content, encoding);
++        if (!wcscmp(tag->name, L"Description"))
++        {
++            char language[4] = "eng";
++
++            GetLocaleInfoA(LOCALE_USER_DEFAULT, LOCALE_SISO639LANGNAME2, language, sizeof(language));
++            append(&content, language, 3);
++            append_id3_text(&content, encoding, L""); /* no description */
++            append(&content, NULL, encoding == 1 ? 2 : 1);
++        }
++        append_id3_text(&content, encoding, text);
++        free(text);
++    }
++    append_id3_frame(buffer, version, index, &content);
++    free(content.data);
++}
++
++static BOOL is_id3_frame_replaced(BYTE version, const BYTE *frame, const BYTE *content, DWORD size,
++        const struct media_tag *tags, unsigned int count)
++{
++    unsigned int i;
++    DWORD pos;
++
++    for (i = 0; i < ARRAY_SIZE(id3_frames); ++i)
++    {
++        if (version == 2 ? memcmp(frame, id3_frames[i].old_id, 3) : memcmp(frame, id3_frames[i].id, 4)) continue;
++        if (!find_tag(tags, count, id3_frames[i].name)) return FALSE;
++        /* comments with a description are other data, and other programs have ratings of their own */
++        if (!wcscmp(id3_frames[i].name, L"Description"))
++        {
++            if (size < 5) return TRUE;
++            pos = 4;
++            if (content[0] == 1 && size >= 8 && ((content[4] == 0xff && content[5] == 0xfe) || (content[4] == 0xfe && content[5] == 0xff)))
++                pos += 2;
++            return !content[pos] && ((content[0] != 1 && content[0] != 2) || pos + 1 >= size || !content[pos + 1]);
++        }
++        return TRUE;
++    }
++    return FALSE;
++}
++
++static void set_id3v1_text(BYTE *field, DWORD size, const struct media_tag *tag)
++{
++    WCHAR *text;
++    int len;
++
++    if (!tag) return;
++    memset(field, ' ', size);
++    if (!tag->count || !(text = get_tag_text(tag, L"/"))) return;
++    /* whole characters only */
++    for (len = min(wcslen(text), size); len; --len)
++    {
++        DWORD bytes = WideCharToMultiByte(CP_ACP, 0, text, len, NULL, 0, NULL, NULL);
++
++        if (!bytes || bytes > size) continue;
++        WideCharToMultiByte(CP_ACP, 0, text, len, (char *)field, size, NULL, NULL);
++        break;
++    }
++    free(text);
++}
++
++static HRESULT write_id3v1(IStream *stream, ULONGLONG file_size, const struct media_tag *tags, unsigned int count)
++{
++    const struct media_tag *tag;
++    unsigned int genre;
++    BYTE data[128];
++
++    if (file_size < sizeof(data) || FAILED(read_at(stream, file_size - sizeof(data), data, sizeof(data)))
++            || memcmp(data, "TAG", 3)) return S_OK;
++
++    set_id3v1_text(data + 3, 30, find_tag(tags, count, L"Title"));
++    set_id3v1_text(data + 33, 30, find_tag(tags, count, L"Author"));
++    set_id3v1_text(data + 63, 30, find_tag(tags, count, L"WM/AlbumTitle"));
++    set_id3v1_text(data + 93, 4, find_tag(tags, count, L"WM/Year"));
++    set_id3v1_text(data + 97, data[125] ? 30 : 28, find_tag(tags, count, L"Description"));
++    if ((tag = find_tag(tags, count, L"WM/TrackNumber")))
++    {
++        data[125] = 0;
++        data[126] = tag->count && tag->number < 256 ? tag->number : 0;
++    }
++    if ((tag = find_tag(tags, count, L"WM/Genre")))
++    {
++        genre = tag->count ? find_genre(tag->strings[0]) : ~0u;
++        data[127] = genre < 255 ? genre : 255;
++    }
++    return write_at(stream, file_size - sizeof(data), data, sizeof(data));
++}
++
++static HRESULT write_id3(IStream *stream, ULONGLONG file_size, const struct media_tag *tags, unsigned int count)
++{
++    DWORD old_size = 0, pos, size = 0, frame_size, header_size, start, i;
++    struct buffer buffer = {0};
++    BYTE header[10], *data = NULL, version = 3;
++    HRESULT hr = S_OK;
++
++    append(&buffer, NULL, sizeof(header));
++    if (file_size >= sizeof(header) && SUCCEEDED(read_at(stream, 0, header, sizeof(header)))
++            && !memcmp(header, "ID3", 3) && header[3] >= 2 && header[3] <= 4)
++    {
++        version = header[3];
++        size = get_syncsafe(header + 6);
++        old_size = sizeof(header) + size + (version == 4 && (header[5] & 0x10) ? 10 : 0);
++        if (size > MAX_TAG_SIZE || old_size > file_size) hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++        else if (version == 2 && (header[5] & 0x40)) hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA); /* compressed */
++        else hr = read_block(stream, sizeof(header), size, &data);
++        if (FAILED(hr))
++        {
++            free(buffer.data);
++            return hr;
++        }
++        pos = 0;
++        if ((header[5] & 0x80) && version < 4) size = media_remove_unsynchronisation(data, size);
++        /* the extended header is left out */
++        if ((header[5] & 0x40) && version > 2 && size >= 4)
++            pos = version == 3 ? get_be32(data) + 4 : get_syncsafe(data);
++
++        header_size = version == 2 ? 6 : 10;
++        while (pos < size && size - pos > header_size && data[pos])
++        {
++            BYTE *frame = data + pos;
++
++            if (version == 2) frame_size = frame[3] << 16 | frame[4] << 8 | frame[5];
++            else if (version == 3) frame_size = get_be32(frame + 4);
++            else frame_size = get_syncsafe(frame + 4);
++            if (frame_size > size - pos - header_size)
++            {
++                /* what cannot be read must not be thrown away */
++                free(data);
++                free(buffer.data);
++                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++            }
++            if (version == 4 && (header[5] & 0x80)) frame[9] |= 2; /* was said for all frames */
++            if (!is_id3_frame_replaced(version, frame, frame + header_size, frame_size, tags, count))
++                append(&buffer, frame, header_size + frame_size);
++            pos += header_size + frame_size;
++        }
++        free(data);
++    }
++
++    for (i = 0; i < ARRAY_SIZE(id3_frames); ++i)
++    {
++        const struct media_tag *tag = find_tag(tags, count, id3_frames[i].name);
++
++        if (!wcscmp(id3_frames[i].name, L"WM/Year") && (version == 4) != !memcmp(id3_frames[i].id, "TDRC", 4)) continue;
++        if (tag) append_id3_tag(&buffer, version, i, tag);
++    }
++
++    if (!old_size && buffer.size == sizeof(header)) /* nothing to keep and nothing to add */
++    {
++        free(buffer.data);
++        return write_id3v1(stream, file_size, tags, count);
++    }
++
++    start = old_size;
++    if (buffer.size > old_size) append(&buffer, NULL, ID3_PADDING);
++    else append(&buffer, NULL, old_size - buffer.size);
++    if (buffer.failed || buffer.size - sizeof(header) >= 1 << 28)
++    {
++        free(buffer.data);
++        return E_OUTOFMEMORY;
++    }
++    memcpy(buffer.data, "ID3", 3);
++    buffer.data[3] = version;
++    set_syncsafe(buffer.data + 6, buffer.size - sizeof(header));
++
++    if (buffer.size != old_size) hr = move_rest(stream, start, file_size, (LONGLONG)buffer.size - old_size);
++    if (SUCCEEDED(hr)) hr = write_at(stream, 0, buffer.data, buffer.size);
++    if (SUCCEEDED(hr)) hr = write_id3v1(stream, file_size + buffer.size - old_size, tags, count);
++    free(buffer.data);
++    return hr;
++}
++
++/* ASF, see the "Advanced Systems Format (ASF) Specification" */
++
++static const GUID asf_header =
++    {0x75b22630, 0x668e, 0x11cf, {0xa6, 0xd9, 0x00, 0xaa, 0x00, 0x62, 0xce, 0x6c}};
++static const GUID asf_file_properties =
++    {0x8cabdca1, 0xa947, 0x11cf, {0x8e, 0xe4, 0x00, 0xc0, 0x0c, 0x20, 0x53, 0x65}};
++static const GUID asf_content_description =
++    {0x75b22633, 0x668e, 0x11cf, {0xa6, 0xd9, 0x00, 0xaa, 0x00, 0x62, 0xce, 0x6c}};
++static const GUID asf_extended_content_description =
++    {0xd2d0a440, 0xe307, 0x11d2, {0x97, 0xf0, 0x00, 0xa0, 0xc9, 0x5e, 0xa8, 0x50}};
++static const GUID asf_header_extension =
++    {0x5fbf03b5, 0xa92e, 0x11cf, {0x8e, 0xe3, 0x00, 0xc0, 0x0c, 0x20, 0x53, 0x65}};
++static const GUID asf_metadata_library =
++    {0x44231c94, 0x9498, 0x49d1, {0xa1, 0x41, 0x1d, 0x13, 0x4e, 0x45, 0x70, 0x54}};
++static const GUID asf_padding =
++    {0x1806d474, 0xcadf, 0x4509, {0xa4, 0xba, 0x9a, 0xab, 0xcb, 0x96, 0xaa, 0xe8}};
++
++static const WCHAR *const content_names[] = {L"Title", L"Author", L"Copyright", L"Description", L"Rating"};
++
++static void append_asf_object(struct buffer *buffer, const GUID *guid, const void *data, DWORD size)
++{
++    append(buffer, guid, sizeof(*guid));
++    append_le32(buffer, 24 + size);
++    append_le32(buffer, 0);
++    append(buffer, data, size);
++}
++
++static BOOL is_asf_name(const BYTE *data, DWORD size, const WCHAR *name)
++{
++    DWORD i, len = wcslen(name);
++
++    size /= 2;
++    if (size && !get_le16(data + 2 * size - 2)) --size;
++    if (size != len) return FALSE;
++    for (i = 0; i < len; ++i)
++        if (get_le16(data + 2 * i) != name[i]) return FALSE;
++    return TRUE;
++}
++
++static BOOL is_asf_attribute_replaced(const BYTE *name, DWORD size, const struct media_tag *tags, unsigned int count)
++{
++    unsigned int i;
++
++    for (i = 0; i < count; ++i)
++        if (is_asf_name(name, size, tags[i].name)) return TRUE;
++    return FALSE;
++}
++
++static void append_asf_string(struct buffer *buffer, const WCHAR *string)
++{
++    do append_le16(buffer, *string);
++    while (*string++);
++}
++
++static HRESULT change_content_description(struct buffer *buffer, const BYTE *data, DWORD size,
++        const struct media_tag *tags, unsigned int count)
++{
++    struct buffer texts = {0}, content = {0};
++    DWORD pos = 10, i, len, start;
++
++    for (i = 0; i < ARRAY_SIZE(content_names); ++i)
++    {
++        const struct media_tag *tag = find_tag(tags, count, content_names[i]);
++
++        len = size >= 10 ? get_le16(data + 2 * i) : 0;
++        if (size && (size < 10 || len > size - pos))
++        {
++            free(texts.data);
++            free(content.data);
++            return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++        }
++        start = texts.size;
++        if (!tag) append(&texts, data + pos, len);
++        else if (tag->count) append_asf_string(&texts, tag->strings[0]);
++        if (texts.size - start > 0xffff) texts.failed = TRUE;
++        append_le16(&content, texts.size - start);
++        pos += len;
++    }
++    if (texts.failed) content.failed = TRUE;
++    append(&content, texts.data, texts.size);
++    append_asf_object(buffer, &asf_content_description, content.data, content.size);
++    if (content.failed) buffer->failed = TRUE;
++    free(texts.data);
++    free(content.data);
++    return S_OK;
++}
++
++static BOOL is_content_name(const WCHAR *name)
++{
++    unsigned int i;
++
++    for (i = 0; i < ARRAY_SIZE(content_names); ++i) if (!wcscmp(name, content_names[i])) return TRUE;
++    return FALSE;
++}
++
++static HRESULT change_extended_content_description(struct buffer *buffer, const BYTE *data, DWORD size,
++        const struct media_tag *tags, unsigned int count)
++{
++    DWORD pos = 2, start, name_len, len, i, left, kept = 0;
++    struct buffer content = {0};
++
++    append_le16(&content, 0);
++    for (left = size >= 2 ? get_le16(data) : 0; left; --left)
++    {
++        start = pos;
++        if (size - pos < 2) goto invalid;
++        name_len = get_le16(data + pos);
++        pos += 2;
++        if (name_len > size - pos || size - pos - name_len < 4) goto invalid;
++        len = get_le16(data + pos + name_len + 2);
++        if (len > size - pos - name_len - 4) goto invalid;
++        if (!is_asf_attribute_replaced(data + pos, name_len, tags, count))
++        {
++            append(&content, data + start, 2 + name_len + 4 + len);
++            ++kept;
++        }
++        pos += name_len + 4 + len;
++    }
++    for (i = 0; i < count; ++i)
++    {
++        if (!tags[i].count || is_content_name(tags[i].name)) continue;
++        append_le16(&content, (wcslen(tags[i].name) + 1) * sizeof(WCHAR));
++        append_asf_string(&content, tags[i].name);
++        if (tags[i].strings)
++        {
++            len = (wcslen(tags[i].strings[0]) + 1) * sizeof(WCHAR);
++            if (len > 0xffff) content.failed = TRUE;
++            append_le16(&content, 0);
++            append_le16(&content, len);
++            append_asf_string(&content, tags[i].strings[0]);
++        }
++        else
++        {
++            append_le16(&content, 3);
++            append_le16(&content, 4);
++            append_le32(&content, tags[i].number);
++        }
++        ++kept;
++    }
++    if (content.failed || kept > 0xffff) buffer->failed = TRUE;
++    else
++    {
++        content.data[0] = kept;
++        content.data[1] = kept >> 8;
++        append_asf_object(buffer, &asf_extended_content_description, content.data, content.size);
++    }
++    free(content.data);
++    return S_OK;
++
++invalid:
++    free(content.data);
++    return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++}
++
++/* the second and further values of a tag are here */
++static HRESULT change_metadata_library(struct buffer *buffer, const BYTE *data, DWORD size,
++        const struct media_tag *tags, unsigned int count)
++{
++    DWORD pos = 2, start, name_len, len, i, j, left, kept = 0;
++    struct buffer content = {0};
++
++    append_le16(&content, 0);
++    for (left = size >= 2 ? get_le16(data) : 0; left; --left)
++    {
++        start = pos;
++        if (size - pos < 12) goto invalid;
++        name_len = get_le16(data + pos + 4);
++        len = get_le32(data + pos + 8);
++        pos += 12;
++        if (name_len > size - pos || len > size - pos - name_len) goto invalid;
++        if (get_le16(data + start + 2) || !is_asf_attribute_replaced(data + pos, name_len, tags, count))
++        {
++            append(&content, data + start, 12 + name_len + len);
++            ++kept;
++        }
++        pos += name_len + len;
++    }
++    for (i = 0; i < count; ++i)
++        for (j = 1; tags[i].strings && j < tags[i].count; ++j)
++        {
++            append_le16(&content, 0); /* language */
++            append_le16(&content, 0); /* stream */
++            append_le16(&content, (wcslen(tags[i].name) + 1) * sizeof(WCHAR));
++            append_le16(&content, 0); /* type */
++            append_le32(&content, (wcslen(tags[i].strings[j]) + 1) * sizeof(WCHAR));
++            append_asf_string(&content, tags[i].name);
++            append_asf_string(&content, tags[i].strings[j]);
++            ++kept;
++        }
++    if (content.failed || kept > 0xffff) buffer->failed = TRUE;
++    else if (kept)
++    {
++        content.data[0] = kept;
++        content.data[1] = kept >> 8;
++        append_asf_object(buffer, &asf_metadata_library, content.data, content.size);
++    }
++    free(content.data);
++    return S_OK;
++
++invalid:
++    free(content.data);
++    return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++}
++
++static HRESULT change_header_extension(struct buffer *buffer, const BYTE *data, DWORD size,
++        const struct media_tag *tags, unsigned int count)
++{
++    /* reserved fields, size of the rest */
++    static const BYTE empty[22] = {0x11,0xd2,0xd3,0xab,0xba,0xa9,0xcf,0x11,0x8e,0xe6,0x00,0xc0,0x0c,0x20,0x53,0x65,0x06,0x00};
++    struct buffer content = {0};
++    ULONGLONG object_size;
++    BOOL found = FALSE;
++    HRESULT hr = S_OK;
++    DWORD pos = 22;
++
++    if (size && size < 22) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++    append(&content, size ? data : empty, 22);
++    for (; SUCCEEDED(hr) && pos < size; pos += object_size)
++    {
++        if (size - pos < 24 || (object_size = get_le64(data + pos + 16)) < 24 || object_size > size - pos)
++        {
++            hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++            break;
++        }
++        if (found || memcmp(data + pos, &asf_metadata_library, sizeof(GUID))) append(&content, data + pos, object_size);
++        else
++        {
++            hr = change_metadata_library(&content, data + pos + 24, object_size - 24, tags, count);
++            found = TRUE;
++        }
++    }
++    if (SUCCEEDED(hr) && !found) hr = change_metadata_library(&content, NULL, 0, tags, count);
++    if (content.failed) buffer->failed = TRUE;
++    else
++    {
++        set_le32(content.data + 18, content.size - 22);
++        append_asf_object(buffer, &asf_header_extension, content.data, content.size);
++    }
++    free(content.data);
++    return hr;
++}
++
++static HRESULT write_asf(IStream *stream, ULONGLONG file_size, const struct media_tag *tags, unsigned int count)
++{
++    BOOL content = FALSE, extended = FALSE, extension = FALSE;
++    DWORD pos, old_size, file_properties = 0, objects = 0;
++    struct buffer buffer = {0};
++    ULONGLONG object_size;
++    BYTE header[30], *data;
++    HRESULT hr;
++
++    if (FAILED(hr = read_at(stream, 0, header, sizeof(header)))) return hr;
++    object_size = get_le64(header + 16);
++    if (memcmp(header, &asf_header, sizeof(GUID)) || object_size < 30 || object_size > MAX_TAG_SIZE || object_size > file_size)
++        return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++    old_size = object_size;
++    if (FAILED(hr = read_block(stream, 0, old_size, &data))) return hr;
++
++    append(&buffer, header, sizeof(header));
++    for (pos = 30; SUCCEEDED(hr) && pos < old_size; pos += object_size)
++    {
++        const BYTE *object = data + pos;
++
++        if (old_size - pos < 24 || (object_size = get_le64(object + 16)) < 24 || object_size > old_size - pos)
++        {
++            hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++            break;
++        }
++        if (!memcmp(object, &asf_padding, sizeof(GUID))) continue;
++        ++objects;
++        if (!content && !memcmp(object, &asf_content_description, sizeof(GUID)))
++        {
++            hr = change_content_description(&buffer, object + 24, object_size - 24, tags, count);
++            content = TRUE;
++        }
++        else if (!extended && !memcmp(object, &asf_extended_content_description, sizeof(GUID)))
++        {
++            hr = change_extended_content_description(&buffer, object + 24, object_size - 24, tags, count);
++            extended = TRUE;
++        }
++        else if (!extension && !memcmp(object, &asf_header_extension, sizeof(GUID)))
++        {
++            hr = change_header_extension(&buffer, object + 24, object_size - 24, tags, count);
++            extension = TRUE;
++        }
++        else
++        {
++            if (!memcmp(object, &asf_file_properties, sizeof(GUID)) && object_size >= 104) file_properties = buffer.size;
++            append(&buffer, object, object_size);
++        }
++    }
++    free(data);
++    if (SUCCEEDED(hr) && !content && ++objects) hr = change_content_description(&buffer, NULL, 0, tags, count);
++    if (SUCCEEDED(hr) && !extended && ++objects) hr = change_extended_content_description(&buffer, NULL, 0, tags, count);
++    if (SUCCEEDED(hr) && !extension && ++objects) hr = change_header_extension(&buffer, NULL, 0, tags, count);
++
++    if (SUCCEEDED(hr) && buffer.size != old_size)
++    {
++        ++objects;
++        if (buffer.size + 24 <= old_size) append_asf_object(&buffer, &asf_padding, NULL, old_size - buffer.size - 24);
++        else append_asf_object(&buffer, &asf_padding, NULL, ASF_PADDING - 24);
++    }
++    if (SUCCEEDED(hr) && buffer.failed) hr = E_OUTOFMEMORY;
++    if (SUCCEEDED(hr))
++    {
++        ULONGLONG new_size = file_size + buffer.size - old_size;
++
++        set_le32(buffer.data + 16, buffer.size);
++        set_le32(buffer.data + 24, objects);
++        if (file_properties)
++        {
++            set_le32(buffer.data + file_properties + 24 + 16, new_size);
++            set_le32(buffer.data + file_properties + 24 + 20, new_size >> 32);
++        }
++        hr = move_rest(stream, old_size, file_size, (LONGLONG)buffer.size - old_size);
++        if (SUCCEEDED(hr)) hr = write_at(stream, 0, buffer.data, buffer.size);
++    }
++    free(buffer.data);
++    return hr;
++}
++
++/* MPEG-4, see ISO/IEC 14496-12 and the metadata item list of the "QuickTime File Format" */
++
++static const struct
++{
++    const WCHAR *name;
++    BYTE id[4], old_id[4];
++}
++mp4_items[] =
++{
++    {L"Title",             {0xa9,'n','a','m'}},
++    {L"Author",            {0xa9,'A','R','T'}},
++    {L"WM/AlbumTitle",     {0xa9,'a','l','b'}},
++    {L"WM/AlbumArtist",    {'a','A','R','T'}},
++    {L"WM/Genre",          {0xa9,'g','e','n'}, {'g','n','r','e'}},
++    {L"WM/Year",           {0xa9,'d','a','y'}},
++    {L"WM/Composer",       {0xa9,'w','r','t'}},
++    {L"Description",       {0xa9,'c','m','t'}},
++    {L"WM/TrackNumber",    {'t','r','k','n'}},
++    {L"WM/BeatsPerMinute", {'t','m','p','o'}},
++};
++
++/* a box in DATA; FALSE at the end, or if the rest is not a box */
++static BOOL next_box(const BYTE *data, DWORD size, DWORD pos, DWORD *box_size)
++{
++    if (pos >= size || size - pos < 8) return FALSE;
++    *box_size = get_be32(data + pos);
++    return *box_size >= 8 && *box_size <= size - pos;
++}
++
++static DWORD begin_box(struct buffer *buffer, const void *type)
++{
++    append_be32(buffer, 0);
++    append(buffer, type, 4);
++    return buffer->size - 8;
++}
++
++static void end_box(struct buffer *buffer, DWORD start)
++{
++    if (!buffer->failed) set_be32(buffer->data + start, buffer->size - start);
++}
++
++static int find_mp4_item(const WCHAR *name)
++{
++    int i;
++
++    for (i = 0; i < ARRAY_SIZE(mp4_items); ++i)
++        if (!wcscmp(mp4_items[i].name, name)) return i;
++    return -1;
++}
++
++static void append_mp4_item(struct buffer *buffer, const struct media_tag *tag, unsigned int index, WORD track_count)
++{
++    DWORD item, value;
++    WCHAR *text;
++    int len;
++
++    if (!tag->count) return;
++    item = begin_box(buffer, mp4_items[index].id);
++    value = begin_box(buffer, "data");
++    if (!wcscmp(tag->name, L"WM/TrackNumber"))
++    {
++        append_be32(buffer, 0); /* binary */
++        append_be32(buffer, 0); /* locale */
++        append_be16(buffer, 0);
++        append_be16(buffer, min(tag->number, 0xffff));
++        append_be16(buffer, track_count);
++        append_be16(buffer, 0);
++    }
++    else if (!wcscmp(tag->name, L"WM/BeatsPerMinute"))
++    {
++        append_be32(buffer, 21); /* integer */
++        append_be32(buffer, 0);
++        append_be16(buffer, min(tag->strings ? wcstoul(tag->strings[0], NULL, 10) : tag->number, 0xffff));
++    }
++    else
++    {
++        append_be32(buffer, 1); /* UTF-8 */
++        append_be32(buffer, 0);
++        if (!(text = get_tag_text(tag, L"/")))
++        {
++            buffer->failed = TRUE;
++            return;
++        }
++        if ((len = WideCharToMultiByte(CP_UTF8, 0, text, -1, NULL, 0, NULL, NULL) - 1) > 0)
++        {
++            append(buffer, NULL, len);
++            if (!buffer->failed) WideCharToMultiByte(CP_UTF8, 0, text, wcslen(text),
++                    (char *)buffer->data + buffer->size - len, len, NULL, NULL);
++        }
++        free(text);
++    }
++    end_box(buffer, value);
++    end_box(buffer, item);
++}
++
++static HRESULT change_mp4_items(struct buffer *buffer, const BYTE *data, DWORD size,
++        const struct media_tag *tags, unsigned int count)
++{
++    DWORD pos, box_size, list = begin_box(buffer, "ilst");
++    WORD track_count = 0;
++    unsigned int i;
++    int index;
++
++    for (pos = 0; next_box(data, size, pos, &box_size); pos += box_size)
++    {
++        for (i = 0; i < ARRAY_SIZE(mp4_items); ++i)
++        {
++            if (memcmp(data + pos + 4, mp4_items[i].id, 4)
++                    && (!mp4_items[i].old_id[0] || memcmp(data + pos + 4, mp4_items[i].old_id, 4))) continue;
++            if (!find_tag(tags, count, mp4_items[i].name)) i = ARRAY_SIZE(mp4_items);
++            break;
++        }
++        if (i >= ARRAY_SIZE(mp4_items)) append(buffer, data + pos, box_size);
++        else if (!memcmp(data + pos + 4, "trkn", 4) && box_size >= 8 + 16 + 6)
++            track_count = data[pos + 8 + 16 + 4] << 8 | data[pos + 8 + 16 + 5];
++    }
++    if (pos != size) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++    for (i = 0; i < count; ++i)
++        if ((index = find_mp4_item(tags[i].name)) >= 0) append_mp4_item(buffer, &tags[i], index, track_count);
++    end_box(buffer, list);
++    return S_OK;
++}
++
++/* Windows keeps here what the list has no items for */
++static HRESULT change_mp4_xtra(struct buffer *buffer, const BYTE *data, DWORD size,
++        const struct media_tag *tags, unsigned int count)
++{
++    DWORD pos, entry, name_len, start, i, j, box = begin_box(buffer, "Xtra");
++    const WCHAR *p;
++
++    for (pos = 0; pos < size; pos += entry)
++    {
++        BOOL replaced = FALSE;
++
++        if (size - pos < 12 || (entry = get_be32(data + pos)) < 12 || entry > size - pos
++                || (name_len = get_be32(data + pos + 4)) > entry - 12)
++            return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++        for (i = 0; i < count && !replaced; ++i)
++        {
++            if (wcslen(tags[i].name) != name_len) continue;
++            for (j = 0; j < name_len && data[pos + 8 + j] == tags[i].name[j]; ++j);
++            replaced = j == name_len;
++        }
++        if (!replaced) append(buffer, data + pos, entry);
++    }
++    for (i = 0; i < count; ++i)
++    {
++        if (!tags[i].count || find_mp4_item(tags[i].name) >= 0) continue;
++        start = buffer->size;
++        append_be32(buffer, 0);
++        append_be32(buffer, wcslen(tags[i].name));
++        for (p = tags[i].name; *p; ++p) append_byte(buffer, *p);
++        append_be32(buffer, tags[i].count);
++        if (!tags[i].strings)
++        {
++            append_be32(buffer, 4 + 2 + 8);
++            append_be16(buffer, 0x13); /* 64 bits */
++            append_le32(buffer, tags[i].number);
++            append_le32(buffer, 0);
++        }
++        else for (j = 0; j < tags[i].count; ++j)
++        {
++            append_be32(buffer, 4 + 2 + (wcslen(tags[i].strings[j]) + 1) * sizeof(WCHAR));
++            append_be16(buffer, 8);
++            append_asf_string(buffer, tags[i].strings[j]);
++        }
++        end_box(buffer, start);
++    }
++    if (!buffer->failed && buffer->size == box + 8) buffer->size = box; /* nothing in it */
++    else end_box(buffer, box);
++    return S_OK;
++}
++
++static HRESULT change_mp4_meta(struct buffer *buffer, const BYTE *data, DWORD size,
++        const struct media_tag *tags, unsigned int count)
++{
++    static const BYTE handler[] = {0,0,0,0, 0,0,0,0, 'm','d','i','r', 'a','p','p','l', 0,0,0,0, 0,0,0,0, 0};
++    DWORD pos, box_size, start = begin_box(buffer, "meta"), box;
++    BOOL found = FALSE;
++    HRESULT hr = S_OK;
++
++    /* QuickTime's has no version and flags */
++    pos = !size || (size >= 12 && !memcmp(data + 4, "hdlr", 4)) ? 0 : 4;
++    if (size && size < pos) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++    if (size) append(buffer, data, pos);
++    else
++    {
++        append_be32(buffer, 0);
++        box = begin_box(buffer, "hdlr");
++        append(buffer, handler, sizeof(handler));
++        end_box(buffer, box);
++    }
++    for (; SUCCEEDED(hr) && next_box(data, size, pos, &box_size); pos += box_size)
++    {
++        if (found || memcmp(data + pos + 4, "ilst", 4)) append(buffer, data + pos, box_size);
++        else
++        {
++            hr = change_mp4_items(buffer, data + pos + 8, box_size - 8, tags, count);
++            found = TRUE;
++        }
++    }
++    if (SUCCEEDED(hr) && pos != size) hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++    if (SUCCEEDED(hr) && !found) hr = change_mp4_items(buffer, NULL, 0, tags, count);
++    end_box(buffer, start);
++    return hr;
++}
++
++/* whether a box must be made for the tags; XTRA: the other kind */
++static BOOL has_mp4_values(const struct media_tag *tags, unsigned int count, BOOL xtra)
++{
++    unsigned int i;
++
++    for (i = 0; i < count; ++i)
++        if (tags[i].count && (find_mp4_item(tags[i].name) < 0) == xtra) return TRUE;
++    return FALSE;
++}
++
++static HRESULT change_mp4_user_data(struct buffer *buffer, const BYTE *data, DWORD size,
++        const struct media_tag *tags, unsigned int count)
++{
++    DWORD pos, box_size, start = begin_box(buffer, "udta");
++    BOOL meta = FALSE, xtra = FALSE;
++    HRESULT hr = S_OK;
++
++    for (pos = 0; SUCCEEDED(hr) && next_box(data, size, pos, &box_size); pos += box_size)
++    {
++        if (!meta && !memcmp(data + pos + 4, "meta", 4))
++        {
++            hr = change_mp4_meta(buffer, data + pos + 8, box_size - 8, tags, count);
++            meta = TRUE;
++        }
++        else if (!xtra && !memcmp(data + pos + 4, "Xtra", 4))
++        {
++            hr = change_mp4_xtra(buffer, data + pos + 8, box_size - 8, tags, count);
++            xtra = TRUE;
++        }
++        else append(buffer, data + pos, box_size);
++    }
++    /* QuickTime ends it with a zero */
++    if (SUCCEEDED(hr) && pos != size && (size - pos != 4 || get_be32(data + pos)))
++        hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++    if (SUCCEEDED(hr) && !meta && has_mp4_values(tags, count, FALSE)) hr = change_mp4_meta(buffer, NULL, 0, tags, count);
++    if (SUCCEEDED(hr) && !xtra && has_mp4_values(tags, count, TRUE)) hr = change_mp4_xtra(buffer, NULL, 0, tags, count);
++    end_box(buffer, start);
++    return hr;
++}
++
++/* moves what the tracks say about the place of their samples; only looks if DISTANCE is 0 */
++static HRESULT move_mp4_offsets(BYTE *data, DWORD size, ULONGLONG from, LONGLONG distance)
++{
++    static const char containers[][5] = {"trak", "mdia", "minf", "stbl"};
++    DWORD pos, box_size, entries, i;
++    ULONGLONG offset;
++    HRESULT hr;
++
++    for (pos = 0; next_box(data, size, pos, &box_size); pos += box_size)
++    {
++        BYTE *box = data + pos;
++
++        /* fragments and encrypted samples have offsets elsewhere */
++        if (!memcmp(box + 4, "mvex", 4) || !memcmp(box + 4, "saio", 4)) return STG_E_ACCESSDENIED;
++        if (!memcmp(box + 4, "stco", 4) || !memcmp(box + 4, "co64", 4))
++        {
++            BOOL wide = box[4] == 'c';
++
++            if (box_size < 16 || (entries = get_be32(box + 12)) > (box_size - 16) / (wide ? 8 : 4))
++                return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++            for (i = 0; i < entries; ++i)
++            {
++                BYTE *entry = box + 16 + i * (wide ? 8 : 4);
++
++                offset = wide ? get_be64(entry) : get_be32(entry);
++                if (offset < from) continue;
++                offset += distance;
++                if (!wide && offset > ~0u) return STG_E_MEDIUMFULL;
++                if (wide) set_be32(entry, offset >> 32);
++                set_be32(entry + (wide ? 4 : 0), offset);
++            }
++            continue;
++        }
++        for (i = 0; i < ARRAY_SIZE(containers); ++i)
++            if (!memcmp(box + 4, containers[i], 4)
++                    && FAILED(hr = move_mp4_offsets(box + 8, box_size - 8, from, distance))) return hr;
++    }
++    return S_OK;
++}
++
++static HRESULT write_mp4(IStream *stream, ULONGLONG file_size, const struct media_tag *tags, unsigned int count)
++{
++    DWORD size, old_size, header_size, box_size, i, start;
++    ULONGLONG pos = 0, len, moov = 0, end = 0;
++    struct buffer buffer = {0};
++    BYTE header[16], *data;
++    BOOL found = FALSE;
++    HRESULT hr = S_OK;
++    LONGLONG distance;
++
++    for (i = 0; i < count; ++i)
++        if (tags[i].count > 1 && !wcscmp(tags[i].name, L"WM/Genre")) return E_SEVERAL_GENRES;
++
++    /* the movie box, and the free space after it */
++    header_size = 8;
++    while (pos < file_size && file_size - pos >= 8)
++    {
++        size = min(file_size - pos, sizeof(header));
++        if (FAILED(hr = read_at(stream, pos, header, size))) return hr;
++        len = get_be32(header);
++        if (len == 1 && size == 16) len = get_be64(header + 8);
++        else if (!len) len = file_size - pos;
++        if (len < 8 || len > file_size - pos) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++        /* fragments and their index say where they are */
++        if (!memcmp(header + 4, "moof", 4) || !memcmp(header + 4, "sidx", 4) || !memcmp(header + 4, "mfra", 4))
++            return STG_E_ACCESSDENIED;
++        if (!found && !memcmp(header + 4, "moov", 4))
++        {
++            if (get_be32(header) == 1) header_size = 16;
++            moov = pos;
++            end = pos + len;
++            found = TRUE;
++        }
++        else if (found && pos == end && (!memcmp(header + 4, "free", 4) || !memcmp(header + 4, "skip", 4))) end = pos + len;
++        pos += len;
++    }
++    if (!found || end - moov > MAX_TAG_SIZE) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++
++    old_size = end - moov;
++    if (FAILED(hr = read_block(stream, moov, old_size, &data))) return hr;
++    size = header_size == 16 ? get_be32(data + 12) : get_be32(data) ? get_be32(data) : old_size;
++    if (size < header_size) hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++
++    begin_box(&buffer, "moov");
++    found = FALSE;
++    for (start = header_size; SUCCEEDED(hr) && next_box(data, size, start, &box_size); start += box_size)
++    {
++        if (found || memcmp(data + start + 4, "udta", 4)) append(&buffer, data + start, box_size);
++        else
++        {
++            hr = change_mp4_user_data(&buffer, data + start + 8, box_size - 8, tags, count);
++            found = TRUE;
++        }
++    }
++    if (SUCCEEDED(hr) && start != size) hr = HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
++    if (SUCCEEDED(hr) && !found && (has_mp4_values(tags, count, FALSE) || has_mp4_values(tags, count, TRUE)))
++        hr = change_mp4_user_data(&buffer, NULL, 0, tags, count);
++    free(data);
++    end_box(&buffer, 0);
++    if (SUCCEEDED(hr) && buffer.failed) hr = E_OUTOFMEMORY;
++    if (FAILED(hr))
++    {
++        free(buffer.data);
++        return hr;
++    }
++
++    size = buffer.size;
++    if (end != file_size && size != old_size)
++    {
++        /* something follows: free space instead of moving it, if possible */
++        if (size + 8 <= old_size) append_be32(&buffer, old_size - size);
++        else append_be32(&buffer, MP4_PADDING);
++        append(&buffer, "free", 4);
++        append(&buffer, NULL, (size + 8 <= old_size ? old_size - size : MP4_PADDING) - 8);
++    }
++    distance = (LONGLONG)buffer.size - old_size;
++    if (buffer.failed) hr = E_OUTOFMEMORY;
++    else if (end != file_size && distance) hr = move_mp4_offsets(buffer.data + 8, size - 8, end, distance);
++    if (SUCCEEDED(hr)) hr = move_rest(stream, end, file_size, distance);
++    if (SUCCEEDED(hr)) hr = write_at(stream, moov, buffer.data, buffer.size);
++    free(buffer.data);
++    return hr;
++}
++
++HRESULT media_tags_write(IStream *stream, unsigned int format, const struct media_tag *tags, unsigned int count)
++{
++    LARGE_INTEGER zero = {0};
++    ULARGE_INTEGER size;
++    HRESULT hr;
++
++    if (!count) return S_OK;
++    if (FAILED(hr = IStream_Seek(stream, zero, STREAM_SEEK_END, &size))) return hr;
++    if (format == MEDIA_FORMAT_MPEG_AUDIO) return write_id3(stream, size.QuadPart, tags, count);
++    if (format == MEDIA_FORMAT_ASF) return write_asf(stream, size.QuadPart, tags, count);
++    if (format == MEDIA_FORMAT_MP4) return write_mp4(stream, size.QuadPart, tags, count);
++    return STG_E_ACCESSDENIED;
++}
+diff --git a/dlls/mf/mf.idl b/dlls/mf/mf.idl
+--- a/dlls/mf/mf.idl
++++ b/dlls/mf/mf.idl
+@@ -65,3 +65,17 @@ coclass AVIPropertyHandler {}
+     uuid(e46787a1-4629-4423-a693-be1f003b2742)
+ ]
+ coclass WAVPropertyHandler {}
++
++[
++    helpstring("MF MPEG Property Handler"),
++    threading(both),
++    uuid(1e589e9d-8a8d-46d9-a2f9-e6d4f8161ee9)
++]
++coclass MPEGPropertyHandler {}
++
++[
++    helpstring("MF ADTS Property Handler"),
++    threading(both),
++    uuid(80009818-f38f-4af1-87b5-eadab9433e58)
++]
++coclass ADTSPropertyHandler {}
+diff --git a/dlls/mf/mf.rgs b/dlls/mf/mf.rgs
+--- a/dlls/mf/mf.rgs
++++ b/dlls/mf/mf.rgs
+@@ -16,17 +16,34 @@ HKLM
+                             ForceRemove '.3gp' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
+                             ForceRemove '.3gp2' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
+                             ForceRemove '.3gpp' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.aac' = s '{80009818-F38F-4AF1-87B5-EADAB9433E58}'
++                            ForceRemove '.adts' = s '{80009818-F38F-4AF1-87B5-EADAB9433E58}'
+                             ForceRemove '.asf' = s '{AEB16279-B750-48F1-8586-97956060175A}'
+                             ForceRemove '.avi' = s '{E2FB4720-F45F-4A3C-8CB2-2060E12425C3}'
+                             ForceRemove '.dvr-ms' = s '{AEB16279-B750-48F1-8586-97956060175A}'
++                            ForceRemove '.m1v' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
++                            ForceRemove '.m2t' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
++                            ForceRemove '.m2ts' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
++                            ForceRemove '.m2v' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
+                             ForceRemove '.m4a' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
+                             ForceRemove '.m4b' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
+                             ForceRemove '.m4p' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
+                             ForceRemove '.m4v' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.mod' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
+                             ForceRemove '.mov' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.mp2' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
++                            ForceRemove '.mp2v' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
+                             ForceRemove '.mp3' = s '{C120DE80-FDE4-49F5-A713-E902EF062B8A}'
+                             ForceRemove '.mp4' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
+                             ForceRemove '.mp4v' = s '{F81B1B56-7613-4EE4-BC05-1FAB5DE5C07E}'
++                            ForceRemove '.mpe' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
++                            ForceRemove '.mpeg' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
++                            ForceRemove '.mpg' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
++                            ForceRemove '.mpv2' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
++                            ForceRemove '.mts' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
++                            ForceRemove '.ts' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
++                            ForceRemove '.tts' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
++                            ForceRemove '.vob' = s '{1E589E9D-8A8D-46D9-A2F9-E6D4F8161EE9}'
+                             ForceRemove '.wav' = s '{E46787A1-4629-4423-A693-BE1F003B2742}'
+                             ForceRemove '.wma' = s '{AEB16279-B750-48F1-8586-97956060175A}'
+                             ForceRemove '.wmv' = s '{AEB16279-B750-48F1-8586-97956060175A}'
+diff --git a/dlls/mf/mf_private.h b/dlls/mf/mf_private.h
+--- a/dlls/mf/mf_private.h
++++ b/dlls/mf/mf_private.h
+@@ -117,6 +117,8 @@ extern HRESULT asf_property_handler_cons
+ extern HRESULT mp3_property_handler_construct(REFIID riid, void **obj);
+ extern HRESULT mp4_property_handler_construct(REFIID riid, void **obj);
+ extern HRESULT riff_property_handler_construct(REFIID riid, void **obj);
++extern HRESULT mpeg_property_handler_construct(REFIID riid, void **obj);
++extern HRESULT adts_property_handler_construct(REFIID riid, void **obj);
+ extern HRESULT file_scheme_handler_construct(REFIID riid, void **obj);
+ extern HRESULT urlmon_scheme_handler_construct(REFIID riid, void **obj);
+ 
+diff --git a/dlls/mf/property_handler.c b/dlls/mf/property_handler.c
+--- a/dlls/mf/property_handler.c
++++ b/dlls/mf/property_handler.c
+@@ -23,6 +23,7 @@
+ #include "winbase.h"
+ #include "mfidl.h"
+ #include "propsys.h"
++#include "shlwapi.h"
+ 
+ #include "mf_private.h"
+ #include "metadata.h"
+@@ -34,12 +35,17 @@
+ 
+ WINE_DEFAULT_DEBUG_CHANNEL(mfplat);
+ 
++DEFINE_GUID(CLSID_ADTSPropertyHandler, 0x80009818,0xf38f,0x4af1,0x87,0xb5,0xea,0xda,0xb9,0x43,0x3e,0x58);
++DEFINE_GUID(CLSID_MPEGPropertyHandler, 0x1e589e9d,0x8a8d,0x46d9,0xa2,0xf9,0xe6,0xd4,0xf8,0x16,0x1e,0xe9);
+ DEFINE_GUID(CLSID_ASFPropertyHandler, 0xaeb16279,0xb750,0x48f1,0x85,0x86,0x97,0x95,0x60,0x60,0x17,0x5a);
+ DEFINE_GUID(CLSID_AVIPropertyHandler, 0xe2fb4720,0xf45f,0x4a3c,0x8c,0xb2,0x20,0x60,0xe1,0x24,0x25,0xc3);
+ DEFINE_GUID(CLSID_MP3PropertyHandler, 0xc120de80,0xfde4,0x49f5,0xa7,0x13,0xe9,0x02,0xef,0x06,0x2b,0x8a);
+ DEFINE_GUID(CLSID_MPEG4PropertyHandler, 0xf81b1b56,0x7613,0x4ee4,0xbc,0x05,0x1f,0xab,0x5d,0xe5,0xc0,0x7e);
+ DEFINE_GUID(CLSID_WAVPropertyHandler, 0xe46787a1,0x4629,0x4423,0xa6,0x93,0xbe,0x1f,0x00,0x3b,0x27,0x42);
+ 
++/* the DLNA profile of a file; Windows 7 has it here */
++DEFINE_PROPERTYKEY(PKEY_MediaProfile, 0xcfa31b45,0x525d,0x4998,0xbb,0x44,0x3f,0x7d,0x81,0x54,0x2f,0xa4,1);
++
+ static const char *debugstr_propkey(const PROPERTYKEY *key)
+ {
+     return key ? wine_dbg_sprintf("{%s,%lu}", wine_dbgstr_guid(&key->fmtid), key->pid) : "(null)";
+@@ -60,8 +66,12 @@ struct property_handler
+ 
+     unsigned int formats;
+     BOOL initialized;
+-    struct property properties[32];
++    struct property properties[64];
+     DWORD count;
++    BYTE *picture;
++    DWORD picture_size;
++    IStream *stream; /* to write to */
++    UINT64 changed;  /* one bit for each of TAGS */
+ };
+ 
+ static void add_property(struct property_handler *handler, const PROPERTYKEY *key, const PROPVARIANT *value)
+@@ -78,39 +88,124 @@ static void add_uint32(struct property_h
+     if (value) add_property(handler, key, &prop);
+ }
+ 
++static void add_uint16(struct property_handler *handler, const PROPERTYKEY *key, WORD value)
++{
++    PROPVARIANT prop = {.vt = VT_UI2, .uiVal = value};
++
++    add_property(handler, key, &prop);
++}
++
++static void add_wide_string(struct property_handler *handler, const PROPERTYKEY *key, const WCHAR *value)
++{
++    PROPVARIANT prop = {.vt = VT_LPWSTR, .pwszVal = (WCHAR *)value};
++
++    add_property(handler, key, &prop);
++}
++
++static BOOL is_empty_guid(const GUID *guid)
++{
++    return IsEqualGUID(guid, &GUID_NULL);
++}
++
++static void add_guid(struct property_handler *handler, const PROPERTYKEY *key, const GUID *guid)
++{
++    WCHAR string[39];
++
++    StringFromGUID2(guid, string, ARRAY_SIZE(string));
++    add_wide_string(handler, key, string);
++}
++
+ /* the types are the ones that the documentation of the property system gives for each property */
+ static const struct
+ {
+     const WCHAR *name;
+     const PROPERTYKEY *key;
+     VARTYPE vt;
++    BOOL writable;
+ }
+ tags[] =
+ {
+-    {L"Title",              &PKEY_Title,              VT_LPWSTR},
+-    {L"Author",             &PKEY_Author,             VT_VECTOR | VT_LPWSTR},
+-    {L"WM/AlbumTitle",      &PKEY_Music_AlbumTitle,   VT_LPWSTR},
+-    {L"WM/AlbumArtist",     &PKEY_Music_AlbumArtist,  VT_LPWSTR},
+-    {L"WM/Genre",           &PKEY_Music_Genre,        VT_VECTOR | VT_LPWSTR},
+-    {L"WM/TrackNumber",     &PKEY_Music_TrackNumber,  VT_UI4},
+-    {L"WM/Year",            &PKEY_Media_Year,         VT_UI4},
+-    {L"WM/Composer",        &PKEY_Music_Composer,     VT_VECTOR | VT_LPWSTR},
+-    {L"WM/Conductor",       &PKEY_Music_Conductor,    VT_VECTOR | VT_LPWSTR},
+-    {L"WM/Writer",          &PKEY_Media_Writer,       VT_VECTOR | VT_LPWSTR},
+-    {L"WM/SubTitle",        &PKEY_Media_SubTitle,     VT_LPWSTR},
+-    {L"WM/Publisher",       &PKEY_Media_Publisher,    VT_LPWSTR},
+-    {L"WM/PartOfSet",       &PKEY_Music_PartOfSet,    VT_LPWSTR},
+-    {L"Description",        &PKEY_Comment,            VT_LPWSTR},
++    {L"Title",              &PKEY_Title,              VT_LPWSTR, TRUE},
++    {L"Author",             &PKEY_Author,             VT_VECTOR | VT_LPWSTR, TRUE},
++    {L"WM/AlbumTitle",      &PKEY_Music_AlbumTitle,   VT_LPWSTR, TRUE},
++    {L"WM/AlbumArtist",     &PKEY_Music_AlbumArtist,  VT_LPWSTR, TRUE},
++    {L"WM/Genre",           &PKEY_Music_Genre,        VT_VECTOR | VT_LPWSTR, TRUE},
++    {L"WM/TrackNumber",     &PKEY_Music_TrackNumber,  VT_UI4, TRUE},
++    {L"WM/Year",            &PKEY_Media_Year,         VT_UI4, TRUE},
++    {L"WM/Composer",        &PKEY_Music_Composer,     VT_VECTOR | VT_LPWSTR, TRUE},
++    {L"WM/Conductor",       &PKEY_Music_Conductor,    VT_VECTOR | VT_LPWSTR, TRUE},
++    {L"WM/Writer",          &PKEY_Media_Writer,       VT_VECTOR | VT_LPWSTR, TRUE},
++    {L"WM/SubTitle",        &PKEY_Media_SubTitle,     VT_LPWSTR, TRUE},
++    {L"WM/Publisher",       &PKEY_Media_Publisher,    VT_LPWSTR, TRUE},
++    {L"WM/PartOfSet",       &PKEY_Music_PartOfSet,    VT_LPWSTR, TRUE},
++    {L"Description",        &PKEY_Comment,            VT_LPWSTR, TRUE},
+     {L"WM/EncodingSettings", &PKEY_Media_EncodingSettings, VT_LPWSTR},
+     {L"Copyright",          &PKEY_Copyright,          VT_LPWSTR},
++    {L"WM/SharedUserRating", &PKEY_Rating,            VT_UI4, TRUE},
++    {L"WM/BeatsPerMinute",  &PKEY_Music_BeatsPerMinute, VT_LPWSTR, TRUE},
+ };
+ 
+-static void fill_properties(struct property_handler *handler, const struct media_metadata *metadata)
++static const WCHAR *get_profile(const struct property_handler *handler, const struct media_metadata *metadata)
++{
++    if (metadata->video || !metadata->audio) return NULL;
++    if (handler->formats == MEDIA_FORMAT_MPEG_AUDIO && metadata->sample_rate >= 32000) return L"MP3";
++    if (handler->formats == MEDIA_FORMAT_ASF && metadata->audio_bitrate < 193000) return L"WMABASE";
++    if (handler->formats == MEDIA_FORMAT_ADTS) return metadata->audio_bitrate <= 320000 ? L"AAC_ADTS_320" : L"AAC_ADTS";
++    return NULL;
++}
++
++/* ID3v2.3 puts several people in one string, and Windows 7 does it in MPEG-4 files too */
++static BOOL is_split(const struct property_handler *handler, const WCHAR *name)
++{
++    if (!(handler->formats & (MEDIA_FORMAT_MPEG_AUDIO | MEDIA_FORMAT_MP4))) return FALSE;
++    return !wcscmp(name, L"Author") || !wcscmp(name, L"WM/Composer")
++            || (!wcscmp(name, L"WM/Writer") && handler->formats == MEDIA_FORMAT_MPEG_AUDIO);
++}
++
++/* gives the strings of all attributes with the name; they stay the metadata's, except for what *BUFFER holds */
++static BOOL get_strings(const struct property_handler *handler, const struct media_metadata *metadata,
++        const WCHAR *name, CALPWSTR *strings, WCHAR **buffer)
++{
++    unsigned int i, count = 0;
++    WCHAR *p;
++
++    memset(strings, 0, sizeof(*strings));
++    *buffer = NULL;
++    for (i = 0; i < metadata->count; ++i)
++    {
++        if (metadata->attributes[i].type != MEDIA_ATTRIBUTE_STRING || wcscmp(metadata->attributes[i].name, name)) continue;
++        ++count;
++        for (p = (WCHAR *)metadata->attributes[i].value; *p; ++p) if (*p == '/') ++count;
++    }
++    if (!count || !(strings->pElems = malloc(count * sizeof(*strings->pElems)))) return FALSE;
++    for (i = 0; i < metadata->count; ++i)
++    {
++        if (metadata->attributes[i].type != MEDIA_ATTRIBUTE_STRING || wcscmp(metadata->attributes[i].name, name)) continue;
++        p = (WCHAR *)metadata->attributes[i].value;
++        if (*buffer || !is_split(handler, name) || !(p = *buffer = wcsdup(p)))
++        {
++            strings->pElems[strings->cElems++] = (WCHAR *)metadata->attributes[i].value;
++            continue;
++        }
++        while (p)
++        {
++            WCHAR *next = wcschr(p, '/');
++
++            if (next) *next++ = 0;
++            if (*p) strings->pElems[strings->cElems++] = p;
++            p = next;
++        }
++    }
++    return strings->cElems != 0;
++}
++
++static void fill_properties(struct property_handler *handler, struct media_metadata *metadata)
+ {
+     struct media_attribute *attr;
+     PROPVARIANT prop = {0};
+-    LPWSTR string;
+-    WCHAR format[39];
++    const WCHAR *profile;
++    WCHAR format[39], *buffer;
++    CALPWSTR strings;
+     unsigned int i;
+ 
+     if (metadata->duration)
+@@ -119,27 +214,57 @@ static void fill_properties(struct prope
+         prop.uhVal.QuadPart = metadata->duration;
+         add_property(handler, &PKEY_Media_Duration, &prop);
+     }
+-    add_uint32(handler, &PKEY_Audio_EncodingBitrate, metadata->audio_bitrate);
+-    add_uint32(handler, &PKEY_Audio_ChannelCount, metadata->channels);
+-    add_uint32(handler, &PKEY_Audio_SampleRate, metadata->sample_rate);
+-    add_uint32(handler, &PKEY_Audio_SampleSize, metadata->sample_size);
+-    if (metadata->format_tag)
+-    {
+-        swprintf(format, ARRAY_SIZE(format), L"{%08X-0000-0010-8000-00AA00389B71}", metadata->format_tag);
+-        prop.vt = VT_LPWSTR;
+-        prop.pwszVal = format;
+-        add_property(handler, &PKEY_Audio_Format, &prop);
++    if (metadata->audio)
++    {
++        add_uint32(handler, &PKEY_Audio_EncodingBitrate, metadata->audio_bitrate);
++        add_uint32(handler, &PKEY_Audio_ChannelCount, metadata->channels);
++        add_uint32(handler, &PKEY_Audio_SampleRate, metadata->sample_rate);
++        add_uint32(handler, &PKEY_Audio_SampleSize, metadata->sample_size);
++        if (metadata->format_tag)
++        {
++            swprintf(format, ARRAY_SIZE(format), L"{%08X-0000-0010-8000-00AA00389B71}", metadata->format_tag);
++            add_wide_string(handler, &PKEY_Audio_Format, format);
++        }
++        else if (!is_empty_guid(&metadata->audio_subtype))
++            add_guid(handler, &PKEY_Audio_Format, &metadata->audio_subtype);
++        add_uint16(handler, &PKEY_Audio_StreamNumber, metadata->audio_stream);
+     }
+     if (metadata->video)
+     {
+         add_uint32(handler, &PKEY_Video_FrameWidth, metadata->width);
+         add_uint32(handler, &PKEY_Video_FrameHeight, metadata->height);
+         add_uint32(handler, &PKEY_Video_FrameRate, metadata->frame_rate);
++        if (!is_empty_guid(&metadata->video_subtype))
++            add_guid(handler, &PKEY_Video_Compression, &metadata->video_subtype);
++        add_uint32(handler, &PKEY_Video_FourCC, metadata->video_fourcc);
++        add_uint32(handler, &PKEY_Video_HorizontalAspectRatio, metadata->aspect_x);
++        add_uint32(handler, &PKEY_Video_VerticalAspectRatio, metadata->aspect_y);
++        add_uint32(handler, &PKEY_Video_EncodingBitrate, metadata->video_bitrate);
+         add_uint32(handler, &PKEY_Video_TotalBitrate, metadata->bitrate);
++        add_uint16(handler, &PKEY_Video_StreamNumber, metadata->video_stream);
+     }
++    if (metadata->mime_type) add_wide_string(handler, &PKEY_MIMEType, metadata->mime_type);
++    if ((profile = get_profile(handler, metadata))) add_wide_string(handler, &PKEY_MediaProfile, profile);
+     prop.vt = VT_BOOL;
+-    prop.boolVal = metadata->protected ? VARIANT_TRUE : VARIANT_FALSE;
+-    add_property(handler, &PKEY_DRM_IsProtected, &prop);
++    if (handler->formats & (MEDIA_FORMAT_ASF | MEDIA_FORMAT_MPEG_AUDIO))
++    {
++        prop.boolVal = metadata->variable_bitrate ? VARIANT_TRUE : VARIANT_FALSE;
++        add_property(handler, &PKEY_Audio_IsVariableBitRate, &prop);
++    }
++    if (!(handler->formats & (MEDIA_FORMAT_MPEG | MEDIA_FORMAT_ADTS)))
++    {
++        prop.boolVal = metadata->protected ? VARIANT_TRUE : VARIANT_FALSE;
++        add_property(handler, &PKEY_DRM_IsProtected, &prop);
++    }
++    if (metadata->picture)
++    {
++        handler->picture = metadata->picture;
++        handler->picture_size = metadata->picture_size;
++        metadata->picture = NULL;
++        prop.vt = VT_STREAM;
++        prop.pStream = NULL; /* store_GetValue() makes it */
++        add_property(handler, &PKEY_ThumbnailStream, &prop);
++    }
+ 
+     for (i = 0; i < ARRAY_SIZE(tags); ++i)
+     {
+@@ -152,19 +277,140 @@ static void fill_properties(struct prope
+             continue;
+         }
+         if (attr->type != MEDIA_ATTRIBUTE_STRING) continue;
+-        string = (WCHAR *)attr->value;
+-        prop.vt = tags[i].vt;
+-        if (prop.vt == VT_LPWSTR) prop.pwszVal = string;
+-        else
++        if (tags[i].vt == VT_LPWSTR)
+         {
+-            prop.calpwstr.cElems = 1;
+-            prop.calpwstr.pElems = &string;
++            add_wide_string(handler, tags[i].key, (WCHAR *)attr->value);
++            continue;
++        }
++        if (get_strings(handler, metadata, tags[i].name, &strings, &buffer))
++        {
++            prop.vt = tags[i].vt;
++            prop.calpwstr = strings;
++            add_property(handler, tags[i].key, &prop);
++            /* Windows 7 gives the artist of these formats only */
++            if (tags[i].key == &PKEY_Author && !(handler->formats & MEDIA_FORMAT_RIFF))
++                add_property(handler, &PKEY_Music_Artist, &prop);
+         }
+-        add_property(handler, tags[i].key, &prop);
+-        /* Windows 7 gives the artist of these formats only */
+-        if (tags[i].key == &PKEY_Author && (handler->formats & (MEDIA_FORMAT_ASF | MEDIA_FORMAT_MPEG_AUDIO)))
+-            add_property(handler, &PKEY_Music_Artist, &prop);
++        free(strings.pElems);
++        free(buffer);
++    }
++}
++
++static BOOL is_format_writable(const struct property_handler *handler)
++{
++    return handler->formats == MEDIA_FORMAT_ASF || handler->formats == MEDIA_FORMAT_MPEG_AUDIO
++            || handler->formats == MEDIA_FORMAT_MP4;
++}
++
++static int find_writable_tag(const struct property_handler *handler, const PROPERTYKEY *key)
++{
++    int i;
++
++    if (!is_format_writable(handler)) return -1;
++    if (IsEqualPropertyKey(*key, PKEY_Music_Artist)) key = &PKEY_Author; /* one tag for both */
++    for (i = 0; i < ARRAY_SIZE(tags); ++i)
++        if (IsEqualPropertyKey(*key, *tags[i].key)) return tags[i].writable ? i : -1;
++    return -1;
++}
++
++static struct property *find_property(struct property_handler *handler, const PROPERTYKEY *key)
++{
++    DWORD i;
++
++    for (i = 0; i < handler->count; ++i)
++        if (IsEqualPropertyKey(*key, handler->properties[i].key)) return &handler->properties[i];
++    return NULL;
++}
++
++/* makes the type of the property of what programs pass; VT_EMPTY if nothing is left */
++static HRESULT convert_value(PROPVARIANT *out, const PROPVARIANT *value, VARTYPE vt)
++{
++    const WCHAR *string = NULL;
++    unsigned int i, count = 1;
++    WCHAR number[12];
++    HRESULT hr = S_OK;
++
++    PropVariantInit(out);
++    switch (value->vt)
++    {
++    case VT_EMPTY:
++    case VT_NULL:
++        return S_OK;
++    case VT_LPWSTR:
++    case VT_BSTR:
++        string = value->pwszVal;
++        break;
++    case VT_VECTOR | VT_LPWSTR:
++    case VT_VECTOR | VT_BSTR:
++        count = value->calpwstr.cElems;
++        if (count) string = value->calpwstr.pElems[0];
++        break;
++    case VT_UI1: swprintf(number, ARRAY_SIZE(number), L"%u", value->bVal); string = number; break;
++    case VT_I2:
++    case VT_UI2: swprintf(number, ARRAY_SIZE(number), L"%u", value->uiVal); string = number; break;
++    case VT_I4:
++    case VT_INT:
++    case VT_UINT:
++    case VT_UI4: swprintf(number, ARRAY_SIZE(number), L"%u", value->ulVal); string = number; break;
++    default:
++        WARN("Type %#x.\n", value->vt);
++        return DISP_E_TYPEMISMATCH;
++    }
++    if (!string || !count) return S_OK;
++
++    if (vt == VT_UI4)
++    {
++        if ((out->ulVal = wcstoul(string, NULL, 10))) out->vt = VT_UI4;
++        return S_OK;
++    }
++    if (vt == VT_LPWSTR)
++    {
++        if (!*string) return S_OK;
++        out->vt = VT_LPWSTR;
++        return SHStrDupW(string, &out->pwszVal);
++    }
++
++    if (!(out->calpwstr.pElems = CoTaskMemAlloc(count * sizeof(WCHAR *)))) return E_OUTOFMEMORY;
++    out->vt = VT_VECTOR | VT_LPWSTR;
++    out->calpwstr.cElems = 0;
++    for (i = 0; i < count && SUCCEEDED(hr); ++i)
++    {
++        if (value->vt & VT_VECTOR) string = value->calpwstr.pElems[i];
++        if (!string || !*string) continue;
++        if (SUCCEEDED(hr = SHStrDupW(string, &out->calpwstr.pElems[out->calpwstr.cElems]))) ++out->calpwstr.cElems;
+     }
++    if (FAILED(hr) || !out->calpwstr.cElems) PropVariantClear(out);
++    return hr;
++}
++
++static HRESULT set_property(struct property_handler *handler, const PROPERTYKEY *key, const PROPVARIANT *value)
++{
++    struct property *property = find_property(handler, key);
++    PROPVARIANT copy;
++    HRESULT hr;
++
++    if (value->vt == VT_EMPTY)
++    {
++        if (!property) return S_OK;
++        PropVariantClear(&property->value);
++        --handler->count;
++        memmove(property, property + 1, (handler->properties + handler->count - property) * sizeof(*property));
++        return S_OK;
++    }
++    if (FAILED(hr = PropVariantCopy(&copy, value))) return hr;
++    if (property) PropVariantClear(&property->value);
++    else if (handler->count < ARRAY_SIZE(handler->properties))
++    {
++        property = &handler->properties[handler->count++];
++        property->key = *key;
++    }
++    else
++    {
++        PropVariantClear(&copy);
++        return E_OUTOFMEMORY;
++    }
++    property->value = copy;
++    return S_OK;
+ }
+ 
+ static struct property_handler *impl_from_IInitializeWithStream(IInitializeWithStream *iface)
+@@ -208,6 +454,8 @@ static ULONG WINAPI initialize_Release(I
+     if (!refcount)
+     {
+         while (handler->count) PropVariantClear(&handler->properties[--handler->count].value);
++        free(handler->picture);
++        if (handler->stream) IStream_Release(handler->stream);
+         free(handler);
+     }
+     return refcount;
+@@ -236,14 +484,24 @@ static HRESULT WINAPI initialize_Initial
+ 
+     if (!stream) return E_INVALIDARG;
+     if (handler->initialized) return HRESULT_FROM_WIN32(ERROR_ALREADY_INITIALIZED);
++    if ((mode & (STGM_WRITE | STGM_READWRITE)) && !is_format_writable(handler)) return STG_E_ACCESSDENIED;
+     if (FAILED(hr = IStream_Seek(stream, zero, STREAM_SEEK_END, &size))) return hr;
+ 
+     reader.size = size.QuadPart;
+-    if (FAILED(hr = media_metadata_read(&metadata, &reader, handler->formats))) return hr;
++    if (handler->formats & (MEDIA_FORMAT_MPEG | MEDIA_FORMAT_ADTS))
++        hr = mpeg_metadata_read(&metadata, &reader, handler->formats);
++    else
++        hr = media_metadata_read(&metadata, &reader, handler->formats);
++    if (FAILED(hr)) return hr;
+     if (hr == S_FALSE) return HRESULT_FROM_WIN32(ERROR_INVALID_DATA);
+ 
+     fill_properties(handler, &metadata);
+     media_metadata_clear(&metadata);
++    if (mode & (STGM_WRITE | STGM_READWRITE))
++    {
++        handler->stream = stream;
++        IStream_AddRef(stream);
++    }
+     handler->initialized = TRUE;
+     return S_OK;
+ }
+@@ -300,28 +558,78 @@ static HRESULT WINAPI store_GetAt(IPrope
+ static HRESULT WINAPI store_GetValue(IPropertyStore *iface, REFPROPERTYKEY key, PROPVARIANT *value)
+ {
+     struct property_handler *handler = impl_from_IPropertyStore(iface);
+-    DWORD i;
++    struct property *property;
+ 
+     TRACE("%p, %s, %p.\n", iface, debugstr_propkey(key), value);
+ 
+     if (!value) return E_POINTER;
+     PropVariantInit(value);
+-    for (i = 0; i < handler->count; ++i)
+-        if (IsEqualPropertyKey(*key, handler->properties[i].key))
+-            return PropVariantCopy(value, &handler->properties[i].value);
++    if (!(property = find_property(handler, key))) return S_OK;
++    if (property->value.vt != VT_STREAM) return PropVariantCopy(value, &property->value);
++
++    /* one for each caller: a stream has a position */
++    if (!(value->pStream = SHCreateMemStream(handler->picture, handler->picture_size))) return E_OUTOFMEMORY;
++    value->vt = VT_STREAM;
+     return S_OK;
+ }
+ 
+ static HRESULT WINAPI store_SetValue(IPropertyStore *iface, REFPROPERTYKEY key, REFPROPVARIANT value)
+ {
+-    FIXME("%p, %s, %p: writing is not supported.\n", iface, debugstr_propkey(key), value);
+-    return STG_E_ACCESSDENIED;
++    struct property_handler *handler = impl_from_IPropertyStore(iface);
++    PROPVARIANT converted;
++    HRESULT hr;
++    int tag;
++
++    TRACE("%p, %s, %p (type %#x).\n", iface, debugstr_propkey(key), value, value->vt);
++
++    if (!handler->stream || (tag = find_writable_tag(handler, key)) < 0) return STG_E_ACCESSDENIED;
++    if (FAILED(hr = convert_value(&converted, value, tags[tag].vt))) return hr;
++    hr = set_property(handler, tags[tag].key, &converted);
++    if (SUCCEEDED(hr) && tags[tag].key == &PKEY_Author) hr = set_property(handler, &PKEY_Music_Artist, &converted);
++    if (SUCCEEDED(hr)) handler->changed |= (UINT64)1 << tag;
++    PropVariantClear(&converted);
++    return hr;
+ }
+ 
+ static HRESULT WINAPI store_Commit(IPropertyStore *iface)
+ {
++    struct property_handler *handler = impl_from_IPropertyStore(iface);
++    struct media_tag changes[ARRAY_SIZE(tags)];
++    struct property *property;
++    unsigned int i, count = 0;
++    HRESULT hr;
++
+     TRACE("%p.\n", iface);
+-    return STG_E_ACCESSDENIED;
++
++    if (!handler->stream) return STG_E_ACCESSDENIED;
++    if (!handler->changed) return S_OK;
++    for (i = 0; i < ARRAY_SIZE(tags); ++i)
++    {
++        struct media_tag *change = &changes[count];
++
++        if (!(handler->changed & (UINT64)1 << i)) continue;
++        ++count;
++        memset(change, 0, sizeof(*change));
++        change->name = tags[i].name;
++        if (!(property = find_property(handler, tags[i].key))) continue;
++        change->count = 1;
++        if (tags[i].vt == VT_UI4) change->number = property->value.ulVal;
++        else if (tags[i].vt == VT_LPWSTR) change->strings = &property->value.pwszVal;
++        else
++        {
++            change->strings = property->value.calpwstr.pElems;
++            change->count = property->value.calpwstr.cElems;
++        }
++    }
++    hr = media_tags_write(handler->stream, handler->formats, changes, count);
++    if (SUCCEEDED(hr))
++    {
++        handler->changed = 0;
++        hr = IStream_Commit(handler->stream, STGC_DEFAULT);
++        if (hr == E_NOTIMPL) hr = S_OK;
++    }
++    else WARN("Failed to write %u tags, hr %#lx.\n", count, hr);
++    return hr;
+ }
+ 
+ static const IPropertyStoreVtbl store_vtbl =
+@@ -359,7 +667,7 @@ static ULONG WINAPI capabilities_Release
+ static HRESULT WINAPI capabilities_IsPropertyWritable(IPropertyStoreCapabilities *iface, REFPROPERTYKEY key)
+ {
+     TRACE("%p, %s.\n", iface, debugstr_propkey(key));
+-    return S_FALSE;
++    return find_writable_tag(impl_from_IPropertyStoreCapabilities(iface), key) >= 0 ? S_OK : S_FALSE;
+ }
+ 
+ static const IPropertyStoreCapabilitiesVtbl capabilities_vtbl =
+@@ -406,3 +714,13 @@ HRESULT mp4_property_handler_construct(R
+ {
+     return create_property_handler(MEDIA_FORMAT_MP4, riid, obj);
+ }
++
++HRESULT mpeg_property_handler_construct(REFIID riid, void **obj)
++{
++    return create_property_handler(MEDIA_FORMAT_MPEG, riid, obj);
++}
++
++HRESULT adts_property_handler_construct(REFIID riid, void **obj)
++{
++    return create_property_handler(MEDIA_FORMAT_ADTS, riid, obj);
++}

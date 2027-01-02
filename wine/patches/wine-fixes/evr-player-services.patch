@@ -1,0 +1,319 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] evr: Give a player what it asks of the renderer
+
+Purpose: Windows Media Player 12 (Windows 7) shows video.
+Wine before: MFCreateVideoPresenter2 was a stub, the filter had no
+MR_VIDEO_MIXER_SERVICE and ignored the events of its presenter, and the presenter could
+not be used from another apartment.
+Change: MFCreateVideoPresenter2 is MFCreateVideoPresenter (not documented; on Windows 7
+it takes the same four parameters and returns S_OK), the mixer's services are given by
+the filter, events go to the filter graph except the two for the renderer itself
+(EC_SAMPLE_NEEDED, EC_PROCESSING_LATENCY), the presenter has a free-threaded marshaler
+and sends EC_VIDEO_SIZE_CHANGED when the size of the video changes, as documented.
+The swapchain gets the size given to SetVideoPosition; it kept the size that the window
+had when it was made, which for the player is a few pixels, and the picture was blurred.
+Evidence: AVI, MP4, WMV and MPEG files in the player; the evr tests have no new
+failures.
+Scope: all programs that use the enhanced video renderer.
+---
+ dlls/evr/evr.c       |  28 ++++++++++++++++--
+ dlls/evr/evr.spec    |   2 +-
+ dlls/evr/presenter.c | 113 +++++++++++++++++++++++++++++++++++++++++++++++++++++------------------
+ 3 files changed, 112 insertions(+), 31 deletions(-)
+
+diff --git a/dlls/evr/evr.c b/dlls/evr/evr.c
+--- a/dlls/evr/evr.c
++++ b/dlls/evr/evr.c
+@@ -651,6 +651,14 @@ static HRESULT WINAPI filter_get_service_GetService(IMFGetService *iface, REFGUI
+         if (filter->presenter)
+             hr = IMFVideoPresenter_QueryInterface(filter->presenter, &IID_IMFGetService, (void **)&gs);
+     }
++    else if (IsEqualGUID(service, &MR_VIDEO_MIXER_SERVICE))
++    {
++        if (!filter->mixer)
++            hr = evr_initialize(filter, NULL, NULL);
++
++        if (filter->mixer)
++            hr = IMFTransform_QueryInterface(filter->mixer, &IID_IMFGetService, (void **)&gs);
++    }
+     else
+     {
+         FIXME("Unsupported service %s.\n", debugstr_guid(service));
+@@ -748,9 +756,25 @@ static ULONG WINAPI filter_media_event_sink_Release(IMediaEventSink *iface)
+ 
+ static HRESULT WINAPI filter_media_event_sink_Notify(IMediaEventSink *iface, LONG event, LONG_PTR param1, LONG_PTR param2)
+ {
+-    FIXME("iface %p, event %ld, param1 %Id, param2 %Id.\n", iface, event, param1, param2);
++    struct evr *filter = impl_from_IMediaEventSink(iface);
++    IMediaEventSink *sink;
++    HRESULT hr;
+ 
+-    return E_NOTIMPL;
++    TRACE("iface %p, event %ld, param1 %Id, param2 %Id.\n", iface, event, param1, param2);
++
++    /* These two are for the renderer itself, see the documentation of EC_SAMPLE_NEEDED. */
++    if (event == EC_SAMPLE_NEEDED || event == EC_PROCESSING_LATENCY)
++        return S_OK;
++
++    if (!filter->renderer.filter.graph)
++        return E_FAIL;
++
++    if (SUCCEEDED(hr = IFilterGraph_QueryInterface(filter->renderer.filter.graph, &IID_IMediaEventSink, (void **)&sink)))
++    {
++        hr = IMediaEventSink_Notify(sink, event, param1, param2);
++        IMediaEventSink_Release(sink);
++    }
++    return hr;
+ }
+ 
+ static const IMediaEventSinkVtbl filter_media_event_sink_vtbl =
+diff --git a/dlls/evr/evr.spec b/dlls/evr/evr.spec
+--- a/dlls/evr/evr.spec
++++ b/dlls/evr/evr.spec
+@@ -16,7 +16,7 @@
+ @ stdcall MFCreateVideoMixer(ptr ptr ptr ptr)
+ @ stdcall MFCreateVideoMixerAndPresenter(ptr ptr ptr ptr ptr ptr)
+ @ stub MFCreateVideoOTA
+-@ stub MFCreateVideoPresenter2
++@ stdcall MFCreateVideoPresenter2(ptr ptr ptr ptr)
+ @ stdcall MFCreateVideoPresenter(ptr ptr ptr ptr)
+ @ stdcall MFCreateVideoSampleAllocator(ptr ptr)
+ @ stdcall MFCreateVideoSampleFromSurface(ptr ptr)
+diff --git a/dlls/evr/presenter.c b/dlls/evr/presenter.c
+--- a/dlls/evr/presenter.c
++++ b/dlls/evr/presenter.c
+@@ -92,6 +92,7 @@ struct video_presenter
+     IMFVideoSampleAllocatorNotify allocator_cb;
+     IUnknown IUnknown_inner;
+     IUnknown *outer_unk;
++    IUnknown *marshaler;
+     LONG refcount;
+ 
+     IMFTransform *mixer;
+@@ -100,6 +101,7 @@ struct video_presenter
+ 
+     IDirect3DDeviceManager9 *device_manager;
+     IDirect3DSwapChain9 *swapchain;
++    CRITICAL_SECTION swapchain_cs;
+     HANDLE hdevice;
+ 
+     IMFVideoSampleAllocator *allocator;
+@@ -228,6 +230,7 @@ static HRESULT video_presenter_get_device(struct video_presenter *presenter, IDi
+ 
+ static void video_presenter_get_native_video_size(struct video_presenter *presenter)
+ {
++    SIZE old_size = presenter->native_size;
+     IMFMediaType *media_type;
+     UINT64 frame_size = 0;
+ 
+@@ -255,6 +258,10 @@ static void video_presenter_get_native_video_size(struct video_presenter *presen
+     }
+ 
+     IMFMediaType_Release(media_type);
++
++    if (presenter->native_size.cx != old_size.cx || presenter->native_size.cy != old_size.cy)
++        video_presenter_notify_renderer(presenter, EC_VIDEO_SIZE_CHANGED,
++                MAKELONG(presenter->native_size.cx, presenter->native_size.cy), 0);
+ }
+ 
+ /* It is important this is called to reset callback too to break circular referencing,
+@@ -509,6 +516,7 @@ static void video_presenter_sample_present(struct video_presenter *presenter, IM
+     IDirect3DSurface9 *surface, *backbuffer;
+     IDirect3DDevice9 *device;
+     struct sample_queue *queue = &presenter->thread.queue;
++    IDirect3DSwapChain9 *swapchain;
+     HRESULT hr;
+ 
+     if (FAILED(hr = video_presenter_get_sample_surface(sample, &surface)))
+@@ -517,14 +525,20 @@ static void video_presenter_sample_present(struct video_presenter *presenter, IM
+         return;
+     }
+ 
+-    if (presenter->swapchain)
++    /* The swapchain is replaced when the window or the size of the video changes. */
++    EnterCriticalSection(&presenter->swapchain_cs);
++    if ((swapchain = presenter->swapchain))
++        IDirect3DSwapChain9_AddRef(swapchain);
++    LeaveCriticalSection(&presenter->swapchain_cs);
++
++    if (swapchain)
+     {
+-        if (SUCCEEDED(hr = IDirect3DSwapChain9_GetBackBuffer(presenter->swapchain, 0, D3DBACKBUFFER_TYPE_MONO, &backbuffer)))
++        if (SUCCEEDED(hr = IDirect3DSwapChain9_GetBackBuffer(swapchain, 0, D3DBACKBUFFER_TYPE_MONO, &backbuffer)))
+         {
+-            IDirect3DSwapChain9_GetDevice(presenter->swapchain, &device);
++            IDirect3DSwapChain9_GetDevice(swapchain, &device);
+             IDirect3DDevice9_StretchRect(device, surface, NULL, backbuffer, NULL, D3DTEXF_POINT);
+ 
+-            IDirect3DSwapChain9_Present(presenter->swapchain, NULL, NULL, NULL, NULL, 0);
++            IDirect3DSwapChain9_Present(swapchain, NULL, NULL, NULL, NULL, 0);
+             presenter->frame_stats.presented++;
+ 
+             IDirect3DDevice9_Release(device);
+@@ -532,6 +546,8 @@ static void video_presenter_sample_present(struct video_presenter *presenter, IM
+         }
+         else
+             WARN("Failed to get a backbuffer, hr %#lx.\n", hr);
++
++        IDirect3DSwapChain9_Release(swapchain);
+     }
+ 
+     IMFSample_AddRef(sample);
+@@ -831,6 +847,11 @@ static HRESULT WINAPI video_presenter_inner_QueryInterface(IUnknown *iface, REFI
+     {
+         *obj = &presenter->IDirect3DDeviceManager9_iface;
+     }
++    else if (IsEqualIID(riid, &IID_IMarshal))
++    {
++        /* IQualProp has no proxy: applications use it from any apartment. */
++        return IUnknown_QueryInterface(presenter->marshaler, riid, obj);
++    }
+     else
+     {
+         WARN("Unimplemented interface %s.\n", debugstr_guid(riid));
+@@ -880,6 +901,7 @@ static ULONG WINAPI video_presenter_inner_Release(IUnknown *iface)
+         DeleteCriticalSection(&presenter->cs);
+         if (presenter->swapchain)
+             IDirect3DSwapChain9_Release(presenter->swapchain);
++        DeleteCriticalSection(&presenter->swapchain_cs);
+         if (presenter->device_manager)
+         {
+             IDirect3DDeviceManager9_CloseDeviceHandle(presenter->device_manager, presenter->hdevice);
+@@ -887,6 +909,7 @@ static ULONG WINAPI video_presenter_inner_Release(IUnknown *iface)
+         }
+         if (presenter->allocator)
+             IMFVideoSampleAllocator_Release(presenter->allocator);
++        IUnknown_Release(presenter->marshaler);
+         free(presenter);
+     }
+ 
+@@ -1309,6 +1332,45 @@ static HRESULT WINAPI video_presenter_control_GetIdealVideoSize(IMFVideoDisplayC
+     return hr;
+ }
+ 
++static HRESULT video_presenter_create_swapchain(struct video_presenter *presenter)
++{
++    D3DPRESENT_PARAMETERS present_params = { 0 };
++    IDirect3DSwapChain9 *swapchain = NULL, *previous;
++    IDirect3DDevice9 *d3d_device;
++    HRESULT hr;
++
++    if (SUCCEEDED(hr = video_presenter_get_device(presenter, &d3d_device)))
++    {
++        if (!IsRectEmpty(&presenter->dst_rect))
++        {
++            present_params.BackBufferWidth = presenter->dst_rect.right - presenter->dst_rect.left;
++            present_params.BackBufferHeight = presenter->dst_rect.bottom - presenter->dst_rect.top;
++        }
++        present_params.hDeviceWindow = presenter->video_window;
++        present_params.Windowed = TRUE;
++        present_params.SwapEffect = D3DSWAPEFFECT_COPY;
++        present_params.Flags = D3DPRESENTFLAG_VIDEO;
++        present_params.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
++        hr = IDirect3DDevice9_CreateAdditionalSwapChain(d3d_device, &present_params, &swapchain);
++
++        IDirect3DDevice9_Release(d3d_device);
++        IDirect3DDeviceManager9_UnlockDevice(presenter->device_manager, presenter->hdevice, FALSE);
++    }
++
++    if (FAILED(hr))
++        return hr;
++
++    EnterCriticalSection(&presenter->swapchain_cs);
++    previous = presenter->swapchain;
++    presenter->swapchain = swapchain;
++    LeaveCriticalSection(&presenter->swapchain_cs);
++
++    if (previous)
++        IDirect3DSwapChain9_Release(previous);
++
++    return hr;
++}
++
+ static HRESULT WINAPI video_presenter_control_SetVideoPosition(IMFVideoDisplayControl *iface,
+         const MFVideoNormalizedRect *src_rect, const RECT *dst_rect)
+ {
+@@ -1347,7 +1409,12 @@ static HRESULT WINAPI video_presenter_control_SetVideoPosition(IMFVideoDisplayCo
+         }
+         if (dst_rect && !EqualRect(dst_rect, &presenter->dst_rect))
+         {
++            BOOL resized = dst_rect->right - dst_rect->left != presenter->dst_rect.right - presenter->dst_rect.left
++                    || dst_rect->bottom - dst_rect->top != presenter->dst_rect.bottom - presenter->dst_rect.top;
++
+             presenter->dst_rect = *dst_rect;
++            if (resized && !IsRectEmpty(dst_rect) && FAILED(video_presenter_create_swapchain(presenter)))
++                WARN("Failed to resize the swapchain.\n");
+             hr = video_presenter_invalidate_media_type(presenter);
+             /* Mixer's input type hasn't been configured yet, this is not an error. */
+             if (hr == MF_E_TRANSFORM_TYPE_NOT_SET) hr = S_OK;
+@@ -1409,28 +1476,6 @@ static HRESULT WINAPI video_presenter_control_GetAspectRatioMode(IMFVideoDisplay
+     return S_OK;
+ }
+ 
+-static HRESULT video_presenter_create_swapchain(struct video_presenter *presenter)
+-{
+-    D3DPRESENT_PARAMETERS present_params = { 0 };
+-    IDirect3DDevice9 *d3d_device;
+-    HRESULT hr;
+-
+-    if (SUCCEEDED(hr = video_presenter_get_device(presenter, &d3d_device)))
+-    {
+-        present_params.hDeviceWindow = presenter->video_window;
+-        present_params.Windowed = TRUE;
+-        present_params.SwapEffect = D3DSWAPEFFECT_COPY;
+-        present_params.Flags = D3DPRESENTFLAG_VIDEO;
+-        present_params.PresentationInterval = D3DPRESENT_INTERVAL_IMMEDIATE;
+-        hr = IDirect3DDevice9_CreateAdditionalSwapChain(d3d_device, &present_params, &presenter->swapchain);
+-
+-        IDirect3DDevice9_Release(d3d_device);
+-        IDirect3DDeviceManager9_UnlockDevice(presenter->device_manager, presenter->hdevice, FALSE);
+-    }
+-
+-    return hr;
+-}
+-
+ static HRESULT WINAPI video_presenter_control_SetVideoWindow(IMFVideoDisplayControl *iface, HWND window)
+ {
+     struct video_presenter *presenter = impl_from_IMFVideoDisplayControl(iface);
+@@ -1444,8 +1489,6 @@ static HRESULT WINAPI video_presenter_control_SetVideoWindow(IMFVideoDisplayCont
+     EnterCriticalSection(&presenter->cs);
+     if (presenter->video_window != window)
+     {
+-        if (presenter->swapchain)
+-            IDirect3DSwapChain9_Release(presenter->swapchain);
+         presenter->video_window = window;
+         hr = video_presenter_create_swapchain(presenter);
+     }
+@@ -2115,6 +2158,14 @@ HRESULT WINAPI MFCreateVideoPresenter(IUnknown *owner, REFIID riid_device, REFII
+     return CoCreateInstance(&CLSID_MFVideoPresenter9, owner, CLSCTX_INPROC_SERVER, riid, obj);
+ }
+ 
++/* Not documented; Windows Media Player 12 passes the parameters of MFCreateVideoPresenter(). */
++HRESULT WINAPI MFCreateVideoPresenter2(IUnknown *owner, REFIID riid_device, REFIID riid, void **obj)
++{
++    TRACE("%p, %s, %s, %p.\n", owner, debugstr_guid(riid_device), debugstr_guid(riid), obj);
++
++    return MFCreateVideoPresenter(owner, riid_device, riid, obj);
++}
++
+ static HRESULT video_presenter_init_d3d(struct video_presenter *presenter)
+ {
+     D3DPRESENT_PARAMETERS present_params = { 0 };
+@@ -2183,11 +2234,17 @@ HRESULT evr_presenter_create(IUnknown *outer, void **out)
+     object->IUnknown_inner.lpVtbl = &video_presenter_inner_vtbl;
+     object->IDirect3DDeviceManager9_iface.lpVtbl = &video_presenter_device_manager_vtbl;
+     object->outer_unk = outer ? outer : &object->IUnknown_inner;
++    if (FAILED(hr = CoCreateFreeThreadedMarshaler(object->outer_unk, &object->marshaler)))
++    {
++        free(object);
++        return hr;
++    }
+     object->refcount = 1;
+     object->src_rect.right = object->src_rect.bottom = 1.0f;
+     object->ar_mode = MFVideoARMode_PreservePicture | MFVideoARMode_PreservePixel;
+     object->allocator_capacity = 3;
+     InitializeCriticalSection(&object->cs);
++    InitializeCriticalSection(&object->swapchain_cs);
+ 
+     if (FAILED(hr = DXVA2CreateDirect3DDeviceManager9(&object->reset_token, &object->device_manager)))
+         goto failed;
