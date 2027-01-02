@@ -23,6 +23,7 @@ static void CALLBACK measure(HWND hwnd, UINT msg, UINT_PTR id, DWORD time)
     HWND popup = FindWindowA("#32768", NULL);
     RECT rect;
 
+    (void)msg; (void)time;
     KillTimer(hwnd, id);
     if (popup && GetWindowRect(popup, &rect)) menu_width = rect.right - rect.left;
     EndMenu();
@@ -72,7 +73,7 @@ static int width_with(const char *text)
 static void check_menus(void)
 {
     static const char letters[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    NONCLIENTMETRICSA metrics = {sizeof(metrics)};
+    NONCLIENTMETRICSA metrics = {.cbSize = sizeof(metrics)};
     int alone = width_with(NULL), room;
     HDC dc = GetDC(0);
     HFONT font;

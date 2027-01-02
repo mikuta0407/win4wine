@@ -6,6 +6,12 @@
  * pass, it delays the suspend with a logind inhibitor, so that the Welcome
  * screen is there when the machine wakes. It ends when stdin does.
  *
+ *   logind-watch --shutdown COMMAND...
+ *
+ * runs COMMAND instead before the machine shuts down or restarts, and delays
+ * that until the command has ended, or four seconds pass: the supervisor has
+ * session/end-programs.c tell the Windows programs. It ends with the command.
+ *
  * bridge-wm/build.sh builds it into .local/bridge/logind-watch.
  */
 #include <gio/gio.h>
@@ -20,13 +26,16 @@
 #define PATH "/org/freedesktop/login1"
 #define MANAGER NAME ".Manager"
 #define SESSION NAME ".Session"
-#define WAIT 3 /* s for the lock screen; logind itself waits 5 at most (InhibitDelayMaxSec) */
+/* logind itself waits 5 s at most (InhibitDelayMaxSec). */
+#define WAIT 3 /* s for the lock screen */
+#define END_WAIT 4 /* s for the command before a shutdown */
 
 static GDBusConnection *bus;
 static GMainLoop *loop;
 static int inhibitor = -1;
 static guint timer;
 static GString *buffer;
+static char **command;    /* --shutdown's */
 
 static void inhibit(void)
 {
@@ -39,10 +48,11 @@ static void inhibit(void)
         return;
     result = g_dbus_connection_call_with_unix_fd_list_sync(
         bus, NAME, PATH, MANAGER, "Inhibit",
-        g_variant_new("(ssss)", "sleep", "win4wine", "Lock the screen before sleep", "delay"),
+        g_variant_new("(ssss)", command ? "shutdown" : "sleep", "win4wine",
+                      command ? "Let the Windows programs save" : "Lock the screen before sleep", "delay"),
         G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, -1, NULL, &descriptors, NULL, &error);
     if (!result) {
-        fprintf(stderr, "logind-watch: cannot delay sleep: %s\n", error->message);
+        fprintf(stderr, "logind-watch: cannot delay %s: %s\n", command ? "the shutdown" : "sleep", error->message);
         g_error_free(error);
         return;
     }
@@ -110,6 +120,42 @@ static void on_sleep(GDBusConnection *c, const char *sender, const char *path, c
     }
 }
 
+static void on_ended(GPid pid, gint status, gpointer data)
+{
+    g_main_loop_quit(loop);
+}
+
+static gboolean on_end_timeout(gpointer data)
+{
+    fprintf(stderr, "logind-watch: the programs did not end in time\n");
+    g_main_loop_quit(loop);
+    return G_SOURCE_REMOVE;
+}
+
+static void on_shutdown(GDBusConnection *c, const char *sender, const char *path, const char *interface,
+                        const char *signal, GVariant *parameters, gpointer data)
+{
+    static gboolean begun;
+    GError *error = NULL;
+    gboolean going;
+    GPid pid;
+
+    if (!g_variant_is_of_type(parameters, G_VARIANT_TYPE("(b)")))
+        return;
+    g_variant_get(parameters, "(b)", &going);
+    if (!going || begun)
+        return;
+    begun = TRUE;
+    if (!g_spawn_async(NULL, command, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_DO_NOT_REAP_CHILD, NULL, NULL, &pid, &error)) {
+        fprintf(stderr, "logind-watch: %s\n", error->message);
+        g_error_free(error);
+        g_main_loop_quit(loop);
+        return;
+    }
+    g_child_watch_add(pid, on_ended, NULL);
+    g_timeout_add_seconds(END_WAIT, on_end_timeout, NULL);
+}
+
 static gboolean on_input(int fd, GIOCondition condition, gpointer data)
 {
     char chunk[256];
@@ -132,7 +178,7 @@ static gboolean on_input(int fd, GIOCondition condition, gpointer data)
     return G_SOURCE_CONTINUE;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     const char *session = getenv("XDG_SESSION_ID");
     GError *error = NULL;
@@ -144,6 +190,16 @@ int main(void)
     if (!bus) {
         fprintf(stderr, "logind-watch: no system bus: %s\n", error->message);
         return 1;
+    }
+    if (argc > 2 && !strcmp(argv[1], "--shutdown")) {
+        command = argv + 2;
+        g_dbus_connection_signal_subscribe(bus, NAME, MANAGER, "PrepareForShutdown", PATH, NULL,
+                                           G_DBUS_SIGNAL_FLAGS_NONE, on_shutdown, NULL, NULL);
+        inhibit();
+        loop = g_main_loop_new(NULL, FALSE);
+        g_main_loop_run(loop);
+        release();
+        return 0;
     }
     result = g_dbus_connection_call_sync(
         bus, NAME, PATH, MANAGER, session && *session ? "GetSession" : "GetSessionByPID",

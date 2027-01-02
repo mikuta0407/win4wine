@@ -1,0 +1,43 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] user32: Derive classes from the Edit that Windows 7 programs get
+
+Purpose: a song can be edited in the list of Windows Media Player 12. Its edit box is a
+class of its own that is derived from Edit.
+Windows behavior: GetClassInfo gives the class that CreateWindow uses.
+Wine before: as with Button (user32-external-win7-button-base-class), GetClassInfo gave
+the class of Windows 7's Common Controls, whose window procedure crashed while the
+window was created, and the edit box did not open.
+Evidence: tests/button-base-class.c, which now has a class derived from Edit too.
+Scope: the Windows 7 shell, programs that use Windows 7's Common Controls.
+---
+diff --git a/dlls/user32/class.c b/dlls/user32/class.c
+--- a/dlls/user32/class.c
++++ b/dlls/user32/class.c
+@@ -621,13 +621,14 @@ UINT WINAPI RealGetWindowClassW( HWND hw
+ 
+ 
+ /* In the Windows 7 shell, a program that runs with Windows 7's Common Controls
+- * and derives a class from Button (its Task Manager's frames) derives it from
+- * the Button that its windows get (external_shell_control_class): Windows 7's
+- * own cannot create a window here. */
++ * and derives a class from Button (its Task Manager's frames) or Edit (Windows
++ * Media Player's box for editing a song) derives it from the control that its
++ * windows get (external_shell_control_class): Windows 7's own cannot create a
++ * window here. */
+ static const WCHAR *external_shell_base_class( const WCHAR *name )
+ {
+-    if (IS_INTRESOURCE( name ) || wcsicmp( name, L"Button" ) || win4wine_shell() != WIN4WINE_SHELL_WIN7)
+-        return NULL;
++    if (IS_INTRESOURCE( name ) || (wcsicmp( name, L"Button" ) && wcsicmp( name, L"Edit" ))) return NULL;
++    if (win4wine_shell() != WIN4WINE_SHELL_WIN7) return NULL;
+     return external_shell_control_class( name );
+ }
+ 
+@@ -701,6 +702,7 @@ BOOL WINAPI GetClassInfoExA( HINSTANCE h
+ 
+     if (!hInstance) hInstance = user32_module;
+     if (!IS_INTRESOURCE( name ) && !stricmp( name, "Button" )) base = external_shell_base_class( L"Button" );
++    if (!IS_INTRESOURCE( name ) && !stricmp( name, "Edit" )) base = external_shell_base_class( L"Edit" );
+     if (base) init_class_name( &name_str, base );
+     else init_class_name_ansi( &name_str, name );
+     get_class_version( &name_str, &version, TRUE );

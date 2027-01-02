@@ -171,10 +171,12 @@ func startMenu(p *prefix, assets, user string) {
 // explorerLink is Windows Explorer's Start menu item (apps/shortcuts.json).
 const explorerLink = `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Accessories\Windows Explorer.lnk`
 
-// taskbarPins pins Windows Explorer to the taskbar at the next logon, once.
-// Windows 7 pins it at a user's first logon (with Internet Explorer and
-// Windows Media Player, which the prefix does not have); w4w's helper runs
-// the item's "Pin to Taskbar" verb from RunOnce, once the shell is up.
+const mediaPlayerLink = `C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Windows Media Player.lnk`
+
+// taskbarPins pins Windows Explorer and Windows Media Player to the taskbar
+// at the next logon, once. Windows 7 pins them at a user's first logon (with
+// Internet Explorer, which the prefix does not have); w4w's helper runs
+// the items' "Pin to Taskbar" verb from RunOnce, once the shell is up.
 func taskbarPins(p *prefix) {
 	markerPath := filepath.Join(p.Path, ".w7-taskbar-pins")
 	helper := filepath.Join(winerun.Root(), ".local/bridge/taskbar-pin.exe")
@@ -182,14 +184,17 @@ func taskbarPins(p *prefix) {
 		return
 	}
 	if !files.IsFile(helper) {
-		fmt.Printf("Skipping the taskbar's Windows Explorer pin: missing %s (run bridge-wm/build.sh)\n", helper)
+		fmt.Printf("Skipping the taskbar's pins: missing %s (run bridge-wm/build.sh)\n", helper)
 		return
 	}
 	p.place(helper, filepath.Join(p.Path, "drive_c/w7/taskbar-pin.exe"))
+	command := `C:\w7\taskbar-pin.exe "` + explorerLink + `"`
+	if files.IsFile(cPath(p, mediaPlayerLink)) {
+		command += ` "` + mediaPlayerLink + `"`
+	}
 	func() {
 		defer p.stop()
-		p.reg(`HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce`, "win4wine taskbar pins",
-			`C:\w7\taskbar-pin.exe "`+explorerLink+`"`)
+		p.reg(`HKCU\Software\Microsoft\Windows\CurrentVersion\RunOnce`, "win4wine taskbar pins", command)
 	}()
 	shellprefix.WriteText(markerPath, "1\n")
 }
@@ -1085,7 +1090,8 @@ func mergeNames(old, new string) {
 }
 
 // Those that Wine has too: Windows 7's, where they are.
-var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}, "console": {"mmcndmgr"}}
+var appOverrides = map[string][]string{"data": {"msado15", "oledb32", "msdaps", "msdasql"}, "accessories": {"uiribbon"}, "console": {"mmcndmgr"},
+	"media": {"wmp"}}
 
 // appDefaults: settings of Windows 7's programs (AppDefaults\PROGRAM,
 // subkey, name, value). Command Prompt's banner and ver show the Windows
@@ -1293,6 +1299,9 @@ func eudc(p *prefix) {
 func linkPath(p *prefix, it jsonfile.Object) (string, bool) {
 	programs := `C:\ProgramData\Microsoft\Windows\Start Menu\Programs`
 	folder := strings.TrimRight(jsonfile.String(it, "destinationPath"), `\`)
+	if strings.EqualFold(folder, programs) {
+		return programs + `\` + jsonfile.String(it, "destinationName"), true
+	}
 	for _, root := range []string{programs, `C:\users\Default\AppData\Roaming\Microsoft\Windows\Start Menu\Programs`} {
 		if strings.HasPrefix(strings.ToLower(folder), strings.ToLower(root)+`\`) {
 			runes := []rune(folder)
@@ -1301,6 +1310,16 @@ func linkPath(p *prefix, it jsonfile.Object) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// programFilesX86 is PATH with %ProgramFiles(x86)% replaced (Windows Media
+// Player's item), which a prefix tool's environment may not have.
+func programFilesX86(path string) string {
+	const variable = `%ProgramFiles(x86)%`
+	if len(path) >= len(variable) && strings.EqualFold(path[:len(variable)], variable) {
+		return `C:\Program Files (x86)` + path[len(variable):]
+	}
+	return path
 }
 
 func links(p *prefix, shortcuts []any) {
@@ -1317,6 +1336,7 @@ func links(p *prefix, shortcuts []any) {
 		folder := link[:strings.LastIndex(link, `\`)]
 		target, arguments := jsonfile.String(it, "targetPath"), jsonfile.String(it, "arguments")
 		icon := jsonfile.String(it, "iconPath")
+		target, icon = programFilesX86(target), programFilesX86(icon)
 		// Windows Explorer's item opens the shell itself, so that its
 		// windows group under the item's taskbar pin as on Windows 7
 		// (C:\windows\explorer.exe is Wine's).

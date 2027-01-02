@@ -9,8 +9,8 @@ it is, and only the pixels with alpha 0 are left out, so a shadow is black.
 Change: after UpdateLayeredWindow with per-pixel alpha, the translucent black
 pixels and those with alpha below 128 are left out too, and the others are shown
 unpremultiplied, as already done for Windows 7's Start button where what is
-under it is not known. The shadow is therefore not shown at all. A click on it
-goes to the window beneath. An image that is mostly translucent, such as a
+under it is not known. The shadow is therefore not shown at all. The X server gives
+a click on it to the window beneath (dlls-external-layered-clicks). An image that is mostly translucent, such as a
 dragged icon, stays as it is.
 Evidence: Sticky Notes (also moved and resized), Paint's menu, a dragged icon,
 the Start menu, the clock and Snipping Tool in the Windows 7 session; the win
