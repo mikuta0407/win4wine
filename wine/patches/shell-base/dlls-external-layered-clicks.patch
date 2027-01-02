@@ -1,0 +1,218 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] win32u, server: Give a layered window the clicks on its faint pixels
+
+Purpose: the play controls of Windows Media Player 12 (Windows 7) take clicks
+over its video in the X11 session. They are a layered window owned by the player's, and
+its faint pixels were not shown, so the X server gave the click to the window beneath.
+Windows behavior: a window drawn with UpdateLayeredWindow gets the clicks on all its
+pixels whose alpha is not 0, and it stays above its owner.
+Wine before: win32u-external-layered-shadow leaves faint pixels out of the window's
+shape without a compositor; and the server moved the owner above a layered window when
+the owner drew with OpenGL or Vulkan beneath it.
+Change: remember which pixels have some alpha, and give a mouse event on them to the
+layered window if the window that got it is its owner; do not count a layered window as
+covering its owner.
+Evidence: play, seek, full screen and the library button over a video, five times in
+both views; the win and msg tests of user32 have no new failures.
+Scope: WIN4WINE_EXTERNAL_SHELL; the clicks only without WIN4WINE_COMPOSITED.
+---
+ dlls/win32u/message.c        |  6 +++++
+ dlls/win32u/ntuser_private.h |  1 +
+ dlls/win32u/win32u_private.h |  1 +
+ dlls/win32u/window.c         | 86 ++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++
+ server/window.c              | 13 ++++++++++
+ 5 files changed, 107 insertions(+)
+
+diff --git a/dlls/win32u/message.c b/dlls/win32u/message.c
+--- a/dlls/win32u/message.c
++++ b/dlls/win32u/message.c
+@@ -4179,6 +4179,12 @@ NTSTATUS send_hardware_message( HWND hwnd, UINT flags, const INPUT *input, LPARA
+     info.timeout  = 0;
+     info.params   = NULL;
+ 
++    if (hwnd && input->type == INPUT_MOUSE && (input->mi.dwFlags & MOUSEEVENTF_ABSOLUTE))
++    {
++        POINT pt = { input->mi.dx, input->mi.dy };
++        info.hwnd = hwnd = get_layered_hit_window( hwnd, pt );
++    }
++
+     if (input->type == INPUT_MOUSE && (input->mi.dwFlags & (MOUSEEVENTF_LEFTDOWN | MOUSEEVENTF_RIGHTDOWN)))
+         clip_fullscreen_window( hwnd, FALSE );
+ 
+diff --git a/dlls/win32u/ntuser_private.h b/dlls/win32u/ntuser_private.h
+--- a/dlls/win32u/ntuser_private.h
++++ b/dlls/win32u/ntuser_private.h
+@@ -68,6 +68,7 @@ typedef struct tagWND
+     BOOL               has_icons;     /* window's icons have been initialized */
+     HIMC               imc;           /* window's input context */
+     struct window_surface *surface;   /* Window surface if any */
++    struct hit_mask       *hit_mask;      /* win4wine: pixels that take clicks though they are not shown */
+     struct opengl_drawable *current_drawable; /* current GL client surface for this window */
+     struct opengl_drawable *unused_drawable; /* unused GL client surface for this window */
+     struct tagDIALOGINFO *dlgInfo;    /* Dialog additional info (dialogs only) */
+diff --git a/dlls/win32u/win32u_private.h b/dlls/win32u/win32u_private.h
+--- a/dlls/win32u/win32u_private.h
++++ b/dlls/win32u/win32u_private.h
+@@ -343,6 +343,7 @@ extern BOOL set_window_placement( HWND hwnd, const WINDOWPLACEMENT *wndpl, UINT
+ /* win4wine: WM_WINE_SETWINDOWPLACEMENT from the foreground process */
+ #define PLACE_FOREGROUND 0x0100
+ extern HWND window_from_point( HWND hwnd, POINT pt, INT *hittest, BOOL send_nchittest );
++extern HWND get_layered_hit_window( HWND hwnd, POINT pt );
+ extern HWND get_shell_window(void);
+ extern HWND get_progman_window(void);
+ extern HWND get_taskman_window(void);
+diff --git a/dlls/win32u/window.c b/dlls/win32u/window.c
+--- a/dlls/win32u/window.c
++++ b/dlls/win32u/window.c
+@@ -3289,6 +3289,87 @@ static void blend_tray_background( struct window_surface *surface, const RECT *r
+     }
+ }
+ 
++/* win4wine: the pixels of a layered window that have some alpha. Windows gives it the clicks on
++ * them, also on those that leave_out_translucent_edge does not show. */
++struct hit_mask
++{
++    int width, height;
++    BYTE hit[1];
++};
++
++static LONG hit_mask_count;
++
++static void free_hit_mask( WND *win )
++{
++    if (!win->hit_mask) return;
++    free( win->hit_mask );
++    win->hit_mask = NULL;
++    InterlockedDecrement( &hit_mask_count );
++}
++
++static void save_hit_mask( HWND hwnd, struct window_surface *surface, const RECT *rect )
++{
++    char buffer[FIELD_OFFSET( BITMAPINFO, bmiColors[256] )];
++    BITMAPINFO *info = (BITMAPINFO *)buffer;
++    int x, y, width, height;
++    DWORD *color, *row;
++    WND *win;
++
++    if (!(color = window_surface_get_color( surface, info ))) return;
++    if (info->bmiHeader.biBitCount != 32) return;
++    width = info->bmiHeader.biWidth;
++    height = abs( info->bmiHeader.biHeight );
++
++    if (!(win = get_win_ptr( hwnd )) || win == WND_OTHER_PROCESS || win == WND_DESKTOP) return;
++    if (win->hit_mask && (win->hit_mask->width != width || win->hit_mask->height != height)) free_hit_mask( win );
++    if (!win->hit_mask && (win->hit_mask = calloc( 1, offsetof( struct hit_mask, hit[width * height] ))))
++    {
++        win->hit_mask->width = width;
++        win->hit_mask->height = height;
++        InterlockedIncrement( &hit_mask_count );
++    }
++    if (win->hit_mask)
++    {
++        for (y = rect->top; y < rect->bottom; y++)
++        {
++            row = color + (info->bmiHeader.biHeight < 0 ? y : height - 1 - y) * width;
++            for (x = rect->left; x < rect->right; x++) win->hit_mask->hit[y * width + x] = (row[x] >> 24) != 0;
++        }
++    }
++    release_win_ptr( win );
++}
++
++static HWND *list_children_from_point( HWND hwnd, POINT pt, UINT dpi );
++
++/* The X server gave hwnd a mouse event: does a layered window that it owns get it on Windows? */
++HWND get_layered_hit_window( HWND hwnd, POINT pt )
++{
++    HWND *list, owner, ret = hwnd;
++    WND *win;
++    int i;
++
++    if (!hit_mask_count) return hwnd;
++    if (!(list = list_children_from_point( get_desktop_window(), pt, 0 ))) return hwnd;
++
++    for (i = 0; list[i] && list[i] != hwnd && ret == hwnd; i++)
++    {
++        for (owner = get_window_relative( list[i], GW_OWNER ); owner && owner != hwnd;)
++            owner = get_window_relative( owner, GW_OWNER );
++        if (!owner) continue;
++        if (!(win = get_win_ptr( list[i] )) || win == WND_OTHER_PROCESS || win == WND_DESKTOP) continue;
++        if (win->hit_mask)
++        {
++            int x = pt.x - win->rects.window.left, y = pt.y - win->rects.window.top;
++
++            if (x >= 0 && y >= 0 && x < win->hit_mask->width && y < win->hit_mask->height &&
++                win->hit_mask->hit[y * win->hit_mask->width + x]) ret = list[i];
++        }
++        release_win_ptr( win );
++    }
++    free( list );
++    return ret;
++}
++
+ /* win4wine: another window with per-pixel alpha, on an X server without a compositor.
+  * Its shadow would be a black band: leave out the mostly transparent pixels, and the
+  * translucent black ones. An image that is mostly translucent itself, such as a dragged
+@@ -3553,7 +3634,10 @@ BOOL WINAPI NtUserUpdateLayeredWindow( HWND hwnd, HDC hdc_dst, const POINT *pts_
+         }
+         else if (ret && (flags & ULW_ALPHA) && blend && (blend->AlphaFormat & AC_SRC_ALPHA) &&
+                  win4wine_external_shell() && !getenv( "WIN4WINE_COMPOSITED" ))
++        {
++            save_hit_mask( hwnd, surface, &rect );
+             leave_out_translucent_edge( surface, &rect );
++        }
+         window_surface_unlock( surface );
+         if (overlay_bits) save_shell_overlay( tray, surface, &rect, &new_rects.window, overlay_bits );
+         free( background );
+@@ -6299,6 +6383,7 @@ static void free_window_handle( HWND hwnd )
+         }
+         SERVER_END_REQ;
+         user_unlock();
++        free_hit_mask( win );
+         free( win->pScroll );
+         free( win->text );
+         free( win );
+@@ -6500,6 +6585,7 @@ void destroy_thread_windows(void)
+ 
+         free_dce( win->dce, win->handle, &drawables );
+         set_user_handle_ptr( handle, NULL );
++        free_hit_mask( win );
+         free( win->pScroll );
+         free( win->text );
+ 
+diff --git a/server/window.c b/server/window.c
+--- a/server/window.c
++++ b/server/window.c
+@@ -35,6 +35,7 @@
+ #include "thread.h"
+ #include "process.h"
+ #include "user.h"
++#include "wine/win4wine.h"
+ #include "unicode.h"
+ 
+ /* a window property */
+@@ -3240,6 +3241,16 @@ DECL_HANDLER(get_update_region)
+ }
+ 
+ 
++static int is_owned_by( struct window *win, struct window *owner )
++{
++    while (win->owner)
++    {
++        if (win->owner == owner->handle) return 1;
++        if (!(win = get_user_object( win->owner, NTUSER_OBJ_WINDOW ))) break;
++    }
++    return 0;
++}
++
+ /* update the z order of a window so that a given rectangle is fully visible */
+ DECL_HANDLER(update_window_zorder)
+ {
+@@ -3254,6 +3265,8 @@ DECL_HANDLER(update_window_zorder)
+         if (!(ptr->style & WS_VISIBLE)) continue;
+         if (ptr->ex_style & WS_EX_TRANSPARENT) continue;
+         if (ptr->is_layered && (ptr->layered_flags & LWA_COLORKEY)) continue;
++        /* win4wine: a layered window stays above its owner, which shows through it */
++        if ((ptr->ex_style & WS_EX_LAYERED) && is_owned_by( ptr, win ) && win4wine_external_shell()) continue;
+         tmp = rect;
+         map_dpi_rect( win, &tmp, get_window_dpi( win->parent ), get_window_dpi( win ) );
+         if (!intersect_rect( &tmp, &tmp, &ptr->visible_rect )) continue;

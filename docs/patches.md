@@ -172,6 +172,15 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `urlmon-filter-release` | urlmon: 読み込みが終わったら MIME フィルターを解放する。前はフィルターと読み込みのオブジェクトが互いを参照したまま残り、ファイルも開いたままだった。XP はアイコンを隠したデスクトップの壁紙を変えるとき、Desktop.htt を共有なしで開いて書き直すので、失敗して前の壁紙のままだった（`tests/mime-filter.c`） | すべて（MIME フィルターを通す読み込みだけ） |
 | `urlmon-read-reference` | urlmon: 読み込みの途中で別のスレッドが Terminate を呼んでも、参照の数を合わせる。前は Read が持っていない参照を 1 つ解放し、使用中のオブジェクトが消えた。XP の「画面のプロパティ」で JPEG の壁紙を選ぶと、ときどき落ちた（`tests/read-terminate.c`） | すべて |
 | `ole32-drag-scroll-effect` | ole32: ドラッグ中にドロップ先が返す `DROPEFFECT_SCROLL` を、許されない効果と一緒に消さない。実 XP SP3 で測った挙動と同じ。XP のデスクトップは「移動＋スクロール」を返し、ごみ箱は「リンク」だけを許すので、前はごみ箱だけデスクトップの上で動かせなかった（`tests/drop-effects.c`） | すべて（ドロップ先がスクロールを返すドラッグだけ） |
+| `include-audio-property-keys` | include: 音声のプロパティ キー（`PKEY_Audio_*`）のうち 6 つの識別子の間違いを直す | なし |
+| `dlls-media-player-exports` | mf・mfplat・uxtheme・crypt32・iphlpapi・ws2_32: Windows 7 の Windows Media Player 12 が使う、足りなかった関数（`CreateNamedPropertyStore`、`MFCreatePMPMediaSession`、`NotifyStableUnicastIpAddressTable` など）。保護されたコンテンツは再生しない | なし（無かったものを足すだけ） |
+| `mf-media-property-handlers` | mf: 音楽と動画のファイル（ASF・MP3・MPEG-4・AVI・WAV）のプロパティ ハンドラー。タイトル、アーティスト、長さなどを、Windows 7 と同じクラスと型で返す（読むだけ。`tests/media-tags.c`）。Windows Media Player のライブラリと、Windows 7 のフォルダーの列に出る。MPEG-2 と ADTS は無い | なし |
+| `wmvcore-metadata-editor` | wmvcore: `WMCreateEditor`（`IWMMetadataEditor2`、`IWMHeaderInfo3`）。ASF と MP3 の属性を読む（書けない）。前はスタブで、Windows Media Player 12 がファイルをライブラリに入れなかった | なし |
+| `dlls-version-resource-of-mui-file` | kernelbase・ntdll: MUI ファイルのあるファイルのバージョン情報で、文字列は MUI から、数字はファイル自身から取る。`RT_VERSION` の `FindResource` は MUI を先に見ない（どちらも Windows 7 で測定。`tests/media-tags.c`） | なし |
+| `jscript-add-scriptlet` | jscript: `IActiveScriptParse::AddScriptlet`。コードを関数にして、項目のイベントにつなぐ。Windows Media Player 12 のボタンと画面の切り替えがこれで動く | なし |
+| `jscript-semicolon-before-else` | jscript: `if (a) {…}; else …` を受け付ける（Windows 7 で測定。`tests/jscript-semicolon-else.js`）。ES5 のモードでは前と同じくエラー | なし |
+| `quartz-graph-services` | quartz: フィルター グラフの `IRegisterServiceProvider` と `IServiceProvider`。Windows Media Player 12 の動画に要る | なし |
+| `evr-player-services` | evr: `MFCreateVideoPresenter2`、`MR_VIDEO_MIXER_SERVICE`、プレゼンターのイベントをグラフへ渡す、`EC_VIDEO_SIZE_CHANGED`、ほかのアパートメントからの利用、`SetVideoPosition` の大きさに合わせた描画（前は窓を渡したときの大きさのままで、ぼやけた）。Windows Media Player 12 の動画に要る | なし |
 
 ### `shell-base`: 外部シェルの基盤
 
@@ -224,6 +233,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `server-external-last-press-foreground` | server: シェルのセッションで、最後のキーかボタンを受け取ったプロセスは、その後 10 秒間、前面の窓を変えられる（Windows の SetForegroundWindow の決まり）。もう開いているフォルダーを「ファイル名を指定して実行」やスタート メニューから開き直しても、前に出てこなかった。デスクトップの窓は除く（LunaticOS L0057） | あり |
 | `user32-wineboot-external-ask-before-session-end` | user32、wineboot: ログオフ・終了・再起動の前に、画面を残したままアプリに `WM_QUERYENDSESSION` で尋ねる。保存の確認が前に出て（最小化した窓は戻す）、「キャンセル」でセッションが続く。全部のアプリが応じてから、要求をセッションに知らせる。応答しないプログラムには「待機中」を窓の題名つきで出す。シェルとセッション自身の道具には尋ねない。前はすぐにログオフの画面で覆い、保存していない文書が確認なしで失われた | `WIN4WINE_SESSION_REQUEST` |
 | `wineboot-no-update-window` | wineboot: 環境変数 `WIN4WINE_NO_UPDATE_WINDOW` があると「Wine 設定を更新しています」の窓を出さない。更新後の最初のログインで「ようこそ」の上に出ていた。待ち受け画面のあるセッションが設定する | 環境変数があるとき |
+| `dlls-external-layered-clicks` | win32u・server: 半透明のレイヤード ウィンドウの薄い画素も、そのウィンドウがクリックを受け取る（アルファが 0 でない画素。Windows と同じ）。コンポジターの無い X では `win32u-external-layered-shadow` が薄い画素を出さないので、クリックが所有者の窓に渡っていた。重なっているレイヤード ウィンドウを、所有者を隠すものとして数えない。Windows 7 の Windows Media Player で、動画の上の再生ボタンとシークがこれで効く | あり |
 
 ### `display`: bridge、X11、Wayland、複数モニター
 

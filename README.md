@@ -121,7 +121,7 @@ Every shell works with Japanese and English media.
 
 **Windows applications**
 - Wine 11.0 (WoW64) runs 32-bit and 64-bit applications; their shortcuts go into the Start menu
-- Windows Media Player in XP and Windows 2000 plays music and video (MP3, WMV, AVI, MPEG)
+- Windows Media Player in XP, Windows 7 and Windows 2000 plays music and video (MP3, WMV, AVI, MPEG)
 - Windows 7's own programs work, such as Sticky Notes, the Snipping Tool and Paint
 
 **Also**
