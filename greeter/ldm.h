@@ -49,8 +49,9 @@ gboolean ldm_can_suspend(void);
 void ldm_suspend(void);
 gboolean ldm_can_hibernate(void);
 void ldm_hibernate(void);
-void ldm_shutdown(void);
-void ldm_restart(void);
+/* FALSE when the system refuses, for example while someone else is logged on. */
+gboolean ldm_shutdown(void);
+gboolean ldm_restart(void);
 
 /* The session to start for a user: the one they last used (SAVED), or the
  * greeter's own (DEFAULT_SESSION, LightDM's user-session; may be NULL).

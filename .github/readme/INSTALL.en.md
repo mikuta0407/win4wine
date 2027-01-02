@@ -162,6 +162,8 @@ scripts/setup.sh --shell reactos --theme lautus        # another ReactOS theme
 | `--theme NAME` | the theme<br>XP: `luna` (default), `classic`<br>Windows 7: `basic` (default), `classic`<br>ReactOS: `classic` (default), `lautus`, `lunar`, `mizu` |
 | `--dpi N` | the screen's DPI: 96 (normal), 120 and so on, from 19 to 480 |
 | `--font-smoothing NAME` | font smoothing (XP only): `standard` (default), `cleartype` |
+| `--classic-logon` / `--no-classic-logon` | the classic logon in place of the Welcome screen / the Welcome screen again (XP only; [details](../../docs/xp-classic-boot.md)) |
+| `--boot-screen` / `--no-boot-screen` | install XP's startup and shutdown screens for Plymouth / go back (XP only; rebuilds the initramfs) |
 | `--all-users` | install XP's X11 session for all users ([details](setup.en.md#installing-for-all-users-xp)). Later runs without it keep it so |
 | `--this-user-only` | go back from `--all-users` to an installation for yourself |
 | `--lang ja\|en` | ReactOS's language (your system's without this option) |
@@ -186,6 +188,8 @@ If that does not help, please open an [issue](https://github.com/win4wine/win4wi
 
    ```sh
    cd ~/win4wine
+   # Put the boot screen back (if you used --boot-screen)
+   boot/install.sh --remove
    # Put the login screen back
    greeter/install.sh --remove
    # Remove the sessions
@@ -196,6 +200,8 @@ If that does not help, please open an [issue](https://github.com/win4wine/win4wi
    sudo .local/bridge/samba-setup --undo
    sudo .local/bridge/account-setup --undo
    sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf
+   # Remove the login screen's pictures
+   sudo rm -rf /var/lib/win4wine/pictures
    # Remove the installation for all users
    sudo rm -rf /opt/win4wine /opt/win4wine-2*
    sudo rm -f /usr/local/bin/win4wine-wine

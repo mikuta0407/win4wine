@@ -18,8 +18,17 @@ void xwin_show(Display *d, Window window, cairo_surface_t *surface);
  *
  * The display manager keeps the X server for the session, so the screen shows
  * this image instead of black until the session draws. The previous image set
- * this way is freed first, as Esetroot does. */
-void xwin_set_root_background(Display *d, cairo_surface_t *surface);
+ * this way is freed first, as Esetroot does. So a client does this only once; the
+ * pixmap returned can be drawn on later. */
+Pixmap xwin_set_root_background(Display *d, cairo_surface_t *surface);
+
+/* Where the moving strip of XP's status dialog is on the screen: greeter/last-picture.c, which keeps the
+ * picture after the X server, goes on moving it. */
+#define XWIN_STRIP "_WIN4WINE_STRIP"
+void xwin_note_strip(Display *d, int x, int y);
+/* On the root window: the user dragged the logon screen's status dialog, before the session's splash was there.
+ * Its place, where in it the pointer holds it, and whether it still does. */
+#define XWIN_DIALOG "_WIN4WINE_DIALOG"
 /* A window over the whole screen that no window manager handles, not yet mapped. */
 Window xwin_cover(Display *d, long event_mask, int *width, int *height);
 

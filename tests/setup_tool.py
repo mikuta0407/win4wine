@@ -301,6 +301,30 @@ class SetupTool(unittest.TestCase):
         self.tool('switch', 'shell=win2k', XDG_SESSION_TYPE='wayland')
         self.assertEqual((self.system / 'etc/win4wine/login-session').read_text(), 'win2k-shell\n')
 
+    def test_switch_keeps_lightdm_settings(self):
+        """What greeter/install.sh and the user have in LightDM's file beside the screen and the session stays."""
+        self.greeters()
+        rest = ('xserver-command=/usr/local/libexec/win4wine-last-picture --x-server -background none\n'
+                'display-setup-script=/usr/local/libexec/win4wine-last-picture --display\n'
+                'session-cleanup-script=/usr/local/libexec/win4wine-last-picture\n')
+        other = '[LightDM]\nlog-directory=/var/log/lightdm\n'
+        new = '[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=%s\n'
+        seat = self.system / 'etc/lightdm/lightdm.conf.d/95-xp-greeter.conf'
+        for before, after in (
+                (new % 'xp-shell' + rest, new + rest),
+                (new % 'xp-shell' + rest.rstrip('\n'), new + rest),
+                (other + '[Seat:*]\n' + rest + 'greeter-session=xp-greeter\n', other + new + rest),
+                (other, other + new),
+                ('', new)):
+            seat.write_text(before)
+            for shell in ('win2k', 'xp', 'xp'):
+                self.assertNotIn('error', self.tool('switch', f'shell={shell}'))
+                self.assertEqual(seat.read_text(), after % f'{shell}-shell', before)
+        # One that it cannot read whole stays as it is.
+        seat.write_text(new % 'xp-shell' + '#' * 20000)
+        self.assertIn('error', self.tool('switch', 'shell=win2k'))
+        self.assertEqual(seat.read_text(), new % 'xp-shell' + '#' * 20000)
+
     def test_switch_display(self):
         """The same shell on X11 or Wayland, asked for by name."""
         self.greeters()

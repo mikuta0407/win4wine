@@ -262,9 +262,47 @@ static bool put(const char *path, const char *text)
     return false;
 }
 
+/* LightDM's file as it is, with win4wine's screen and SESSION in [Seat:*]: the
+ * other lines are those of greeter/install.sh (last-picture) or the user's. */
+static bool seat_with(const char *session, char *text, size_t size)
+{
+    char full[4096], old[16384];
+    snprintf(full, sizeof(full), "%s" SEAT, root);
+    FILE *file = fopen(full, "re");
+    if (!file)
+        return false;
+    size_t length = fread(old, 1, sizeof(old), file);
+    bool ok = !ferror(file);
+    fclose(file);
+    if (!ok)
+        return false;
+    if (length == sizeof(old)) {
+        errno = EFBIG;
+        return false;
+    }
+    old[length] = 0;
+    FILE *out = fmemopen(text, size, "w");
+    if (!out)
+        return false;
+    bool done = false;
+    char *rest = old, *line;
+    while ((line = strsep(&rest, "\n"))) {
+        if (!strncmp(line, "greeter-session=", 16) || !strncmp(line, "user-session=", 13) || (!rest && !*line))
+            continue;
+        fprintf(out, "%s\n", line);
+        if (!done && !strcmp(line, "[Seat:*]")) {
+            fprintf(out, "greeter-session=win4wine-greeter\nuser-session=%s\n", session);
+            done = true;
+        }
+    }
+    if (!done)
+        fprintf(out, "[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=%s\n", session);
+    return !fclose(out);
+}
+
 static int login_screen(const char *session)
 {
-    char base[64], path[256], text[4096];
+    char base[64], path[256], text[4096], seat[17000];
     const char *greeter = NULL;
     snprintf(base, sizeof(base), "%s", session);
     size_t length = strlen(base);
@@ -283,6 +321,8 @@ static int login_screen(const char *session)
     }
     if (!exists(SEAT))
         return 0; /* another login screen, which has its own list of sessions */
+    if (!seat_with(session, seat, sizeof(seat)))
+        return fail(SEAT);
     snprintf(text, sizeof(text), "%s\n", session);
     if (!put("/etc/win4wine/login-session", text))
         return fail("/etc/win4wine/login-session");
@@ -304,8 +344,7 @@ static int login_screen(const char *session)
             return fail(path);
     }
     /* What LightDM reads when it starts. */
-    snprintf(text, sizeof(text), "[Seat:*]\ngreeter-session=win4wine-greeter\nuser-session=%s\n", session);
-    return put(SEAT, text) ? 0 : fail(SEAT);
+    return put(SEAT, seat) ? 0 : fail(SEAT);
 }
 
 int main(int argc, char **argv)

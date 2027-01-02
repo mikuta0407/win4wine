@@ -1,11 +1,15 @@
 /* What the logon screens share (greeter.h). */
 #include "greeter.h"
 
+#include <fcntl.h>
 #include <glib-unix.h>
+#include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <X11/Xlib.h>
 #include <X11/keysym.h>
 
@@ -18,6 +22,7 @@
 int width, height;
 const LdmUser *accounts;
 int account_count;
+unsigned int pointer_state;
 gboolean waiting;
 
 static const GreeterScreen *screen;
@@ -130,6 +135,7 @@ static gboolean on_x(gint fd, GIOCondition condition, gpointer unused)
                 XDefineCursor(d, window, cursors[hand]);
             }
         } else if (e.type == ButtonPress && e.xbutton.button == 1) {
+            pointer_state = e.xbutton.state;
             screen->press(e.xbutton.x, e.xbutton.y);
             if (screen->held && !held_timer)
                 held_timer = g_timeout_add(HELD_FIRST, held, GINT_TO_POINTER(TRUE));
@@ -199,6 +205,30 @@ void log_message(const char *text, void *data)
     log_line("message: %s", text);
 }
 
+gboolean no_password_yet(const char *user)
+{
+    /* For tests, with LightDM's stand-in only: another folder than /etc. */
+    const char *etc = g_getenv("WIN4WINE_GREETER_FAKE") ? g_getenv("WIN4WINE_GREETER_ETC") : NULL;
+    char *list = g_build_filename(etc ? etc : "/etc", "win4wine/no-password-yet", NULL);
+    char *shadow = g_build_filename(etc ? etc : "/etc", "shadow", NULL), *text = NULL;
+    struct stat listed, changed;
+    gboolean found = FALSE;
+
+    /* A password set without the root helper is newer than its list. */
+    if (user && !stat(list, &listed) && !stat(shadow, &changed) &&
+        (listed.st_mtim.tv_sec > changed.st_mtim.tv_sec ||
+         (listed.st_mtim.tv_sec == changed.st_mtim.tv_sec && listed.st_mtim.tv_nsec >= changed.st_mtim.tv_nsec)) &&
+        g_file_get_contents(list, &text, NULL, NULL)) {
+        char **names = g_strsplit(text, "\n", -1);
+        found = *user && g_strv_contains((const char *const *)names, user);
+        g_strfreev(names);
+    }
+    g_free(text);
+    g_free(shadow);
+    g_free(list);
+    return found;
+}
+
 char *session_of(const char *user)
 {
     const char *saved = NULL;
@@ -229,7 +259,82 @@ void leave_behind(cairo_surface_t *surface)
     cairo_surface_destroy(surface);
 }
 
+/* The X server ends this program before that. */
+static void stay(int number)
+{
+    (void)number;
+    alarm(30);
+}
+
+static gboolean (*power_command)(void);
+static void (*power_refused)(void);
+
+static gboolean go_on(void *data)
+{
+    (void)data;
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGHUP, SIG_DFL);
+    log_line("the system refused to go off");
+    power_refused();
+    refresh();
+    draw();
+    return G_SOURCE_REMOVE;
+}
+
+/* LightDM's library waits for logind's answer: the screen goes on meanwhile. */
+static void *ask_power_off(void *data)
+{
+    (void)data;
+    if (!power_command())
+        g_idle_add(go_on, NULL);
+    return NULL;
+}
+
+void stay_until_off(cairo_surface_t *surface, gboolean (*command)(void), void (*refused)(void))
+{
+    /* LightDM would end the X server, and the text console show, as soon as this program goes. */
+    leave_behind(surface);
+    signal(SIGTERM, stay);
+    signal(SIGHUP, SIG_IGN);
+    power_command = command;
+    power_refused = refused;
+    g_thread_unref(g_thread_new("power off", ask_power_off, NULL));
+}
+
 /* ---- the start ------------------------------------------------------------------------------ */
+
+#define OLD_DISPLAY "WIN4WINE_GREETER_DISPLAY"   /* the connection that become left open */
+
+static void close_old_display(void)
+{
+    const char *old = g_getenv(OLD_DISPLAY);
+    if (old && atoi(old) > 2)
+        close(atoi(old));
+    g_unsetenv(OLD_DISPLAY);
+}
+
+/* The usual greeter, which the window of the program before this one must not cover. */
+static void fall_back(const char *reason)
+{
+    close_old_display();
+    ldm_fallback(screen->name, screen->config, reason);
+}
+
+void become(char *const command[])
+{
+    int connection = ConnectionNumber(d), flags = fcntl(connection, F_GETFD);
+    char *number = g_strdup_printf("%d", connection);
+    if (ldm_in_authentication())
+        ldm_cancel();
+    XSync(d, False);
+    fcntl(connection, F_SETFD, flags & ~FD_CLOEXEC);
+    g_setenv(OLD_DISPLAY, number, TRUE);
+    execv(command[0], command);
+    log_line("cannot start %s", command[0]);
+    fcntl(connection, F_SETFD, flags);
+    g_unsetenv(OLD_DISPLAY);
+    g_free(number);
+}
 
 int greeter_run(const GreeterScreen *given_screen, int argc, char **argv)
 {
@@ -260,7 +365,7 @@ int greeter_run(const GreeterScreen *given_screen, int argc, char **argv)
     if (!root || !screen->open(root, config, cache, &problem)) {
         char *reason = problem ? g_strdup_printf("%s (%s)", screen->unavailable, problem)
                                : g_strdup_printf("%s (%s is missing)", screen->unavailable, screen->config);
-        ldm_fallback(screen->name, screen->config, reason);
+        fall_back(reason);
     }
     /* The shell's cursors (greeter/cursors.c), for this window and the root. */
     if (!theme)
@@ -273,19 +378,19 @@ int greeter_run(const GreeterScreen *given_screen, int argc, char **argv)
     g_free(arrow);
 
     if (!(d = xwin_open()))
-        ldm_fallback(screen->name, screen->config, "cannot start (no display)");
+        fall_back("cannot start (no display)");
     /* Before LightDM's connection is used, the usual greeter can still take over. */
     if (!screen->needs_users)
         ldm_allow_no_users();
     if (!ldm_open(&screen->ldm, NULL, &problem)) {
         char *reason = g_strdup_printf("cannot start (%s)", problem);
-        ldm_fallback(screen->name, screen->config, reason);
+        fall_back(reason);
     }
     /* A request the server refuses (the focus for a window not yet shown) ends nothing. */
     XSetErrorHandler(xwin_ignore_error);
     accounts = ldm_users(&account_count);
     if (screen->needs_users && !account_count)
-        ldm_fallback(screen->name, screen->config, "cannot start (LightDM lists no users)");
+        fall_back("cannot start (LightDM lists no users)");
     screen->begin();
 
     window = xwin_cover(d, KeyPressMask | KeyReleaseMask | ButtonPressMask | ButtonReleaseMask |
@@ -298,7 +403,8 @@ int greeter_run(const GreeterScreen *given_screen, int argc, char **argv)
     draw();
     XMapRaised(d, window);
     XSetInputFocus(d, window, RevertToPointerRoot, CurrentTime);
-    XFlush(d);
+    XSync(d, False);
+    close_old_display();
 
     g_unix_fd_add(ConnectionNumber(d), G_IO_IN | G_IO_HUP | G_IO_ERR, on_x, NULL);
     g_timeout_add(CARET_BLINK, blink, NULL);
