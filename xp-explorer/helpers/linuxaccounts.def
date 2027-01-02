@@ -4,6 +4,7 @@ EXPORTS
     AccountProviderUserGetInfo@12
     AccountProviderUserAdd@12
     AccountProviderUserDel@4
+    AccountProviderUserDelFiles@4
     AccountProviderUserSetInfo@16
     AccountProviderUserGetLocalGroups@28
     AccountProviderLocalGroupEnum@24

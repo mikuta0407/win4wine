@@ -5,7 +5,8 @@
  *
  * STATE is a JSON object: "users" [[name, display, picture or null, note]],
  * "mode" (list, logon, welcome, status), "hover", "selected" (an index or
- * null), "scroll" (pixels), "show" (scroll to the selected account), "password", "prompt", "error", "status", "power", "power_hover",
+ * null), "scroll" (pixels), "show" (scroll to the selected account), "password", "prompt", "error" (with "error_title" and "error_text"
+ * for another balloon than the wrong password's), "status", "power", "power_hover",
  * "dialog", "dialog_hover", "dialog_pressed", "dialog_focus" (standby, off,
  * restart, cancel or null), "tooltip" [button, x, y], "can_standby", "can_hibernate", "shift", "caret",
  * "fade", "status_string" (winlogon's string of that number as "status"); what is left out is as a new screen has it. With "points" [[x, y]]
@@ -70,8 +71,11 @@ int main(int argc, char **argv)
     if (json_truthy(state, "show", FALSE))
         welcome_show_user(s, width, height, s->selected);
     g_string_assign(s->password, json_str(state, "password", ""));
+    s->caret_at = (int)g_utf8_strlen(s->password->str, -1);   /* as after typing it */
     s->prompt = json_truthy(state, "prompt", TRUE);
     s->error = json_truthy(state, "error", FALSE);
+    s->error_title = json_str(state, "error_title", NULL);
+    s->error_text = json_str(state, "error_text", NULL);
     welcome_set_status(s, json_str(state, "status", ""));
     Json *number = json_get(state, "status_string");
     if (number && number->type == J_NUMBER) {

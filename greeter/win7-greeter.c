@@ -58,7 +58,10 @@ static void on_complete(void *data)
         return;
     }
     /* LogonUI: "The user name or password is incorrect." with OK, the password cleared. */
-    char *text = w7_string(screen->assets, W7_IDS_WRONG);
+    gboolean japanese = w7_japanese(screen->assets);
+    char *text = no_password_yet(screen->user)
+                     ? g_strconcat(NO_PASSWORD_TITLE(japanese), " ", NO_PASSWORD_TEXT(japanese), NULL)
+                     : w7_string(screen->assets, W7_IDS_WRONG);
     screen->busy = FALSE;
     w7_set_message(screen, text);
     g_free(text);

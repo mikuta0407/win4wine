@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=Win4Wine XP
+Description=XP's startup and shutdown screens, from your own Windows files
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/win4wine-xp
+ScriptFile=/usr/share/plymouth/themes/win4wine-xp/win4wine-xp.script

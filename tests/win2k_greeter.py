@@ -45,6 +45,7 @@ SIZE = (1024, 768)
 OK, CANCEL = 1, 2
 SHUTDOWN, USERNAME, PASSWORD, DOMAIN, DIALUP, OPTIONS = 1501, 1502, 1503, 1504, 1505, 1514
 ACTION = 2201
+HELP = 2410  # the welcome dialog's link
 LOCK, LOGOFF, SHUTDOWN_DIALOG, CHANGE_PASSWORD, TASK_MANAGER = range(1800, 1805)
 WRONG = [1501, 1505]  # msgina's "Logon Message" and the message of a wrong password
 
@@ -65,7 +66,7 @@ class Layout(unittest.TestCase):
     def test_pages(self):
         # The frames' outer rectangles at 1024x768 in Japanese, as in the PR's pictures (the
         # locked and unlock dialogs are inferred: no Windows 2000 was at hand to measure them).
-        expected = {'welcome': [269, 185, 486, 213], 'logon': [269, 182, 486, 221],
+        expected = {'welcome': [269, 185, 486, 213], 'logon': [269, None, 486, 221],   # its top: below
                     'shutdown': [269, 170, 486, 257], 'locked': [269, 182, 486, 222],
                     'unlock': [269, 161, 486, 283], 'security': [269, 162, 486, 281],
                     'logoff': [344, 217, 335, 115]}
@@ -74,7 +75,7 @@ class Layout(unittest.TestCase):
                 name = f'{LANG}-{page}.png'
                 info = render(Path(directory) / name, page=page, user='user', domain='HOST')
                 if LANG == 'ja':
-                    self.assertEqual(info['outer'], outer, page)
+                    self.assertEqual([a if b is not None else b for a, b in zip(info['outer'], outer)], outer, page)
                     self.assertEqual(info['base'], [7, 12], 'MS UI Gothic 9 pt')
                 x, y = info['outer'][:2]
                 self.assertEqual(info['client'], [x + 3, y + 22], page)
@@ -82,6 +83,8 @@ class Layout(unittest.TestCase):
             info = render(Path(directory) / 'expanded.png', page='logon', expanded=True)
             keep(Path(directory) / 'expanded.png', f'{LANG}-logon-expanded.png')
             self.assertEqual(info['tab'], [USERNAME, PASSWORD, DIALUP, OK, SHUTDOWN, OPTIONS])
+            # Options does not move the dialog (measured on Windows 2000 SP4 in English).
+            self.assertEqual(info['outer'][:3], render(Path(directory) / 'a.png', page='logon')['outer'][:3])
             self.assertEqual(render(Path(directory) / 'a.png', page='logon')['tab'], [USERNAME, PASSWORD, OK, OPTIONS])
             self.assertEqual(render(Path(directory) / 'a.png', page='security')['tab'],
                              [LOCK, LOGOFF, SHUTDOWN_DIALOG, CHANGE_PASSWORD, TASK_MANAGER, CANCEL])
@@ -99,7 +102,7 @@ class Layout(unittest.TestCase):
             x, y, w, h = info['outer']
             beside = [[x + w + 2, row] for row in range(y, y + h)]
             self.assertEqual(set(render(Path(directory) / 'a.png', page='logon', points=beside)['hits']), {0})
-            self.assertEqual(set(render(Path(directory) / 'a.png', page='welcome', points=points)['hits']), {0})
+            self.assertEqual(set(render(Path(directory) / 'a.png', page='welcome', points=points)['hits']), {0, HELP})
             self.assertEqual(set(render(Path(directory) / 'a.png', page='none', points=points)['hits']), {0})
 
     def test_without_the_files(self):
@@ -128,9 +131,6 @@ class Programs(unittest.TestCase):
                 self.run_program('w2k-splash', 'logon', '--assets', str(ASSETS), '--lang', LANG, '--render', str(path),
                                  '--size', '1024x768', '--word', word)
                 pictures.append(path)
-            # The empty status dialog under the greeter's session start is the splash's without its line.
-            empty = Path(directory) / 'status.png'
-            render(empty, page='status', line='')
             for page in ('security', 'logoff', 'shutdown'):
                 path = Path(directory) / f'security-{page}.png'
                 self.run_program('win2k-security', '--assets', str(ASSETS), '--lang', LANG, '--render', str(path),
@@ -157,6 +157,19 @@ class Programs(unittest.TestCase):
                 keep(path, f'{LANG}-{path.name}')
             # The splash's lines differ; the dialogs around them do not.
             self.assertEqual(len({p.read_bytes() for p in pictures[:4]}), 4)
+
+    def test_the_users_desktop(self):
+        """It is behind the status dialog until the settings are saved (seen on Windows 2000 SP4)."""
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'user.reg').write_text(
+                'WINE REGISTRY Version 2\n\n[Control Panel\\\\Colors] 1\n"Background"="200 30 40"\n')
+            for word, color in (('logon', (200, 30, 40)), ('logoff', (200, 30, 40)), ('saving', (200, 30, 40)),
+                                ('shutdown', (58, 110, 165))):
+                path = Path(directory) / f'{word}.png'
+                subprocess.run([str(BRIDGE / 'w2k-splash'), 'logon', '--assets', str(ASSETS), '--lang', LANG, '--render',
+                                str(path), '--size', '640x480', '--word', word], check=True, timeout=60,
+                               env=dict(os.environ, HOME=directory, WINEPREFIX=directory))
+                self.assertEqual(tuple(screens.pixels(path)[0][:3]), color, word)
 
     def test_splash_without_the_files(self):
         with tempfile.TemporaryDirectory() as home:
@@ -193,19 +206,27 @@ class Greeter(screens.Greeter):
         blinking = state.get('focus') in (USERNAME, PASSWORD, 1953, 1954)
         self.compare(name, state, blinking)
 
+    def place(self, **state):
+        return render(self.dir / 'g.png', **state)['outer'][:2]
+
+    def from_place_of(self, other, **state):
+        """STATE's way from its first place to the dialog of the state OTHER: "moved"."""
+        return [a - b for a, b in zip(self.place(**other), self.place(**state))]
+
     def test_passwords(self):
         self.start()
         # msgina's logon dialog at once (no Ctrl+Alt+Delete by default), LightDM's first user.
         self.check('logon', page='logon', user='anna', focus=PASSWORD)
         self.xdo('type', 'wrong')
         self.xdo('key', 'BackSpace')
-        self.check('typed', page='logon', user='anna', focus=PASSWORD, password='wron')
+        self.check('typed', page='logon', user='anna', focus=PASSWORD, password='wron', typed=True)
         self.xdo('key', 'Return')
         time.sleep(0.5)
-        # msgina's message box; the password is cleared.
-        self.check('message', page='logon', user='anna', focus=PASSWORD, message_strings=WRONG)
+        # msgina's message box; the dialog behind it is disabled, and keeps the password until it is closed.
+        behind = dict(page='logon', user='anna', focus=PASSWORD, password='wron', authenticating=True)
+        self.check('message', **behind, message_strings=WRONG)
         self.xdo('type', 'x')  # nothing under the message
-        self.check('message-still', page='logon', user='anna', focus=PASSWORD, message_strings=WRONG)
+        self.check('message-still', **behind, message_strings=WRONG)
         self.xdo('key', 'Return')
         self.check('again', page='logon', user='anna', focus=PASSWORD)
         self.xdo('type', 'apw')
@@ -216,9 +237,42 @@ class Greeter(screens.Greeter):
         self.xdo('mouseup', 1)
         self.assertEqual(self.greeter.wait(timeout=10), 0)
         self.logged(['session anna win2k-shell-wayland'])
-        # msgina's empty status dialog stays on the root window for the splash.
+        # msgina's status dialog stays on the root window, moving, until the splash goes on with the same one.
         self.assertIn('ESETROOT_PMAP_ID(PIXMAP)', self.tool('xprop', '-root'))
-        self.check('status', page='status', line='')
+        splash = self.dir / 'splash.png'
+        subprocess.run([str(BRIDGE / 'w2k-splash'), 'logon', '--assets', str(ASSETS), '--lang', LANG, '--render',
+                        str(splash), '--size', '%dx%d' % SIZE, '--word', 'logon'],
+                       check=True, timeout=60,
+                       env=dict({k: v for k, v in os.environ.items() if k != 'WINEPREFIX'}, HOME=str(self.dir)))
+        self.moving('status', splash, render(self.dir / 'g.png', page='status', line='')['strip'])
+
+    def moving(self, name, expected, strip):
+        """The screen is the picture EXPECTED, but for the rows of the moving STRIP."""
+        _, y, _, h = strip
+        first, second = [screens.pixels(self.shown(f'{name}-{i}')) for i in range(2)]
+        wanted = screens.pixels(expected)
+        for got in (first, second):
+            self.assertEqual([i for i, row in enumerate(got) if row != wanted[i] and not y <= i < y + h], [], name)
+        self.assertNotEqual(first[y:y + h], second[y:y + h], f'{name}: the strip stands still')
+
+    def test_checking_the_password(self):
+        # The disabled dialog's strip moves during the check (seen on Windows 2000 SP4).
+        self.fake['check_ms'] = '4000'
+        self.start()
+        self.check('logon', page='logon', user='anna', focus=PASSWORD)
+        self.xdo('type', 'apw')
+        self.xdo('key', 'Return')
+        time.sleep(0.3)
+        behind = self.dir / 'behind.png'
+        state = dict(page='logon', user='anna', domain=self.host, can_sleep=True, focus=PASSWORD, password='apw',
+                     authenticating=True, caret=False)
+        render(behind, **state)
+        # The strip is under the banner: where two moments differ.
+        first, second = [screens.pixels(self.shown(f'checking-{i}')) for i in range(2)]
+        rows = [i for i, row in enumerate(first) if row != second[i]]
+        self.assertTrue(rows and rows[-1] - rows[0] < 5, rows)
+        self.moving('checking', behind, [0, rows[0] - 2, 0, 9])
+        self.assertEqual(self.greeter.wait(timeout=10), 0)
 
     def test_ctrl_alt_delete_and_the_keyboard(self):
         self.start('--ctrl-alt-del', select='ben')
@@ -227,9 +281,16 @@ class Greeter(screens.Greeter):
         self.xdo('click', 1)
         self.check('still', page='welcome', user='ben')
         self.xdo('key', 'ctrl+alt+Delete')
-        self.check('logon', page='logon', user='ben', focus=PASSWORD)
+        moved = self.from_place_of(dict(page='welcome'), page='logon')   # where the welcome dialog was
+        # Cancel goes back (seen on Windows 2000 SP4).
+        logon = dict(page='logon', user='ben', focus=PASSWORD, moved=moved, can_cancel=True)
+        self.check('logon', **logon)
+        self.xdo('key', 'Escape')
+        self.check('back', page='welcome', user='ben')
+        self.xdo('key', 'ctrl+alt+Delete')
+        self.check('logon-again', **logon)
         self.xdo('key', 'shift+Tab')
-        self.check('name', page='logon', user='ben', focus=USERNAME)
+        self.check('name', **dict(logon, focus=USERNAME))
         for _ in range(3):
             self.xdo('key', 'BackSpace')
         self.xdo('type', 'anna')
@@ -238,6 +299,29 @@ class Greeter(screens.Greeter):
         self.xdo('key', 'Return')
         self.assertEqual(self.greeter.wait(timeout=10), 0)
         self.logged(['session anna win2k-shell-wayland'])
+
+    def test_logon_help(self):
+        """The welcome dialog's link (seen on Windows 2000 SP4)."""
+        self.start('--ctrl-alt-del')
+        self.check('welcome', page='welcome', user='anna')
+        self.xdo('key', 'Return')
+        shots = [screens.pixels(self.shown(f'help-{i}')) for i in range(6)]
+        self.assertTrue(any(shot != shots[0] for shot in shots[1:]))   # the keys are pressed
+        place = render(self.dir / 'help.png', page='help', under='welcome', user='anna')
+        self.assertEqual(place['tab'], [OK])
+        drawn = screens.pixels(self.dir / 'help.png')
+        x, y = place['outer'][:2]
+        self.assertEqual([row[:3 * (x + 50)] for row in shots[0][:y + 40]], [row[:3 * (x + 50)] for row in drawn[:y + 40]])
+        self.xdo('key', 'Escape')
+        self.check('closed', page='welcome', user='anna')
+        closed = screens.pixels(self.shown('before'))
+        x, y, w, h = render(self.dir / 'hits.png', page='welcome', user='anna')['outer']
+        points = [[px, py] for py in range(y, y + h, 6) for px in range(x, x + w, 12)]
+        hits = render(self.dir / 'hits.png', page='welcome', user='anna', points=points)['hits']
+        self.xdo('mousemove', *points[hits.index(HELP)], 'click', 1, 'mousemove', 1, 1)
+        self.assertNotEqual(screens.pixels(self.shown('clicked')), closed)
+        self.xdo('key', 'Escape')
+        self.check('closed-again', page='welcome', user='anna')
 
     def test_the_last_user(self):
         # As Windows 2000: the user who last logged on from this screen, not LightDM's first.
@@ -261,19 +345,48 @@ class Greeter(screens.Greeter):
         self.start()
         state = dict(page='logon', user='anna', focus=PASSWORD)
         self.check('first', **state)
-        x, y = render(self.dir / 'g.png', page='logon')['outer'][:2]
-        # Not by the client area
-        self.xdo('mousemove', x + 20, y + 60, 'mousedown', 1, 'mousemove', x + 50, y + 90, 'mouseup', 1)
-        self.check('client', **state)
+        x, y = self.place(page='logon')
+        # Not by the client area, nor by the frame round the caption
+        for name, at in (('client', (x + 20, y + 60)), ('above', (x + 60, y + 2)), ('left', (x + 2, y + 10)),
+                         ('below', (x + 60, y + 22))):
+            self.xdo('mousemove', *at, 'mousedown', 1, 'mousemove', at[0] + 30, at[1] + 30, 'mouseup', 1)
+            self.check(name, **state)
         self.xdo('mousemove', x + 60, y + 10, 'mousedown', 1, 'mousemove', x + 100, y + 40, 'mousemove', x - 40, y + 130)
         self.check('held', **state, moved=[-100, 120])
         self.xdo('mouseup', 1, 'mousemove', x, y)
         self.check('moved', **state, moved=[-100, 120])
         self.xdo('mousemove', *self.centre(OPTIONS, page='logon', moved=[-100, 120]), 'click', 1)
-        self.check('expanded', page='logon', user='anna', focus=OPTIONS, expanded=True, moved=[-100, 120])
-        # Shut Down opens at its own place.
-        self.xdo('mousemove', *self.centre(SHUTDOWN, page='logon', expanded=True, moved=[-100, 120]), 'click', 1)
-        self.check('shutdown', page='shutdown', user='anna', focus=ACTION)
+        # Its corner stays.
+        moved = self.from_place_of(dict(page='logon', moved=[-100, 120]), page='logon', expanded=True)
+        logon = dict(page='logon', user='anna', focus=OPTIONS, expanded=True, moved=moved)
+        self.check('expanded', **logon)
+        # Shut Down opens at its own place, and cannot be moved.
+        self.xdo('mousemove', *self.centre(SHUTDOWN, page='logon', expanded=True, moved=moved), 'click', 1)
+        behind = dict(under='logon', under_moved=moved, expanded=True)
+        self.check('shutdown', page='shutdown', user='anna', focus=ACTION, **behind)
+        x, y = self.place(page='shutdown')
+        self.xdo('mousemove', x + 60, y + 10, 'mousedown', 1, 'mousemove', x + 100, y + 40, 'mouseup', 1)
+        self.check('shutdown-stays', page='shutdown', user='anna', focus=ACTION, **behind)
+        self.xdo('key', 'Escape')
+        self.check('cancelled', **dict(logon, focus=SHUTDOWN))
+
+    def test_moving_a_message(self):
+        self.start()
+        self.xdo('type', 'wrong')
+        self.xdo('key', 'Return')
+        time.sleep(0.5)
+        state = dict(page='logon', user='anna', focus=PASSWORD)
+        behind = dict(state, password='wrong', authenticating=True, message_strings=WRONG)
+        self.check('message', **behind)
+        x, y = self.render(self.dir / 'g.png', domain=self.host, **behind)['message'][:2]
+        self.xdo('mousemove', x + 60, y + 10, 'mousedown', 1, 'mousemove', x + 130, y + 90, 'mouseup', 1)
+        self.check('moved', **behind, message_moved=[x + 70, y + 80])
+        self.xdo('key', 'Return')
+        self.check('closed', **state)
+        self.xdo('type', 'wrong')
+        self.xdo('key', 'Return')
+        time.sleep(0.5)
+        self.check('again', **behind)   # at its first place
 
     def test_options_and_shut_down(self):
         self.start()
@@ -306,6 +419,11 @@ class Greeter(screens.Greeter):
         self.xdo('mousemove', x, y)
         self.xdo('click', 1)
         self.logged(['suspend', 'restart'])
+        # The dialog stays until the computer is off, also when LightDM ends its programs.
+        self.greeter.terminate()
+        time.sleep(0.5)
+        self.assertIsNone(self.greeter.poll())
+        self.greeter.kill()
 
     def test_the_usual_greeter_where_it_cannot_run(self):
         self.assertIn('win2k-greeter: the logon screen is not available (missing',
@@ -335,6 +453,46 @@ class Security(screens.Display):
         self.xdo('key', 'Return')  # Lock Computer has the focus
         self.ended()
         self.assertEqual((self.ipc / 'lock-request').read_text(), 'lock\n')
+
+    def corner(self, name):
+        """The top left corner of what is on the desktop's colour."""
+        rows = screens.pixels(self.shown(name))
+        size = len(rows[0]) // self.SIZE[0]
+        plain = rows[-1]
+        ys = [y for y, row in enumerate(rows) if row != plain]
+        return min(i // size for y in ys for i in range(len(plain)) if rows[y][i] != plain[i]), ys[0]
+
+    def drag(self, x, y, dx, dy):
+        self.xdo('mousemove', x + 60, y + 10, 'mousedown', 1, 'mousemove', x + 60 + dx, y + 10 + dy, 'mouseup', 1)
+
+    def test_moving_the_dialogs(self):
+        self.start()
+        x, y = self.corner('security')
+        self.drag(x, y, 40, 60)
+        self.assertEqual(self.corner('moved'), (x + 40, y + 60))
+        self.xdo('key', 'alt+l', 'key', 'Escape')
+        self.assertEqual(self.corner('back'), (x + 40, y + 60))
+
+    @unittest.skipUnless(Path('/etc/pam.d/win4wine-lock').is_file(), 'the lock screen is not set up on this computer')
+    def test_moving_the_lock_screens_dialogs(self):
+        """Computer Locked and Unlock Computer: each opens at its first place, as on Windows (measured)."""
+        self.env.pop('WINEPREFIX', None)
+        lock = subprocess.Popen([str(BRIDGE / 'shell-lock'), '--shell', 'win2k', '--assets', str(ASSETS), '--lang', LANG],
+                                env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(self.stop, lock)
+        time.sleep(3)
+        locked = self.corner('locked')
+        self.drag(*locked, -50, 70)
+        self.assertEqual(self.corner('locked-moved'), (locked[0] - 50, locked[1] + 70))
+        self.xdo('key', 'ctrl+alt+Delete')
+        unlock = self.corner('unlock')
+        self.assertEqual(unlock[0], locked[0])
+        self.drag(*unlock, 80, 40)
+        self.assertEqual(self.corner('unlock-moved'), (unlock[0] + 80, unlock[1] + 40))
+        self.xdo('key', 'Escape')
+        self.assertEqual(self.corner('locked-again'), locked)
+        self.xdo('key', 'ctrl+alt+Delete')
+        self.assertEqual(self.corner('unlock-again'), unlock)
 
     def test_task_manager_and_cancel(self):
         self.start()

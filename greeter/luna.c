@@ -193,12 +193,21 @@ static Bitmap *state(Luna *luna, const char *section, int index, const char *key
     return image;
 }
 
-void luna_part(Luna *luna, cairo_t *cr, const char *section, int index, Rect rect, int dpi)
+static const char *present(Luna *luna, const char *section, const char *key);
+
+gboolean luna_part(Luna *luna, cairo_t *cr, const char *section, int index, Rect rect, int dpi)
 {
     int top_of_state, sh, m[4];
-    Bitmap *image = state(luna, section, index, "ImageFile", &top_of_state, &sh);
-    if (!image || !numbers(luna, section, "SizingMargins", 4, m))
-        return;
+    /* A part with one bitmap per resolution (the check box) names them ImageFile1 and on. */
+    const char *key = !present(luna, section, "ImageFile") && present(luna, section, "ImageFile1") ? "ImageFile1"
+                                                                                           : "ImageFile";
+    Bitmap *image = state(luna, section, index, key, &top_of_state, &sh);
+    if (!image)
+        return FALSE;
+    if (!present(luna, section, "SizingMargins"))
+        m[0] = m[1] = m[2] = m[3] = 0, rect.w = image->width, rect.h = sh;
+    else if (!numbers(luna, section, "SizingMargins", 4, m))
+        return FALSE;
     int left = m[0], right = m[1], top = m[2], bottom = m[3], sw = image->width;
     int l = dpi_px(left, dpi), r = dpi_px(right, dpi), t = dpi_px(top, dpi), b = dpi_px(bottom, dpi);
     int columns[3][4] = {{0, left, rect.x, l}, {left, sw - left - right, rect.x + l, rect.w - l - r},
@@ -212,15 +221,37 @@ void luna_part(Luna *luna, cairo_t *cr, const char *section, int index, Rect rec
             stretch(cr, image->surface, (Rect){columns[c][0], top_of_state + rows[row][0], columns[c][1], rows[row][1]},
                     (Rect){columns[c][2], rows[row][2], columns[c][3], rows[row][3]}, FALSE);
         }
+    return TRUE;
 }
 
-void luna_glyph(Luna *luna, cairo_t *cr, const char *section, int index, Rect rect, int dpi)
+static const char *present(Luna *luna, const char *section, const char *key)
+{
+    char *s = g_utf8_strdown(section, -1), *k = g_utf8_strdown(key, -1);
+    GHashTable *keys = g_hash_table_lookup(luna->sections, s);
+    const char *found = keys ? g_hash_table_lookup(keys, k) : NULL;
+    g_free(s);
+    g_free(k);
+    return found;
+}
+
+gboolean luna_try_color(Luna *luna, const char *section, const char *key, double rgb[3])
+{
+    if (!present(luna, section, key))
+        return FALSE;
+    luna_color(luna, section, key, rgb);
+    return TRUE;
+}
+
+gboolean luna_glyph(Luna *luna, cairo_t *cr, const char *section, int index, Rect rect, int dpi)
 {
     int top, height;
-    Bitmap *image = state(luna, section, index, "GlyphImageFile", &top, &height);
+    const char *key = present(luna, section, "GlyphImageFile") ? "GlyphImageFile"
+                      : present(luna, section, "GlyphImageFile1") ? "GlyphImageFile1" : NULL;
+    Bitmap *image = key ? state(luna, section, index, key, &top, &height) : NULL;
     if (!image)
-        return;
+        return FALSE;
     int w = dpi_px(image->width, dpi), h = dpi_px(height, dpi);
     stretch(cr, image->surface, (Rect){0, top, image->width, height},
             (Rect){rect.x + floor_div(rect.w - w, 2), rect.y + floor_div(rect.h - h, 2), w, h}, FALSE);
+    return TRUE;
 }

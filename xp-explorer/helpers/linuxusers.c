@@ -1,13 +1,20 @@
-/* win4wine's stand-in for XP's User Accounts control panel (nusrmgr.cpl).
+/* win4wine's stand-in for XP's User Accounts control panel (nusrmgr.cpl), for
+ * a prefix without XP's own: one whose XP files were extracted before it was
+ * among them, say (w4w extras, useraccounts.go).
  *
  * XP's Control Panel starts C:\windows\system32\nusrmgr.cpl for its User
- * Accounts category, and lists it in Classic View. XP's own file is an HTML
- * application that does not work here yet, so this
- * applet, built as nusrmgr.cpl and put in its place (w4w extras), opens
- * XP's other User Accounts dialog, netplwiz.dll's, as "control
- * userpasswords2" does, and takes its Advanced tab away: stored passwords, the
- * .NET Passport wizard, Local Users and Groups and Ctrl+Alt+Delete at logon,
- * none of which does anything here.
+ * Accounts category, and lists it in Classic View. This applet, built as
+ * nusrmgr.cpl and put in its place, shows a dialog with two of XP's tasks:
+ *
+ * - the accounts themselves: netplwiz.dll's dialog, as "control userpasswords2"
+ *   opens it, without its Advanced tab (stored passwords, the .NET Passport
+ *   wizard, Local Users and Groups and Ctrl+Alt+Delete at logon, none of which
+ *   does anything here);
+ * - "Change the way users log on or off": the Welcome screen and Fast User
+ *   Switching, which needs it, as in XP. They are written to
+ *   /etc/win4wine/greeter.json through the account helper (session/account.c,
+ *   "logon"), which asks for an administrator's password. The logon screen
+ *   reads the file at each logon, and the running session watches it.
  *
  * Its name, description and icon are those of XP's shell32.dll, which is the
  * one loaded where XP's Control Panel runs applets, read when asked for: no
@@ -22,6 +29,11 @@
 #include <commctrl.h>
 #include <cpl.h>
 #include <prsht.h>
+#include <string.h>
+
+#include "linuxhelper.h"
+#include "logonoptions.h"
+#include "linuxusers.h"
 
 /* XP shell32.dll's "User Accounts", "Change user account settings and
  * passwords." and the icon of the two users. */
@@ -34,6 +46,8 @@
 /* How long to wait for the dialog, and how often to look for it, in ms. */
 #define DIALOG_WAIT 60000
 #define LOOK_EVERY 20
+
+static HINSTANCE module;
 
 static void text(HMODULE shell32, UINT id, const WCHAR *otherwise, WCHAR *buffer, int chars)
 {
@@ -117,6 +131,152 @@ static void open_accounts(HWND owner)
     CloseHandle(process.hProcess);
 }
 
+/* ---- Change the way users log on or off ---------------------------------- */
+
+/* Writes OPTIONS; FALSE when they are not written, said if not by choice. */
+static BOOL write_options(HWND dialog, const struct options *options)
+{
+    DWORD error;
+
+    SetCursor(LoadCursorW(NULL, (const WCHAR *)IDC_WAIT));
+    error = save_options(options);
+    if (!error) return TRUE;
+    if (error == ERROR_ACCESS_DENIED)
+        MessageBoxW(dialog, L"You must be an administrator to change how users log on or off.",
+                    L"User Accounts", MB_OK | MB_ICONERROR);
+    else if (error != ERROR_CANCELLED)
+        MessageBoxW(dialog, L"The logon options could not be changed. Run win4wine's scripts/setup.sh "
+                    L"for the XP shell with --greeter, then try again.", L"User Accounts", MB_OK | MB_ICONERROR);
+    return FALSE;
+}
+
+/* The dialog's check boxes, Fast User Switching only with the Welcome screen. */
+static struct options chosen(HWND dialog)
+{
+    struct options options;
+
+    options.welcome = IsDlgButtonChecked(dialog, IDC_WELCOME) == BST_CHECKED;
+    options.switching = options.welcome && IsDlgButtonChecked(dialog, IDC_SWITCHING) == BST_CHECKED;
+    return options;
+}
+
+static void show_options(HWND dialog, const struct options *options)
+{
+    CheckDlgButton(dialog, IDC_WELCOME, options->welcome ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(dialog, IDC_SWITCHING, options->switching ? BST_CHECKED : BST_UNCHECKED);
+    EnableWindow(GetDlgItem(dialog, IDC_SWITCHING), options->welcome);
+}
+
+/* Writes what was chosen if it differs from WRITTEN. */
+static BOOL apply(HWND dialog, struct options *written)
+{
+    struct options options = chosen(dialog);
+
+    if (options.welcome == written->welcome && options.switching == written->switching) return TRUE;
+    EnableWindow(dialog, FALSE);
+    if (write_options(dialog, &options)) *written = options;
+    EnableWindow(dialog, TRUE);
+    SetForegroundWindow(dialog);
+    return options.welcome == written->welcome && options.switching == written->switching;
+}
+
+static void update_apply(HWND dialog, const struct options *written)
+{
+    struct options options = chosen(dialog);
+    BOOL changed = options.welcome != written->welcome || options.switching != written->switching;
+
+    /* The default button must not be left disabled with the focus. */
+    if (!changed && GetFocus() == GetDlgItem(dialog, IDC_APPLY))
+        SendMessageW(dialog, WM_NEXTDLGCTL, (WPARAM)GetDlgItem(dialog, IDOK), TRUE);
+    EnableWindow(GetDlgItem(dialog, IDC_APPLY), changed);
+}
+
+static INT_PTR CALLBACK accounts_dialog(HWND dialog, UINT message, WPARAM first, LPARAM second)
+{
+    static struct options written;
+    struct options options;
+    HMODULE shell32;
+    HICON icon;
+
+    (void)second;
+    switch (message)
+    {
+    case WM_INITDIALOG:
+        shell32 = GetModuleHandleW(L"shell32.dll");
+        if (shell32 && (icon = LoadIconW(shell32, MAKEINTRESOURCEW(USERS_ICON))))
+            SendMessageW(dialog, WM_SETICON, ICON_BIG, (LPARAM)icon);
+        if (!read_options(&written))
+        {
+            EnableWindow(GetDlgItem(dialog, IDC_WELCOME), FALSE);
+            show_options(dialog, &written);
+            EnableWindow(GetDlgItem(dialog, IDC_SWITCHING), FALSE);
+        }
+        else show_options(dialog, &written);
+        update_apply(dialog, &written);
+        return TRUE;
+    case WM_COMMAND:
+        switch (LOWORD(first))
+        {
+        case IDC_MANAGE:
+            open_accounts(dialog);
+            return TRUE;
+        case IDC_WELCOME:
+            options = chosen(dialog);
+            /* As XP: unchecking the Welcome screen unchecks switching too. */
+            show_options(dialog, &options);
+            update_apply(dialog, &written);
+            return TRUE;
+        case IDC_SWITCHING:
+            update_apply(dialog, &written);
+            return TRUE;
+        case IDC_APPLY:
+            apply(dialog, &written);
+            update_apply(dialog, &written);
+            return TRUE;
+        case IDOK:
+            if (apply(dialog, &written)) EndDialog(dialog, IDOK);
+            else update_apply(dialog, &written);
+            return TRUE;
+        case IDCANCEL:
+            EndDialog(dialog, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
+/* The dialog with this file's manifest, whatever the host process has. */
+static void show_accounts(HWND owner)
+{
+    WCHAR path[MAX_PATH];
+    INITCOMMONCONTROLSEX controls = { sizeof(controls), ICC_STANDARD_CLASSES };
+    ACTCTXW context = {0};
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    ULONG_PTR cookie = 0;
+
+    if (GetModuleFileNameW(module, path, ARRAYSIZE(path)))
+    {
+        context.cbSize = sizeof(context);
+        context.dwFlags = ACTCTX_FLAG_RESOURCE_NAME_VALID;
+        context.lpSource = path;
+        context.lpResourceName = MAKEINTRESOURCEW(123);
+        handle = CreateActCtxW(&context);
+        if (handle != INVALID_HANDLE_VALUE && !ActivateActCtx(handle, &cookie)) cookie = 0;
+    }
+    InitCommonControlsEx(&controls);
+    DialogBoxParamW(module, MAKEINTRESOURCEW(IDD_ACCOUNTS), owner, accounts_dialog, 0);
+    if (cookie) DeactivateActCtx(0, cookie);
+    if (handle != INVALID_HANDLE_VALUE) ReleaseActCtx(handle);
+}
+
+BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, void *reserved)
+{
+    (void)reserved;
+    if (reason == DLL_PROCESS_ATTACH) module = instance;
+    return TRUE;
+}
+
 LONG CALLBACK CPlApplet(HWND window, UINT message, LPARAM first, LPARAM second)
 {
     (void)first;
@@ -142,7 +302,7 @@ LONG CALLBACK CPlApplet(HWND window, UINT message, LPARAM first, LPARAM second)
         inquire((NEWCPLINFOW *)second);
         return 0;
     case CPL_DBLCLK:
-        open_accounts(window);
+        show_accounts(window);
         return 0;
     }
     /* CPL_STARTWPARMS among them: 0 has the caller send CPL_DBLCLK. */

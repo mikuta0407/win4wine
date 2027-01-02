@@ -10,10 +10,13 @@
  * line:
  *
  *   op=add       name=, fullname=, password=
- *   op=delete    name=
+ *   op=delete    name=, files=delete (the home folder too; without it, it stays)
  *   op=password  name=, password=
+ *   op=nopassword name=   (takes the password away, where scripts/setup.sh
+ *                --retain-xp-insecure-behaviors allows it; an empty password= is refused)
  *   op=fullname  name=, fullname=
  *   op=group     action=add|remove, group=sudo|users, name=
+ *   op=logon     welcome=on|off, switching=on|off (XP's logon options)
  *
  * The change is made by /usr/local/libexec/win4wine-account
  * (session/account-root.c, installed by session/account-setup.c), through
@@ -54,7 +57,8 @@
  * keeper is gone then, or does not finish in time, the answer is an error that
  * says that the change may have been made or may still happen.
  *
- * For tests: WIN4WINE_ACCOUNT_HELPER stands for the root helper's path, and
+ * For tests: WIN4WINE_ACCOUNT_HELPER stands for the root helper's path,
+ * WIN4WINE_ACCOUNT_ALLOW for /etc/win4wine/retain-xp-insecure-behaviors's, and
  * WIN4WINE_ACCOUNT_TIMEOUT, WIN4WINE_ACCOUNT_KEEP_IDLE and
  * WIN4WINE_ACCOUNT_KEEP_MOST for the times below, in seconds.
  *
@@ -80,6 +84,8 @@
 #include <unistd.h>
 
 static const char *HELPER = "/usr/local/libexec/win4wine-account";
+/* Accounts may have no password (session/account-setup.c). */
+static const char *RETAIN_XP_INSECURE = "/etc/win4wine/retain-xp-insecure-behaviors";
 /* Seconds a change may take, and this program waits for it: up to 120 s in the
  * permission prompt's queue, 120 s for the prompt without input, and the time
  * for typing and three attempts. The provider (linuxaccounts.c) waits longer. */
@@ -139,16 +145,43 @@ static char **arguments(GHashTable *request, const char **input, Refusal *why)
     const char *password = request_text(request, "password");
     char *name = g_utf8_strdown(request_text(request, "name"), -1), **argv = NULL;
     *input = NULL;
-    if (!check_name(name, why))
+    if (!g_strcmp0(op, "logon")) {   /* names no account */
+        const char *welcome = request_text(request, "welcome"), *switching = request_text(request, "switching");
+        if ((strcmp(welcome, "on") && strcmp(welcome, "off")) || (strcmp(switching, "on") && strcmp(switching, "off")))
+            refuse(why, INVALID_PARAMETER, "Not a logon option");
+        else
+            argv = strv_new("logon", welcome, switching, NULL);
+    } else if (!g_strcmp0(op, "cad")) {   /* nor does Ctrl+Alt+Delete */
+        const char *wanted = request_text(request, "wanted");
+        if (strcmp(wanted, "on") && strcmp(wanted, "off"))
+            refuse(why, INVALID_PARAMETER, "Not a logon option");
+        else
+            argv = strv_new("cad", wanted, NULL);
+    } else if (!check_name(name, why))
         ;
+    else if (!g_strcmp0(op, "picture")) {
+        const char *file = request_text(request, "file");
+        if (*file != '/')
+            refuse(why, INVALID_PARAMETER, "The picture has no full path");
+        else
+            argv = strv_new("picture", name, file, NULL);
+    }
     else if (!g_strcmp0(op, "add")) {
-        /* an empty password: a locked account (session/account-root.c) */
+        /* an empty password: an account that gets one later (session/account-root.c) */
         if (check_fullname(fullname, why) && (!*password || check_password(password, why))) {
             argv = strv_new("add", name, fullname, NULL);
             *input = password;
         }
     } else if (!g_strcmp0(op, "delete"))
-        argv = strv_new("delete", name, NULL);
+        argv = strv_new("delete", name, !strcmp(request_text(request, "files"), "delete") ? "files" : NULL, NULL);
+    else if (!g_strcmp0(op, "nopassword")) {
+        /* The helper refuses it too; this saves the permission prompt. XP's page
+         * says for this code that the password policy requires a password. */
+        if (access(RETAIN_XP_INSECURE, F_OK))
+            refuse(why, PASSWORD_TOO_SHORT, "An account needs a password here");
+        else
+            argv = strv_new("nopassword", name, NULL);
+    }
     else if (!g_strcmp0(op, "password")) {
         if (check_password(password, why)) {
             argv = strv_new("password", name, NULL);
@@ -704,6 +737,8 @@ int main(int argc, char **argv)
     const char *helper = g_getenv("WIN4WINE_ACCOUNT_HELPER");
     if (helper && *helper)
         HELPER = helper;
+    if (g_getenv("WIN4WINE_ACCOUNT_ALLOW"))
+        RETAIN_XP_INSECURE = g_getenv("WIN4WINE_ACCOUNT_ALLOW");
     TIMEOUT = seconds_of("WIN4WINE_ACCOUNT_TIMEOUT", TIMEOUT);
     KEEP_IDLE = seconds_of("WIN4WINE_ACCOUNT_KEEP_IDLE", KEEP_IDLE);
     KEEP_MOST = seconds_of("WIN4WINE_ACCOUNT_KEEP_MOST", KEEP_MOST);

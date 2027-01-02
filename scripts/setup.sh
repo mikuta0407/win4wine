@@ -37,6 +37,23 @@
 #   --greeter-keep the same files as --greeter, but LightDM goes on showing the screen
 #                  it shows now, with its default session (what the settings tool
 #                  passes where --greeter was used: the screen is chosen there)
+#   --classic-logon, --no-classic-logon
+#                  XP only: the "Log On to Windows" dialog of a PC with the
+#                  Welcome screen turned off, or the Welcome screen again. Needs
+#                  XP's logon screen (--greeter, now or in an earlier run)
+#   --ctrl-alt-del, --no-ctrl-alt-del
+#                  XP's classic logon and Windows 2000's logon screen: press
+#                  Ctrl+Alt+Delete before logging on (and unlocking XP), or not
+#                  (the default). One setting for both
+#   --boot-screen, --no-boot-screen
+#                  XP only: XP's startup and shutdown screens for Plymouth
+#                  (boot/install.sh; installs Plymouth and rebuilds the initramfs),
+#                  or remove them. With neither, they stay as they are
+#   --boot-palettes, --boot-palette N
+#                  if the boot screen asks for a color table: --boot-palettes draws
+#                  the logo with each into ~/xp-palettes (and installs no screen),
+#                  --boot-palette installs the screens with the number of the right
+#                  picture, palette-N.png, which is remembered for later runs
 #   --no-greeter   keep the display manager's own login screen (the default); XP's
 #                  cursors are still installed for the session
 #   --theme T      luna (XP's default, the default here, with XP's Start menu) or
@@ -76,6 +93,14 @@
 #   --no-shadowfb  on a virtual machine whose graphics card X draws into directly
 #                  (QEMU's standard VGA, Hyper-V, VirtualBox's VBoxVGA/VBoxSVGA),
 #                  do not make X draw in memory first (see "Virtual machines" below)
+#   --retain-xp-insecure-behaviors
+#                  keep XP behaviour that is insecure: accounts without a password can
+#                  log on, and Ctrl+Z brings back a password that was cleared on the
+#                  logon and lock screens. Accounts made in User Accounts log on without
+#                  one until they get one, and "Remove the password" works: anyone at the
+#                  computer can then log on to them, to Linux too. Without it a new
+#                  account cannot log on until it has a password. Later runs keep it;
+#                  sudo rm /etc/win4wine/retain-xp-insecure-behaviors ends it
 #
 # Run it as the user who will log in to the XP shell (not as root); it uses sudo
 # for packages and system files. It builds Wine with this repository's patches,
@@ -93,6 +118,11 @@ shell=xp
 lang=
 greeter=no
 greeter_keep=()
+classic=
+boot_screen=
+cad=
+boot_palette=
+boot_palettes=no
 jobs=$(nproc)
 theme=luna
 theme_given=no
@@ -103,6 +133,7 @@ prebuilt=
 build_wine=no
 box64_libs=
 shadowfb=yes
+retain_insecure=()
 system=
 kept=no
 while (($#)); do
@@ -113,12 +144,21 @@ while (($#)); do
         --greeter) greeter=yes; greeter_keep=(); shift ;;
         --greeter-keep) greeter=yes; greeter_keep=(--keep); shift ;;
         --no-greeter) greeter=no; greeter_keep=(); shift ;;
+        --classic-logon) classic=on; shift ;;
+        --no-classic-logon) classic=off; shift ;;
+        --boot-screen) boot_screen=on; shift ;;
+        --ctrl-alt-del) cad=on; shift ;;
+        --no-ctrl-alt-del) cad=off; shift ;;
+        --no-boot-screen) boot_screen=off; shift ;;
+        --boot-palette) boot_palette=${2:?--boot-palette needs the number of a picture}; shift 2 ;;
+        --boot-palettes) boot_palettes=yes; shift ;;
         --jobs) jobs=${2:?--jobs needs a number}; shift 2 ;;
         --theme) theme=${2:?--theme needs a theme name}; theme_given=yes; shift 2 ;;
         --dpi) dpi=${2:?--dpi needs a number}; shift 2 ;;
         --font-smoothing) smoothing=${2:?--font-smoothing needs standard or cleartype}; shift 2 ;;
         --wayland) wayland=yes; shift ;;
         --no-shadowfb) shadowfb=no; shift ;;
+        --retain-xp-insecure-behaviors) retain_insecure=(--retain-xp-insecure-behaviors); shift ;;
         --all-users) system=yes; shift ;;
         --this-user-only) system=no; shift ;;
         --build-wine) build_wine=yes; shift ;;
@@ -130,6 +170,23 @@ while (($#)); do
 done
 [[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
     { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
+[[ -z $classic || $shell == xp ]] || { printf -- '--classic-logon is for the XP shell\n' >&2; exit 2; }
+[[ -z $boot_screen || $shell == xp ]] || { printf -- '--boot-screen is for the XP shell\n' >&2; exit 2; }
+[[ -z $cad || $shell == xp || $shell == win2k ]] ||
+    { printf -- '--ctrl-alt-del is for the XP and Windows 2000 shells\n' >&2; exit 2; }
+[[ -z $cad || $greeter == yes || -f /etc/win4wine/greeter.json || -f /etc/win4wine/win2k-greeter.json ]] ||
+    { printf -- '--ctrl-alt-del needs --greeter\n' >&2; exit 2; }
+if [[ -n $boot_palette || $boot_palettes == yes ]]; then
+    [[ $shell == xp ]] || { printf -- '--boot-palette is for the XP shell\n' >&2; exit 2; }
+    [[ $boot_screen != off ]] || { printf -- '--no-boot-screen takes no palette\n' >&2; exit 2; }
+    [[ $boot_palettes == no || ( -z $boot_palette && -z $boot_screen ) ]] ||
+        { printf -- '--boot-palettes only draws the pictures: give it without the other boot options\n' >&2; exit 2; }
+    [[ -z $boot_palette || $boot_palette =~ ^[0-9a-f]+$ ]] ||
+        { printf -- '--boot-palette is the number in a picture'\''s name, palette-N.png\n' >&2; exit 2; }
+    [[ -z $boot_palette ]] || boot_screen=on
+fi
+[[ $classic != on || $greeter == yes || -f /etc/win4wine/greeter.json ]] ||
+    { printf -- '--classic-logon needs --greeter\n' >&2; exit 2; }
 [[ $system != yes || $shell == xp ]] || { printf -- '--all-users is for the XP shell\n' >&2; exit 2; }
 # Without either option the kind of install that is there stays: the X11 session's.
 if [[ -z $system && $shell == xp ]] && [[ -L /opt/win4wine ]] &&
@@ -273,6 +330,7 @@ fi
 if [[ -f $root/.win4wine-nix ]]; then
     distro=nixos
     [[ $greeter == no ]] || { printf -- '--greeter is not available on NixOS\n' >&2; exit 2; }
+    ((!${#retain_insecure[@]})) || { printf -- '--retain-xp-insecure-behaviors is not available on NixOS\n' >&2; exit 2; }
     [[ $system != yes ]] || { printf -- '--all-users is not available on NixOS\n' >&2; exit 2; }
 elif [[ -e /etc/NIXOS ]]; then
     printf 'On NixOS win4wine is a module, and win4wine-setup sets up a shell: see docs/nixos.md\n' >&2
@@ -415,6 +473,7 @@ arch_packages() {
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk-greeter)
     fi
+    [[ $boot_screen != on ]] || packages+=(plymouth)
     arch_install "${packages[@]}"
     if [[ $(arch_display_manager) != lightdm ]] && [[ $greeter == yes || -z $(arch_display_manager) ]]; then
         printf 'Making LightDM the display manager (it was %s)\n' "$(arch_display_manager || true)"
@@ -494,6 +553,7 @@ fedora_packages() {
         # No display manager yet: LightDM with its usual login screen.
         packages+=(lightdm lightdm-gtk)
     fi
+    [[ $boot_screen != on ]] || packages+=(plymouth plymouth-plugin-script plymouth-plugin-label)
     fedora_install "${packages[@]}"
     if [[ $(arch_display_manager) != lightdm ]] && [[ $greeter == yes || -z $(arch_display_manager) ]]; then
         printf 'Making LightDM the display manager (it was %s)\n' "$(arch_display_manager || true)"
@@ -691,6 +751,7 @@ else
     if [[ " ${packages[*]} " == *' libxcb-errors-dev '* ]] && ! apt-cache show libxcb-errors-dev >/dev/null 2>&1; then
         packages=("${packages[@]/libxcb-errors-dev}")
     fi
+    [[ $boot_screen != on ]] || packages+=(plymouth plymouth-themes)
     debian_install "${packages[@]}"
     # Samba runs only while something is shared (session/smb-share.c); Debian
     # starts it as soon as it is installed.
@@ -934,6 +995,12 @@ if [[ $shell == xp ]]; then
     fi
     # Files that XP Explorer's additions brought, for an extraction made before them.
     read -r -a added <<< "$("$w4w" extract --missing "$assets")"
+    # Only the boot screens need the kernel.
+    if [[ -z $media && $boot_screen != on && $boot_palettes == no ]]; then
+        for i in "${!added[@]}"; do
+            [[ ${added[i]} != boot ]] || unset "added[i]"
+        done
+    fi
     if [[ -z $media && ${added[*]} =~ ^(web/wallpaper|help|web/wallpaper help)$ ]]; then
         printf 'XP'"'"'s other wallpapers or the help of the dialogs ("What'"'"'s This?") need the ISO: give it with --media to add them\n'
     elif ((${#added[@]})); then
@@ -1241,8 +1308,8 @@ fi
 # polkit runs after an administrator's password. account-setup
 # (session/account-setup.c) installs them, now that they are built.
 # The settings tool (w4w setup-tool) updates with another, win4wine-setup-root, from every shell.
-if ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check; then
-    sudo "$local/bridge/account-setup" --user "$(id -un)"
+if ! sudo "$local/bridge/account-setup" --user "$(id -un)" --check "${retain_insecure[@]}"; then
+    sudo "$local/bridge/account-setup" --user "$(id -un)" "${retain_insecure[@]}"
 fi
 # polkit 126 and later (Arch Linux) have no setuid helper; the permission prompt
 # (greeter/permission.c) asks the helper through polkit's socket instead. The
@@ -1709,6 +1776,29 @@ else
     printf 'Installed XP cursors; the display manager keeps its login screen\n'
 fi
 
+if [[ -n $classic ]]; then
+    "$root/greeter/install.sh" --classic-logon "$classic" "$assets"
+fi
+[[ -z $cad ]] || "$root/greeter/install.sh" --ctrl-alt-del "$cad"
+
+# After the classic logon's setting: the shutdown screen's picture follows it.
+boot_failed=no
+boot_theme=/usr/share/plymouth/themes/win4wine-xp
+if [[ $boot_palettes == yes ]]; then
+    step 'Boot screen color tables'
+    "$root/boot/install.sh" --palettes "$assets" || boot_failed=yes
+    printf 'Then: scripts/setup.sh --shell xp --boot-palette NUMBER\n'
+elif [[ $boot_screen == on ]]; then
+    step 'Startup and shutdown screens'
+    # The rest is set up either way, so a failure here does not end the setup.
+    "$root/boot/install.sh" ${boot_palette:+--palette "$boot_palette"} "$assets" || boot_failed=yes
+elif [[ $boot_screen == off && -d $boot_theme ]]; then
+    step 'Startup and shutdown screens'
+    "$root/boot/install.sh" --remove || boot_failed=yes
+elif [[ -z $boot_screen && -n $classic && -d $boot_theme ]]; then
+    printf 'The shutdown screen is as it was; --boot-screen draws it again for this logon setting\n'
+fi
+
 step 'Done'
 if [[ $distro == nixos ]]; then
     printf 'Log out and choose the session of this shell at the login screen.\n'
@@ -1727,7 +1817,7 @@ elif [[ $shell == win2k && $greeter == yes ]]; then
 elif [[ $shell == win2k ]]; then
     printf 'Restart the display manager (or reboot) and choose "Windows 2000 Shell (Wine, X11)" at the login screen.\n'
 elif [[ $greeter == yes ]]; then
-    printf 'Restart the display manager (or reboot): the XP Welcome screen logs in to the XP shell.\n'
+    printf 'Restart the display manager (or reboot): the XP logon screen logs in to the XP shell.\n'
 else
     printf 'Restart the display manager (or reboot) and choose "XP Shell (Wine, X11)" at the login screen.\n'
 fi
@@ -1746,6 +1836,8 @@ if [[ $distro != nixos ]] && head=$(git -C "$root" rev-parse HEAD 2>/dev/null); 
     printf '%s\n' "$head" > "$local/setup-tool/installed"
 fi
 printf 'Logs of the session: ~/.local/state/win4wine/\n'
+[[ $boot_failed == no ]] ||
+    printf '*** Changing the startup and shutdown screens failed: see "Startup and shutdown screens" above ***\n' >&2
 # The shells whose next login updates their prefix: those that this run was not
 # for, and the ones it had to leave
 waiting=()

@@ -31,6 +31,8 @@ typedef struct W7Assets W7Assets;
 W7Assets *w7_assets_open(const char *root, const char *cache, char **problem);
 /* String NUMBER of authui's MUI file; "" without it (never NULL). */
 char *w7_string(const W7Assets *assets, guint32 number);
+/* Whether they are Japanese. */
+gboolean w7_japanese(const W7Assets *assets);
 /* A file of the screen's files (FOLDER/NAME where they were extracted), or NULL. */
 char *w7_file(const W7Assets *assets, const char *name);
 /* A bitmap of authui.dll (alpha kept), or of basebrd.dll. */

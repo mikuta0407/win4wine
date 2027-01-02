@@ -22,9 +22,12 @@ const char *luna_missing(const Luna *luna);
 void luna_color(Luna *luna, const char *section, const char *key, double rgb[3]);
 /* State INDEX of SECTION over the rectangle, stretching all but the sizing
  * margins, which get their size at DPI. */
-void luna_part(Luna *luna, cairo_t *cr, const char *section, int index, Rect rect, int dpi);
+/* FALSE when the theme has no such part. */
+gboolean luna_part(Luna *luna, cairo_t *cr, const char *section, int index, Rect rect, int dpi);
 /* State INDEX of the section's glyph, in the middle of the rectangle. */
-void luna_glyph(Luna *luna, cairo_t *cr, const char *section, int index, Rect rect, int dpi);
+gboolean luna_glyph(Luna *luna, cairo_t *cr, const char *section, int index, Rect rect, int dpi);
+/* [SECTION] KEY's colour where the theme has it; FALSE, RGB untouched, without. */
+gboolean luna_try_color(Luna *luna, const char *section, const char *key, double rgb[3]);
 
 /* The rectangle SOURCE of SURFACE over the rectangle DEST. */
 void stretch(cairo_t *cr, cairo_surface_t *surface, Rect source, Rect dest, gboolean smooth);

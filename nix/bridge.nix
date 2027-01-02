@@ -10,7 +10,7 @@ stdenv.mkDerivation (final: {
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions [
-      ../bridge-wm ../session ../greeter ../prefix ../xp-explorer/helpers ../wayland/protocols ../resources
+      ../bridge-wm ../session ../greeter ../boot ../prefix ../xp-explorer/helpers ../wayland/protocols ../resources
       ../tests/welcome-render.c ../tests/ros-render.c ../tests/w2k-render.c ../tests/w7-render.c
     ];
   };
