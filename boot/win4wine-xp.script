@@ -58,6 +58,18 @@ fun find_shell (last)
     return name;
     }
 
+// Whether the root file system is there, looked for five times a second. Where it cannot be told, 8 seconds without a
+// question will do.
+fun root_there ()
+    {
+    if (asking)
+        global.asked_ms = now_ms;
+    if (now_ms < next_look_ms)
+        return 0;
+    global.next_look_ms = now_ms + 200;
+    return marked("../../../../../etc/win4wine/boot-screen/") != "" || (!asking && now_ms >= asked_ms + 8000);
+    }
+
 fun only_shell ()
     {
     count = 0;
@@ -147,6 +159,7 @@ fun tick_win2k ()
 
 // Windows 7: 1024x768 on the whole screen. 105 pictures, 15 a second: the flag comes together (to 59) and then
 // glows (60 to 104, again and again). Seen so on SP1 in a virtual machine; its place is (412, 284).
+// The flag waits until the disk is open, so not before the right password: until then only the text shows.
 fun start_win7 ()
     {
     if (Plymouth.SetRefreshRate)
@@ -158,13 +171,20 @@ fun start_win7 ()
     logo.SetPosition(Window.GetX(), Window.GetY(), 0);
     global.flag_width = Math.Int(200 * width / 1024);
     global.flag_height = Math.Int(200 * height / 768);
+    global.flag_from = 0;
     global.flag = Sprite();
     flag.SetPosition(Window.GetX() + Math.Int(412 * width / 1024), Window.GetY() + Math.Int(284 * height / 768), 1);
     }
 
 fun tick_win7 ()
     {
-    i = Math.Int(time_ms * 15 / 1000 + 0.1);
+    if (!flag_from)
+        {
+        if (!root_there())
+            return;
+        global.flag_from = now_ms;
+        }
+    i = Math.Int((now_ms - flag_from) * 15 / 1000 + 0.1);
     if (i > 104)
         i = 60 + (i - 60) % 45;
     // Read when it is its turn: all at once would hold up the first picture.
@@ -282,6 +302,7 @@ fun question (prompt, answer)
     // Somebody reads this for a while: the picture belongs there already.
     if (shell == "" && prompt != "")
         start_screen(find_shell(1));
+    global.asking = prompt != "";
     global.prompt_sprite = text_line(prompt, prompt_y());
     global.answer_sprite = text_line(answer, prompt_y() + 24);
     }
@@ -314,6 +335,8 @@ fun hide_message (text)
 now_ms = 0;
 started_ms = 0;
 next_look_ms = 0;
+asking = 0;
+asked_ms = 0;
 boot_progress = 0;
 drawn = 0;
 strip_frames = 0;

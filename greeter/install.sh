@@ -132,6 +132,17 @@ install_starting_up_win2k() {
     fi
     rm -rf "$work"
 }
+# Windows 7's "Please wait...", for the screen's present size.
+install_starting_up_win7() {
+    local size work
+    size=$(tr , x </sys/class/graphics/fb0/virtual_size 2>/dev/null) || return 0
+    [[ -n $size && -x $root/.local/bridge/w7-splash ]] || return 0
+    work=$(mktemp -d)
+    if "$root/.local/bridge/w7-splash" starting-up "$assets" "$size" "$work/win7"; then
+        sudo install -Dm644 "$work/win7" "$share/starting-up-win7"
+    fi
+    rm -rf "$work"
+}
 # installed WHAT SETTINGS: the last line.
 installed() {
     if [[ -n $kept ]]; then
@@ -213,7 +224,7 @@ if [[ ${1:-} == --ctrl-alt-del ]]; then
 fi
 if [[ ${1:-} == --remove ]]; then
     sudo rm -f "$seat" /etc/pam.d/win4wine-lock /etc/win4wine/login-session /usr/share/xgreeters/win4wine-greeter.desktop
-    sudo rm -f "$stopping" "$share"/starting-up-{classic,welcome,win2k}
+    sudo rm -f "$stopping" "$share"/starting-up-{classic,welcome,win2k,win7}
     if [[ -x $last_picture ]] && pgrep -x lightdm >/dev/null; then
         # The running LightDM has read its settings: its next X server starts with this command still.
         printf '#!/bin/sh\n# Left by greeter/install.sh --remove for the LightDM that ran then; not needed after a restart.\n[ "$1" = --x-server ] || exit 0\nshift\nexec X "$@"\n' |
@@ -271,6 +282,7 @@ if [[ ${1:-} == --win7 ]]; then
         sudo install -Dm644 /dev/stdin /etc/win4wine/win7-greeter.json
     sudo install -Dm644 "$root/greeter/win7-greeter.desktop" /usr/share/xgreeters/win7-greeter.desktop
     use_greeter win7 "${3:-windows7-shell}"
+    install_starting_up_win7
     installed 'the Windows 7 logon screen' /etc/win4wine/win7-greeter.json
     exit 0
 fi

@@ -87,13 +87,16 @@ cursor. `greeter/last-picture.c` keeps the last picture on the frame buffer ther
 own strip, so Windows 2000's dialog keeps its colours): LightDM
 runs it as `session-cleanup-script` and `display-stopped-script`, and systemd as `ExecStop` of `lightdm.service`, and as
 `ExecStartPre` between the boot screen and the logon screen, where it shows XP's or Windows 2000's "Windows is starting up..."
+or Windows 7's "Please wait..."
 (`/etc/systemd/system/lightdm.service.d/win4wine.conf`). With several monitors of different sizes only the cursor is hidden.
 Without a Plymouth screen at shutdown, the picture goes after a second and a half, so that the computer does not wait for it.
 
 "Windows is starting up..." is winlogon.exe's line 1690, in msgina's dialog with its moving strip, or on the
 Welcome screen when that is on. `greeter/install.sh` makes both from your XP files
 (`/usr/local/share/win4wine/greeter/starting-up-classic`, `-welcome`; the latter for the screen's present size).
-With Windows 2000's logon screen it makes `starting-up-win2k` from your Windows 2000 files.
+With Windows 2000's logon screen it makes `starting-up-win2k` from your Windows 2000 files, and with Windows 7's,
+`starting-up-win7` from your Windows 7 files, for the screen's present size: after a change of resolution, run setup
+with the logon screen again.
 The picture is on virtual console 62, so that the screen does not go off when the X server ends, and the next X
 server starts with it (`xserver-command=win4wine-last-picture --x-server -background none`, unless LightDM's configuration has a command
 already). `--x-server` starts X, but first sets the console that LightDM chose to
@@ -223,7 +226,13 @@ The theme shows the pictures at 15 a second: 0 to 104 once, then 60 to 104 again
 screen as Windows 7's 1024x768 mode is. Measured on Windows 7 SP1 x64 (English) in a virtual machine. Microsoft's
 article "Engineering the Windows 7 Boot Animation" also gives 15 frames a second and the full-screen stretching
 (about 14 a second were measured). The shutdown screen is `w7-splash`'s "Shutting down..." with the 18 pictures
-of its ring, 50 ms each. Between the boot screen and the logon screen the screen stays black, as on Windows 7.
+of its ring, 50 ms each.
+
+The flag waits until the root file system is there, so not before the right password of an encrypted disk: until then
+only "Starting Windows" shows. Where the theme cannot tell, the flag comes after 8 seconds without a question.
+
+Between the boot screen and the logon screen comes "Please wait..." with its ring, on the logon background, as on
+Windows 7 SP1 (there after about 4 seconds of black). It needs win4wine's Windows 7 logon screen.
 
 ## Encrypted disks
 
