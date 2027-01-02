@@ -1,0 +1,98 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] jscript: Accept a semicolon between a block and else
+
+Purpose: a script in the skin of Windows Media Player 12 (Windows 7) compiles.
+Windows behavior: JScript takes "if (a) {...}; else ...". Two semicolons, or one after a
+statement that is not a block, are an error.
+Wine before: a syntax error, as the standard says.
+Change: a semicolon after "}" and before "else" belongs to the if statement, below the
+ES5 mode of Internet Explorer 9.
+Evidence: tests/jscript-semicolon-else.js gives the same lines on Windows 7.
+Scope: scripts that did not compile before.
+---
+ dlls/jscript/lex.c    | 19 ++++++++++++++++++-
+ dlls/jscript/parser.h |  1 +
+ dlls/jscript/parser.y |  5 ++++-
+ 3 files changed, 23 insertions(+), 2 deletions(-)
+
+diff --git a/dlls/jscript/lex.c b/dlls/jscript/lex.c
+--- a/dlls/jscript/lex.c
++++ b/dlls/jscript/lex.c
+@@ -584,12 +584,27 @@ static int next_token(parser_ctx_t *ctx, unsigned *loc, void *lval)
+     case ')':
+     case '[':
+     case ']':
+-    case ';':
+     case ',':
+     case '~':
+     case '?':
+         return *ctx->ptr++;
+ 
++    case ';':
++        ctx->ptr++;
++        /* JScript takes "if(a) {}; else b": the semicolon does not end the if. */
++        if(ctx->last_token == '}' && ctx->script->version < SCRIPTLANGUAGEVERSION_ES5) {
++            const WCHAR *ptr = ctx->ptr;
++
++            while(ptr < ctx->end && iswspace(*ptr)) ptr++;
++            if(ctx->end - ptr >= 4 && !wcsncmp(ptr, L"else", 4) &&
++               (ptr + 4 == ctx->end || !is_identifier_char(ptr[4]))) {
++                ctx->ptr = ptr + 4;
++                ctx->nl = TRUE; /* it ends a statement before it, as in "a = {}; else" */
++                return tSEMICOLON_ELSE;
++            }
++        }
++        return ';';
++
+     case '.':
+         if(ctx->ptr+1 < ctx->end && is_digit(ctx->ptr[1])) {
+             double n;
+@@ -1109,6 +1124,8 @@ int parser_lex(void *lval, unsigned *loc, parser_ctx_t *ctx)
+         ret = next_token(ctx, loc, lval);
+     } while(ret == '@' && !(ret = cc_token(ctx, lval)));
+ 
++    ctx->last_token = ret;
++
+     return ret;
+ }
+ 
+diff --git a/dlls/jscript/parser.h b/dlls/jscript/parser.h
+--- a/dlls/jscript/parser.h
++++ b/dlls/jscript/parser.h
+@@ -38,6 +38,7 @@ typedef struct _parser_ctx_t {
+     struct _compiler_ctx_t *compiler;
+     statement_t *source;
+     BOOL nl;
++    int last_token;
+     BOOL implicit_nl_semicolon;
+     BOOL is_html;
+     BOOL lexer_error;
+diff --git a/dlls/jscript/parser.y b/dlls/jscript/parser.y
+--- a/dlls/jscript/parser.y
++++ b/dlls/jscript/parser.y
+@@ -170,6 +170,7 @@ static expression_t *new_prop_and_value_expression(parser_ctx_t*,property_list_t
+ %token <ival> tAssignOper tEqOper tShiftOper tRelOper
+ %token <literal> tNumericLiteral tBooleanLiteral
+ %token <str> tStringLiteral
++%token tSEMICOLON_ELSE
+ 
+ %type <statement_list> FunctionBody
+ %type <statement_list> ScriptBody
+@@ -244,7 +245,7 @@ static expression_t *new_prop_and_value_expression(parser_ctx_t*,property_list_t
+ %type <identifier> IdentifierName ReservedAsIdentifier ES5Keyword
+ 
+ %nonassoc LOWER_THAN_ELSE
+-%nonassoc kELSE kIN kINSTANCEOF ':'
++%nonassoc kELSE tSEMICOLON_ELSE kIN kINSTANCEOF ':'
+ %nonassoc kGET kLET kSET
+ 
+ %%
+@@ -424,6 +425,8 @@ ExpressionStatement
+ IfStatement
+         : kIF left_bracket Expression_err right_bracket Statement kELSE Statement
+                                 { $$ = new_if_statement(ctx, @$, $3, $5, $7); }
++        | kIF left_bracket Expression_err right_bracket Statement tSEMICOLON_ELSE Statement
++                                { $$ = new_if_statement(ctx, @$, $3, $5, $7); }
+         | kIF left_bracket Expression_err right_bracket Statement %prec LOWER_THAN_ELSE
+                                 { $$ = new_if_statement(ctx, @$, $3, $5, NULL); }
+ 
