@@ -1,7 +1,7 @@
 /* Lock the Windows 7, the ReactOS or the Windows 2000 session behind that shell's own locked screen.
  *
- *   shell-lock --shell win7|reactos|win2k --assets DIR [--lang ja|en] [--grace SECONDS] [--behind]
- *   shell-lock --shell win7|reactos|win2k --assets DIR --render OUT.png [--size WxH] [--state STATE]
+ *   shell-lock --shell win7|reactos|win2k|xp --assets DIR [--lang ja|en] [--grace SECONDS] [--behind]
+ *   shell-lock --shell win7|reactos|win2k|xp --assets DIR --render OUT.png [--size WxH] [--state STATE]
  *
  * The session supervisor runs it (session/screen.c) as it runs XP's
  * greeter/xp-lock.c, with the same lines on stdin and stdout, when the screen
@@ -56,7 +56,9 @@
 #include "lockpam.h"
 #include "rosdialog.h"
 #include "w2kdialog.h"
+#include "wallpaper.h"
 #include "w7logon.h"
+#include "welcome.h"
 #include "xwin.h"
 
 #define NAME "win4wine-lock"
@@ -400,13 +402,16 @@ static const char *ros_secret(void)
 static const Shell REACTOS = {ros_caret_shown, ros_set_caret, ros_caret, ros_draw, ros_checking, ros_wrong,
                               ros_reset, ros_press, ros_release, ros_motion, ros_key, ros_secret};
 
+static gboolean shift_held;   /* at the last press of the pointer's button */
+
 /* Windows 2000's "Computer Locked" and "Unlock Computer" (greeter/w2kdialog.c). */
 static W2kScreen *w2k;
+static gboolean w2k_cad = TRUE;   /* "Computer Locked" and Ctrl+Alt+Delete before "Unlock Computer" */
+static gboolean w2k_xp;
 
 static gboolean w2k_caret_shown(void)
 {
-    return w2k->page == W2K_UNLOCK && !w2k->message && !w2k->authenticating &&
-           (w2k->focus == W2K_IDC_UNLOCK_USERNAME || w2k->focus == W2K_IDC_UNLOCK_PASSWORD);
+    return !w2k->message && w2k_field(w2k);
 }
 
 static void w2k_set_caret(gboolean on)
@@ -421,27 +426,33 @@ static gboolean w2k_caret(void)
 
 static cairo_surface_t *w2k_draw(int width, int height)
 {
+    /* XP locks in front of the user's desktop. */
+    if (w2k_xp && !w2k->desktop)
+        w2k->desktop = wallpaper_desktop(g_getenv("WINEPREFIX"), width, height);
     return w2k_render(w2k, width, height);
 }
 
 static void w2k_checking(gboolean busy)
 {
-    w2k->authenticating = busy;
+    /* XP's looks as before meanwhile: nothing is greyed, and its strip does not move. */
+    w2k->authenticating = busy && !w2k_xp;
 }
 
 static void w2k_wrong(void)
 {
     /* Inferred: the locked dialog's caption string over msgina's wrong unlock password. */
-    w2k_set_message(w2k, w2k_string(w2k->assets, W2K_IDS_LOCKED), w2k_string(w2k->assets, W2K_IDS_UNLOCK_WRONG));
+    /* XP's is its (X); Windows 2000's keeps the triangle. */
+    (w2k_xp ? w2k_set_stop : w2k_set_message)(w2k, w2k_string(w2k->assets, W2K_IDS_LOCKED),
+                                              w2k_string(w2k->assets, W2K_IDS_UNLOCK_WRONG));
     g_string_truncate(w2k->password, 0);
     w2k->focus = W2K_IDC_UNLOCK_PASSWORD;
 }
 
 static void w2k_reset(void)
 {
-    w2k->page = W2K_LOCKED;
-    w2k_place(w2k, W2K_LOCKED);
-    w2k_place(w2k, W2K_UNLOCK);
+    /* At its first place, wherever it was dragged before (measured of Windows 2000). */
+    w2k_turn_to(w2k, w2k_cad ? W2K_LOCKED : W2K_UNLOCK, W2K_IDC_UNLOCK_PASSWORD);
+    w2k->no_cancel = w2k_xp && !w2k_cad;
     g_string_truncate(w2k->password, 0);
     w2k_set_message(w2k, NULL, NULL);
     w2k->pressed = 0;
@@ -451,19 +462,17 @@ static void w2k_reset(void)
 
 static void w2k_press(int width, int height, int x, int y)
 {
+    if (w2k_pointer_press(w2k, width, height, x, y, shift_held))
+        return;
     if (w2k->message) {
         w2k->message_pressed = w2k_message_ok_hit(w2k, width, height, x, y);
         return;
     }
-    if (w2k_drag_press(w2k, width, height, x, y))
-        return;
     if (w2k->page != W2K_UNLOCK)
         return;
     guint32 target = w2k_hit(w2k, width, height, x, y);
     if (target) {
-        w2k->focus = target;
-        if (target != W2K_IDC_UNLOCK_USERNAME && target != W2K_IDC_UNLOCK_PASSWORD)
-            w2k->pressed = target;
+        w2k->focus = w2k->pressed = target;
     }
 }
 
@@ -504,17 +513,19 @@ static Action w2k_activate(guint32 id)
          * administrator can unlock it." (Windows also lets an administrator
          * log the user off; here only the session's user unlocks.) */
         char *text = w2k_locked_by(W2K_IDS_LOCKED_OTHER);
-        w2k_set_message(w2k, w2k_string(w2k->assets, W2K_IDS_LOCKED), text);
+        (w2k_xp ? w2k_set_stop : w2k_set_message)(w2k, w2k_string(w2k->assets, W2K_IDS_LOCKED), text);
         g_free(text);
         g_string_truncate(w2k->password, 0);
-    } else if (id == W2K_IDCANCEL)
+    } else if (id == W2K_IDCANCEL && w2k->no_cancel)
+        g_string_truncate(w2k->password, 0);   /* the Escape key; the dialog stays */
+    else if (id == W2K_IDCANCEL)
         w2k_reset();
     return NOTHING;
 }
 
 static Action w2k_release(int width, int height, int x, int y)
 {
-    if (w2k_drag_release(w2k))
+    if (w2k_pointer_release(w2k))
         return NOTHING;
     if (w2k->message) {
         gboolean held = w2k->message_pressed;
@@ -530,8 +541,7 @@ static Action w2k_release(int width, int height, int x, int y)
 
 static gboolean w2k_motion(int width, int height, int x, int y)
 {
-    (void)width, (void)height;
-    return w2k_drag_motion(w2k, x, y);
+    return w2k_pointer_move(w2k, width, height, x, y) || w2k_hover(w2k, width, height, x, y);
 }
 
 static Action w2k_key(const char *name, gunichar character, gboolean ctrl, gboolean alt, gboolean shift)
@@ -543,10 +553,9 @@ static Action w2k_key(const char *name, gunichar character, gboolean ctrl, gbool
     }
     if (w2k->page == W2K_LOCKED) {
         if (ctrl && alt && is(name, "Delete", "KP_Delete")) {
-            w2k->page = W2K_UNLOCK;
             g_string_assign(w2k->user, user);
             g_string_truncate(w2k->password, 0);
-            w2k->focus = W2K_IDC_UNLOCK_PASSWORD;
+            w2k_turn_to(w2k, W2K_UNLOCK, W2K_IDC_UNLOCK_PASSWORD);
         }
         return NOTHING;
     }
@@ -557,17 +566,15 @@ static Action w2k_key(const char *name, gunichar character, gboolean ctrl, gbool
         for (int i = 0; i < count; i++)
             if (order[i] == w2k->focus)
                 current = i;
-        w2k->focus = order[((current + step) % count + count) % count];
+        w2k_set_focus(w2k, order[((current + step) % count + count) % count]);
     } else if (is(name, "Return", "KP_Enter"))
         return w2k_activate(w2k->focus == W2K_IDCANCEL ? W2K_IDCANCEL : W2K_IDOK);
     else if (!strcmp(name, "Escape"))
         return w2k_activate(W2K_IDCANCEL);
     else if (!strcmp(name, "space") && (w2k->focus == W2K_IDOK || w2k->focus == W2K_IDCANCEL))
         return w2k_activate(w2k->focus);
-    else if (w2k->focus == W2K_IDC_UNLOCK_USERNAME || w2k->focus == W2K_IDC_UNLOCK_PASSWORD) {
-        edit(w2k->focus == W2K_IDC_UNLOCK_USERNAME ? w2k->user : w2k->password, name, character, ctrl, alt);
-        w2k->caret = TRUE;
-    }
+    else if (!alt)
+        w2k_edit_key(w2k, name, character, ctrl, shift);
     return NOTHING;
 }
 
@@ -610,8 +617,9 @@ static const Shell *load(const char *name, const char *assets, const char *lang,
             g_free(picture);
             shell = &WINDOWS7;
         }
-    } else if (!strcmp(name, "win2k")) {
-        W2kAssets *a = w2k_assets_open(assets, lang, cache, problem);
+    } else if (!strcmp(name, "win2k") || !strcmp(name, "xp")) {
+        W2kAssets *a = !strcmp(name, "xp") ? w2k_assets_open_xp(assets, cache, problem)
+                                           : w2k_assets_open(assets, lang, cache, problem);
         if (a) {
             char host[256] = "";
             gethostname(host, sizeof(host) - 1);
@@ -620,7 +628,17 @@ static const Shell *load(const char *name, const char *assets, const char *lang,
                 *dot = 0;
             char *domain = g_utf8_strup(host, -1);
             w2k = w2k_screen_new(a, user, domain);
-            w2k->page = W2K_LOCKED;
+            w2k_xp = !strcmp(name, "xp");
+            if (w2k_xp) {
+                char *config = NULL;
+                /* Ctrl+Alt+Delete is the classic logon's: not the lock under
+                 * the Welcome screen without Fast User Switching. */
+                w2k_cad = g_file_get_contents(WELCOME_CONFIG, &config, NULL, NULL) &&
+                          g_regex_match_simple("\"classic_logon\"\\s*:\\s*true\\s*[,}]", config, 0, 0) &&
+                          g_regex_match_simple("\"ctrl_alt_del\"\\s*:\\s*true\\s*[,}]", config, 0, 0);
+                g_free(config);
+            }
+            w2k_reset();
             char *full = full_name();
             g_free(w2k->lock_message);
             /* "DOMAIN\\user (Full Name) or an administrator can unlock this computer." */
@@ -788,6 +806,7 @@ static int run(gboolean start_behind)
                                     (state & ShiftMask) != 0);
                 draw();
             } else if ((e.type == ButtonPress || e.type == ButtonRelease) && e.xbutton.button == 1) {
+                shift_held = (e.xbutton.state & ShiftMask) != 0;
                 if (e.type == ButtonPress)
                     shell->press(width, height, e.xbutton.x_root, e.xbutton.y_root);
                 else
@@ -866,6 +885,20 @@ static int run(gboolean start_behind)
     }
 }
 
+/* xp-lock in this program's place; returns only when it cannot be run. */
+static void run_xp_lock(const char *assets, int dpi, gboolean start_behind)
+{
+    char *program = sibling_program("xp-lock", "xp-lock");
+    char *dpi_text = g_strdup_printf("%d", dpi), *grace_text = g_strdup_printf("%d", (int)grace);
+    char *command[] = {program,  (char *)"--dpi",   dpi_text,   (char *)"--assets", (char *)assets,
+                       (char *)"--grace", grace_text, start_behind ? (char *)"--behind" : NULL, NULL};
+    execv(program, command);
+    log_line("cannot run %s: %s", program, g_strerror(errno));
+    g_free(grace_text);
+    g_free(dpi_text);
+    g_free(program);
+}
+
 int main(int argc, char **argv)
 {
     char *shell_name = NULL, *assets = NULL, *lang = NULL, *render_file = NULL, *size = NULL, *state = NULL,
@@ -873,7 +906,7 @@ int main(int argc, char **argv)
     int dpi = 96;
     gboolean start_behind = FALSE;
     GOptionEntry entries[] = {
-        {"shell", 0, 0, G_OPTION_ARG_STRING, &shell_name, "win7, reactos or win2k", "SHELL"},
+        {"shell", 0, 0, G_OPTION_ARG_STRING, &shell_name, "win7, reactos, win2k or xp", "SHELL"},
         {"assets", 0, 0, G_OPTION_ARG_FILENAME, &assets, "the shell's extracted files", "DIR"},
         {"lang", 0, 0, G_OPTION_ARG_STRING, &lang, "ReactOS's or Windows 2000's dialogs' language (ja or en)", "LANG"},
         {"dpi", 0, 0, G_OPTION_ARG_INT, &dpi, "not used: the screens are drawn at 96 DPI", "N"},
@@ -893,9 +926,10 @@ int main(int argc, char **argv)
                                           "shell's own locked screen.");
     g_option_context_add_main_entries(context, entries, NULL);
     if (!g_option_context_parse(context, &argc, &argv, &error) || argc != 1 || !shell_name || !assets ||
-        (strcmp(shell_name, "win7") && strcmp(shell_name, "reactos") && strcmp(shell_name, "win2k")) ||
+        (strcmp(shell_name, "win7") && strcmp(shell_name, "reactos") && strcmp(shell_name, "win2k") &&
+         strcmp(shell_name, "xp")) ||
         (state && strcmp(state, "locked") && strcmp(state, "unlock") && strcmp(state, "wrong"))) {
-        fprintf(stderr, "%s\nusage: shell-lock --shell win7|reactos|win2k --assets DIR [--lang ja|en] [--grace SECONDS] "
+        fprintf(stderr, "%s\nusage: shell-lock --shell win7|reactos|win2k|xp --assets DIR [--lang ja|en] [--grace SECONDS] "
                         "[--behind]\n", error ? error->message : "");
         return 2;
     }
@@ -905,6 +939,9 @@ int main(int argc, char **argv)
     shell = load(shell_name, assets, lang ? lang : "en", &problem);
     if (!shell) {
         log_line("cannot draw the lock screen: %s", problem ? problem : "?");
+        /* XP's classic dialogs cannot be drawn: lock with its Welcome screen. */
+        if (!strcmp(shell_name, "xp") && !render_file)
+            run_xp_lock(assets, dpi, start_behind);
         return 2;
     }
     if (render_file) {

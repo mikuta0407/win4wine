@@ -11,6 +11,7 @@ on:
       - 'bridge-wm/**'
       - 'session/**'
       - 'greeter/**'
+      - 'boot/**'
       - 'prefix/**'
       - 'xp-explorer/helpers/**'
       - 'wayland/**'

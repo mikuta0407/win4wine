@@ -16,6 +16,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tests'))
@@ -135,7 +136,7 @@ class Guard(unittest.TestCase):
                              f'"ScreenSaveTimeOut"="{timeout}"\n"ScreenSaverIsSecure"="{secure}"\n' + power)
         temporary.replace(target)
 
-    def start(self, lock=True, logind=False, standby=False, agent=None, win7=False, power_supply=None):
+    def start(self, lock=True, logind=False, standby=False, agent=None, win7=False, power_supply=None, **sounds):
         if agent:
             (self.root / 'fake/agent.mode').write_text(agent)
         self.guard = screen.Screen(
@@ -144,7 +145,7 @@ class Guard(unittest.TestCase):
             lock_command=self.fake('lock') if lock else None,
             logind_command=self.fake('logind') if logind else None, dpms=0, standby=standby,
             agent_command=[sys.executable, str(self.root / 'agent.py'), str(self.root / 'fake')] if agent else None,
-            win7=win7, power_supply=power_supply)
+            win7=win7, power_supply=power_supply, **sounds)
         self.guard.start()
         if agent and not agent.startswith('exit'):
             self.pump(lambda: self.read('agent.args'))
@@ -258,6 +259,102 @@ class Guard(unittest.TestCase):
         self.request()  # asked again while locked
         self.pump(lambda: self.read('lock.in') == ['yield', 'lock'])
         self.assertEqual(len(self.read('lock.args')), 1)
+
+    def test_sounds_only_for_switching(self):
+        played = self.root / 'played'
+        tool = self.root / 'bin/dm-tool'
+        tool.parent.mkdir()
+        tool.write_text('#!/bin/sh\n')
+        tool.chmod(0o755)
+        path = f"{tool.parent}{os.pathsep}{os.environ['PATH']}"
+        with mock.patch.dict(os.environ, PATH=path):
+            def play(word):
+                return ['/bin/sh', '-c', f'echo {word} >> "{played}"']
+
+            def heard():
+                return played.read_text().split() if played.exists() else []
+
+            self.start(switch_sound=play('switch'), return_sound=play('return'))
+            self.request()
+            self.pump(lambda: self.read('lock.args'))
+            self.tell('lock', 'say locked', 'exit 0')
+            self.pump(lambda: not self.locked)
+            self.settle()
+            self.assertEqual(heard(), [])
+            (self.root / 'ipc/lock-request').write_text('switch\n')
+            self.pump(lambda: len(self.read('lock.args')) == 2)
+            self.tell('lock', 'say locked')
+            self.pump(lambda: heard() == ['switch'])
+            self.tell('lock', 'exit 0')
+            self.pump(lambda: heard() == ['switch', 'return'])
+
+    def lock_goes_to_logon(self, **options):
+        """Whether a lock (Win+L) runs dm-tool, here a stand-in, once the screen is locked."""
+        ran = self.root / 'ran'
+        tool = self.root / 'bin/dm-tool'
+        tool.parent.mkdir()
+        tool.write_text(f'#!/bin/sh\necho "$1" >> "{ran}"\n')
+        tool.chmod(0o755)
+        with mock.patch.dict(os.environ, PATH=f"{tool.parent}{os.pathsep}{os.environ['PATH']}"):
+            self.start(**options)
+            self.request()
+            self.pump(lambda: self.read('lock.args'))
+            self.settle()
+            self.assertFalse(ran.exists())
+            self.tell('lock', 'say locked')
+            self.pump(lambda: self.locked)
+            self.settle()
+        return ran.exists() and ran.read_text().split() == ['switch-to-greeter']
+
+    def test_lock_with_fast_user_switching(self):
+        self.assertTrue(self.lock_goes_to_logon(lock_switches=True))
+
+    def test_xp_lock_is_black_before_the_logon_screen(self):
+        """XP's own lock screen is told that the logon screen takes over, also one that waits."""
+        program = self.root / 'xp-lock'
+        program.write_text(f'#!/bin/sh\nexec "{sys.executable}" "$@"\n')
+        program.chmod(0o755)
+        fake = self.fake
+        self.fake = lambda role: [str(program)] + fake(role)[1:] if role == 'lock' else fake(role)
+        self.assertTrue(self.lock_goes_to_logon(lock_switches=True))
+        self.assertIn('--switch', ' '.join(self.read('lock.args')))
+
+    def test_lock_without_fast_user_switching(self):
+        self.assertFalse(self.lock_goes_to_logon(lock_switches=True, no_switch=True))
+
+    def test_lock_of_the_other_shells(self):
+        self.assertFalse(self.lock_goes_to_logon())
+
+    def test_lock_without_the_welcome_screen(self):
+        """XP's logon options are watched, but another logon screen is shown: Win+L only locks."""
+        self.assertFalse(self.lock_goes_to_logon(logon_config=self.root / 'greeter.json'))
+
+    def test_no_switching_only_locks(self):
+        played = self.root / 'played'
+        self.start(switch_sound=['/bin/sh', '-c', f'echo switch >> "{played}"'], no_switch=True)
+        (self.root / 'ipc/lock-request').write_text('switch\n')
+        self.pump(lambda: self.read('lock.args'))
+        self.tell('lock', 'say locked')
+        self.pump(lambda: self.locked)
+        self.settle()
+        self.assertFalse(played.exists())
+
+    def test_logon_options_watched(self):
+        config = self.root / 'etc/greeter.json'
+        config.parent.mkdir()
+        config.write_text('{}')
+        self.start(logon_config=config)
+        self.settle()
+        self.assertFalse(self.guard.logon_changed())
+        (config.parent / 'other').write_text('')
+        self.settle()
+        self.assertFalse(self.guard.logon_changed())
+        temporary = config.parent / 'greeter.json.new'
+        temporary.write_text('{"classic_logon": true}')
+        temporary.replace(config)
+        self.settle()
+        self.assertTrue(self.guard.logon_changed())
+        self.assertFalse(self.guard.logon_changed())
 
     def test_lock_during_saver(self):
         self.start()

@@ -1,0 +1,35 @@
+#!/bin/sh
+# In the boot image, before Plymouth starts: which shell's boot screen it shows, from /boot/win4wine-shell
+# (session/setup-root.c). /boot is mounted only to be read, and not any more when this ends. Whatever fails here,
+# the computer starts: the theme then shows the screen that it was installed with.
+# boot/install.sh installs it as /etc/initramfs-tools/scripts/init-top/win4wine-boot-screen.
+case ${1:-} in
+    prereqs) echo udev; exit 0 ;;
+esac
+splash=no
+for word in $(cat /proc/cmdline); do
+    case $word in
+        splash*) splash=yes ;;
+        nosplash* | plymouth.enable=0) splash=no; break ;;
+    esac
+done
+[ "$splash" = yes ] && [ -r /etc/win4wine-boot-screen ] || exit 0
+read -r uuid type options </etc/win4wine-boot-screen || exit 0
+device=/dev/disk/by-uuid/$uuid marks=/run/win4wine-boot-screen
+# The disk may still be on its way: 3 seconds at most.
+tries=0
+while [ ! -e "$device" ] && [ $tries -lt 30 ]; do
+    sleep 0.1
+    tries=$((tries + 1))
+done
+[ -e "$device" ] && mkdir -p $marks/boot || exit 0
+if mount -t "$type" -o "$options" "$device" $marks/boot 2>/dev/null; then
+    shell=
+    [ ! -r $marks/boot/win4wine-shell ] || read -r shell <$marks/boot/win4wine-shell || :
+    umount $marks/boot
+    case $shell in
+        xp | win7 | win2k | reactos) cp /usr/share/plymouth/themes/win4wine-xp/mark.png "$marks/$shell.png" ;;
+    esac
+fi
+rmdir $marks/boot 2>/dev/null
+exit 0

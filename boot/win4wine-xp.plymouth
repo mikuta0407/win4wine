@@ -1,0 +1,8 @@
+[Plymouth Theme]
+Name=win4wine
+Description=The startup and shutdown screens of the Windows shell in use, from your own Windows files
+ModuleName=script
+
+[script]
+ImageDir=/usr/share/plymouth/themes/win4wine-xp
+ScriptFile=/usr/share/plymouth/themes/win4wine-xp/win4wine-xp.script

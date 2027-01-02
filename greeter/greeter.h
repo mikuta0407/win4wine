@@ -43,6 +43,7 @@ int greeter_run(const GreeterScreen *screen, int argc, char **argv);
 extern int width, height;   /* the screen's */
 extern const LdmUser *accounts;
 extern int account_count;
+extern unsigned int pointer_state;   /* the modifier keys at the last press or motion */
 
 void log_line(const char *format, ...) G_GNUC_PRINTF(1, 2);
 /* The screen changed: the next draw() shows it (after the events that wait). */
@@ -64,11 +65,28 @@ gboolean log_on(const char *user, const GString *password);
 void answer_prompt(const char *text, gboolean secret, void *data);
 void log_message(const char *text, void *data);
 
+/* Whether USER cannot log on because the account has no password yet
+ * (session/account-root.c lists these accounts), and what to say then, instead
+ * of that the password is wrong. */
+gboolean no_password_yet(const char *user);
+#define NO_PASSWORD_TITLE(japanese) \
+    ((japanese) ? "このアカウントにはまだパスワードがありません。" : "This account has no password yet.")
+#define NO_PASSWORD_TEXT(japanese) \
+    ((japanese) ? "[ユーザー アカウント] で設定してください。" : "Set one in User Accounts.")
+
 /* The session for USER (to be freed), by the one they last used; or NULL. */
 char *session_of(const char *user);
 /* Start SESSION; FALSE when LightDM refuses, which is logged. */
 gboolean start_session(const char *session);
 /* SURFACE (freed here) stays on the root window while the session starts. */
 void leave_behind(cairo_surface_t *surface);
+/* The computer goes off or restarts: ask LightDM with COMMAND (ldm.h), while this program goes on. It and
+ * SURFACE (freed here), which is behind it, stay until the X server ends. If the system refuses, REFUSED is
+ * called. */
+void stay_until_off(cairo_surface_t *surface, gboolean (*command)(void), void (*refused)(void));
+
+/* COMMAND in this program's place, still LightDM's greeter: this window stays until COMMAND's covers it.
+ * Returns when it cannot be run. */
+void become(char *const command[]);
 
 #endif
