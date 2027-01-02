@@ -14,6 +14,7 @@ typedef struct Aero Aero;
 
 /* The theme at PATH, or NULL with *PROBLEM (to be freed). */
 Aero *aero_open(const char *path, char **problem);
+void aero_free(Aero *aero);
 /* The first part that could not be drawn (NULL when all were there). */
 const char *aero_missing(const Aero *aero);
 /* STATE (counted from 1) of the part over the rectangle, stretching all but

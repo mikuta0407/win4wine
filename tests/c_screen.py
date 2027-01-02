@@ -30,7 +30,8 @@ class _Config(ctypes.Structure):
     _fields_ = [('prefix', ctypes.c_char_p), ('ipc', ctypes.c_char_p), ('logs', ctypes.c_char_p),
                 ('env', Strv), ('saver_command', Strv), ('idle_command', Strv), ('lock_command', Strv),
                 ('logind_command', Strv), ('agent_command', Strv), ('dpms', ctypes.c_int),
-                ('standby', ctypes.c_bool), ('win7', ctypes.c_bool), ('batteries', ctypes.c_int),
+                ('standby', ctypes.c_bool), ('win7', ctypes.c_bool), ('lock_sound_command', Strv),
+                ('unlock_sound_command', Strv), ('batteries', ctypes.c_int),
                 ('power_supply', ctypes.c_char_p)]
 
 
@@ -146,13 +147,14 @@ class Helper:
 
 class Screen:
     def __init__(self, prefix, ipc, logs, env, saver_command, idle_command, lock_command, logind_command, dpms,
-                 standby, agent_command, win7=False, power_supply=None):
+                 standby, agent_command, win7=False, power_supply=None,
+                 lock_sound_command=None, unlock_sound_command=None):
         # A test that replaces on_batteries decides the power source.
         batteries = -1 if on_batteries is _ORIGINAL else _batteries(on_batteries())
         self._keep = [_strv(c) for c in (env, saver_command, idle_command, lock_command, logind_command,
-                                         agent_command)]
-        config = _Config(_bytes(prefix), _bytes(ipc), _bytes(logs), *self._keep, dpms, standby, win7, batteries,
-                         _bytes(power_supply))
+                                         agent_command, lock_sound_command, unlock_sound_command)]
+        config = _Config(_bytes(prefix), _bytes(ipc), _bytes(logs), *self._keep[:6], dpms, standby, win7,
+                         *self._keep[6:], batteries, _bytes(power_supply))
         self._s = lib.screen_new(ctypes.byref(config))
 
     def start(self):

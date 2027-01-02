@@ -481,6 +481,9 @@ struct Screen {
     Power power;            /* the Power Options times it has */
     Proc *sleeper;          /* systemctl suspend or hibernate */
     bool lock_ready;        /* the lock screen reported that it is up */
+    char **lock_sound_command, **unlock_sound_command;
+    bool lock_sounded;      /* the lock's sound was played: the unlock has one too */
+    Proc *sound;
     int lock_failures;
     bool suspending;        /* logind waits for the screen to be locked */
     bool switch_wanted;     /* Switch User: the logon screen once the screen is locked */
@@ -503,6 +506,8 @@ Screen *screen_new(const ScreenConfig *c)
     s->saver_command = strv_copy(c->saver_command);
     s->idle_command = strv_copy(c->idle_command);
     s->lock_command = strv_copy(c->lock_command);
+    s->lock_sound_command = strv_copy(c->lock_sound_command);
+    s->unlock_sound_command = strv_copy(c->unlock_sound_command);
     s->logind_command = strv_copy(c->logind_command);
     s->agent_command = strv_copy(c->agent_command);
     s->dpms = c->dpms;
@@ -811,6 +816,9 @@ void screen_free(Screen *s)
     g_strfreev(s->saver_command);
     g_strfreev(s->idle_command);
     g_strfreev(s->lock_command);
+    g_strfreev(s->lock_sound_command);
+    g_strfreev(s->unlock_sound_command);
+    proc_free(s->sound);
     g_strfreev(s->logind_command);
     g_strfreev(s->agent_command);
     g_array_free(s->standby_restarts, TRUE);
@@ -972,6 +980,8 @@ static void switch_user(Screen *s)
         say("no dm-tool: Switch User only locks the screen");
         return;
     }
+    if (s->lock && s->win7)
+        helper_send(s->lock, "switch"); /* one that was there already */
     char *argv[] = {tool, "switch-to-greeter", NULL};
     GError *error = NULL;
     if (!g_spawn_async(NULL, argv, s->env, G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, NULL,
@@ -997,8 +1007,20 @@ static void request_lock(Screen *s)
     }
 }
 
+/* Whether the lock screen is not to show its own page, as the logon screen
+ * takes over next: Windows 7's can. */
+static bool lock_for_switch(Screen *s)
+{
+    if (!s->switch_wanted || !s->win7)
+        return false;
+    char *tool = g_find_program_in_path("dm-tool");
+    g_free(tool);
+    return tool != NULL;
+}
+
 static void start_lock(Screen *s, bool behind, int grace)
 {
+    bool switching = lock_for_switch(s);
     hide_agent(s); /* first: nothing else may be reading the keyboard */
     s->lock_ready = false;
     write_atomic(s->lock_file, "locked\n", NULL);
@@ -1022,6 +1044,8 @@ static void start_lock(Screen *s, bool behind, int grace)
     strv_append(&command, grace_text);
     if (behind)
         strv_append(&command, "--behind");
+    if (switching)
+        strv_append(&command, "--switch");
     char *log = log_path(s, "lock.log");
     s->lock = helper_start(command, log, s->env);
     g_free(log);
@@ -1033,6 +1057,20 @@ static void start_lock(Screen *s, bool behind, int grace)
     }
 }
 
+/* One of the lock's sounds, in the place of one that is still playing. */
+static void sound(Screen *s, char **command)
+{
+    if (!command)
+        return;
+    if (s->sound) {
+        halting(s->sound);
+        proc_free(s->sound);
+        s->sound = NULL;
+    }
+    SpawnOptions o = { .new_session = true, .env = s->env };
+    s->sound = proc_spawn(command, &o);
+}
+
 static void handle_lock(Screen *s)
 {
     bool ended = proc_poll(s->lock->proc); /* first, so that its last lines are read below */
@@ -1042,6 +1080,11 @@ static void handle_lock(Screen *s)
             s->lock_ready = true;
             s->lock_failures = 0;
             locked(s);
+            /* Not behind a screen saver, whose end may still unlock at once. */
+            if (!strcmp(*l, "locked") && !s->lock_sounded) {
+                s->lock_sounded = true;
+                sound(s, s->lock_sound_command);
+            }
             if (s->switch_wanted)
                 switch_user(s);
         }
@@ -1051,8 +1094,11 @@ static void handle_lock(Screen *s)
     int status = s->lock->proc->status;
     helper_free(s->lock);
     s->lock = NULL;
-    if (status == 0)
+    if (status == 0) {
+        if (s->lock_sounded)
+            sound(s, s->unlock_sound_command);
         unlocked(s);
+    }
     else if (status == 2) {
         s->standby_wanted = false;
         say("the lock screen cannot work here; see lock.log");
@@ -1074,6 +1120,7 @@ static void handle_lock(Screen *s)
 
 static void unlocked(Screen *s)
 {
+    s->lock_sounded = false;
     unlink(s->lock_file);
     locked(s); /* nothing left to wait for */
     start_standby(s);

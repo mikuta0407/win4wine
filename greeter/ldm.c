@@ -28,6 +28,7 @@ static int user_count;
 /* ---- the stand-in ------------------------------------------------------------------------- */
 
 static gboolean fake;
+static guint fake_answer;
 static char **fake_passwords, **fake_sessions, *fake_default, *fake_log, *fake_user;
 static gboolean fake_can_suspend, fake_can_hibernate, fake_authenticating, fake_authenticated;
 static char *fake_select, *fake_state;
@@ -84,7 +85,8 @@ static gboolean fake_open(const char *file, char **problem)
         for (g_regex_match(each, inner, 0, &item); g_match_info_matches(item); g_match_info_next(item, NULL)) {
             char *object = g_match_info_fetch(item, 0), *password = member(object, "password");
             LdmUser user = {member(object, "name"), member(object, "display"), member(object, "image"),
-                            member(object, "session")};
+                            member(object, "session"),
+                            g_regex_match_simple("\"logged_in\"\\s*:\\s*true", object, 0, 0)};
             if (user.name) {
                 g_array_append_val(found, user);
                 g_ptr_array_add(passwords, password ? password : g_strdup(""));
@@ -137,6 +139,7 @@ static gboolean fake_complete(gpointer unused)
 /* A user whose password is empty is not asked for it. */
 static gboolean fake_prompt(gpointer unused)
 {
+    fake_answer = 0;
     if (!fake_authenticating)
         return G_SOURCE_REMOVE;
     for (int i = 0; i < user_count; i++)
@@ -170,6 +173,7 @@ static struct {
     const char *(*user_get_display_name)(void *);
     const char *(*user_get_image)(void *);
     const char *(*user_get_session)(void *);
+    gboolean (*user_get_logged_in)(void *);
     GList *(*get_sessions)(void);
     const char *(*session_get_key)(void *);
     gboolean (*get_can_suspend)(void);
@@ -239,6 +243,7 @@ gboolean ldm_open(const LdmCallbacks *given, void *data, char **problem)
         {&l.user_get_display_name, "lightdm_user_get_display_name"},
         {&l.user_get_image, "lightdm_user_get_image"},
         {&l.user_get_session, "lightdm_user_get_session"},
+        {&l.user_get_logged_in, "lightdm_user_get_logged_in"},
         {&l.get_sessions, "lightdm_get_sessions"},
         {&l.session_get_key, "lightdm_session_get_key"},
         {&l.get_can_suspend, "lightdm_get_can_suspend"},
@@ -262,7 +267,8 @@ gboolean ldm_open(const LdmCallbacks *given, void *data, char **problem)
         const char *name = l.user_get_name(item->data), *display = l.user_get_display_name(item->data);
         const char *image = l.user_get_image(item->data), *session = l.user_get_session(item->data);
         LdmUser user = {g_strdup(name), g_strdup(display && *display ? display : name),
-                        image && *image ? g_strdup(image) : NULL, session && *session ? g_strdup(session) : NULL};
+                        image && *image ? g_strdup(image) : NULL, session && *session ? g_strdup(session) : NULL,
+                        l.user_get_logged_in(item->data)};
         if (name)
             g_array_append_val(found, user);
     }
@@ -299,7 +305,9 @@ void ldm_authenticate(const char *user)
         fake_user = g_strdup(user);
         fake_authenticating = TRUE;
         fake_authenticated = FALSE;
-        g_idle_add(fake_prompt, NULL);
+        if (fake_answer)
+            g_source_remove(fake_answer);
+        fake_answer = g_idle_add(fake_prompt, NULL);
         return;
     }
     l.authenticate(greeter, user, NULL);

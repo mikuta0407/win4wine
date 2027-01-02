@@ -5,7 +5,8 @@
  * password field, the buttons and their glyphs (authui.dll), the strings and
  * fonts of authui's MUI file, and the edition's name (basebrd.dll). The layout
  * follows authui's own layout file (UIFILE 12400: sizes, paddings, which bitmap
- * each state shows) and was measured on Windows 7 SP1 at 1024x768 and 1280x800. */
+ * each state shows) and was measured on Windows 7 SP1 at 1024x768 and 1280x800
+ * (Japanese) and 1152x864 (English). */
 #include "w7logon.h"
 
 #include <math.h>
@@ -33,16 +34,23 @@ enum { NORMAL, FOCUSED, HOT, HOTFOCUSED, PRESSED };
 enum { ACCESSIBILITY_W = 38, ACCESSIBILITY_H = 28, ACCESSIBILITY_GLYPH = 12213 };
 enum { SHUTDOWN_W = 38, SHUTDOWN_H = 28, SHUTDOWN_GLYPH = 12215, MORE_W = 20, MORE_H = 28, MORE_GLYPH = 12217 };
 enum { OPTIONS_PADDING = 34 };
-enum { ERROR_ICON = 98 };   /* imageres.dll */
+enum { ERROR_ICON = 98, WARNING_ICON = 84 };   /* imageres.dll */
 /* Measured on Windows 7 SP1: the failed logon's message (icon, text) and its OK button */
-enum { MESSAGE_Y = 107, MESSAGE_TEXT_X = 42, OK_Y = 179, OK_W = 93, OK_H = 31 };
-/* The menu (aero.msstyles' Menu, measured): border, padding, item and separator heights, text inset */
-enum { MENU_WIDTH = 174, MENU_PAD = 3, MENU_ITEM = 22, MENU_SEPARATOR = 9, MENU_TEXT_X = 35, MENU_GUTTER = 29 };
+enum { MESSAGE_Y = 107, MESSAGE_TEXT_X = 42, OK_W = 93 };
+/* The menu (aero.msstyles' Menu, measured): what its width has besides the longest text, border, padding,
+ * item height, text inset */
+enum { MENU_BESIDE_TEXT = 90, MENU_PAD = 3, MENU_ITEM = 22, MENU_TEXT_X = 35, MENU_GUTTER = 29 };
+/* A tooltip: its top below the pointer, its height, and the room beside its text */
+enum { TIP_Y = 18, TIP_HEIGHT = 20, TIP_TEXT_X = 6 };
+/* "Caps Lock is on" below the password field: its icon's top from the field's, its size and the text after it */
+enum { CAPS_Y = 28, CAPS_ICON = 16, CAPS_GAP = 2 };
+/* "Press CTRL + ALT + DELETE...": its top from the screen's centre, to log on and to unlock */
+enum { PRESS_LOGON_Y = -69, PRESS_UNLOCK_Y = -77, LOCKED_BY_Y = 41 };
 /* DirectUI's text shadow (shadowintensity 75): box blur radius, passes, offset, opacity (fitted) */
 enum { SHADOW_RADIUS = 2, SHADOW_PASSES = 1, SHADOW_OFFSET = 1 };
 #define SHADOW_STRENGTH 0.45
 /* Measured on Windows 7 SP1 (the screen's centre to the elements' top left) */
-enum { TILE_X = -96, TILE_Y = -124, EDIT_X = -113, EDIT_Y = 107 };
+enum { TILE_X = -96, EDIT_X = -113, EDIT_Y = 107 };
 /* Several users: LogonUI first lists them (UserTileTemplate unzoomed: an 80x80
  * frame, the picture 48x48 inside a 16 padding, the name below), in name order,
  * one row centred, the frames 180 apart (measured with 2 and 4 users, short
@@ -58,12 +66,45 @@ enum { LIST_SIZE = 80, LIST_INSET = 16, LIST_PICTURE = 48, LIST_STEP = 180, LIST
        LIST_BOTTOM = 154, LIST_HIGHEST = 445, LIST_COLUMNS = 5 };
 /* The list's scroll bar: authui's bitmaps, each normal, hot and pressed */
 enum { SCROLL_W = 17, SCROLL_GAP = 12, THUMB = 12201, ARROW_UP = 12204, ARROW_DOWN = 12207, GRIPPER = 12210 };
-enum { SWITCH_SHIFT = -15 };
+enum { SWITCH_SHIFT = -15, LIST_SHIFT = -14 };   /* what a button below moves the user, and the list */
 /* The locked computer (measured on Windows 7 SP1 at 1280x800, Win+L): the
- * chosen user's layout with Switch User, the tile and the name 18 higher,
- * "Locked" between the name and the password field (its glyphs 33 below the
- * name's), and no shutdown buttons. */
-enum { LOCKED_Y = 36, LOCKED_SHIFT = -18, LIST_NAME_Y = 0 };
+ * chosen user's layout with Switch User, the tile and the name higher,
+ * "Locked" between the name and the password field, and no shutdown buttons.
+ * Without a password the user's small tile, as in the list, is there instead. */
+/* What follows from the height of the font's lines: Japanese Windows 7 has
+ * Meiryo (36 pixels for a large line, 22 for a button's), the English one
+ * Segoe UI (32 and 20). Each measured on its own Windows 7 SP1. */
+typedef struct {
+    int tile_y, name_y;         /* the tile's top from the centre, the name's from the tile's bottom */
+    int name_x;                 /* and beside the centre */
+    int list_name_y, line;      /* a listed name's from its frame's bottom, and the line below it from there */
+    int submit_y;               /* the arrow's from the password field's row */
+    int field_x, caret_x;       /* in the password field: its text, and the caret while it is empty */
+    double cue;                 /* the cue's grey */
+    int ok_y, ok_height;        /* OK, Switch User and Cancel */
+    int locked_shift, locked_y; /* the locked computer's tile, and "Locked" from the name */
+    int error_x, error_y, error_text_x;   /* the failed logon's icon, and its text */
+    int separator;              /* the height of the menu's */
+    cairo_hint_style_t hinting; /* the nearest to Windows' rendering of the font */
+} Metrics;
+static const Metrics MEIRYO = {
+    .tile_y = -124, .name_y = -1, .line = 18, .field_x = 6, .caret_x = 4, .cue = 0x6d / 255.0, .ok_y = 179,
+    .ok_height = 31, .locked_shift = -18, .locked_y = 36, .separator = 9, .hinting = CAIRO_HINT_STYLE_SLIGHT,
+};
+static const Metrics SEGOE = {
+    .tile_y = -119, .name_x = 1, .list_name_y = -1, .line = 15, .submit_y = 1, .field_x = 7, .caret_x = 7,
+    .cue = 0x53 / 255.0, .ok_y = 180, .ok_height = 28, .locked_shift = -15, .locked_y = 31, .error_x = -5, .error_y = 1,
+    .error_text_x = 2, .separator = 8, .hinting = CAIRO_HINT_STYLE_FULL,
+};
+/* imageres.dll's wait animation: frame sizes and their strips */
+static const int WAIT_SIZES[] = {12, 16, 20, 25, 30};
+enum { WAIT_STRIPS = 5000, WAIT_FRAMES = 18 };
+/* LogonUI's status (UIFILE 12400, atom(Status)): at least 36 high, the
+ * animation 20x20 with a 5 margin on its right; centred (flowlayout(0,0,2,2)).
+ * Its top measured from the screen's centre. The animation is drawn 4 pixels
+ * left of its place in that layout (measured with two lines of different
+ * widths; the line is where the layout puts it). */
+enum { STATUS_HEIGHT = 36, WAIT_SIZE = 20, WAIT_MARGIN = 5, STATUS_Y = -66, WAIT_SHIFT = -4 };
 
 struct W7Assets {
     char *root;
@@ -74,6 +115,7 @@ struct W7Assets {
     GHashTable *pictures;   /* "size path" -> cairo surface (NULL: none) */
     cairo_surface_t *background;
     int background_width, background_height;
+    const Metrics *metrics;
 };
 
 /* ---- the files ------------------------------------------------------------------------------- */
@@ -166,6 +208,9 @@ W7Assets *w7_assets_open(const char *root, const char *cache, char **problem)
     g_setenv("FONTCONFIG_FILE", file, TRUE);
     g_free(file);
     g_free(fonts);
+    char *large = w7_string(a, W7_FONT_LARGE);
+    a->metrics = strstr(large, "Meiryo") ? &MEIRYO : &SEGOE;
+    g_free(large);
     return a;
 }
 
@@ -209,6 +254,28 @@ Bitmap *w7_bitmap(W7Assets *a, guint32 number, gboolean basebrd)
 Bitmap *w7_imageres_bitmap(W7Assets *a, guint32 number)
 {
     return cached_bitmap(a, a->imageres, number, 2);
+}
+
+cairo_surface_t *w7_imageres_icon(W7Assets *a, guint32 number, int size)
+{
+    GdkPixbuf *icon = pixbuf_icon(a->imageres, number, size);
+    cairo_surface_t *surface = icon ? pixbuf_surface(icon) : NULL;
+    if (icon)
+        g_object_unref(icon);
+    return surface;
+}
+
+char *w7_welcome_line(const W7Assets *a)
+{
+    char *path = w7_file(a, "winlogon.exe.mui");
+    Resources *winlogon = path ? res_open(path) : NULL;
+    char *line = winlogon ? res_string(winlogon, 1002) : NULL;
+    if (winlogon)
+        res_free(winlogon);
+    g_free(path);
+    if (line && !*line)
+        g_clear_pointer(&line, g_free);
+    return line;
 }
 
 cairo_surface_t *w7_background(W7Assets *a, int width, int height)
@@ -287,6 +354,12 @@ static gboolean is(const char *a, const char *b)
     return !strcmp(a, b);
 }
 
+/* LogonUI shows the full name of an account that has one. */
+static const char *shown_name(const char *name, const char *full)
+{
+    return full && *full ? full : name;
+}
+
 W7Screen *w7_screen_new(W7Assets *assets, const char *user, const char *picture_path, const W7User *users, int count)
 {
     W7Screen *s = g_new0(W7Screen, 1);
@@ -294,11 +367,12 @@ W7Screen *w7_screen_new(W7Assets *assets, const char *user, const char *picture_
     if (count > 0) {
         s->users = g_new0(W7User, count);
         for (int i = 0; i < count; i++)
-            s->users[i] = (W7User){g_strdup(users[i].name), g_strdup(users[i].picture)};
+            s->users[i] = (W7User){g_strdup(users[i].name), g_strdup(users[i].picture), users[i].logged_on,
+                                   g_strdup(users[i].full)};
         s->count = count;
     } else {
         s->users = g_new0(W7User, 1);
-        s->users[0] = (W7User){g_strdup(user ? user : ""), g_strdup(picture_path)};
+        s->users[0] = (W7User){g_strdup(user ? user : ""), g_strdup(picture_path), FALSE, NULL};
         s->count = 1;
     }
     s->user = g_strdup(user ? user : "");
@@ -310,6 +384,9 @@ W7Screen *w7_screen_new(W7Assets *assets, const char *user, const char *picture_
         s->user = g_strdup(s->users[0].name);
         s->picture = g_strdup(s->users[0].picture);
     }
+    for (int i = 0; i < s->count && !s->full; i++)
+        if (!strcmp(s->users[i].name, s->user))
+            s->full = g_strdup(s->users[i].full);
     s->password = g_string_new(NULL);
     w7_set(s->focus, s->listing ? "tiles" : "password");
     s->caret = TRUE;
@@ -344,7 +421,9 @@ void w7_choose(W7Screen *s, int index)
 {
     g_free(s->user);
     g_free(s->picture);
+    g_free(s->full);
     s->user = g_strdup(s->users[index].name);
+    s->full = g_strdup(s->users[index].full);
     s->picture = g_strdup(s->users[index].picture);
     s->selected = index, s->listing = FALSE;
     g_string_truncate(s->password, 0);
@@ -364,6 +443,91 @@ void w7_back_to_list(W7Screen *s)
     g_string_truncate(s->password, 0);
     w7_set(s->focus, "tiles");
     w7_set_message(s, NULL);
+}
+
+gboolean w7_secure(const char *config)
+{
+    /* As greeter/win2k-greeter.c reads it: anything but what JSON and Python call false */
+    return config && g_regex_match_simple("\"ctrl_alt_del\"\\s*:", config, 0, 0) &&
+           !g_regex_match_simple("\"ctrl_alt_del\"\\s*:\\s*(false|null|0|\"\")\\s*[,}]", config, 0, 0);
+}
+
+void w7_set_status(W7Screen *s, gboolean welcome)
+{
+    g_clear_pointer(&s->status, g_free);
+    g_clear_pointer(&s->status_drawn, cairo_surface_destroy);
+    s->phase = 0;
+    if (welcome)
+        s->status = w7_welcome_line(s->assets);
+    /* Without the line: the chosen user's screen, its field and buttons gone */
+    s->busy = welcome && !s->status;
+}
+
+void w7_set_wait(W7Screen *s)
+{
+    w7_set_status(s, FALSE);
+    s->status = w7_string(s->assets, W7_IDS_WAIT);
+}
+
+void w7_set_attention(W7Screen *s, gboolean attention)
+{
+    s->attention = attention;
+    g_string_truncate(s->password, 0);
+    w7_set_message(s, NULL);
+    w7_set(s->focus, attention ? "" : s->listing ? "tiles" : "password");
+    w7_set(s->hover, "");
+}
+
+gboolean w7_set_tip(W7Screen *s, const char *target, int x, int y)
+{
+    guint32 number = is(target, "accessibility") ? W7_IDS_TIP_ACCESSIBILITY
+                     : is(target, "shutdown")    ? W7_IDS_TIP_SHUTDOWN
+                     : is(target, "more")        ? W7_IDS_TIP_MORE : 0;
+    char *text = number ? w7_string(s->assets, number) : NULL;
+    gboolean changed = s->tip || (text && *text);
+    g_free(s->tip);
+    s->tip = text && *text ? text : NULL;
+    if (!s->tip)
+        g_free(text);
+    s->tip_x = x, s->tip_y = y;
+    return changed;
+}
+
+/* The button below the user or the users: Switch User, or Cancel back to "Press CTRL + ALT + DELETE..."; or NULL. */
+static const char *lower_button(const W7Screen *s)
+{
+    gboolean chosen = s->count > 1 && !s->listing;
+    if (s->secure && !s->attention && (s->locked || !chosen))
+        return "cancel";
+    return s->locked || (chosen && !s->attention) ? "switch" : NULL;
+}
+
+int w7_tab_order(W7Screen *s, const char *order[8])
+{
+    int count = 0;
+    if (!s->attention) {
+        order[count++] = s->listing ? "tiles" : "password";
+        if (!s->listing)
+            order[count++] = "submit";
+    }
+    if (lower_button(s))
+        order[count++] = lower_button(s);
+    order[count++] = "accessibility";
+    if (!s->locked) {
+        order[count++] = "shutdown";
+        order[count++] = "more";
+    }
+    return count;
+}
+
+void w7_tab(W7Screen *s, int step)
+{
+    const char *order[8];
+    int count = w7_tab_order(s, order), current = step > 0 ? -1 : 0;
+    for (int i = 0; i < count; i++)
+        if (is(order[i], s->focus))
+            current = i;
+    w7_set(s->focus, order[((current + step) % count + count) % count]);
 }
 
 /* ---- text ------------------------------------------------------------------------------------ */
@@ -396,7 +560,7 @@ static PangoLayout *layout_of(W7Screen *s, cairo_t *cr, const char *text, guint3
     /* ClearType, as LogonUI draws (on the opaque screen surface) */
     cairo_font_options_set_antialias(options, subpixel ? CAIRO_ANTIALIAS_SUBPIXEL : CAIRO_ANTIALIAS_GRAY);
     cairo_font_options_set_subpixel_order(options, CAIRO_SUBPIXEL_ORDER_RGB);
-    cairo_font_options_set_hint_style(options, CAIRO_HINT_STYLE_SLIGHT);
+    cairo_font_options_set_hint_style(options, s->assets->metrics->hinting);
     pango_cairo_context_set_font_options(pango_layout_get_context(layout), options);
     cairo_font_options_destroy(options);
     PangoFontDescription *description = pango_font_description_from_string(face);
@@ -551,7 +715,7 @@ static ScrollArea list_area(W7Screen *s, int width, int height, int *left)
     gboolean scrolls = a.content > LIST_HIGHEST;
     *left = floor_div(width - columns * LIST_STEP - (scrolls ? SCROLL_W : 0), 2);
     a.bar.h = MIN(a.content, LIST_HIGHEST);
-    a.bar.y = floor_div(height, 2) + LIST_BOTTOM - a.bar.h;
+    a.bar.y = floor_div(height, 2) + LIST_BOTTOM + (lower_button(s) ? LIST_SHIFT : 0) - a.bar.h;
     if (scrolls)
         a.bar.x = MIN(*left + columns * LIST_STEP + SCROLL_GAP, width - SCROLL_W), a.bar.w = SCROLL_W;
     return a;
@@ -581,21 +745,28 @@ static void list_rects(W7Screen *s, int width, int height, Rect *rects)
                           area.bar.y - offset + i / columns * LIST_ROW, LIST_SIZE, LIST_SIZE};
 }
 
-static Rect switch_rect(W7Screen *s, int width, int height)
+/* A GenericButton with LABEL where the failed logon's OK is. */
+static Rect button_rect(W7Screen *s, const char *label, int width, int height)
 {
     /* The text's width, 10 padding and 4 border each side, and 3 more each side
      * (measured: 196 wide around 162 of text in Japanese) */
-    char *label = button_label(s, W7_IDS_SWITCH_USER);
     int text_width;
     w7_text_size(s, label, W7_FONT_BUTTON, &text_width, NULL);
-    g_free(label);
-    int w = MAX(93, text_width + 34);
-    return (Rect){floor_div(width - w, 2), floor_div(height, 2) + OK_Y, w, OK_H};
+    int w = MAX(OK_W, text_width + 34);
+    return (Rect){floor_div(width - w, 2), floor_div(height, 2) + s->assets->metrics->ok_y, w,
+                  s->assets->metrics->ok_height};
 }
 
-static Rect ok_rect(int width, int height)
+/* LOWER_BUTTON's label (to be freed). */
+static char *lower_label(W7Screen *s)
 {
-    return (Rect){floor_div(width - OK_W, 2), floor_div(height, 2) + OK_Y, OK_W, OK_H};
+    return button_label(s, is(lower_button(s), "cancel") ? W7_IDS_CANCEL : W7_IDS_SWITCH_USER);
+}
+
+static Rect ok_rect(W7Screen *s, int width, int height)
+{
+    return (Rect){floor_div(width - OK_W, 2), floor_div(height, 2) + s->assets->metrics->ok_y, OK_W,
+                  s->assets->metrics->ok_height};
 }
 
 /* The screen's targets in order (the first that holds a point is hit); their number. */
@@ -607,9 +778,13 @@ static int places(W7Screen *s, int width, int height, Place **out)
     Rect accessibility = {OPTIONS_PADDING, oy, ACCESSIBILITY_W, ACCESSIBILITY_H};
     Rect more = {width - OPTIONS_PADDING - MORE_W, oy, MORE_W, MORE_H};
     Rect shutdown = {more.x - SHUTDOWN_W, oy, SHUTDOWN_W, SHUTDOWN_H};
+    const Metrics *m = s->assets->metrics;
+    const char *lower = lower_button(s);
     Place p;
 #define ADD(n, r) (w7_set(p.name, (n)), p.rect = (r), g_array_append_val(list, p))
-    if (s->listing) {
+    if (s->attention)
+        ;   /* only the buttons */
+    else if (s->listing) {
         Rect *frames = g_new(Rect, s->count);
         ScrollArea area = w7_scroll_area(s, width, height);
         list_rects(s, width, height, frames);
@@ -623,22 +798,21 @@ static int places(W7Screen *s, int width, int height, Place **out)
                 ADD(name, ((Rect){frames[i].x - floor_div(LIST_STEP - LIST_SIZE, 2), top, LIST_STEP, bottom - top}));
         }
         g_free(frames);
-        ADD("accessibility", accessibility);
+    } else {
+        cy += lower ? SWITCH_SHIFT : 0;
+        ADD("tile", ((Rect){cx + TILE_X, cy + m->tile_y + (s->locked ? m->locked_shift : 0), TILE_SIZE, TILE_SIZE}));
+        ADD("password", ((Rect){cx + EDIT_X, cy + EDIT_Y + 3, EDIT_W, EDIT_H}));
+        ADD("submit", ((Rect){cx + EDIT_X + EDIT_W + 4, cy + EDIT_Y + m->submit_y, SUBMIT_SIZE, SUBMIT_SIZE}));
+    }
+    if (lower) {
+        char *label = lower_label(s);
+        ADD(lower, button_rect(s, label, width, height));
+        g_free(label);
+    }
+    ADD("accessibility", accessibility);
+    if (!s->locked) {
         ADD("shutdown", shutdown);
         ADD("more", more);
-    } else {
-        gboolean has_switch = s->count > 1 || s->locked;
-        cy += has_switch ? SWITCH_SHIFT : 0;
-        ADD("tile", ((Rect){cx + TILE_X, cy + TILE_Y + (s->locked ? LOCKED_SHIFT : 0), TILE_SIZE, TILE_SIZE}));
-        ADD("password", ((Rect){cx + EDIT_X, cy + EDIT_Y + 3, EDIT_W, EDIT_H}));
-        ADD("submit", ((Rect){cx + EDIT_X + EDIT_W + 4, cy + EDIT_Y, SUBMIT_SIZE, SUBMIT_SIZE}));
-        if (has_switch)
-            ADD("switch", switch_rect(s, width, height));
-        ADD("accessibility", accessibility);
-        if (!s->locked) {
-            ADD("shutdown", shutdown);
-            ADD("more", more);
-        }
     }
 #undef ADD
     int count = (int)list->len;
@@ -649,7 +823,7 @@ static int places(W7Screen *s, int width, int height, Place **out)
 gboolean w7_rect(W7Screen *s, int width, int height, const char *name, Rect *rect)
 {
     if (is(name, "ok")) {
-        *rect = ok_rect(width, height);
+        *rect = ok_rect(s, width, height);
         return TRUE;
     }
     Place *list;
@@ -669,7 +843,7 @@ void w7_hit(W7Screen *s, int width, int height, int px, int py, char target[16])
     w7_set(target, "");
     if (s->message) {
         /* Only OK and the options. */
-        Rect ok = ok_rect(width, height);
+        Rect ok = ok_rect(s, width, height);
         if (ok.x <= px && px < ok.x + ok.w && ok.y <= py && py < ok.y + ok.h) {
             w7_set(target, "ok");
             g_free(list);
@@ -822,9 +996,16 @@ static void draw_list(W7Screen *s, cairo_t *cr, int width, int height)
                                                           : hot ? LIST_HOT : LIST_NORMAL, FALSE);
         if (frame)
             paint(cr, frame->surface, r.x, r.y);
-        char *shown = fit(s, s->users[i].name, W7_FONT_SMALL, LIST_STEP);
-        w7_text(s, cr, shown, W7_FONT_SMALL, r.x + floor_div(r.w, 2) - 500, r.y + r.w + LIST_NAME_Y, NULL, 1000, -1);
+        char *shown = fit(s, shown_name(s->users[i].name, s->users[i].full), W7_FONT_SMALL, LIST_STEP);
+        w7_text(s, cr, shown, W7_FONT_SMALL, r.x + floor_div(r.w, 2) - 500,
+                r.y + r.w + s->assets->metrics->list_name_y, NULL, 1000, -1);
         g_free(shown);
+        if (s->locked || s->users[i].logged_on) {
+            char *line = w7_string(s->assets, s->locked ? W7_IDS_LOCKED : W7_IDS_LOGGED_ON);
+            w7_text(s, cr, line, W7_FONT_SMALL, r.x + floor_div(r.w, 2) - 500,
+                    r.y + r.w + s->assets->metrics->list_name_y + s->assets->metrics->line, NULL, 1000, -1);
+            g_free(line);
+        }
     }
     cairo_restore(cr);
     if (area.bar.w)
@@ -832,12 +1013,19 @@ static void draw_list(W7Screen *s, cairo_t *cr, int width, int height)
     g_free(frames);
 }
 
-static Rect menu_rect(W7Screen *s, Rect more)
+static Rect menu_rect(W7Screen *s, Rect more, int height)
 {
-    int h = 2 * MENU_PAD;
-    for (int i = 0; i < s->menu_count; i++)
-        h += s->menu[i].action ? MENU_ITEM : MENU_SEPARATOR;
-    return (Rect){more.x + more.w - MENU_WIDTH, more.y - h, MENU_WIDTH, h};
+    int w = 0, h = 2 * MENU_PAD;
+    for (int i = 0; i < s->menu_count; i++) {
+        int text = 0;
+        if (s->menu[i].action)
+            w7_text_size(s, s->menu[i].text, W7_FONT_SMALL, &text, NULL);
+        w = MAX(w, text);
+        h += s->menu[i].action ? MENU_ITEM : s->assets->metrics->separator;
+    }
+    w += MENU_BESIDE_TEXT;
+    /* Over the buttons, from their top; where it does not fit, above them. */
+    return (Rect){more.x + more.w - w, more.y + h <= height ? more.y : more.y - h, w, h};
 }
 
 static void fill(cairo_t *cr, int r, int g, int b, int x, int y, int w, int h)
@@ -848,10 +1036,10 @@ static void fill(cairo_t *cr, int r, int g, int b, int x, int y, int w, int h)
 }
 
 /* The Aero (Basic) popup menu, as aero.msstyles draws it. */
-static void draw_menu(W7Screen *s, cairo_t *cr, Rect more)
+static void draw_menu(W7Screen *s, cairo_t *cr, Rect more, int height)
 {
     static const double black[3] = {0, 0, 0};
-    Rect m = menu_rect(s, more);
+    Rect m = menu_rect(s, more, height);
     int x = m.x, y = m.y, w = m.w, h = m.h;
     fill(cr, 151, 151, 151, x, y, w, h);
     fill(cr, 245, 245, 245, x + 1, y + 1, w - 2, h - 2);
@@ -860,7 +1048,7 @@ static void draw_menu(W7Screen *s, cairo_t *cr, Rect more)
     fill(cr, 255, 255, 255, x + MENU_GUTTER + 1, y + 3, 1, h - 6);
     int top = y + MENU_PAD;
     for (int i = 0; i < s->menu_count; i++) {
-        int size = s->menu[i].action ? MENU_ITEM : MENU_SEPARATOR;
+        int size = s->menu[i].action ? MENU_ITEM : s->assets->metrics->separator;
         if (!s->menu[i].action) {
             fill(cr, 224, 224, 224, x + MENU_GUTTER + 1, top + 4, w - MENU_GUTTER - 4, 1);
             fill(cr, 255, 255, 255, x + MENU_GUTTER + 1, top + 5, w - MENU_GUTTER - 4, 1);
@@ -868,10 +1056,14 @@ static void draw_menu(W7Screen *s, cairo_t *cr, Rect more)
             continue;
         }
         if (s->menu_hover == i) {
-            cairo_set_source_rgba(cr, 0.2, 0.56, 0.93, 0.18);
+            cairo_pattern_t *shade = cairo_pattern_create_linear(0, top, 0, top + size);
+            cairo_pattern_add_color_stop_rgb(shade, 0, 248 / 255.0, 248 / 255.0, 250 / 255.0);
+            cairo_pattern_add_color_stop_rgb(shade, 1, 230 / 255.0, 237 / 255.0, 246 / 255.0);
+            cairo_set_source(cr, shade);
             cairo_rectangle(cr, x + 3, top, w - 6, size);
             cairo_fill(cr);
-            cairo_set_source_rgba(cr, 0.5, 0.7, 0.95, 1);
+            cairo_pattern_destroy(shade);
+            cairo_set_source_rgb(cr, 174 / 255.0, 207 / 255.0, 247 / 255.0);
             cairo_rectangle(cr, x + 3.5, top + 0.5, w - 7, size - 1);
             cairo_set_line_width(cr, 1);
             cairo_stroke(cr);
@@ -886,17 +1078,26 @@ int w7_menu_hit(W7Screen *s, int width, int height, int px, int py)
     Rect more;
     if (!s->menu || !w7_rect(s, width, height, "more", &more))
         return -1;
-    Rect m = menu_rect(s, more);
+    Rect m = menu_rect(s, more, height);
     if (!(m.x <= px && px < m.x + m.w))
         return -1;
     int top = m.y + MENU_PAD;
     for (int i = 0; i < s->menu_count; i++) {
-        int size = s->menu[i].action ? MENU_ITEM : MENU_SEPARATOR;
+        int size = s->menu[i].action ? MENU_ITEM : s->assets->metrics->separator;
         if (s->menu[i].action && top <= py && py < top + size)
             return i;
         top += size;
     }
     return -1;
+}
+
+/* The edition's name along the bottom. */
+static void draw_brand(W7Screen *s, cairo_t *cr, int width, int height)
+{
+    Bitmap *brand = w7_bitmap(s->assets, W7_BRANDING, TRUE);
+    if (brand)
+        paint(cr, brand->surface, floor_div(width - brand->width, 2),
+              height - W7_OPTIONS_HEIGHT + floor_div(W7_OPTIONS_HEIGHT - brand->height, 2));
 }
 
 static void draw_options(W7Screen *s, cairo_t *cr, int width, int height, Place *list, int count)
@@ -905,10 +1106,7 @@ static void draw_options(W7Screen *s, cairo_t *cr, int width, int height, Place 
     /* The options along the bottom */
     if (find(list, count, "accessibility", &r))
         button(s, cr, r, OPTION, 4, 2, ACCESSIBILITY_GLYPH, "accessibility");
-    Bitmap *brand = w7_bitmap(s->assets, W7_BRANDING, TRUE);
-    if (brand)
-        paint(cr, brand->surface, floor_div(width - brand->width, 2),
-              height - W7_OPTIONS_HEIGHT + floor_div(W7_OPTIONS_HEIGHT - brand->height, 2));
+    draw_brand(s, cr, width, height);
     if (find(list, count, "shutdown", &r)) {
         /* shutdown's margins (4, 1, 4, 1), more's (4, 3, 4, 3) */
         nine_grid(cr, w7_bitmap(s->assets, SHUTDOWN[state_of(s, "shutdown")], FALSE), r.x, r.y, r.w, r.h, 4, 1, 4, 1);
@@ -919,7 +1117,7 @@ static void draw_options(W7Screen *s, cairo_t *cr, int width, int height, Place 
         find(list, count, "more", &more);
         button(s, cr, more, MORE, 4, 3, MORE_GLYPH, "more");
         if (s->menu)
-            draw_menu(s, cr, more);
+            draw_menu(s, cr, more, height);
     }
 }
 
@@ -930,16 +1128,16 @@ static void draw_message(W7Screen *s, cairo_t *cr, int width, int height)
     PangoRectangle logical;
     pango_layout_get_pixel_extents(layout, NULL, &logical);
     g_object_unref(layout);
-    int x = floor_div(width - (MESSAGE_TEXT_X + logical.width), 2) - 3, y = floor_div(height, 2) + MESSAGE_Y;
-    GdkPixbuf *icon = pixbuf_icon(s->assets->imageres, ERROR_ICON, 32);
+    const Metrics *m = s->assets->metrics;
+    int x = floor_div(width - (MESSAGE_TEXT_X + logical.width), 2) - 3 + m->error_x;
+    int y = floor_div(height, 2) + MESSAGE_Y;
+    cairo_surface_t *icon = w7_imageres_icon(s->assets, ERROR_ICON, 32);
     if (icon) {
-        cairo_surface_t *surface = pixbuf_surface(icon);
-        paint(cr, surface, x, y);
-        cairo_surface_destroy(surface);
-        g_object_unref(icon);
+        paint(cr, icon, x, y + m->error_y);
+        cairo_surface_destroy(icon);
     }
-    w7_text(s, cr, s->message, W7_FONT_SMALL, x + MESSAGE_TEXT_X, y + 10, NULL, -1, -1);
-    Rect b = ok_rect(width, height);
+    w7_text(s, cr, s->message, W7_FONT_SMALL, x + MESSAGE_TEXT_X + m->error_text_x, y + 10, NULL, -1, -1);
+    Rect b = ok_rect(s, width, height);
     int state = is(s->pressed, "ok") ? PRESSED : is(s->hover, "ok") ? HOTFOCUSED : FOCUSED;
     nine_grid(cr, w7_bitmap(s->assets, OPTION[state], FALSE), b.x, b.y, b.w, b.h, 4, 3, 4, 3);
     char *ok = w7_string(s->assets, W7_IDS_OK);
@@ -947,9 +1145,126 @@ static void draw_message(W7Screen *s, cairo_t *cr, int width, int height)
     g_free(ok);
 }
 
+/* "Press CTRL + ALT + DELETE...", and who locked the computer. */
+static void draw_attention(W7Screen *s, cairo_t *cr, int width, int height)
+{
+    char *line = w7_string(s->assets, s->locked ? W7_IDS_PRESS_UNLOCK : W7_IDS_PRESS_LOGON);
+    int y = floor_div(height, 2) + (s->locked ? PRESS_UNLOCK_Y : PRESS_LOGON_Y);
+    w7_text(s, cr, line, W7_FONT_LARGE, 0, y, NULL, width, -1);
+    g_free(line);
+    if (s->locked) {
+        line = w7_string(s->assets, W7_IDS_LOCKED_BY);
+        char **parts = g_strsplit(line, "%1", 2), *by = g_strjoinv(shown_name(s->user, s->full), parts);
+        w7_text(s, cr, by, W7_FONT_SMALL, 0, y + LOCKED_BY_Y, NULL, width, -1);
+        g_free(by);
+        g_strfreev(parts);
+        g_free(line);
+    }
+}
+
+/* The warning below the password field at R. */
+static void draw_caps_lock(W7Screen *s, cairo_t *cr, int width, Rect r)
+{
+    char *line = w7_string(s->assets, W7_IDS_CAPS_LOCK);
+    int text_width, text_height;
+    w7_text_size(s, line, W7_FONT_SMALL, &text_width, &text_height);
+    int x = floor_div(width - (CAPS_ICON + CAPS_GAP + text_width), 2) - 1, y = r.y + CAPS_Y;
+    cairo_surface_t *icon = w7_imageres_icon(s->assets, WARNING_ICON, CAPS_ICON);
+    if (icon) {
+        paint(cr, icon, x, y);
+        cairo_surface_destroy(icon);
+    }
+    w7_text(s, cr, line, W7_FONT_SMALL, x + CAPS_ICON + CAPS_GAP, y + floor_div(CAPS_ICON - text_height, 2) + 1,
+            NULL, -1, -1);
+    g_free(line);
+}
+
+/* A tooltip as aero.msstyles has it, below the pointer and on the screen. */
+static void draw_tip(W7Screen *s, cairo_t *cr, int width, int height)
+{
+    static const double grey[3] = {0x57 / 255.0, 0x57 / 255.0, 0x57 / 255.0};
+    int w, text_height;
+    w7_text_size(s, s->tip, W7_FONT_SMALL, &w, &text_height);
+    w += 2 * TIP_TEXT_X + 1;
+    int x = MAX(0, MIN(s->tip_x, width - w)), h = MAX(TIP_HEIGHT, text_height + 5), y = s->tip_y + TIP_Y;
+    if (y + h > height)
+        y = s->tip_y - h;
+    cairo_pattern_t *shade = cairo_pattern_create_linear(0, y, 0, y + h);
+    cairo_pattern_add_color_stop_rgb(shade, 0, 1, 1, 1);
+    cairo_pattern_add_color_stop_rgb(shade, 1, 0xe4 / 255.0, 0xe5 / 255.0, 0xf0 / 255.0);
+    /* rounded corners of 2 pixels */
+    double left = x + 0.5, top = y + 0.5, right = x + w - 0.5, bottom = y + h - 0.5;
+    cairo_new_path(cr);
+    cairo_arc(cr, right - 2, top + 2, 2, -G_PI / 2, 0);
+    cairo_arc(cr, right - 2, bottom - 2, 2, 0, G_PI / 2);
+    cairo_arc(cr, left + 2, bottom - 2, 2, G_PI / 2, G_PI);
+    cairo_arc(cr, left + 2, top + 2, 2, G_PI, 3 * G_PI / 2);
+    cairo_close_path(cr);
+    cairo_set_source(cr, shade);
+    cairo_fill_preserve(cr);
+    cairo_pattern_destroy(shade);
+    cairo_set_source_rgb(cr, 0x76 / 255.0, 0x76 / 255.0, 0x76 / 255.0);
+    cairo_set_line_width(cr, 1);
+    cairo_stroke(cr);
+    w7_text(s, cr, s->tip, W7_FONT_SMALL, x + TIP_TEXT_X, y + floor_div(h - text_height, 2) - 1, grey, -1, 0);
+}
+
+void w7_draw_wait(W7Screen *s, cairo_t *cr, Rect wait, gint64 phase)
+{
+    for (gsize i = 0; i < G_N_ELEMENTS(WAIT_SIZES); i++) {
+        Bitmap *strip = WAIT_SIZES[i] == wait.w ? w7_imageres_bitmap(s->assets, WAIT_STRIPS + i) : NULL;
+        if (!strip)
+            continue;
+        cairo_save(cr);
+        cairo_rectangle(cr, wait.x, wait.y, wait.w, wait.h);
+        cairo_clip(cr);
+        paint(cr, strip->surface, wait.x - (int)(phase % WAIT_FRAMES) * wait.w, wait.y);
+        cairo_restore(cr);
+    }
+}
+
+cairo_surface_t *w7_status(W7Screen *s, int width, int height, const char *line, double scale, Rect *wait)
+{
+    /* halves to even, as the measured layout was fitted */
+#define SCALED(v) ((int)rint((v) * scale))
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
+    cairo_t *cr = cairo_create(surface);
+    int size = WAIT_SIZES[0], text_width, text_height;
+    for (gsize i = 1; i < G_N_ELEMENTS(WAIT_SIZES); i++)
+        if (fabs(WAIT_SIZES[i] - WAIT_SIZE * scale) < fabs(size - WAIT_SIZE * scale))
+            size = WAIT_SIZES[i];
+    paint(cr, w7_background(s->assets, width, height), 0, 0);
+    draw_brand(s, cr, width, height);
+    w7_text_size(s, line, W7_FONT_LARGE, &text_width, &text_height);
+    int margin = SCALED(WAIT_MARGIN), top = floor_div(height, 2) + SCALED(STATUS_Y);
+    int box = MAX(SCALED(STATUS_HEIGHT), text_height);
+    int x = floor_div(width - (size + margin + text_width), 2);
+    w7_text(s, cr, line, W7_FONT_LARGE, x + size + margin, top + floor_div(box - text_height, 2), NULL, -1, -1);
+    cairo_destroy(cr);
+    cairo_surface_flush(surface);
+    *wait = (Rect){x + SCALED(WAIT_SHIFT), top + floor_div(box - size, 2), size, size};
+#undef SCALED
+    return surface;
+}
+
 cairo_surface_t *w7_render(W7Screen *s, int width, int height)
 {
-    static const double black[3] = {0, 0, 0}, cue[3] = {0x6d / 255.0, 0x6d / 255.0, 0x6d / 255.0};
+    if (s->status) {
+        if (s->status_drawn && (cairo_image_surface_get_width(s->status_drawn) != width ||
+                                cairo_image_surface_get_height(s->status_drawn) != height))
+            g_clear_pointer(&s->status_drawn, cairo_surface_destroy);
+        if (!s->status_drawn)
+            s->status_drawn = w7_status(s, width, height, s->status, 1, &s->status_wait);
+        cairo_surface_t *shown = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
+        cairo_t *on = cairo_create(shown);
+        paint(on, s->status_drawn, 0, 0);
+        w7_draw_wait(s, on, s->status_wait, s->phase);
+        cairo_destroy(on);
+        cairo_surface_flush(shown);
+        return shown;
+    }
+    static const double black[3] = {0, 0, 0};
+    const Metrics *m = s->assets->metrics;
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_RGB24, width, height);
     cairo_t *cr = cairo_create(surface);
     Place *list;
@@ -959,6 +1274,8 @@ cairo_surface_t *w7_render(W7Screen *s, int width, int height)
     paint(cr, w7_background(s->assets, width, height), 0, 0);
     if (s->message)
         draw_message(s, cr, width, height);
+    else if (s->attention)
+        draw_attention(s, cr, width, height);
     else if (s->listing)
         draw_list(s, cr, width, height);
     else {
@@ -969,12 +1286,13 @@ cairo_surface_t *w7_render(W7Screen *s, int width, int height)
         Bitmap *frame = w7_bitmap(s->assets, TILE_FRAME, FALSE);
         if (frame)
             paint(cr, frame->surface, tile.x, tile.y);
-        char *shown = fit(s, s->user, W7_FONT_LARGE, width - 2 * OPTIONS_PADDING);
-        w7_text(s, cr, shown, W7_FONT_LARGE, -1, tile.y + TILE_SIZE - 1, NULL, width, -1);
+        int name_y = tile.y + TILE_SIZE + m->name_y;
+        char *shown = fit(s, shown_name(s->user, s->full), W7_FONT_LARGE, width - 2 * OPTIONS_PADDING);
+        w7_text(s, cr, shown, W7_FONT_LARGE, m->name_x - 1, name_y, NULL, width, -1);
         g_free(shown);
         if (s->locked) {
             char *locked = w7_string(s->assets, W7_IDS_LOCKED);
-            w7_text(s, cr, locked, W7_FONT_SMALL, -1, tile.y + TILE_SIZE - 1 + LOCKED_Y, NULL, width, -1);
+            w7_text(s, cr, locked, W7_FONT_SMALL, -1, name_y + m->locked_y, NULL, width, -1);
             g_free(locked);
         }
         if (!s->busy) {
@@ -991,31 +1309,37 @@ cairo_surface_t *w7_render(W7Screen *s, int width, int height)
                 GString *dots = g_string_new(NULL);
                 for (glong i = g_utf8_strlen(s->password->str, -1); i > 0; i--)
                     g_string_append(dots, "●");
-                caret_x = r.x + 6 + w7_text(s, cr, dots->str, W7_FONT_SMALL, r.x + 6, r.y + 5, black, -1, 0);
+                caret_x = r.x + m->field_x +
+                          w7_text(s, cr, dots->str, W7_FONT_SMALL, r.x + m->field_x, r.y + 5, black, -1, 0);
                 g_string_free(dots, TRUE);
             } else {
                 char *cue_text = w7_string(s->assets, W7_IDS_PASSWORD);
-                w7_text(s, cr, cue_text, W7_FONT_SMALL, r.x + 6, r.y + 5, cue, -1, 0);
+                const double cue[3] = {m->cue, m->cue, m->cue};
+                w7_text(s, cr, cue_text, W7_FONT_SMALL, r.x + m->field_x, r.y + 5, cue, -1, 0);
                 g_free(cue_text);
-                caret_x = r.x + 4;
+                caret_x = r.x + m->caret_x;
             }
             if (is(s->focus, "password") && s->caret)
                 fill(cr, 0, 0, 0, caret_x, r.y + 5, 1, r.h - 10);
             cairo_restore(cr);
+            if (s->caps_lock)
+                draw_caps_lock(s, cr, width, r);
             find(list, count, "submit", &r);
             int state = state_of(s, "submit");
             Bitmap *arrow = w7_bitmap(s->assets, state == PRESSED ? SUBMIT_PRESSED : state == HOT ? SUBMIT_HOT
                                                  : state == FOCUSED ? SUBMIT_FOCUSED : SUBMIT_NORMAL, FALSE);
             if (arrow)
                 paint(cr, arrow->surface, r.x, r.y);
-            if (find(list, count, "switch", &r)) {
-                char *label = button_label(s, W7_IDS_SWITCH_USER);
-                generic_button(s, cr, r, label, "switch");
-                g_free(label);
-            }
         }
     }
+    if (!s->message && !s->busy && lower_button(s) && find(list, count, lower_button(s), &r)) {
+        char *label = lower_label(s);
+        generic_button(s, cr, r, label, lower_button(s));
+        g_free(label);
+    }
     draw_options(s, cr, width, height, list, count);
+    if (s->tip && !s->menu)
+        draw_tip(s, cr, width, height);
     g_free(list);
     cairo_destroy(cr);
     cairo_surface_flush(surface);

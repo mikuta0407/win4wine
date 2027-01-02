@@ -109,6 +109,8 @@ static struct {
     int dpms;
     GPtrArray *processes;          /* Proc *, all started with spawn() */
     const char *welcome_screen;
+    int welcome_dpi, welcome_width, welcome_height; /* what it was drawn for */
+    const char *marked; /* the prefix whose markers hold: the template while the shared one is prepared */
     bool powering_off;
     volatile sig_atomic_t stopping;
     double readiness_timeout;
@@ -492,7 +494,7 @@ static double run_due(void)
 
 static Json *marker(void)
 {
-    char *file = path(S.prefix, S.shell->marker, NULL);
+    char *file = path(S.marked, S.shell->marker, NULL);
     Json *m = json_read_file(file, NULL);
     g_free(file);
     return m;
@@ -518,7 +520,7 @@ static char *language(void)
 /* The XP files the prefix was made from (xp-shell.json), or this checkout's. */
 static char *xp_assets(void)
 {
-    char *file = path(S.prefix, "xp-shell.json", NULL);
+    char *file = path(S.marked, "xp-shell.json", NULL);
     Json *m = json_read_file(file, NULL);
     g_free(file);
     Json *assets = json_get(m, "assets");
@@ -1028,7 +1030,7 @@ static void start_shares(void)
 }
 
 /* An event of XP's, Windows 7's or Windows 2000's sound scheme, as they play
- * it (or "--startup", Windows 7's startup sound; session/playsound.c). */
+ * it (session/playsound.c). */
 static Proc *play_sound(const char *event)
 {
     char *player = bridge("playsound.exe");
@@ -1044,11 +1046,14 @@ static Proc *play_sound(const char *event)
 }
 
 /* The sound of a logon: the startup sound at the first logon since the
- * machine started (Windows 7's own, from imageres.dll), the logon sound at
- * the others, as XP and Windows 7 play them. The kernel's boot id tells the
- * first one: the state folder keeps the last one seen. */
+ * machine started, the logon sound at the others, as XP plays them. The
+ * kernel's boot id tells the first one: the state folder keeps the last one
+ * seen. Windows 7's explorer plays its startup sound itself at each logon
+ * (PlaySound's trace). */
 static void play_logon_sound(void)
 {
+    if (S.win7)
+        return;
     char *boot = read_text("/proc/sys/kernel/random/boot_id");
     char *stamp = path(S.state, "boot-id", NULL);
     char *seen = read_text(stamp);
@@ -1056,7 +1061,7 @@ static void play_logon_sound(void)
     if (boot)
         g_file_set_contents(stamp, boot, -1, NULL);
     /* Windows 2000 has no logon sound: it plays Start Windows at each logon. */
-    play_sound(S.win2k || (first && !S.win7) ? "SystemStart" : !first ? "WindowsLogon" : "--startup");
+    play_sound(S.win2k || first ? "SystemStart" : "WindowsLogon");
     g_free(boot);
     g_free(seen);
     g_free(stamp);
@@ -1088,11 +1093,28 @@ static void hide_welcome(void)
     }
 }
 
+static void screen_size(int *width, int *height)
+{
+    xcb_connection_t *x = S.x ? S.x : xcb_connect(NULL, NULL);
+    *width = *height = 0;
+    if (!xcb_connection_has_error(x)) {
+        xcb_window_t window = xcb_setup_roots_iterator(xcb_get_setup(x)).data->root;
+        xcb_get_geometry_reply_t *r = xcb_get_geometry_reply(x, xcb_get_geometry(x, window), NULL);
+        if (r)
+            *width = r->width, *height = r->height;
+        free(r);
+    }
+    if (!S.x)
+        xcb_disconnect(x);
+}
+
 static void show_welcome(const char *mode)
 {
     if (!S.welcome_screen)
         return;
     hide_welcome();
+    screen_size(&S.welcome_width, &S.welcome_height);
+    S.welcome_dpi = S.dpi;
     char *log = path(S.state, "welcome.log", NULL);
     /* A program of .local/bridge */
     char *script = bridge(S.welcome_screen);
@@ -1118,6 +1140,31 @@ static void show_welcome(const char *mode)
     g_free(dpi);
     g_free(script);
     g_free(log);
+}
+
+/* The Welcome screen that setup shows stays, unless the screen or the shell's
+ * DPI turned out to be another. */
+static void keep_welcome(void)
+{
+    int width, height;
+    screen_size(&width, &height);
+    if (!S.welcome || proc_poll(S.welcome) || S.welcome_dpi != S.dpi || S.welcome_width != width ||
+        S.welcome_height != height)
+        show_welcome("logon");
+}
+
+/* The wallpaper behind Windows 7's desktop, where the logon screen left "Welcome": at the log-off
+ * the desktop goes first, and "Logging off..." comes a little later. */
+static void leave_wallpaper(void)
+{
+    if (!S.win7 || S.compositor)
+        return;
+    char *program = bridge("w7-splash");
+    char **command = strv_new(program, "desktop", NULL);
+    if (is_executable(program))
+        spawn(command, "welcome");
+    g_strfreev(command);
+    g_free(program);
 }
 
 static void sleep_seconds(double seconds)
@@ -1364,11 +1411,21 @@ static void start_guard(void)
     char **saver = strv_new(S.wine, NULL);
     char **idle_command = S.screen_saver && idle_ok ? strv_new(idle, NULL) : NULL;
     char **agent = agent_command();
+    /* As Windows 7: the logoff sound at a lock and at Switch User, the logon
+     * sound when the user is back from either. */
+    char *player = bridge("playsound.exe");
+    bool sounds = S.win7 && is_file(player);
+    char **lock_sound = sounds ? strv_new(S.wine, player, "WindowsLogoff", NULL) : NULL;
+    char **unlock_sound = sounds ? strv_new(S.wine, player, "WindowsLogon", NULL) : NULL;
+    g_free(player);
     ScreenConfig c = { .prefix = S.prefix, .ipc = S.ipc, .logs = S.state, .env = S.env, .saver_command = saver,
                        .idle_command = idle_command, .lock_command = lock, .logind_command = logind,
-                       .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .win7 = S.win7, .batteries = -1 };
+                       .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .win7 = S.win7,
+                       .lock_sound_command = lock_sound, .unlock_sound_command = unlock_sound, .batteries = -1 };
     S.guard = screen_new(&c);
     screen_start(S.guard);
+    g_strfreev(lock_sound);
+    g_strfreev(unlock_sound);
     g_strfreev(saver);
     g_strfreev(idle_command);
     g_strfreev(agent);
@@ -2099,9 +2156,11 @@ static bool end_requested(Proc *shell)
     show_welcome("logoff");
     wait_welcome(5);
     wait_for_update();
-    /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7
-     * play them; Windows 2000 plays it at a log off too. */
-    Proc *sound = play_sound(!strcmp(request, "logoff") && !S.win2k ? "WindowsLogoff" : "SystemExit");
+    /* Exit Windows' sound when shutting down or restarting, as XP plays
+     * it; Windows 2000 plays it at a log off too. Windows 7's explorer plays it itself
+     * (PlaySound's trace, at a log off and a shut down): another one here would be heard over it. */
+    Proc *sound = S.win7 ? NULL
+                          : play_sound(!strcmp(request, "logoff") && !S.win2k ? "WindowsLogoff" : "SystemExit");
     proc_wait(shell, 30); /* let wineboot end the applications first */
     if (sound)
         proc_wait(sound, 10); /* the log off sound ends before the session */
@@ -2259,7 +2318,7 @@ static void run(void)
         watch_monitors();
         watch_input();
     }
-    show_welcome("logon");
+    keep_welcome();
     if (S.tear_free)
         wait_welcome(1); /* until then the logon screen's picture may move on the root window */
     Proc *frames = start_frames();
@@ -2386,6 +2445,7 @@ static void run(void)
                 status_write("xp-shell", extra);
                 g_free(extra);
                 hide_welcome();
+                leave_wallpaper();
                 if (attempt == 1)
                     play_logon_sound();
                 start_guard();
@@ -2561,6 +2621,18 @@ static void personal_config(const char *config_path)
     g_free(defaults);
 }
 
+/* The logs only grow while a session runs (Wine's debug channels and
+ * restarts append). Each session starts them anew and keeps the previous
+ * session's as NAME.log.1. */
+static void rotate_log(const char *name)
+{
+    char *from = path(S.state, name, NULL);
+    char *to = g_strconcat(from, ".1", NULL);
+    rename(from, to);
+    g_free(from);
+    g_free(to);
+}
+
 static void setup(const char *config_path)
 {
     char *error = NULL;
@@ -2584,32 +2656,39 @@ static void setup(const char *config_path)
     S.shell = shell_find(key);
     if (!S.shell)
         fatal("Unsupported shell");
+    S.xp = !strcmp(S.shell->marker, "xp-shell.json");
+    S.win7 = S.shell->name && !strcmp(S.shell->name, "win7");
+    S.win2k = S.shell->name && !strcmp(S.shell->name, "win2k");
+    const char *state = json_str(S.config, "state", NULL);
+    S.state = state ? g_strdup(state) : path(g_get_home_dir(), ".local/state/win4wine", NULL);
+    g_mkdir_with_parents(S.state, 0700);
+    /* The shell's Welcome screen covers its start and the session's end
+     * (greeter/xp-splash.c and the others): from here on, as the prefix may
+     * take many seconds to change to another shell. */
+    S.welcome_screen = json_truthy(S.config, "welcome_screen", true) ? S.shell->welcome : NULL;
+    /* w4w's update of the prefix goes on behind it, without Wine's window about it (Wine patch
+     * wineboot-no-update-window). */
+    if (S.welcome_screen)
+        g_setenv("WIN4WINE_NO_UPDATE_WINDOW", "1", TRUE);
+    S.marked = S.template ? S.template : S.prefix;
+    S.dpi = dpi_prefix(S.prefix, !strcmp(S.shell->key, "xp") || !strcmp(S.shell->key, "win2k"));
+    rotate_log("welcome.log");
+    show_welcome("logon");
     use_template("use");
+    S.marked = S.prefix;
     char *marker_path = path(S.prefix, S.shell->marker, NULL);
     if (!is_file(marker_path))
         fatal("Expected a dedicated prefix with %s", S.shell->marker);
     g_free(marker_path);
-    S.xp = !strcmp(S.shell->marker, "xp-shell.json");
     S.proxy = bridge("proxy.exe");
     if (!is_file(S.proxy))
         fatal("Build bridge-wm first");
-    const char *state = json_str(S.config, "state", NULL);
-    S.state = state ? g_strdup(state) : path(g_get_home_dir(), ".local/state/win4wine", NULL);
-    g_mkdir_with_parents(S.state, 0700);
-    /* The logs only grow while a session runs (Wine's debug channels and
-     * restarts append). Each session starts them anew and keeps the previous
-     * session's as NAME.log.1. */
     DIR *d = opendir(S.state);
     if (d) {
         struct dirent *e;
         while ((e = readdir(d)))
-            if (g_str_has_suffix(e->d_name, ".log")) {
-                char *from = path(S.state, e->d_name, NULL);
-                char *to = g_strconcat(from, ".1", NULL);
-                rename(from, to);
-                g_free(from);
-                g_free(to);
-            }
+            if (g_str_has_suffix(e->d_name, ".log") && strcmp(e->d_name, "welcome.log"))
+                rotate_log(e->d_name);
         closedir(d);
     }
     const char *runtime = g_getenv("XDG_RUNTIME_DIR");
@@ -2748,8 +2827,6 @@ static void setup(const char *config_path)
      * LockWorkStation asks for the lock in a file. Each shell has its own
      * lock screen: XP's greeter/xp-lock.c, Windows 7's and ReactOS's
      * greeter/shell-lock.c. */
-    S.win7 = S.shell->name && !strcmp(S.shell->name, "win7");
-    S.win2k = S.shell->name && !strcmp(S.shell->name, "win2k");
     S.guarded = true;
     /* On Wayland only the permission prompt: an X client neither knows when the
      * user is idle nor can lock the screen there. */
@@ -2772,12 +2849,6 @@ static void setup(const char *config_path)
         g_free(request);
     }
     S.processes = g_ptr_array_new();
-    /* XP's Welcome screen covers the shell's start and the session's end (greeter/xp-splash.c). */
-    S.welcome_screen = json_truthy(S.config, "welcome_screen", true) ? S.shell->welcome : NULL;
-    /* w4w's update of the prefix goes on behind it, without Wine's window about it (Wine patch
-     * wineboot-no-update-window). */
-    if (S.welcome_screen)
-        g_setenv("WIN4WINE_NO_UPDATE_WINDOW", "1", TRUE);
     S.wine_envs = g_ptr_array_new();
     g_ptr_array_add(S.wine_envs, S.env);
     S.readiness_timeout = json_number(S.config, "readiness_timeout", 30, &valid);
@@ -2862,8 +2933,10 @@ int main(int argc, char **argv)
     }
     /* What it writes into a broken pipe (a closed log screen's stdin) only fails. */
     signal(SIGPIPE, SIG_IGN);
-    if (setjmp(S.fatal))
+    if (setjmp(S.fatal)) {
+        hide_welcome();
         return 1; /* before the session was set up */
+    }
     if (!own_config)
         personal_config(config_path);
     setup(config_path);

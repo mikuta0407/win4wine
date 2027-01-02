@@ -3,17 +3,20 @@
  *
  *   w7-render ASSETS OUT.png WIDTHxHEIGHT STATE
  *
- * STATE is a JSON object: "users" [[name, picture or null]], "user" and
+ * STATE is a JSON object: "users" [[name, picture or null, whether logged on]], "user" and
  * "picture" (the chosen one), "listing", "selected", "scroll" (pixels), "show" (scroll to
  * the selected user), "password", "focus",
  * "hover", "pressed" (targets' names), "caret", "message" (a text, or a number
  * of authui's strings), "busy", "menu" [[action or null, text or a string's
- * number]], "menu_hover", "locked", "subpixel"; what is left out is as a new
- * screen has it. It prints, as JSON, the rectangles of the targets named in
+ * number]], "menu_hover", "locked", "secure" and "attention" (Ctrl+Alt+Delete), "caps_lock",
+ * "status" (a line instead of all else) with "phase", "tip" [a target's name, x, y],
+ * "ease" (the Ease of Access window: {"on": bits, "keys": [names], "points": [[x, y]] to click}), "subpixel";
+ * what is left out is as a new screen has it. It prints, as JSON, the rectangles of the targets named in
  * "rects", the target and the menu's item at each of "points" [[x, y]].
  *
  * bridge-wm/build.sh builds it into .local/bridge/w7-render. */
 #include "w4w.h"
+#include "w7ease.h"
 #include "w7logon.h"
 
 #include <stdio.h>
@@ -50,11 +53,12 @@ int main(int argc, char **argv)
     if ((v = json_get(state, "users")) && v->type == J_ARRAY)
         for (guint i = 0; i < v->items->len; i++) {
             Json *u = v->items->pdata[i];
-            if (u->type != J_ARRAY || u->items->len != 2)
+            if (u->type != J_ARRAY || u->items->len < 2)
                 continue;
             Json *name = u->items->pdata[0], *picture = u->items->pdata[1];
             W7User user = {name->type == J_STRING ? name->string : "",
-                           picture->type == J_STRING ? picture->string : NULL};
+                           picture->type == J_STRING ? picture->string : NULL,
+                           u->items->len > 2 && ((Json *)u->items->pdata[2])->boolean, NULL};
             g_array_append_val(users, user);
         }
     Json *picture = json_get(state, "picture");
@@ -77,6 +81,17 @@ int main(int argc, char **argv)
     s->caret = json_truthy(state, "caret", TRUE);
     s->busy = json_truthy(state, "busy", FALSE);
     s->locked = json_truthy(state, "locked", FALSE);
+    s->secure = json_truthy(state, "secure", FALSE);
+    if (json_truthy(state, "attention", FALSE))
+        w7_set_attention(s, TRUE);
+    s->caps_lock = json_truthy(state, "caps_lock", FALSE);
+    if (json_get(state, "status"))
+        s->status = g_strdup(json_str(state, "status", ""));
+    if ((v = json_get(state, "phase")) && v->type == J_NUMBER)
+        s->phase = (gint64)v->number;
+    if ((v = json_get(state, "tip")) && v->type == J_ARRAY && v->items->len == 3)
+        w7_set_tip(s, ((Json *)v->items->pdata[0])->string, (int)((Json *)v->items->pdata[1])->number,
+                   (int)((Json *)v->items->pdata[2])->number);
     s->subpixel = json_truthy(state, "subpixel", TRUE);
     if ((v = json_get(state, "message")) && v->type != J_NULL) {
         char *text = text_of(assets, v);
@@ -99,6 +114,31 @@ int main(int argc, char **argv)
         s->menu_hover = (int)v->number;
 
     cairo_surface_t *surface = w7_render(s, width, height);
+    W7Ease *ease = NULL;
+    Json *ease_state = json_get(state, "ease");
+    GString *answers = g_string_new(NULL);
+    if (ease_state && ease_state->type == J_OBJECT) {
+        v = json_get(ease_state, "on");
+        ease = w7_ease_open(s, width, height, v ? (unsigned int)v->number : 0, &problem);
+        if (!ease) {
+            fprintf(stderr, "w7-render: %s\n", problem);
+            return 1;
+        }
+        if ((v = json_get(ease_state, "points")) && v->type == J_ARRAY)
+            for (guint i = 0; i < v->items->len; i++) {
+                Json *p = v->items->pdata[i];
+                int x = (int)((Json *)p->items->pdata[0])->number, y = (int)((Json *)p->items->pdata[1])->number;
+                w7_ease_press(ease, x, y);
+                g_string_append_printf(answers, "%s%d", answers->len ? ", " : "", w7_ease_release(ease, x, y));
+            }
+        if ((v = json_get(ease_state, "keys")) && v->type == J_ARRAY)
+            for (guint i = 0; i < v->items->len; i++)
+                g_string_append_printf(answers, "%s%d", answers->len ? ", " : "",
+                                       w7_ease_key(ease, ((Json *)v->items->pdata[i])->string, FALSE));
+        cairo_t *cr = cairo_create(surface);
+        w7_ease_draw(ease, cr);
+        cairo_destroy(cr);
+    }
     if (cairo_surface_write_to_png(surface, argv[2]) != CAIRO_STATUS_SUCCESS) {
         fprintf(stderr, "w7-render: cannot write %s\n", argv[2]);
         return 1;
@@ -108,7 +148,8 @@ int main(int argc, char **argv)
         for (guint i = 0, n = 0; i < v->items->len; i++) {
             Json *name = v->items->pdata[i];
             Rect r;
-            if (name->type == J_STRING && w7_rect(s, width, height, name->string, &r))
+            if (name->type == J_STRING && (w7_rect(s, width, height, name->string, &r) ||
+                                             (ease && w7_ease_rect(ease, name->string, &r))))
                 printf("%s\"%s\": [%d, %d, %d, %d]", n++ ? ", " : "", name->string, r.x, r.y, r.w, r.h);
         }
     printf("}, \"hits\": [");
@@ -120,6 +161,9 @@ int main(int argc, char **argv)
             w7_hit(s, width, height, x, y, target);
             printf("%s[\"%s\", %d]", i ? ", " : "", target, w7_menu_hit(s, width, height, x, y));
         }
-    puts("]}");
+    if (ease)
+        printf("], \"ease\": {\"on\": %u, \"answers\": [%s]}}\n", w7_ease_key_help(ease), answers->str);
+    else
+        puts("]}");
     return 0;
 }

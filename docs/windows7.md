@@ -35,6 +35,7 @@ scripts/setup.sh --shell win7 --media /path/to/Windows7SP1x64.iso
 | `Cursors\*.cur`、`*.ani`、`user32.dll` | Windows 7 のカーソル。Aero の配色を X のカーソルのテーマ `win4wine-win7` にします（I ビームと十字は user32.dll のもの）。すべての配色のファイルを prefix の `Windows\Cursors` に置き、配色の一覧（SOFTWARE のハイブの `Control Panel\Cursors`）を `registry-cursors.reg` にします |
 | `Bubbles.scr`、`Mystify.scr`、`PhotoScreensaver.scr`、`Ribbons.scr`、`scrnsave.scr`、`ssText3d.scr` | スクリーン セーバーの設定が並べ、セッションが起動するスクリーン セーバー（`settings` と同じく `system32` に置きます） |
 | `Branding\Basebrd\basebrd.dll` | ログオン画面のエディションの名前 |
+| `Utilman.exe` と MUI（データ） | ログオン画面とロック画面の「コンピューターの簡単操作」の文字とアイコン |
 | 上の DLL と `imageres` の 32bit 版（`SysWOW64`） | 32bit のプログラムのファイルのダイアログ、アイコンと名前 |
 | Common Controls 6（amd64 と x86） | Windows 7 の DLL だけが使う comctl32。`C:\w7\comctl32.dll`（32bit は `C:\w7\wow64\comctl32.dll`） |
 | user32.dll（データ） | システム アイコンだけを読む。`C:\w7\res\user32-w7.dll`（Wine の `user32-external-win7-system-icons`） |
@@ -339,20 +340,40 @@ Windows 7 の DLL でうまく動かないアプリには、Wine の DLL を使�
 - ログオン画面: `greeter/win7-greeter.c`（LightDM の greeter。`bridge-wm/build.sh` が作り、`greeter/install.sh --win7` が
   `/usr/local/libexec/win4wine-win7-greeter` に入れます）が、Windows 7 の LogonUI の画面を描きます（`greeter/w7logon.c`）。
   背景（imageres.dll。画面の縦横比に近いもの）、利用者の写真とその枠、パスワードの欄と矢印のボタン、下のボタンと文字（authui.dll と
-  その MUI、メイリオ）、エディションの名前（basebrd.dll）は、メディアのファイルのものです。大きさや位置は authui のレイアウトの
-  ファイル（UIFILE）と、Windows 7 SP1 の実機（1024x768 と 1280x800）で測ったものです。パスワードが違うときのメッセージ、
+  その MUI。字体は MUI の指定で、日本語はメイリオ、英語は Segoe UI）、エディションの名前（basebrd.dll）は、メディアのファイルの
+  ものです。大きさや位置は authui のレイアウトのファイル（UIFILE）と、Windows 7 SP1（日本語は実機の 1024x768 と 1280x800、
+  英語は VirtualBox の英語版の 1152x864）で測ったものです。パスワードが違うときのメッセージ、
   シャットダウンのボタンと、その横の ▲ のメニュー（再起動、スリープ・休止状態（できる場合）、シャットダウン）があります。
   利用者の写真は、LightDM（AccountsService）に設定されたものか、Windows 7 の既定の `user.bmp` です。
+  利用者の名前は、実機と同じくフル ネーム（LightDM の表示名。ロック画面では `/etc/passwd` の GECOS の最初の欄）を出し、
+  無ければログイン名を出します。一覧の順は実機の Windows 7 SP1 と同じくログイン名の順です。
+  下のボタンにポインタを置くと 0.5 秒後にツールチップを出し、Caps Lock が入っているとパスワードの欄の下に警告を出します。
+  セッションのある利用者は、一覧の名前の下に「Logged on」（日本語版は MUI の文字）と出します。
+- パスワードの無い利用者は、選ぶ（Enter かクリック）と何も聞かずにログオンします。利用者が 1 人だけのときは小さな枠で出し、
+  自動ではログオンしません（ログオフしたばかりのセッションに戻ってしまうためです）。
+- Ctrl+Alt+Delete: `/etc/win4wine/win7-greeter.json` の `"ctrl_alt_del": true` で、先に「Press CTRL + ALT + DELETE to log on」
+  （日本語版は MUI の文字）を出します。その後の画面には「キャンセル」があり、これか Esc で戻ります（一覧から利用者を選んだ画面は
+  「ユーザーの切り替え」のままです）。ロック画面も同じ設定に従います。`greeter/install.sh --win7` は、すでにある Windows 7・XP・
+  Windows 2000 のログオン画面の設定からこの値を引き継ぎます（無ければ false）。
+- コンピューターの簡単操作: ログオン画面とロック画面の左下のボタンで、Windows 7 の窓を出します（`greeter/w7ease.c`。文字と
+  アイコンは `Utilman.exe` と MUI、枠・ボタン・チェックボックスは aero.msstyles。`EXTRACT_VERSION` 51）。6 つの項目のうち、
+  固定キー機能とフィルター キー機能は X サーバーのキーボード拡張で効き、セッションが始まる（ロック画面ではロックを解除する）と
+  元に戻ります。ナレーター、拡大鏡、ハイ コントラスト、スクリーン キーボードは灰色で、選べません。`Utilman.exe` が無いと
+  ボタンは何もしません。
 - 利用者が複数いるときは、Windows 7 と同じく、まず利用者の一覧（小さな枠の写真と名前、名前の順、1 行で中央）を出し、
   選んだ利用者の写真とパスワードの欄の下に「ユーザーの切り替え」のボタンを出します。クリックか矢印キーと Enter で選び、
   「ユーザーの切り替え」・Esc・Alt+W で一覧に戻ります。枠の絵（authui.dll）、間隔、位置、ボタンの大きさは実機
   （1280x800、2 人と 4 人、長い名前）で測りました。5 人（幅の狭い画面では 4 人など）より多いと行に分かれ、
   4 行目からはスクロールします（ホイール、スクロール バー、矢印キー。1280x800・1024x768・800x600、15 人と 27 人で
   測りました）。入らない名前は「...」で切ります。
-- ログオン後と終わるとき: シェルが動き出すまで「ようこそ」、ログオフ中は「ログオフしています...」、終了と再起動では
+- ログオン後と終わるとき: パスワードを入れた（パスワードの無い利用者は選んだ）ときからシェルが動き出すまで「ようこそ」（ロック
+  画面もパスワードを確かめる間は「ようこそ」）、ログオフ中は「ログオフしています...」、終了と再起動では
   「シャットダウンしています...」を、ログオン画面の背景に回る印と一緒に出します（`greeter/w7-splash.c`）。文字は
   winlogon.exe と wininit.exe の MUI、回る印は imageres.dll の BITMAP 5000〜5004（18 コマ）、並び方は authui のレイアウト（状態の表示）と
   実機で測ったものです。プレフィックスの元のファイル（`w4w extract-win7` の出力）を使うので、`--greeter` なしでも出ます（session.json の `welcome_screen` で止められます）。
+  ログオフの後は、X サーバーが終わるまで回る印の最後のコマも画面に残ります。ログオンの後は、デスクトップの後ろに
+  利用者の壁紙を置きます（`w7-splash desktop`）。実機と同じく、ログオフではタスク バーが消えて壁紙だけになり、それから
+  「ログオフしています...」が出ます。
 - 管理者のパスワード: Linux が管理者のパスワードを求めるとき（polkit。設定の画面で Linux の設定を変えるときなど）、X11 の
   セッションの polkit のエージェント（`session/polkit-agent.c`）が、Windows 7 のユーザー アカウント制御の資格情報の画面の形で
   聞きます（`greeter/permission-w7.c`）。セキュリティで保護されたデスクトップと同じく画面を暗くし（明るさ 80/255）、Basic の枠、
@@ -363,15 +384,21 @@ Windows 7 の DLL でうまく動かないアプリには、Wine の DLL を使�
   画面の中央に残ります。言葉は win4wine のもの（XP の画面と同じ）で、「詳細を表示する」はありません。利用者の写真は Linux の
   アカウントのもの（AccountsService）か Windows 7 の既定の `user.bmp` です。キーボードとポインタはこの画面が持ちます（XP と同じ）。
   ロック画面（Win+L、スタートメニューの「ロック」、スリープの前）は Windows 7 の Win+L の画面です（`greeter/shell-lock.c`。
-  [architecture.md](architecture.md) の「スクリーンセーバーとロック画面」）。スクリーンセーバーは個人設定の「スクリーン セーバーの設定」で
+  [architecture.md](architecture.md) の「スクリーンセーバーとロック画面」）。利用者にパスワードが無いとき（`passwd -S` が NP）は
+  小さな枠のタイルを出し、選ぶと解除します（確かめるのは PAM で、断られたらパスワードの欄を出します）。Ctrl+Alt+Delete、
+  ツールチップ、Caps Lock の警告、「コンピューターの簡単操作」はログオン画面と同じです。スクリーンセーバーは個人設定の「スクリーン セーバーの設定」で
   選んだ Windows 7 のもの（バブル、ラインアート、リボン、ブランク、写真、3D テキスト）を、XP と同じくセッションが `/s` で起動します。
   「再開時にログオン画面に戻る」ではその後ろにロック画面を出します。
+  ユーザーの切り替えでは、実機と同じくロック画面を見せずに「Please wait...」（日本語版は MUI の文字）を回る印と一緒に出し、
+  ログオン画面に移ると黒くします（その間もロックしています）。切り替えやロックの解除が来ないときは、キーやクリック、
+  または時間切れで、ロック画面に戻ります。ロックとユーザーの切り替えではログオフの音（`WindowsLogoff`）、解除と
+  入り直しではログオンの音（`WindowsLogon`）を、実機の Windows 7 SP1 と同じく鳴らします。
 
 ## セッション
 
 session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` で、supervisor は次のように動きます。
 
-- `C:\w7\w7-explorer.exe` を起動し、`w4w win7 stage` を使います。ようこそ画面は Windows 7 のもの（下の「カーソルとログオン画面」）です。
+- `C:\w7\w7-explorer.exe` を起動し、`w4w win7 stage` を使います。ようこそ画面は Windows 7 のもの（下の「カーソルとログオン画面」）で、共有の prefix を用意する前に出します。
 - `WIN4WINE_SHELL=win7` を設定します。Windows 7 のためだけの Wine のパッチ（`server-external-stored-dacl`、`ntdll-external-win7-readonly-folders`、`dlls-external-win7-start-button`、`shell32-external-win7-notify-icon`、`dlls-external-win7-keys-folder-windows` の一部）は、これがあるときだけ効きます。
 - Linux の窓は、アプリ（X11 の `WM_CLASS`、Wayland の app_id）ごとにタスクバーのボタンにまとまります（proxy が窓に
   AppUserModelID を付けます）。スタートメニューにあるアプリなら、ジャンプリストの題とアイコンはそのアプリのもので、
@@ -385,9 +412,8 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
 - 「バージョン情報」（`ShellAbout`）は、どのプログラムでも Windows 7 のものが開きます
   （Wine の `comctl32-win7-shell-controls-in-programs`、`kernelbase-win7-about-version`）。使用者の名前は、レジストリに
   無ければ `w4w win7` がログイン名を入れます。
-- サウンド: XP のシェルと同じく、ログオン、ログオフ、終了（シャットダウンと再起動）でサウンド スキームの音を鳴らします
-  （`session/playsound.c`）。起動してから最初のログオンは Windows 7 の起動音（`imageres.dll` のもの。「サウンド」の
-  「Windows スタートアップのサウンドを再生する」が切ってあれば鳴らしません）、2 回目からはログオンの音です。
+- サウンド: ログオンのたびに Windows 7 の起動音（`imageres.dll` のもの）、ログオフ、シャットダウン、再起動で `SystemExit` が鳴ります。
+  どちらも explorer が自分で鳴らします（supervisor も鳴らすと音が重なります）。
   メッセージ ボックスと MessageBeep はスキームの音を鳴らします（Wine の `message-beep-sound-scheme`。前は X のベル）。
 - 日本語入力は XP のシェルと同じ fcitx5 + Mozc です。入力モード（「あ」など）は通知領域に出て、Wine のアプリでは窓の中で
   変換します。
@@ -488,8 +514,9 @@ Windows 7 のシェルのために足した Wine のパッチは、`wine/patches
   Windows 自身のダイアログのテンプレートを使って出すことができないためです（Windows 7 は autorun.inf を直接は実行しないので、
   Windows 2000 のような AutoRun だけの形にもしていません）。今後の候補です。
 - Snipping Tool で「名前を付けて保存」のボタンを押すと、その下のキャンバスにペンの点が付くことがあります（保存したファイルには入りません）。
-- ログオン画面（`--greeter`）の「コンピューターの簡単操作」のボタンは何もしません。
-  左上の入力言語のボタンはありません。
+- ログオン画面（`--greeter`）とロック画面の「コンピューターの簡単操作」で選べるのは、固定キー機能とフィルター キー機能だけです。
+  左上の入力言語のボタンと「パスワードのリセット...」はありません。
+- セッションの中の Ctrl+Alt+Delete の画面（ロック、ユーザーの切り替え、ログオフなどを選ぶ画面）はありません。
 - 確かめたのは日本語版の Windows 7 Professional SP1（x64）です。英語版は、取り出したファイルの ja-JP の MUI を、Microsoft の英語の言語パック（KB2483139）の en-US のものに入れ替えて確かめました（ログオン画面、「ようこそ」「ログオフしています」、スタートメニュー、フォルダーウィンドウ、ファイルのダイアログ。X11 と Wayland）。字体は Segoe UI、ロケールは `en_US.UTF-8` です。英語版のメディアそのものはまだ試していません。
 - ネットワークは「ネットワーク接続」と「ネットワークと共有センター」と通知領域のアイコン（上）です。ネットワークの場所（「パブリック
   ネットワーク」のリンクのウィザードは Windows 7 の Aero ウィザードで、Wine の comctl32 にその形が無いので開きません）、接続の

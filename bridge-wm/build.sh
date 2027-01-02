@@ -198,15 +198,17 @@ helper xp-greeter greeter/xp-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x1
 # Windows 7's Welcome, log-off and shut-down screens (the supervisor runs it).
 helper w7-splash greeter/w7-splash.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
     "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
-    "$root/greeter/xwin.c" "$root/greeter/splash.c" -ldl -lm
+    "$root/greeter/xwin.c" "$root/greeter/splash.c" "$root/greeter/wallpaper.c" -ldl -lm
 # LightDM's greeter that looks like Windows 7's logon screen (greeter/install.sh --win7 installs it).
 helper win7-greeter greeter/win7-greeter.c "pangocairo gdk-pixbuf-2.0 gobject-2.0 x11 xcursor" -I"$root/greeter" \
+    "$root/greeter/w7ease.c" "$root/greeter/aero.c" "$root/greeter/luna.c" \
     "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
     "$root/greeter/xwin.c" "$root/greeter/greeter.c" "$root/greeter/ldm.c" -ldl -lm
 # X cursor themes from the user's XP, ReactOS or Windows 7 cursors (scripts/setup.sh, greeter/install.sh).
 helper cursor-theme greeter/cursors.c "glib-2.0 cairo" -I"$root/greeter" "$root/greeter/res.c" -lm
 # Windows 7's, ReactOS's and Windows 2000's lock screens (the supervisor runs it when the screen locks).
 helper shell-lock greeter/shell-lock.c "pangocairo gdk-pixbuf-2.0 x11 xcursor" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/w7ease.c" "$root/greeter/aero.c" "$root/greeter/luna.c" \
     "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/rosdialog.c" "$root/greeter/classic.c" \
     "$root/greeter/w2kdialog.c" "$root/session/w4w.c" \
     "$root/greeter/lockpam.c" "$root/greeter/welcome.c" "$root/greeter/res.c" "$root/greeter/xwin.c" -ldl -lm
@@ -264,6 +266,7 @@ helper w2k-render tests/w2k-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greete
     "$root/greeter/res.c" "$root/session/w4w.c" -lm
 # Windows 7's logon screen's drawing (greeter/w7logon.c) alone, for tests/win7_greeter.py.
 helper w7-render tests/w7-render.c "pangocairo gdk-pixbuf-2.0" -I"$root/greeter" -I"$root/session" \
+    "$root/greeter/w7ease.c" "$root/greeter/aero.c" "$root/greeter/luna.c" \
     "$root/greeter/w7logon.c" "$root/greeter/pixbuf.c" "$root/greeter/welcome.c" "$root/greeter/res.c" \
     "$root/session/w4w.c" -lm
 # The session's supervisor, with its screen savers, lock screen and permission

@@ -9,6 +9,7 @@
 
 typedef struct {
     char *name, *display, *image, *session;   /* image, session: NULL without one */
+    gboolean logged_in;                       /* has a session now */
 } LdmUser;
 
 typedef struct {
