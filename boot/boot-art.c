@@ -5,6 +5,7 @@
  *
  *   boot-art [--home] [--palette OFFSET] [--prefix TEXT] NTOSKRNL.EXE OUTDIR
  *   boot-art --win2k [--prefix TEXT] NTOSKRNL.EXE OUTDIR
+ *   boot-art --reactos [--prefix TEXT] NTOSKRNL.EXE OUTDIR
  *   boot-art --palettes NTOSKRNL.EXE OUTDIR
  *   boot-art --dump NTOSKRNL.EXE OUTDIR
  *
@@ -17,6 +18,11 @@
  * With --win2k: background.png (also RT_BITMAP 1, in its own colors), band.png,
  * the blue band of it that goes round, and cell.png, a cell of the progress bar.
  * Their places are measured on Windows 2000 SP4 running in a virtual machine.
+ *
+ * With --reactos: background.png (the logo, the empty progress bar and the copyright),
+ * fill.png, the bar's inside when it is full, and band.png, which goes round at the
+ * bottom. Their places are measured on ReactOS 0.4.16 running in a virtual machine;
+ * they are also in its source (ntoskrnl/inbv/bootanim.c).
  *
  * XP's bitmaps have all-black color tables: the kernel holds the screen's 16
  * colors apart from them, as plain data. Without a full-screen bitmap that has
@@ -338,9 +344,52 @@ static int win2k_screen(const Resources *r, const char *directory)
            save(cell, directory, "cell.png") ? 0 : 1;
 }
 
+static int reactos_screen(const Resources *r, const char *directory)
+{
+    static const struct { int id, width, height, x, y; } PARTS[] = {
+        {5, 190, 224, 225, 94},   /* the logo */
+        {21, 138, 15, 251, 351},  /* the progress bar's frame */
+        {22, 185, 26, 22, 434},   /* the copyright */
+        {20, WIDTH, 6, 0, 0},     /* the band, a picture of its own */
+    };
+    enum { BAR = 1, BAND = 3, FILL_X = 8, FILL_WIDTH = 122, FILL_HEIGHT = 13 };
+    cairo_surface_t *screen = cairo_image_surface_create(CAIRO_FORMAT_RGB24, WIDTH, HEIGHT), *fill = NULL;
+    cairo_t *cr = cairo_create(screen);
+    for (gsize i = 0; i < G_N_ELEMENTS(PARTS); i++) {
+        Bitmap *part = load(r, PARTS[i].id, NULL);
+        if (!part)
+            return 1;
+        if (part->width != PARTS[i].width || part->height != PARTS[i].height) {
+            fprintf(stderr, "boot-art: not ReactOS's boot screen (bitmap %d is %dx%d)\n", PARTS[i].id, part->width,
+                    part->height);
+            return 1;
+        }
+        if (i == BAND) {
+            if (!save(part->surface, directory, "band.png"))
+                return 1;
+            continue;
+        }
+        cairo_set_source_surface(cr, part->surface, PARTS[i].x, PARTS[i].y);
+        cairo_paint(cr);
+        if (i == BAR) {
+            /* Filled with the white of the frame's upper line. */
+            fill = cairo_image_surface_create(CAIRO_FORMAT_RGB24, FILL_WIDTH, FILL_HEIGHT);
+            cairo_t *inside = cairo_create(fill);
+            for (int y = 0; y < FILL_HEIGHT; y++) {
+                cairo_set_source_surface(inside, part->surface, -FILL_X, y);
+                cairo_rectangle(inside, 0, y, FILL_WIDTH, 1);
+                cairo_fill(inside);
+            }
+            cairo_destroy(inside);
+        }
+    }
+    cairo_destroy(cr);
+    return save(screen, directory, "background.png") && save(fill, directory, "fill.png") ? 0 : 1;
+}
+
 int main(int argc, char **argv)
 {
-    gboolean win2k = FALSE, home = FALSE, all = FALSE, list = FALSE;
+    gboolean win2k = FALSE, reactos = FALSE, home = FALSE, all = FALSE, list = FALSE;
     const char *chosen = NULL;
     int i = 1;
     for (; i < argc && g_str_has_prefix(argv[i], "--"); i++) {
@@ -354,13 +403,15 @@ int main(int argc, char **argv)
             chosen = argv[++i];
         else if (!strcmp(argv[i], "--win2k"))
             win2k = TRUE;
+        else if (!strcmp(argv[i], "--reactos"))
+            reactos = TRUE;
         else if (!strcmp(argv[i], "--prefix") && i + 1 < argc)
             prefix = argv[++i];
         else
             break;
     }
     if (argc - i != 2) {
-        fputs("usage: boot-art [--win2k | --home] [--palette OFFSET | --palettes | --dump] [--prefix TEXT] NTOSKRNL.EXE OUTDIR\n", stderr);
+        fputs("usage: boot-art [--win2k | --reactos | --home] [--palette OFFSET | --palettes | --dump] [--prefix TEXT] NTOSKRNL.EXE OUTDIR\n", stderr);
         return 2;
     }
     const char *kernel = argv[i], *directory = argv[i + 1];
@@ -379,6 +430,8 @@ int main(int argc, char **argv)
         return previews(r, directory);
     if (win2k)
         return win2k_screen(r, directory);
+    if (reactos)
+        return reactos_screen(r, directory);
 
     gboolean failed;
     const guint8 *colors = pick_colors(r, chosen, &failed);

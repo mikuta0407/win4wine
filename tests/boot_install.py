@@ -32,13 +32,13 @@ FAKES = {
     'xrandr': 'exit 1\n',
     'plymouth-set-default-theme': '[[ $# -gt 0 ]] || exec cat "$FAKE/theme"\n[[ $1 != --reset ]] || set -- distribution\necho "$1" >"$FAKE/theme"\n',
 }
-# boot-art [--win2k | --home] --prefix SHELL- KERNEL OUTDIR. With $FAKE/fail-SHELL it fails, after a picture.
+# boot-art [--win2k | --reactos | --home] --prefix SHELL- KERNEL OUTDIR. With $FAKE/fail-SHELL it fails, after a picture.
 BOOT_ART = '''for ((i = 1; i < $#; i++)); do [[ ${!i} != --prefix ]] || { j=$((i + 1)); prefix=${!j}; }; done
 cat "$FAKE/drawing" >"${@: -1}/${prefix}background.png"
 [[ ! -e $FAKE/fail-${prefix%-} ]]
 '''
-# w2k-splash logoff [--xp] --assets A [--lang L] --render FILE --size S --word shutdown --render-moving PREFIX
-W2K_SPLASH = '''echo "$*" >>"$FAKE/w2k-splash"
+# w2k-splash or ros-splash logoff [--xp] --assets A [--lang L] --render FILE --size S --word shutdown --render-moving PREFIX
+SPLASH = '''echo "$*" >>"$FAKE/$(basename "$0")"
 while (($#)); do
     case $1 in --render) out=$2 ;; --render-moving) moving=$2 ;; esac
     shift
@@ -86,7 +86,8 @@ class BootInstall(unittest.TestCase):
         for name, text in FAKES.items():
             self.program(self.bin / name, text)
         self.program(self.checkout / '.local/bridge/boot-art', BOOT_ART)
-        self.program(self.checkout / '.local/bridge/w2k-splash', W2K_SPLASH)
+        for name in ('w2k-splash', 'ros-splash'):
+            self.program(self.checkout / '.local/bridge' / name, SPLASH)
         self.program(self.checkout / '.local/bridge/win4wine-setup-root', SETUP_ROOT)
         # xp-splash logoff --assets A --render FILE ...
         self.program(self.checkout / '.local/bridge/xp-splash', 'cat "$FAKE/drawing" >"$5"\n')
@@ -102,6 +103,7 @@ class BootInstall(unittest.TestCase):
         self.early = [self.system / 'etc/initramfs-tools' / name / 'win4wine-boot-screen'
                       for name in ('hooks', 'scripts/init-top')]
         self.win2k = self.checkout / '.local/assets-win2k'
+        self.reactos = self.checkout / '.local/assets-reactos'
 
     @staticmethod
     def program(path, text):
@@ -141,6 +143,10 @@ class BootInstall(unittest.TestCase):
         (self.win2k / 'boot/ntoskrnl.exe').write_text('kernel')
         (self.win2k / 'media.json').write_text('{"extract_version": 51, "lang": "ja"}')
 
+    def add_reactos(self):
+        (self.reactos / 'boot').mkdir(parents=True)
+        (self.reactos / 'boot/ntoskrnl.exe').write_text('kernel')
+
     def installed(self, *arguments, **options):
         done = self.run_install(*arguments, **options)
         self.assertEqual(done.returncode, 0, done.stderr)
@@ -166,23 +172,30 @@ class BootInstall(unittest.TestCase):
         self.write('initramfs', 'win4wine-xp flat shutdown.png\n')
         return {p.name: p.read_text() for p in self.theme.iterdir()}
 
-    def test_both_shells(self):
+    def test_all_shells(self):
         self.add_win2k()
+        self.add_reactos()
+        (self.system / 'etc/win4wine').mkdir()
+        (self.system / 'etc/win4wine/reactos-greeter.json').write_text('{"assets": "/a", "lang": "ja"}')
         self.installed('--size', '800x600')
-        self.assertEqual(self.names('drawn-*'), ['drawn-win2k.png', 'drawn-xp.png'])
-        self.assertEqual(self.names('*shutdown*'), ['win2k-shutdown.png', 'xp-shutdown-classic.png', 'xp-shutdown.png'])
-        self.assertEqual(self.names('*background.png'), ['win2k-background.png', 'xp-background.png'])
-        self.assertEqual(self.names('*strip-*'),
-                         ['win2k-strip-00.png', 'win2k-strip-01.png', 'xp-strip-00.png', 'xp-strip-01.png'])
+        self.assertEqual(self.names('drawn-*'), ['drawn-reactos.png', 'drawn-win2k.png', 'drawn-xp.png'])
+        self.assertEqual(self.names('*shutdown*'), ['reactos-shutdown.png', 'win2k-shutdown.png', 'xp-shutdown-classic.png',
+                                                    'xp-shutdown.png'])
+        self.assertEqual(self.names('*background.png'),
+                         ['reactos-background.png', 'win2k-background.png', 'xp-background.png'])
+        self.assertEqual(self.names('*strip-*'), [f'{shell}-strip-{i:02d}.png' for shell in ('reactos', 'win2k', 'xp')
+                                                  for i in (0, 1)])
         self.assertTrue((self.theme / 'mark.png').read_bytes().startswith(b'\x89PNG\r\n\x1a\n'))
         self.assertEqual(self.names('default-*'), ['default-xp.png'])
         script = self.picture('win4wine-xp.script')
-        for shell in ('xp', 'win2k'):
-            for line in ('frames = 2', 'x = 10', 'y = 20', 'width = 800', 'height = 600'):
+        # ReactOS's bar goes round in 1.2 seconds.
+        for shell, ms in (('xp', 40), ('win2k', 40), ('reactos', 29)):
+            for line in ('frames = 2', f'ms = {ms}', 'x = 10', 'y = 20', 'width = 800', 'height = 600'):
                 self.assertIn(f'\n{shell}_strip.{line};\n', script)
         # The installer's values are after the script's own.
         self.assertLess(script.index('\nxp_strip.frames = 0;'), script.index('\nxp_strip.frames = 2;'))
         self.assertIn(f'--assets {self.win2k} --lang ja ', self.read('w2k-splash'))
+        self.assertIn(f'--assets {self.reactos} --lang ja ', self.read('ros-splash'))
         self.assertEqual(self.boot_shell.read_text(), 'xp\n')
         self.assertEqual(self.marked(), ['xp.png'])
 
@@ -198,8 +211,29 @@ class BootInstall(unittest.TestCase):
         # XP's is the default, and its kernel is not there.
         done = self.run_install()
         self.assertNotEqual(done.returncode, 0)
-        self.assertIn('run scripts/setup.sh --shell xp', done.stderr)
+        self.assertIn('run scripts/setup.sh --shell xp with your Windows media (--media) again', done.stderr)
         self.assertEqual(self.names('default-*'), ['default-win2k.png'])
+
+    def test_reactos(self):
+        # --shell reactos needs its kernel, whatever else is there; no Windows media for it.
+        done = self.run_install('--shell', 'reactos')
+        self.assertNotEqual(done.returncode, 0)
+        self.assertIn(f'Missing {self.reactos}/boot/ntoskrnl.exe: run scripts/setup.sh --shell reactos again', done.stderr)
+        self.assertNotIn('Windows media', done.stderr)
+        self.assert_old()
+        self.add_reactos()
+        self.write('fail-reactos', '')
+        done = self.run_install('--shell', 'reactos')
+        self.assertIn('The screens of reactos could not be drawn', done.stderr)
+        self.assert_old()
+        (self.work / 'fail-reactos').unlink()
+        (self.checkout / '.local/assets/boot/ntoskrnl.exe').unlink()
+        self.installed('--shell', 'reactos')
+        self.assertEqual(self.names('drawn-*'), ['drawn-reactos.png'])
+        self.assertEqual(self.names('default-*'), ['default-reactos.png'])
+        self.assertEqual(self.boot_shell.read_text(), 'reactos\n')
+        # Without ReactOS's logon screen, English.
+        self.assertIn(f'--assets {self.reactos} --lang en ', self.read('ros-splash'))
 
     def test_kernel_gone(self):
         self.add_win2k()

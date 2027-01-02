@@ -112,6 +112,8 @@ var shellFiles = concat(
 		{"system32/setupapi.dll", "resources/setupapi.dll"},
 		// The lines of the logon and log-off screens (greeter/ros-splash.c).
 		{"system32/winlogon.exe", "resources/winlogon.exe"},
+		// The pictures of the boot screen (boot/boot-art.c).
+		{"system32/ntoskrnl.exe", "boot/ntoskrnl.exe"},
 	},
 	each("system32/{}", "apps/{}", apps...),
 	[]pair{

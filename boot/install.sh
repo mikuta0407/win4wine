@@ -1,12 +1,12 @@
 #!/bin/bash
-# Windows' startup and shutdown screens for Plymouth, made from your own Windows files. Which shell's are shown
-# follows the shell of win4wine's logon screen, so that chosen in win4wine Settings, without another run of this
-# (session/setup-root.c).
+# The startup and shutdown screens of Windows and ReactOS for Plymouth, made from your own Windows files and
+# ReactOS's. Which shell's are shown follows the shell of win4wine's logon screen, so that chosen in win4wine
+# Settings, without another run of this (session/setup-root.c).
 #   boot/install.sh [--shell SHELL] [--home] [--size WxH] [--palette OFFSET] [ASSETS]
-#                     SHELL is xp (the default) or win2k: its screens must come out. Those of the other
+#                     SHELL is xp (the default), win2k or reactos: its screens must come out. Those of the other
 #                     shells are drawn too, where their files are there, or stay as they were;
-#                     ASSETS is w4w extract's output (default: .local/assets), and Windows 2000's files are in
-#                     ASSETS-win2k;
+#                     ASSETS is w4w extract's output (default: .local/assets), and the files of Windows 2000 and
+#                     ReactOS are in ASSETS-win2k and ASSETS-reactos;
 #                     --home takes XP Home Edition's progress bar; --size is the
 #                     shutdown screens' (default: the screen's now, or 1024x768)
 #                     If it asks for a color table: boot/install.sh --palettes
@@ -27,7 +27,7 @@ root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 system=${WIN4WINE_BOOT_ROOT:-}
 [[ -n $system ]] || PATH=$PATH:/usr/sbin:/sbin
 name=win4wine-xp   # since it was only XP's
-shells=(xp win2k)
+shells=(xp win2k reactos)
 theme=$system/usr/share/plymouth/themes/$name
 state=$system/etc/win4wine/plymouth-previous
 remembered=$system/etc/win4wine/plymouth-palette   # "NUMBER SHA256-of-ntoskrnl.exe"
@@ -97,7 +97,7 @@ fi
 shell=xp edition=() palette=() size= list=no assets=$root/.local/assets
 while (($#)); do
     case $1 in
-        --shell) shell=${2:?--shell needs xp or win2k}; shift 2 ;;
+        --shell) shell=${2:?--shell needs xp, win2k or reactos}; shift 2 ;;
         --home) edition=(--home); shift ;;
         --palette) palette=(--palette "${2:?--palette needs the number of a picture}"); shift 2 ;;
         --palettes) list=yes; shift ;;
@@ -108,14 +108,14 @@ while (($#)); do
 done
 [[ " ${shells[*]} " == *" $shell "* ]] || die "--shell is one of: ${shells[*]}"
 [[ $EUID -ne 0 ]] || die 'Run it as yourself, not as root: it asks for sudo'
-for program in boot-art xp-splash w2k-splash win4wine-setup-root; do
+for program in boot-art xp-splash w2k-splash ros-splash win4wine-setup-root; do
     [[ -x $root/.local/bridge/$program ]] || die "$root/.local/bridge/$program is not built: run bridge-wm/build.sh first"
 done
 # files_of SHELL: the folder of its files.
 files_of() { if [[ $1 == xp ]]; then printf '%s' "$assets"; else printf '%s-%s' "$assets" "$1"; fi; }
 kernel_of() { printf '%s/boot/ntoskrnl.exe' "$(files_of "$1")"; }
 [[ -f $(kernel_of "$shell") ]] ||
-    die "Missing $(kernel_of "$shell"): run scripts/setup.sh --shell $shell with your Windows media (--media) again"
+    die "Missing $(kernel_of "$shell"): run scripts/setup.sh --shell $shell$([[ $shell == reactos ]] || echo ' with your Windows media (--media)') again"
 if [[ $list == yes ]]; then
     "$root/.local/bridge/boot-art" --palettes "$assets/boot/ntoskrnl.exe" "$HOME/xp-palettes"
     printf 'Open the pictures in %s. With the NUMBER of the right one, palette-NUMBER.png:\n' "$HOME/xp-palettes"
@@ -167,12 +167,13 @@ mkdir "$new"
 mark() {
     printf '\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01\x08\x06\0\0\0\x1f\x15\xc4\x89\0\0\0\x0bIDATx\x9cc\x60\0\x02\0\0\x05\0\x01z^\xab\x3f\0\0\0\0IEND\xaeB\x60\x82'
 }
-# place SHELL: what the theme must know of the moving strip that w2k-splash wrote to SHELL-strip-*.
+# place SHELL MS: what the theme must know of the moving strip that SHELL's splash wrote to SHELL-strip-*:
+# also how long each of its pictures shows.
 place() {
     local x y count
     read -r x y <"$work/place" || return 0
     count=$(compgen -G "$new/$1-strip-*.png" | wc -l)
-    printf '%s_strip.%s;\n' "$1" "frames = $count" "$1" "x = $x" "$1" "y = $y" \
+    printf '%s_strip.%s;\n' "$1" "frames = $count" "$1" "ms = $2" "$1" "x = $x" "$1" "y = $y" \
         "$1" "width = ${size%%x*}" "$1" "height = ${size#*x}" >"$new/$1-place.script"
 }
 draw_xp() {
@@ -190,7 +191,7 @@ draw_xp() {
         --size "$size" --word shutdown || return
     "$root/.local/bridge/w2k-splash" logoff --xp --assets "$assets" --render "$new/xp-shutdown-classic.png" --size "$size" \
         --word shutdown --render-moving "$new/xp-strip" >"$work/place" || : >"$work/place"
-    place xp
+    place xp 40
 }
 draw_win2k() {
     local files lang
@@ -199,7 +200,18 @@ draw_win2k() {
     "$root/.local/bridge/boot-art" --win2k --prefix win2k- "$(kernel_of win2k)" "$new" || return
     "$root/.local/bridge/w2k-splash" logoff --assets "$files" --lang "${lang:-en}" --render "$new/win2k-shutdown.png" \
         --size "$size" --word shutdown --render-moving "$new/win2k-strip" >"$work/place" || return
-    place win2k
+    place win2k 40
+}
+draw_reactos() {
+    local files lang
+    files=$(files_of reactos)
+    # ReactOS's files have every language: the logon screen's.
+    lang=$(sed -n 's/.*"lang": *"\([a-z]*\)".*/\1/p' "$system/etc/win4wine/reactos-greeter.json" 2>/dev/null | head -n1) || true
+    "$root/.local/bridge/boot-art" --reactos --prefix reactos- "$(kernel_of reactos)" "$new" || return
+    "$root/.local/bridge/ros-splash" logoff --assets "$files" --lang "${lang:-en}" --render "$new/reactos-shutdown.png" \
+        --size "$size" --word shutdown --render-moving "$new/reactos-strip" >"$work/place" || return
+    # msgina's goes round in 1.2 seconds: 7 pixels every 20 ms.
+    place reactos 29
 }
 for name_of in "${shells[@]}"; do
     if [[ -f $(kernel_of "$name_of") ]] && "draw_$name_of"; then

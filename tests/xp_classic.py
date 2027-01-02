@@ -1,5 +1,5 @@
 #!/usr/bin/python3
-"""XP's classic logon and the boot screens (also Windows 2000's), from synthetic resource files
+"""XP's classic logon and the boot screens (also Windows 2000's and ReactOS's), from synthetic resource files
 (tests/lib/fake_xp.py): no Windows files are needed.
 
   tests/xp_classic.py      after bridge-wm/build.sh
@@ -189,6 +189,34 @@ with tempfile.TemporaryDirectory() as temporary:
     fake_xp.ntoskrnl_win2k(kernel, 800)
     done = run(programs / 'boot-art', '--win2k', kernel, work / 'wide-screen')
     assert done.returncode == 1 and "not Windows 2000's boot screen" in done.stderr, done.stderr
+
+    # ReactOS's: the logo, the empty bar and the copyright on black, the full bar's inside and the band.
+    kernel, out = work / 'reactos.exe', work / 'reactos'
+    fake_xp.ntoskrnl_reactos(kernel)
+    done = run(programs / 'boot-art', '--reactos', '--prefix', 'reactos-', kernel, out)
+    assert done.returncode == 0, done.stderr
+    assert sorted(p.name for p in out.iterdir()) == ['reactos-background.png', 'reactos-band.png', 'reactos-fill.png']
+    screen, band, fill = (pixels(out / f'reactos-{name}.png') for name in ('background', 'band', 'fill'))
+    white, green, yellow, teal = b'\xff' * 3, bytes((0, 160, 0)), bytes((200, 200, 0)), bytes((0, 160, 160))
+    expected = [bytearray(640 * 3) for _ in range(480)]
+
+    def box(x, y, w, h, color):
+        for row in expected[y:y + h]:
+            row[x * 3:(x + w) * 3] = color * w
+
+    box(225, 94, 190, 224, green)
+    box(251, 351, 138, 15, yellow)
+    box(259, 351, 122, 1, white)
+    box(22, 434, 185, 26, teal)
+    assert screen == [bytes(row) for row in expected]
+    assert fill == [white * 122] * 13
+    assert band == [bytes((200, 0, 0)) * 320 + bytes((0, 0, 255)) * 320] * 6
+    fake_xp.ntoskrnl_reactos(kernel, logo=(190, 200))
+    done = run(programs / 'boot-art', '--reactos', kernel, work / 'other-logo')
+    assert done.returncode == 1 and "not ReactOS's boot screen (bitmap 5 is 190x200)" in done.stderr, done.stderr
+    fake_xp.ntoskrnl_reactos(kernel, without=20)
+    done = run(programs / 'boot-art', '--reactos', kernel, work / 'no-band')
+    assert done.returncode == 1 and 'no bitmap 20' in done.stderr, done.stderr
 
     # --prefix goes before XP's names too.
     done = run(programs / 'boot-art', '--prefix', 'xp-', work / 'ntoskrnl-False.exe', work / 'prefixed')

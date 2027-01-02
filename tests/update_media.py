@@ -112,9 +112,9 @@ class UpdateMedia(unittest.TestCase):
                                             'give it with --media. Nothing was changed.'), version)
 
     def test_boot_screen_shells(self):
-        for shell in ('win7', 'reactos'):
-            code, said = self.run_setup(shell, args=['--boot-screen'])
-            self.assertEqual((code, said), (2, '--boot-screen is for the XP and Windows 2000 shells'), shell)
+        code, said = self.run_setup('win7', args=['--boot-screen'])
+        self.assertEqual((code, said), (2, '--boot-screen is for the XP, Windows 2000 and ReactOS shells'))
+        self.assertIn('=== Packages', self.run_setup('reactos', args=['--boot-screen'])[1])
         # Removing them is for any shell.
         self.assertIn('=== Packages', self.run_setup('reactos', args=['--no-boot-screen'])[1])
 

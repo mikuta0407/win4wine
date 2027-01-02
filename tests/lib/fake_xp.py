@@ -1,4 +1,5 @@
-"""Stand-ins for the XP files that the classic logon and the boot screen read.
+"""Stand-ins for the XP files that the classic logon and the boot screen read,
+and for those of Windows 2000's and ReactOS's boot screens.
 
 No Microsoft file is in the repository, so these PE files hold only resources,
 under XP's numbers, with made-up pictures and texts. They test that the code
@@ -226,6 +227,24 @@ def ntoskrnl_win2k(path, width=640):
         return 3 if 100 <= x < 200 and 100 <= y < 150 else 0
 
     pe(path, {(RT_BITMAP, 1): bitmap(width, 480, colors, screen)})
+
+
+def ntoskrnl_reactos(path, logo=(190, 224), without=None):
+    """ReactOS's kernel with the four bitmaps that boot-art --reactos reads, each in a color of
+    its own: 5 the logo (LOGO its size), 21 the bar's frame, whose upper line is white over the
+    fill's columns only, 22 the copyright and 20 the band, red left of column 320 and blue
+    from there. WITHOUT: a number to leave out."""
+    def one(size, color, pixel=lambda x, y: 0):
+        return bitmap(*size, [color, (255, 255, 255), (0, 0, 255)], pixel)
+
+    resources = {
+        (RT_BITMAP, 5): one(logo, (0, 160, 0)),
+        (RT_BITMAP, 21): one((138, 15), (200, 200, 0), lambda x, y: 1 if y == 0 and 8 <= x < 130 else 0),
+        (RT_BITMAP, 22): one((185, 26), (0, 160, 160)),
+        (RT_BITMAP, 20): one((640, 6), (200, 0, 0), lambda x, y: 2 if x >= 320 else 0),
+    }
+    resources.pop((RT_BITMAP, without), None)
+    pe(path, resources)
 
 
 def ntoskrnl(path, black_logo_table=False, data_tables=0, screen_at=0):

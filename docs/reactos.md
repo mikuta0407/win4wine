@@ -15,6 +15,7 @@ scripts/setup.sh --shell reactos --lang ja    # 英語なら --lang en
 `w4w extract-reactos` が、ReactOS の公式のリリース（GitHub の `0.4.16-release` の `ReactOS-0.4.16-i386.zip`）を取得し、
 SHA-256 を確かめて、ISO から次のものだけを `.local/assets-reactos` に取り出します。取得した zip は `.local/dl` に残ります。
 `--zip` で手元の zip も使えます。
+取り出すファイルが増えたときは、`setup.sh` が残した zip から自動で取り出し直します（zip が無ければもう一度取得します）。
 
 | ファイル | 使い方 |
 |---|---|
@@ -24,6 +25,7 @@ SHA-256 を確かめて、ISO から次のものだけを `.local/assets-reactos
 | `tahoma`、`tahomabd`、`Marlett`、`DroidSansFallback` | ReactOS の自由なフォント（日本語の字は DroidSansFallback。.NET の WPF はこのフォントを探さないので、WPF のプログラムの日本語は□になる） |
 | `user32.dll` | カーソルだけを読み、X のカーソルテーマ `win4wine-reactos` を作ります |
 | `Nebula.bmp` | ReactOS の既定の壁紙 |
+| `ntoskrnl.exe` | 起動画面の絵（`--boot-screen`、`boot/boot-art.c`）。`boot/ntoskrnl.exe` に置きます |
 | `lautus`、`lunar`、`mizu` の `.msstyles` | 任意のテーマ（既定はクラシック） |
 | `calc`、`charmap`、`mspaint`、`wordpad`、`sndrec32`、`magnify`、`osk`、`sol`、`spider`、`winmine`、`cards.dll`、`inf/shortcuts.inf` | ReactOS 自身のアクセサリとゲーム。`C:\reactos\apps` に置き（Wine の WordPad はシステムのディレクトリにあるので別にします）、スタート メニューの項目を ReactOS のセットアップと同じく `shortcuts.inf` の名前で 1 回だけ作ります。フォルダは Linux のアプリと同じ（「アクセサリ」「ゲーム」） |
 
@@ -73,6 +75,12 @@ GPL と LGPL に従い、対応するソース（`manifest.json` の `source`、
   フォルダの「開く」は ReactOS と同じくコマンドだけにし、Wine の `wine.inf` の `ddeexec` は消します（「Run」に入れた
   フォルダが開きませんでした）。
 - `w4w reactos stage` は毎回のセッションの前に動き、Wine の更新で上書きされた DLL と登録を入れ直します。
+
+## 起動と終了の画面
+
+`scripts/setup.sh --shell reactos --boot-screen` で、ReactOS の起動画面と終了画面（Plymouth）を入れます。終了画面は
+`ros-splash` の状態ダイアログ（"Shutting down..." の行）で、ログオン画面の言語で出ます。起動画面とログオン画面の間は黒のままです
+（[詳細](xp-classic-boot.md#boot-and-shutdown-screens)、英語）。
 
 ## セッション
 

@@ -72,6 +72,19 @@ class Splash(unittest.TestCase):
             # Another picture for each line (msgina's and winlogon's words) and for the bar moved.
             self.assertEqual(len(set(pictures.values())), len(pictures))
 
+    def test_bar_for_the_boot_theme(self):
+        """boot/install.sh's pictures of the bar: one round of it, and their place."""
+        with tempfile.TemporaryDirectory() as home:
+            moving = Path(home) / 'bar'
+            done = self.run_splash(home, '--assets', str(ASSETS), '--lang', 'en', '--render', f'{home}/a.png',
+                                   '--size', '1280x800', '--word', 'shutdown', '--render-moving', str(moving))
+            self.assertEqual((done.returncode, done.stderr), (0, ''))
+            pictures = sorted(Path(home).glob('bar-*.png'))
+            self.assertEqual([p.name for p in pictures], [f'bar-{i:02d}.png' for i in range(41)])
+            self.assertEqual(len({p.read_bytes() for p in pictures}), 41)
+            x, y = map(int, done.stdout.split())
+            self.assertTrue(0 <= x < 1280 and 0 <= y < 800, done.stdout)
+
     @unittest.skipIf(Path('/etc/win4wine/reactos-greeter.json').is_file(), 'the greeter is set up on this computer')
     def test_without_the_files(self):
         with tempfile.TemporaryDirectory() as home:

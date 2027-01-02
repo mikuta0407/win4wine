@@ -12,6 +12,7 @@ shell_count = 4;
 // Where the moving strip of a shell's shutdown picture is, and the picture's size.
 xp_strip.frames = 0;
 win2k_strip.frames = 0;
+reactos_strip.frames = 0;
 // PLACES: the installer puts the real ones here.
 
 Window.SetBackgroundTopColor(0, 0, 0);
@@ -144,6 +145,39 @@ fun tick_win2k ()
         }
     }
 
+// ReactOS: 640x480 on the whole screen. The band at the bottom goes round to the right, and the bar fills.
+// Measured on 0.4.16 in a virtual machine: the band is rows 474 to 479 and moves 32 pixels about every 120 ms,
+// the bar's inside is 122x13 from (259, 352).
+fun start_reactos ()
+    {
+    global.scale_x = width / 640;
+    global.scale_y = height / 480;
+    global.logo = Sprite(Image("reactos-background.png").Scale(width, height));
+    logo.SetPosition(Window.GetX(), Window.GetY(), 0);
+    band_top = Math.Int(474 * scale_y);
+    global.band_image = Image("reactos-band.png").Scale(width, height - band_top).Tile(width * 2, height - band_top);
+    global.band = Sprite(band_image.Crop(0, 0, width, height - band_top));
+    band.SetPosition(Window.GetX(), Window.GetY() + band_top, 1);
+    fill_top = Math.Int(352 * scale_y);
+    global.fill_width = Math.Int(381 * scale_x) - Math.Int(259 * scale_x);
+    global.fill_image = Image("reactos-fill.png").Scale(fill_width, Math.Int(365 * scale_y) - fill_top);
+    global.fill = Sprite();
+    fill.SetPosition(Window.GetX() + Math.Int(259 * scale_x), Window.GetY() + fill_top, 1);
+    global.filled = 0;
+    }
+
+fun tick_reactos ()
+    {
+    moved = Math.Int(Math.Int(time_ms / 120) * 32 * scale_x) % width;
+    band.SetImage(band_image.Crop((width - moved) % width, 0, width, band_image.GetHeight()));
+    wanted = Math.Int(boot_progress * fill_width);
+    if (wanted > filled)
+        {
+        global.filled = wanted;
+        fill.SetImage(fill_image.Crop(0, 0, wanted, fill_image.GetHeight()));
+        }
+    }
+
 fun start_screen (name)
     {
     global.shell = name;
@@ -156,6 +190,8 @@ fun start_screen (name)
         start_xp();
     if (drawn && name == "win2k")
         start_win2k();
+    if (drawn && name == "reactos")
+        start_reactos();
     // In this screen's color and place.
     if (message_text != "")
         message(message_text);
@@ -180,6 +216,8 @@ fun tick_start ()
         tick_xp();
     else if (drawn && shell == "win2k")
         tick_win2k();
+    else if (drawn && shell == "reactos")
+        tick_reactos();
     }
 
 fun boot_progress_changed (time, progress)
@@ -195,6 +233,7 @@ fun end_screen (picture, folder, place)
     screen.SetX(Window.GetX());
     screen.SetY(Window.GetY());
     global.strip_frames = place.frames;
+    global.strip_ms = place.ms;
     if (strip_frames > 0)
         {
         scale_x = width / place.width;
@@ -212,9 +251,9 @@ fun end_screen (picture, folder, place)
 fun tick_end ()
     {
     global.now_ms += tick_ms;
-    // Round in 1.6 seconds, as in the session
+    // As fast as in the session
     if (strip_frames > 0)
-        strip.SetImage(strips[Math.Int(now_ms / 40) % strip_frames]);
+        strip.SetImage(strips[Math.Int(now_ms / strip_ms) % strip_frames]);
     }
 
 // ---- questions of the boot (a disk's password) and messages ----------------------------------
@@ -298,6 +337,8 @@ if (ending)
         end_screen("xp-shutdown.png", "xp-", none);
     else if (shell == "win2k" && Image("drawn-win2k.png"))
         end_screen("win2k-shutdown.png", "win2k-", win2k_strip);
+    else if (shell == "reactos" && Image("drawn-reactos.png"))
+        end_screen("reactos-shutdown.png", "reactos-", reactos_strip);
     Plymouth.SetRefreshFunction(tick_end);
     }
 else

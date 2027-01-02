@@ -1,7 +1,7 @@
 # XP's classic logon and boot screens
 
-Two additions on top of v0.21.0. Both draw from your own Windows files; no Microsoft files are in the repository.
-The boot and shutdown screens are also Windows 2000's ([below](#boot-and-shutdown-screens)).
+Two additions on top of v0.21.0. Both draw from your own Windows files (ReactOS's boot screens from ReactOS's); no Microsoft files are in the repository.
+The boot and shutdown screens are also Windows 2000's and ReactOS's ([below](#boot-and-shutdown-screens)).
 
 ## Requirements
 
@@ -19,7 +19,8 @@ scripts/setup.sh --shell xp --media /path/to/xp.iso --boot-screen               
 ```
 
 Give `--media` once more if XP was set up before the boot screens came: they need `ntoskrnl.exe`,
-which was not extracted then. The same goes for Windows 2000 (`--shell win2k`).
+which was not extracted then. The same goes for Windows 2000 (`--shell win2k`). ReactOS needs nothing more:
+an older extraction is done again by itself.
 
 ## Classic logon
 
@@ -157,24 +158,24 @@ Keep the `assets` line your file already has. Log off and on for a change to tak
 ## Boot and shutdown screens
 
 ```sh
-scripts/setup.sh --shell xp --boot-screen       # install (and Plymouth with it), or draw again; or --shell win2k
+scripts/setup.sh --shell xp --boot-screen       # install (and Plymouth with it), or draw again; or --shell win2k, reactos
 scripts/setup.sh --shell xp --no-boot-screen    # back to the previous theme (any shell)
 ```
 
-One Plymouth theme holds the screens of XP and of Windows 2000. The screens of the shell given with `--shell`
-must come out; the other's are drawn too if its `ntoskrnl.exe` is extracted, and otherwise stay as they were
-installed. Give Windows 2000's media once (`--shell win2k --media ...`) if it was set up earlier.
+One Plymouth theme holds the screens of XP, Windows 2000 and ReactOS. The screens of the shell given with
+`--shell` must come out; the others' are drawn too if their `ntoskrnl.exe` is extracted, and otherwise stay as
+they were installed. Give Windows 2000's media once (`--shell win2k --media ...`) if it was set up earlier.
 
 ### Which shell shows
 
 - With win4wine's logon screens installed, the boot and shutdown screens follow the shell chosen in win4wine
   Settings (or with `greeter/install.sh`), without installing again. Without them, they are those of the
   `--shell` of the last run with `--boot-screen`.
-- Windows 7 and ReactOS have none: the screen stays black, with the boot's questions.
+- Windows 7 has none: the screen stays black, with the boot's questions.
 - `/etc/win4wine/boot-screen/` says which shell it is. The boot image cannot read it, so on Debian and Ubuntu,
   with a `/boot` of its own (ext2, ext3 or ext4), a small script in the boot image reads `/boot/win4wine-shell`,
   mounted read-only, also before an encrypted root is unlocked.
-- Elsewhere, with the screens of only one shell installed, those show. With both, the screen is black until the root file system is there, 8 seconds at most.
+- Elsewhere, with the screens of only one shell installed, those show. With more than one, the screen is black until the root file system is there, 8 seconds at most.
   If the boot asks something before that (a disk's password), the screen of the shell at installation shows.
 
 XP's kernel holds the screen's colors apart from the pictures, among other data that looks like them. The table
@@ -194,8 +195,8 @@ If that fails too, or `--no-boot-screen` does, solve what the messages say and r
 
 On Arch with both mkinitcpio and dracut, mkinitcpio is used if it has presets (`/etc/mkinitcpio.d`), else dracut.
 
-The shutdown pictures (XP's Welcome screen's and classic dialog, and Windows 2000's dialog) are drawn when you
-install, so use `--boot-screen` again after changing the screen resolution. Of XP's two, the theme shows the one
+The shutdown pictures (XP's Welcome screen's and classic dialog, and Windows 2000's and ReactOS's dialogs) are drawn
+when you install, so use `--boot-screen` again after changing the screen resolution. Of XP's two, the theme shows the one
 in use: while the classic one is, `greeter/last-picture.c` leaves `/run/win4wine-classic.png` for it.
 
 To look at the bitmaps in your kernel:
@@ -209,6 +210,20 @@ To look at the bitmaps in your kernel:
 Measured on Windows 2000 SP4 in a virtual machine: the picture is stretched to the full screen, as a monitor
 does with its 640x480; the band (rows 416 to 425) goes right 4 pixels at a time; the progress bar has 18 cells.
 Here the bar fills with Plymouth's boot progress.
+
+### ReactOS's
+
+`w4w extract-reactos` keeps ReactOS's `system32/ntoskrnl.exe` as `boot/ntoskrnl.exe`. An older extraction is done
+again by itself, from the zip kept in `.local/dl` (downloaded again only when that is gone). ReactOS is free
+software (GPL). `boot-art --reactos` draws the logo, the empty progress bar and the copyright from the kernel's
+bitmaps, and writes the full bar's inside and the band.
+
+Measured on ReactOS 0.4.16 in a virtual machine; the places are also in its source (`ntoskrnl/inbv/bootanim.c`).
+The picture is stretched to the full screen; the band (rows 474 to 479) goes right 32 pixels about every 120 ms
+(the source waits 60 ms between steps plus the drawing, so a real PC may be faster); the bar fills with Plymouth's
+boot progress. ReactOS's fade in of 0.2 seconds is left out. The shutdown screen is `ros-splash`'s
+"Shutting down..." dialog with its moving bar (round in 1.2 seconds), in the logon screen's language (English
+without that screen). Between the boot screen and the logon screen the screen stays black.
 
 ## Encrypted disks
 
@@ -226,5 +241,5 @@ XP's has been used on Debian 13 with an encrypted disk; not tested on other dist
 ## Tests
 
 `tests/xp_classic.py` (after `bridge-wm/build.sh`) uses made-up resource files, also for Windows 2000's
-`boot-art`. `tests/boot_install.py` runs `boot/install.sh` in a temporary folder, with drawings and rebuilds
+and ReactOS's `boot-art`. `tests/boot_install.py` runs `boot/install.sh` in a temporary folder, with drawings and rebuilds
 that fail. `tests/setup_tool.py` has the helper's part.

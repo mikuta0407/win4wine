@@ -46,8 +46,8 @@
 #                  Ctrl+Alt+Delete before logging on (and unlocking XP), or not
 #                  (the default). One setting for both
 #   --boot-screen, --no-boot-screen
-#                  the startup and shutdown screens of XP and Windows 2000 for
-#                  Plymouth (boot/install.sh; installs Plymouth and rebuilds the
+#                  the startup and shutdown screens of XP, Windows 2000 and ReactOS
+#                  for Plymouth (boot/install.sh; installs Plymouth and rebuilds the
 #                  initramfs), or remove them. Once installed, they follow the
 #                  shell chosen in win4wine Settings. With neither, they stay as
 #                  they are
@@ -173,8 +173,8 @@ done
 [[ $shell == xp || $shell == reactos || $shell == win7 || $shell == win2k ]] ||
     { printf -- '--shell is xp, reactos, win7 or win2k\n' >&2; exit 2; }
 [[ -z $classic || $shell == xp ]] || { printf -- '--classic-logon is for the XP shell\n' >&2; exit 2; }
-[[ $boot_screen != on || $shell == xp || $shell == win2k ]] ||
-    { printf -- '--boot-screen is for the XP and Windows 2000 shells\n' >&2; exit 2; }
+[[ $boot_screen != on || $shell != win7 ]] ||
+    { printf -- '--boot-screen is for the XP, Windows 2000 and ReactOS shells\n' >&2; exit 2; }
 [[ -z $cad || $shell == xp || $shell == win2k ]] ||
     { printf -- '--ctrl-alt-del is for the XP and Windows 2000 shells\n' >&2; exit 2; }
 [[ -z $cad || $greeter == yes || -f /etc/win4wine/greeter.json || -f /etc/win4wine/win2k-greeter.json ]] ||
@@ -1498,7 +1498,7 @@ else
     step 'ReactOS files'
     assets=$local/assets-reactos
     if [[ -f $assets/manifest.json ]] && ! "$w4w" extract-reactos "$assets" --missing; then
-        # Extracted before ReactOS's settings dialogs were wanted: again, from the kept zip.
+        # Extracted before some of these files were wanted: again, from the kept zip.
         rm -rf "$assets.old" && mv "$assets" "$assets.old"
         mkdir -p "$local/tmp"
         TMPDIR=$local/tmp "$w4w" extract-reactos "$assets" --cache "$local/dl" && rm -rf "$assets.old"
