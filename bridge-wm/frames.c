@@ -6,9 +6,11 @@
  * them together in a picture of its own and has the Present extension show it
  * when the monitor starts a new one.
  *
- * It changes nothing else: windows are opaque, as X draws them, there are no
- * shadows or effects, and it does not announce a compositing manager
- * (_NET_WM_CM_Sn), so that applications draw as without it.
+ * It changes nothing else: windows are opaque, as X draws them, but for those
+ * that Windows programs draw with an alpha channel (translucent.h). There are
+ * no shadows or effects of its own, and it does not announce a compositing
+ * manager (_NET_WM_CM_Sn), so that applications draw as without it. Where it
+ * does not run, blend.c shows the translucent windows.
  *
  *   frames
  *
@@ -29,6 +31,8 @@
 #include <xcb/shape.h>
 #include <xcb/xfixes.h>
 
+#include "translucent.h"
+
 #define UNAVAILABLE 3
 #define BUFFERS 3
 
@@ -38,7 +42,12 @@ struct window
     struct window *below;           /* the list goes from the top to the bottom */
     int x, y, width, height, border;
     xcb_visualid_t visual;
+    uint8_t depth;
     bool mapped, damaged;
+    bool translucent;               /* blended with what is under it */
+    uint16_t opacity;
+    xcb_xfixes_region_t part;       /* a translucent window's that is being drawn */
+    struct window *above;           /* the next translucent one over it, while drawing */
     xcb_damage_damage_t damage;
     xcb_pixmap_t pixmap;
     xcb_render_picture_t picture;
@@ -69,22 +78,6 @@ static xcb_atom_t cover_atom;        /* _WIN4WINE_COVER, on the session's splash
 static xcb_window_t cover;          /* drawn above all others, whatever is raised over it meanwhile */
 static bool waiting;                /* a picture is on its way to the monitor */
 static bool dirty;                  /* something changed since the last one */
-
-static xcb_render_pictformat_t visual_format(xcb_visualid_t visual)
-{
-    xcb_render_pictscreen_iterator_t s = xcb_render_query_pict_formats_screens_iterator(formats);
-    for (; s.rem; xcb_render_pictscreen_next(&s))
-    {
-        xcb_render_pictdepth_iterator_t d = xcb_render_pictscreen_depths_iterator(s.data);
-        for (; d.rem; xcb_render_pictdepth_next(&d))
-        {
-            xcb_render_pictvisual_iterator_t v = xcb_render_pictdepth_visuals_iterator(d.data);
-            for (; v.rem; xcb_render_pictvisual_next(&v))
-                if (v.data->visual == visual) return v.data->format;
-        }
-    }
-    return XCB_NONE;
-}
 
 static xcb_xfixes_region_t new_region(void)
 {
@@ -160,6 +153,12 @@ static void map(struct window *w)
         if (r && r->type != XCB_ATOM_NONE) cover = w->id;
         free(r);
     }
+    if ((w->translucent = is_translucent(conn, w->id, w->depth)))
+    {
+        uint32_t events = XCB_EVENT_MASK_PROPERTY_CHANGE;
+        xcb_change_window_attributes(conn, w->id, XCB_CW_EVENT_MASK, &events);
+        w->opacity = window_opacity(conn, w->id);
+    }
     w->damage = xcb_generate_id(conn);
     xcb_damage_create(conn, w->damage, w->id, XCB_DAMAGE_REPORT_LEVEL_NON_EMPTY);
     w->damaged = false;
@@ -196,7 +195,9 @@ static void add(xcb_window_t id)
         w->height = g->height;
         w->border = g->border_width;
         w->visual = a->visual;
+        w->depth = g->depth;
         w->region = new_region();
+        w->part = new_region();
         xcb_shape_select_input(conn, id, 1);
         w->below = top; /* a new window is on top */
         top = w;
@@ -213,6 +214,7 @@ static void discard(xcb_window_t id, bool destroyed)
     if (!w) return;
     unmap(w, destroyed);
     xcb_xfixes_destroy_region(conn, w->region);
+    xcb_xfixes_destroy_region(conn, w->part);
     *at = w->below;
     free(w);
 }
@@ -279,8 +281,8 @@ static void read_background(void)
         {
             uint32_t repeat = XCB_RENDER_REPEAT_NORMAL;
             behind = xcb_generate_id(conn);
-            xcb_render_create_picture(conn, behind, pixmap, visual_format(screen->root_visual), XCB_RENDER_CP_REPEAT,
-                                      &repeat);
+            xcb_render_create_picture(conn, behind, pixmap, visual_format(formats, screen->root_visual),
+                                      XCB_RENDER_CP_REPEAT, &repeat);
         }
         free(g);
     }
@@ -308,7 +310,7 @@ static void make_buffers(void)
         b->pixmap = xcb_generate_id(conn);
         xcb_create_pixmap(conn, screen->root_depth, b->pixmap, screen->root, width, height);
         b->picture = xcb_generate_id(conn);
-        xcb_render_create_picture(conn, b->picture, b->pixmap, visual_format(screen->root_visual), 0, NULL);
+        xcb_render_create_picture(conn, b->picture, b->pixmap, visual_format(formats, screen->root_visual), 0, NULL);
         if (!b->stale) b->stale = new_region();
         b->busy = false;
     }
@@ -349,18 +351,21 @@ static bool hold_server(void)
     return true;
 }
 
-/* W into B, where nothing above it is; what it covers is done. */
+static void name_picture(struct window *w)
+{
+    if (w->picture) return;
+    uint32_t mode = XCB_SUBWINDOW_MODE_INCLUDE_INFERIORS;
+    w->pixmap = xcb_generate_id(conn);
+    xcb_composite_name_window_pixmap(conn, w->id, w->pixmap);
+    w->picture = xcb_generate_id(conn);
+    xcb_render_create_picture(conn, w->picture, w->pixmap, visual_format(formats, w->visual),
+                              XCB_RENDER_CP_SUBWINDOW_MODE, &mode);
+}
+
+/* W into B, where nothing opaque above it is; what it covers is done. */
 static void draw_window(struct buffer *b, struct window *w)
 {
-    if (!w->picture)
-    {
-        uint32_t mode = XCB_SUBWINDOW_MODE_INCLUDE_INFERIORS;
-        w->pixmap = xcb_generate_id(conn);
-        xcb_composite_name_window_pixmap(conn, w->id, w->pixmap);
-        w->picture = xcb_generate_id(conn);
-        xcb_render_create_picture(conn, w->picture, w->pixmap, visual_format(w->visual),
-                                  XCB_RENDER_CP_SUBWINDOW_MODE, &mode);
-    }
+    name_picture(w);
     xcb_xfixes_intersect_region(conn, b->stale, w->region, clip);
     xcb_xfixes_set_picture_clip_region(conn, b->picture, clip, 0, 0);
     xcb_render_composite(conn, XCB_RENDER_PICT_OP_SRC, w->picture, XCB_NONE, b->picture, 0, 0, 0, 0, w->x, w->y,
@@ -381,11 +386,23 @@ static void show(void)
         return;
     }
     collect_damage();
-    /* From the top to the bottom, the splash before all */
-    struct window *splash = cover ? find(cover) : NULL;
+    /* From the top to the bottom, the splash before all. A translucent window only takes
+     * note of where it shows: it waits for what is under it. */
+    struct window *splash = cover ? find(cover) : NULL, *translucent = NULL;
     if (splash) draw_window(b, splash);
     for (struct window *w = top; w; w = w->below)
-        if (w->mapped && w != splash) draw_window(b, w);
+    {
+        if (!w->mapped || w == splash) continue;
+        if (!w->translucent)
+        {
+            draw_window(b, w);
+            continue;
+        }
+        name_picture(w);
+        xcb_xfixes_intersect_region(conn, b->stale, w->region, w->part);
+        w->above = translucent;
+        translucent = w;
+    }
     /* Where no window is */
     xcb_render_color_t black = {0, 0, 0, 0xffff};
     xcb_rectangle_t all = {0, 0, width, height};
@@ -395,6 +412,13 @@ static void show(void)
                              height);
     else
         xcb_render_fill_rectangles(conn, XCB_RENDER_PICT_OP_SRC, b->picture, black, 1, &all);
+    for (; translucent; translucent = translucent->above) /* from the bottom */
+    {
+        struct window *w = translucent;
+        xcb_xfixes_set_picture_clip_region(conn, b->picture, w->part, 0, 0);
+        blend_over(conn, w->picture, w->opacity, b->picture, w->x, w->y, w->width + 2 * w->border,
+                   w->height + 2 * w->border);
+    }
     xcb_xfixes_set_region(conn, b->stale, 0, NULL);
     xcb_present_pixmap(conn, overlay, b->pixmap, ++serial, XCB_NONE, XCB_NONE, 0, 0, XCB_NONE, XCB_NONE, XCB_NONE,
                        XCB_PRESENT_OPTION_NONE, 0, 0, 0, 0, NULL);
@@ -474,6 +498,11 @@ static void handle(const xcb_generic_event_t *event)
     {
         const xcb_property_notify_event_t *e = (const void *)event;
         if (e->window == screen->root && e->atom == root_pixmap) read_background();
+        else if (is_opacity_change(e) && (w = find(e->window)) && w->mapped)
+        {
+            w->opacity = window_opacity(conn, w->id);
+            changed(w->region);
+        }
         break;
     }
     case XCB_CONFIGURE_NOTIFY:
@@ -533,7 +562,8 @@ int main(void)
     free(xcb_present_query_version_reply(conn, xcb_present_query_version(conn, 1, 0), NULL));
     free(xcb_render_query_version_reply(conn, xcb_render_query_version(conn, 0, 11), NULL));
     formats = xcb_render_query_pict_formats_reply(conn, xcb_render_query_pict_formats(conn), NULL);
-    if (!formats || !visual_format(screen->root_visual)) return unavailable("no picture format for the screen");
+    if (!formats || !visual_format(formats, screen->root_visual))
+        return unavailable("no picture format for the screen");
 
     /* First: it keeps what the screen shows until there is a picture of this program's.
      * Without it the windows would go for a moment, as the next request takes them off. */

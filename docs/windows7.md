@@ -475,7 +475,7 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
 - タスクバーのボタンを指したときの窓の一覧は、実機の Windows 7 ベーシックと同じ見た目です（シェルにはデスクトップの合成が無いと
   答えます。Wine の `dlls-external-win7-keys-folder-windows`）。
 - Wayland のセッション「Windows 7 Shell (Wine, Wayland)」もあります（`setup.sh --shell win7 --wayland`）。モニターごとの倍率が
-  使え、スタート ボタンの縁は compositor が本物の透明度で描きます（[wayland.md](wayland.md)）。
+  使えます（[wayland.md](wayland.md)）。
 
 Windows 7 のシェルのために足した Wine のパッチは、`wine/patches/win7-shell` と `wine/patches/win7-control-panel` にあります（[patches.md](patches.md)）。
 
