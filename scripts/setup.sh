@@ -1510,10 +1510,14 @@ New: your Linux home can be the user folder (%USERPROFILE%) of the Windows progr
   - Files in the old user folder move to your home. None is written over or deleted.
   - There is no command to go back. You can also do this later, with --linux-home.
 TEXT
-        read -r -p 'Change it now? [y/N] ' answer || true
-        mkdir -p "$1/.win4wine"
-        touch "$1/.win4wine/home.asked"
-        [[ $answer != [Yy]* ]] || linux_home=yes
+        # Asked only once, so an Enter too many is no answer
+        while read -r -p 'Change it now? (y or n) ' answer; do
+            [[ $answer == [Yy]* ]] && linux_home=yes
+            [[ $answer == [YyNn]* ]] || continue
+            mkdir -p "$1/.win4wine"
+            touch "$1/.win4wine/home.asked"
+            break
+        done
     fi
     [[ $linux_home == no ]] || "$w4w" shared home "$1"
 }

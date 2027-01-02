@@ -103,12 +103,10 @@ func (s *system) personal(template string, known, m Manifest) error {
 	if s.profile {
 		folders = nil
 	}
+	missing := unreachable(folders)
 	for name, dir := range folders {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
-		}
 		path := "drive_c/users/" + s.login + "/" + name
-		if had := known[strings.ToLower(path)]; had.ID != "link:"+dir {
+		if had := known[strings.ToLower(path)]; had.ID != "link:"+dir && !missing[name] {
 			s.dress(filepath.Join(template, "drive_c/users", s.User, name), dir)
 		}
 		add(path, dir)
@@ -143,9 +141,12 @@ func (s *system) dress(source, target string) {
 // and so on to the Linux folders that take their place. WAS is the manifest of
 // the shell whose part is in DIR.
 func (s *system) moveOut(dir string, was Manifest) error {
-	places := map[string]string{}
-	for name, target := range linuxFolders(s.home) {
-		places["drive_c/users/"+s.login+"/"+name] = target
+	places, folders := map[string]string{}, linuxFolders(s.home)
+	missing := unreachable(folders)
+	for name, target := range folders {
+		if !missing[name] { // the user's files stay in the prefix until it is there
+			places["drive_c/users/"+s.login+"/"+name] = target
+		}
 	}
 	if info, err := os.Stat(SharedDocuments); err == nil && info.IsDir() {
 		places["drive_c/users/Public/Documents"] = SharedDocuments

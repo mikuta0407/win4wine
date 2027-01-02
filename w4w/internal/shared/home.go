@@ -101,6 +101,11 @@ func (p Prefix) convert(active string) error {
 		return os.Remove(p.in(wishFile))
 	}
 	h := newHome()
+	// Files of the old profile would have nowhere to go: a later login does it.
+	if len(unreachable(h.folders)) > 0 {
+		fmt.Println("The Linux home does not become the Windows user folder yet")
+		return nil
+	}
 	profile, store := filepath.Join(p.Dir, users+h.user), filepath.Join(p.Dir, users+h.store())
 	id, err := identify(profile)
 	if err != nil {
@@ -252,13 +257,23 @@ func linuxFolders(dir string) map[string]string {
 	return found
 }
 
-// link makes the profile, and the Linux folders that are missing.
-func (h *home) link(prefix string) error {
-	for _, dir := range h.folders {
+// unreachable are the Linux FOLDERS that are not there and cannot be made, such
+// as a link to a disk that is not mounted. The shells go on without them: the
+// links in the prefix stay, and lead there again when the disk is back.
+func unreachable(folders map[string]string) map[string]bool {
+	found := map[string]bool{}
+	for name, dir := range folders {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
+			fmt.Printf("%s cannot be used now: %v\n", dir, err)
+			found[name] = true
 		}
 	}
+	return found
+}
+
+// link makes the profile, and the Linux folders that are missing.
+func (h *home) link(prefix string) error {
+	unreachable(h.folders)
 	// Without a drive of its own: the shells would keep a recycle bin in it.
 	drive := filepath.Join(prefix, "dosdevices/h:")
 	if to, err := os.Readlink(drive); err == nil && filepath.Clean(to) == h.dir {

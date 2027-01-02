@@ -206,3 +206,68 @@ func TestFresh(t *testing.T) {
 		t.Error("a prefix from before has the Linux home")
 	}
 }
+
+// A Linux folder on a disk that is not mounted does not end the login, and no
+// file of the user's goes: what was to move there waits for the disk.
+func TestUnreachableFolder(t *testing.T) {
+	dir, me := t.TempDir(), winerun.LoginName()
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	disk := filepath.Join(t.TempDir(), "disk")
+	if err := os.Symlink(disk, filepath.Join(dir, "Music")); err != nil {
+		t.Fatal(err)
+	}
+	mount := func() {
+		if err := os.Mkdir(disk, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unmount := func() {
+		if err := os.RemoveAll(disk); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old, store := "drive_c/users/"+me+"/", "drive_c/users/"+me+".WIN4WINE/"
+
+	t.Run("new prefix", func(t *testing.T) {
+		p, a, b := templates(t)
+		if err := p.Prepare("a", a); err != nil {
+			t.Fatal(err)
+		}
+		use(t, p, "b", b)
+		mount()
+		put(t, disk, map[string]string{"song": "song"})
+		check(t, p.Dir, store+"Music/song", "song")
+		unmount()
+		use(t, p, "a", a)
+	})
+	t.Run("conversion", func(t *testing.T) {
+		p, a, _ := templates(t)
+		use(t, p, "a", a)
+		put(t, p.Dir, map[string]string{old + "Music/mine": "mine"})
+		if err := p.WantHome(); err != nil {
+			t.Fatal(err)
+		}
+		use(t, p, "a", a)
+		check(t, p.Dir, old+"Music/mine", "mine")
+		mount()
+		use(t, p, "a", a)
+		check(t, disk, "mine", "mine")
+		check(t, p.Dir, old+"Music/mine", "mine")
+		unmount()
+	})
+	t.Run("installation for all users", func(t *testing.T) {
+		p, a, _ := templates(t)
+		put(t, a, map[string]string{"drive_c/users/maker/Music/desktop.ini": "ini", "dosdevices/.keep": "",
+			"user.reg": hive(""), "system.reg": hive(""), "userdef.reg": hive("")})
+		use(t, p, "a", a)
+		put(t, p.Dir, map[string]string{old + "Music/mine": "mine"})
+		put(t, a, map[string]string{systemFile: `{"user": "maker", "home": "/home/maker", "dir": "` + a + `"}`})
+		use(t, p, "a", a)
+		check(t, p.Dir, old+"Music/mine", "mine")
+		mount()
+		use(t, p, "a", a)
+		check(t, disk, "mine", "mine")
+		unmount()
+	})
+}

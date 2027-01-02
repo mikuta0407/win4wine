@@ -146,11 +146,18 @@ In a new installation, your Linux home is the user folder of Windows (`%USERPROF
 - There is no drive `H:`. `C:\users\you` is the same folder.
 - Windows programs also see the settings of Linux ones, such as `~/.gitconfig` and `~/.ssh`.
 - Deleting the prefix does not delete the files in your home.
+- While one of the folders cannot be used, such as a link to a disk that is not mounted, the login goes on without it. It works again when the disk is back.
 
 An installation from before stays as it is after an update. The next time you run `setup.sh` in a terminal, it asks once whether to change. To change later, run:
 
 ```sh
 scripts/setup.sh --shell xp --linux-home   # the shell you use; it is for all shells
+```
+
+With an installation for all users, this changes only the environment of the person who runs `setup.sh`. The others run this, each for themselves:
+
+```sh
+/opt/win4wine/.local/bin/w4w shared home ~/.local/share/win4wine/prefix
 ```
 
 While a session runs, the change waits for the next login.

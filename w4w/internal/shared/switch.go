@@ -218,13 +218,17 @@ func (p Prefix) Use(shell, template string) error {
 	if err != nil {
 		return err
 	}
-	if err := drives(template, p.Dir); err != nil {
+	h, err := p.home()
+	if err != nil {
+		return err
+	}
+	if err := drives(template, p.Dir, h == nil); err != nil {
 		return err
 	}
 	if err := p.convert(active); err != nil {
 		return err
 	}
-	h, err := p.home()
+	h, err = p.home()
 	if err != nil {
 		return err
 	}
@@ -367,8 +371,9 @@ func (p Prefix) spell(manifest Manifest) error {
 	return nil
 }
 
-// drives gives a new prefix the drives of TEMPLATE.
-func drives(template, dir string) error {
+// drives gives a new prefix the drives of TEMPLATE. Its H: is the home folder of
+// whoever made the template: only with HOMEDRIVE, for homeDrive to correct it.
+func drives(template, dir string, homeDrive bool) error {
 	target := filepath.Join(dir, "dosdevices")
 	if err := os.Mkdir(target, 0o755); err != nil {
 		if os.IsExist(err) {
@@ -381,6 +386,9 @@ func drives(template, dir string) error {
 		return err
 	}
 	for _, e := range entries {
+		if e.Name() == "h:" && !homeDrive {
+			continue
+		}
 		if link, err := os.Readlink(filepath.Join(template, "dosdevices", e.Name())); err == nil {
 			if err := os.Symlink(link, filepath.Join(target, e.Name())); err != nil {
 				return err
