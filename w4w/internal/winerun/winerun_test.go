@@ -8,13 +8,17 @@ import (
 )
 
 // program writes a script NAME that counts its runs and ends itself with
-// SIGNAL for the first FAILS of them; it returns the script and the counter.
+// SIGNAL ("": with status 1) for the first FAILS of them; it returns the script and the counter.
 func program(t *testing.T, name, signal string, fails string) (string, func() int) {
 	t.Helper()
 	dir := t.TempDir()
 	path, runs := filepath.Join(dir, name), filepath.Join(dir, "runs")
+	end := "kill -" + signal + " $$"
+	if signal == "" {
+		end = "exit 1"
+	}
 	script := "#!/bin/sh\necho run >> '" + runs + "'\n" +
-		"[ $(wc -l < '" + runs + "') -gt " + fails + " ] || kill -" + signal + " $$\n"
+		"[ $(wc -l < '" + runs + "') -gt " + fails + " ] || " + end + "\n"
 	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +49,28 @@ func TestRunAgain(t *testing.T) {
 			o.Stdout = &strings.Builder{}
 		}
 		status, err := Run(o, path)
+		if status != c.status || (err != nil) != (c.status != 0) || runs() != c.runs {
+			t.Errorf("%+v: status %d, %d runs, error %v", c, status, runs(), err)
+		}
+	}
+}
+
+// An import into the registry that fails is run again; other programs are not.
+func TestImportAgain(t *testing.T) {
+	importPause = 0
+	for _, c := range []struct {
+		args         string
+		fails        string
+		runs, status int
+	}{
+		{`C:\windows\syswow64\regedit.exe /s Z:\a.reg`, "1", 2, 0},
+		{`regedit /S Z:\a.reg`, "1", 2, 0},
+		{`regedit /s Z:\a.reg`, "9", 3, 1}, // not for ever
+		{`regedit /E Z:\a.reg`, "1", 1, 1},
+		{`reg add HKCU\A`, "1", 1, 1},
+	} {
+		path, runs := program(t, "wine", "", c.fails)
+		status, err := Run(Opts{Check: true, Quiet: true}, append([]string{path}, strings.Fields(c.args)...)...)
 		if status != c.status || (err != nil) != (c.status != 0) || runs() != c.runs {
 			t.Errorf("%+v: status %d, %d runs, error %v", c, status, runs(), err)
 		}
