@@ -3,7 +3,7 @@
 [日本語](../../INSTALL.md) · **English**
 
 > [!WARNING]
-> - Bring your own Windows ISO, and use win4wine at your own risk ([README's notes](README.en.md#caution)).
+> - Bring your own Windows ISO, and use win4wine at your own risk ([README's notes](../../README.md#caution)).
 > - The setup installs packages and changes the settings of the login screen, Samba and others. Try it on a virtual machine or a test machine first ([list of the changes](setup.en.md#changes-to-the-machine)).
 > - It is tested on freshly installed systems.
 

@@ -63,6 +63,10 @@ fi
 # With --keep the screen and the session stay the present ones; SHELL's own
 # desktop file, which says that its screen is installed, is there already.
 use_greeter() {
+    # The program of LightDM's settings below is every shell's: a new version, where they name it.
+    if [[ $keep != no && -x $root/.local/bridge/last-picture ]] && grep -qsF "$last_picture" "$seat"; then
+        sudo install -Dm755 "$root/.local/bridge/last-picture" "$last_picture"
+    fi
     if [[ $keep == yes ]]; then
         [[ -e $seat ]] || { kept='no LightDM configuration of win4wine'; return 0; }
         local shown=/usr/share/xgreeters/win4wine-greeter.desktop
