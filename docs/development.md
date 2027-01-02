@@ -17,7 +17,7 @@
 | `flake.nix`、`nix/` | NixOS のパッケージとモジュール（[nixos.md](nixos.md)）。`setup.sh` や `build.sh` に必要なものが増えたら、ここにも足す |
 | `tests/` | 統合試験と、Wine と実際の XP の両方で動かす公開 API のプローブ（C） |
 | `xp-explorer/helpers/` | XP のシェルの補助プログラム: 通知領域（`xptray.c`）、自動再生（`autoplay.c`）、Linux の列と「Linux の端末で開く」（`linuxcols.c`）、「ファイル名を指定して実行」の Linux のコマンド（`linuxrun.c`）、「マウスのプロパティ」の「スクロール」タブ（`linuxscroll.c`）、ReactOS の入力候補（`roscomplete.c`）、ネットワーク プロバイダー（`linuxnp.c`）、共有とアカウントのプロバイダー（`linuxshare.c`、`linuxaccounts.c`）、「ユーザー アカウント」の入口（`linuxusers.c`） |
-| `Dockerfile`, `docker/` | Docker でのビルドと、ブラウザーで使うセッション（`desktop.sh`）。[setup.md](setup.md#docker) を参照。セッションに要るパッケージの一覧は `setup.sh` の写しなので、変えるときは両方を直します |
+| `Dockerfile`, `docker/` | Docker でのビルドと、ブラウザーで使うセッション（`desktop.sh`）。[setup.md](setup.md#docker) を参照。セッションに要るパッケージの一覧は `setup.sh` の写しなので、変えるときは両方を直します（ライブラリは `w4w/internal/copies` のテストが比べます。`cd w4w && go test -count=1 ./internal/copies`） |
 | `resources/` | 自前のアイコン（.iso のアイコンなど）。描き方はリポジトリの直下の `XP-Style Icon Guide.md` |
 | `localres/`, `.local/` | ISO、取り出したファイル、prefix、ビルド、ログ、画面。**Git の管理外です** |
 
