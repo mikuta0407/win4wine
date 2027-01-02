@@ -64,6 +64,15 @@ gboolean log_on(const char *user, const GString *password);
 void answer_prompt(const char *text, gboolean secret, void *data);
 void log_message(const char *text, void *data);
 
+/* Whether USER cannot log on because the account has no password yet
+ * (session/account-root.c lists these accounts), and what to say then, instead
+ * of that the password is wrong. */
+gboolean no_password_yet(const char *user);
+#define NO_PASSWORD_TITLE(japanese) \
+    ((japanese) ? "このアカウントにはまだパスワードがありません。" : "This account has no password yet.")
+#define NO_PASSWORD_TEXT(japanese) \
+    ((japanese) ? "[ユーザー アカウント] で設定してください。" : "Set one in User Accounts.")
+
 /* The session for USER (to be freed), by the one they last used; or NULL. */
 char *session_of(const char *user);
 /* Start SESSION; FALSE when LightDM refuses, which is logged. */

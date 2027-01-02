@@ -196,6 +196,8 @@ If that does not help, please open an [issue](https://github.com/win4wine/win4wi
    sudo .local/bridge/samba-setup --undo
    sudo .local/bridge/account-setup --undo
    sudo rm -f /etc/X11/xorg.conf.d/20-win4wine-shadowfb.conf
+   # Remove the login screen's pictures
+   sudo rm -rf /var/lib/win4wine/pictures
    # Remove the installation for all users
    sudo rm -rf /opt/win4wine /opt/win4wine-2*
    sudo rm -f /usr/local/bin/win4wine-wine

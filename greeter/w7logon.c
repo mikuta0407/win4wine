@@ -14,6 +14,7 @@
 #include <string.h>
 
 #include "pixbuf.h"
+#include "welcome.h"
 
 /* imageres.dll's logon backgrounds: IMAGE 5031... and their sizes (5044... are another set) */
 static const struct {
@@ -174,6 +175,16 @@ char *w7_string(const W7Assets *a, guint32 number)
     return res_string(a->strings, number);
 }
 
+gboolean w7_japanese(const W7Assets *a)
+{
+    GArray *languages = res_languages(a->strings, RT_STRING);
+    gboolean found = FALSE;
+    for (guint i = 0; i < languages->len; i++)
+        found = found || g_array_index(languages, guint32, i) == 0x411;
+    g_array_unref(languages);
+    return found;
+}
+
 char *w7_file(const W7Assets *a, const char *name)
 {
     /* Installed, the MUI files are in a folder of their language; extracted, below system32. */
@@ -249,8 +260,8 @@ cairo_surface_t *w7_background(W7Assets *a, int width, int height)
     return a->background;
 }
 
-/* The user's picture (an image LightDM knows of) or Windows 7's default
- * user.bmp, scaled to SIZE; NULL without either. */
+/* The user's picture (chosen in User Accounts, or an image LightDM knows of)
+ * or Windows 7's default user.bmp, scaled to SIZE; NULL without either. */
 static cairo_surface_t *picture(W7Assets *a, const char *path, int size)
 {
     char *key = g_strdup_printf("%d %s", size, path ? path : "");
@@ -262,8 +273,13 @@ static cairo_surface_t *picture(W7Assets *a, const char *path, int size)
     const char *candidates[2] = {path, a->default_picture};
     cairo_surface_t *surface = NULL;
     for (int i = 0; i < 2 && !surface; i++) {
-        GdkPixbuf *pixbuf = candidates[i] && g_file_test(candidates[i], G_FILE_TEST_IS_REGULAR)
+        gsize length;
+        gboolean shared = candidates[i] && g_str_has_prefix(candidates[i], WELCOME_SHARED "/");
+        guint8 *data = shared ? welcome_large_picture(candidates[i], &length) : NULL;
+        GdkPixbuf *pixbuf = data ? pixbuf_load(data, length)
+                            : candidates[i] && !shared && g_file_test(candidates[i], G_FILE_TEST_IS_REGULAR)
                                 ? gdk_pixbuf_new_from_file(candidates[i], NULL) : NULL;
+        g_free(data);
         if (pixbuf) {
             GdkPixbuf *scaled = gdk_pixbuf_scale_simple(pixbuf, size, size, GDK_INTERP_HYPER);
             surface = pixbuf_surface(scaled);
@@ -627,7 +643,7 @@ static int places(W7Screen *s, int width, int height, Place **out)
         ADD("shutdown", shutdown);
         ADD("more", more);
     } else {
-        gboolean has_switch = s->count > 1 || s->locked;
+        gboolean has_switch = s->locked ? !s->no_switch : s->count > 1;
         cy += has_switch ? SWITCH_SHIFT : 0;
         ADD("tile", ((Rect){cx + TILE_X, cy + TILE_Y + (s->locked ? LOCKED_SHIFT : 0), TILE_SIZE, TILE_SIZE}));
         ADD("password", ((Rect){cx + EDIT_X, cy + EDIT_Y + 3, EDIT_W, EDIT_H}));

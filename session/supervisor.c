@@ -1056,7 +1056,8 @@ static void play_logon_sound(void)
     if (boot)
         g_file_set_contents(stamp, boot, -1, NULL);
     /* Windows 2000 has no logon sound: it plays Start Windows at each logon. */
-    play_sound(S.win2k || (first && !S.win7) ? "SystemStart" : !first ? "WindowsLogon" : "--startup");
+    /* XP too: its short logon sound is for switching back to a session. */
+    play_sound(S.win2k || S.xp || (first && !S.win7) ? "SystemStart" : !first ? "WindowsLogon" : "--startup");
     g_free(boot);
     g_free(seen);
     g_free(stamp);
@@ -1151,6 +1152,43 @@ static void wait_welcome(double timeout)
     }
 }
 
+/* Wait until the shell has drawn its desktop, which is black at first: its taskbar is
+ * there sooner. A desktop that really is black waits for the whole TIMEOUT. Where X does
+ * not keep the pictures of covered windows, this may end too early, never too late. */
+static void wait_desktop(double timeout)
+{
+    double end = monotonic() + timeout;
+    while (S.welcome && !proc_poll(S.welcome) && !S.stopping && monotonic() < end) {
+        int n;
+        xcb_window_t *windows = top_level(&n);
+        bool drawn = false;
+        for (int i = 0; i < n && !drawn; i++) {
+            xcb_get_property_reply_t *p = property(windows[i], S.class_atom);
+            char *name = p ? g_strndup(xcb_get_property_value(p), xcb_get_property_value_length(p)) : NULL;
+            free(p);
+            bool desktop = name && !g_ascii_strcasecmp(name, "progman") && viewable(windows[i]);
+            g_free(name);
+            xcb_get_geometry_reply_t *g =
+                desktop ? xcb_get_geometry_reply(S.x, xcb_get_geometry(S.x, windows[i]), NULL) : NULL;
+            /* Three lines across it are enough. */
+            for (int part = 1; g && part < 4 && !drawn; part++) {
+                xcb_get_image_reply_t *image = xcb_get_image_reply(
+                    S.x, xcb_get_image(S.x, XCB_IMAGE_FORMAT_Z_PIXMAP, windows[i], 0, g->height * part / 4, g->width, 1,
+                                       0xffffff), NULL);
+                const uint8_t *data = image ? xcb_get_image_data(image) : NULL;
+                for (int k = 0; image && k < xcb_get_image_data_length(image) && !drawn; k++)
+                    drawn = k % 4 != 3 && data[k]; /* not the unused byte */
+                free(image);
+            }
+            free(g);
+        }
+        g_free(windows);
+        if (drawn)
+            return;
+        sleep_seconds(0.03);
+    }
+}
+
 /* Change the line of the log-off screen ('saving', 'shutdown'). */
 static void tell_welcome(const char *word)
 {
@@ -1162,6 +1200,108 @@ static void tell_welcome(const char *word)
 }
 
 /* WM --------------------------------------------------------------------------- */
+
+/* XP's Fast User Switching, as User Accounts has it. */
+static bool user_switching(void)
+{
+    Json *config = json_read_file("/etc/win4wine/greeter.json", NULL);
+    Json *value = json_get(config, "fast_user_switching");
+    bool off = value && value->type == J_BOOL && !json_truthy(config, "fast_user_switching", true);
+    json_free(config);
+    return !off;
+}
+
+/* What XP's Log Off dialog reads: whether it offers Switch User. */
+static void set_logon_type(void)
+{
+    /* What the prefix has: a new one lacks these values, and without
+     * AllowMultipleTSSessions its Log Off offers no Switch User. */
+    char *mark = path(S.prefix, "logon-options", NULL), *was = read_text(mark);
+    bool switching = user_switching();
+    char *wanted = g_strdup_printf("switching %d\n", switching);
+    if (g_strcmp0(was, wanted)) {
+        const char *values[][3] = {
+            /* The documented policy: no Disconnect, which is for remote sessions. */
+            { "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", "NoDisconnect",
+              !switching ? "1" : "0" },
+            /* What XP's User Accounts writes for Fast User Switching, and the policy. */
+            { "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon", "AllowMultipleTSSessions",
+              switching ? "1" : "0" },
+            { "HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System", "HideFastUserSwitching",
+              switching ? "0" : "1" },
+        };
+        bool done = true;
+        /* Both views: XP's shell is a 32-bit program, which reads its own. */
+        for (size_t i = 0; i < 2 * G_N_ELEMENTS(values); i++) {
+            const char **value = values[i / 2];
+            char **command = strv_new(S.wine, "reg", "add", value[0], "/v", value[1], "/t", "REG_DWORD",
+                                      "/d", value[2], "/f", i % 2 ? "/reg:32" : "/reg:64", NULL);
+            done = run_command(command, S.env, NULL, false, 60) == 0 && done;
+            g_strfreev(command);
+        }
+        if (!done)
+            say("cannot set the logon options: Log Off keeps its choices");
+        else
+            g_file_set_contents(mark, wanted, -1, NULL);
+    }
+    g_free(wanted);
+    g_free(was);
+    g_free(mark);
+}
+
+/* Puts DATA in PATH in one piece, readable for the logon screen. */
+static bool put_picture(const char *path, const char *data, gsize length)
+{
+    char *temporary = g_strconcat(path, ".new", NULL);
+    int fd = open(temporary, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
+    bool done = fd >= 0 && write(fd, data, length) == (ssize_t)length && !fchmod(fd, 0644);
+    if (fd >= 0 && close(fd))
+        done = false;
+    done = done && !rename(temporary, path);
+    if (!done && fd >= 0)
+        unlink(temporary);
+    g_free(temporary);
+    return done;
+}
+
+/* The user's picture is in three places: the Start menu's in the prefix, the
+ * logon screen's (which cannot enter a home folder), and ~/.face. XP's User
+ * Accounts (useraccounts.c) writes them together. This is for a picture chosen
+ * before the logon screen's folder was there, and for one that an
+ * administrator chose for this user in another session: that one is newer than
+ * the prefix's. A ~/.face that is another picture stays. */
+static void share_picture(void)
+{
+    const char *name = g_get_user_name();
+    char *file = g_strconcat(name, ".bmp", NULL);
+    char *own = g_build_filename(S.prefix, "drive_c/ProgramData/Microsoft/User Account Pictures", file, NULL);
+    char *shown = g_build_filename("/var/lib/win4wine/pictures", name, NULL);
+    char *face = g_build_filename(g_get_home_dir(), ".face", NULL);
+    char *mine = NULL, *theirs = NULL, *linux_one = NULL;
+    gsize mine_length = 0, theirs_length = 0, face_length = 0;
+    struct stat st;
+    bool have = g_file_get_contents(own, &mine, &mine_length, NULL);
+    bool there = !lstat(shown, &st);
+    if (there && S_ISREG(st.st_mode) && st.st_uid == getuid() &&
+        g_file_get_contents(shown, &theirs, &theirs_length, NULL) && theirs_length) {
+        bool differs = !have || mine_length != theirs_length || memcmp(mine, theirs, mine_length);
+        bool follows = !g_file_get_contents(face, &linux_one, &face_length, NULL) ||
+                       (have && face_length == mine_length && !memcmp(linux_one, mine, mine_length));
+        if (differs && put_picture(own, theirs, theirs_length) && follows)
+            put_picture(face, theirs, theirs_length);
+    } else if (!there && have && mine_length) {
+        put_picture(shown, mine, mine_length);
+        if (!g_file_test(face, G_FILE_TEST_EXISTS))
+            put_picture(face, mine, mine_length);
+    }
+    g_free(linux_one);
+    g_free(theirs);
+    g_free(mine);
+    g_free(face);
+    g_free(shown);
+    g_free(own);
+    g_free(file);
+}
 
 static void start_wm(void)
 {
@@ -1340,6 +1480,27 @@ static char **lock_command(void)
     return command;
 }
 
+/* User Accounts changed how users log on: without a
+ * new session. */
+static void apply_logon_options(void)
+{
+    set_logon_type();
+    char **lock = lock_command();
+    screen_set_logon(S.guard, lock, true, !user_switching());
+    g_strfreev(lock);
+}
+
+/* Whether the display manager shows XP's logon screen: greeter/install.sh writes
+ * the shown one's desktop file, and removes it with --remove. With another
+ * logon screen Win+L only locks, as in the other shells. */
+static bool welcome_screen(void)
+{
+    char *text = read_text("/usr/share/xgreeters/win4wine-greeter.desktop");
+    bool shown = text && strstr(text, "win4wine-xp-greeter");
+    g_free(text);
+    return shown;
+}
+
 /* Screen savers, the lock screen and the permission prompt, once the shell is up. */
 static void start_guard(void)
 {
@@ -1364,11 +1525,22 @@ static void start_guard(void)
     char **saver = strv_new(S.wine, NULL);
     char **idle_command = S.screen_saver && idle_ok ? strv_new(idle, NULL) : NULL;
     char **agent = agent_command();
+    /* As XP: no sound at a lock or unlock; its logoff sound at Switch User and
+     * its logon sound on the way back. */
+    char *player = bridge("playsound.exe");
+    char **switch_sound = S.xp && is_file(player) ? strv_new(S.wine, player, "WindowsLogoff", NULL) : NULL;
+    char **return_sound = S.xp && is_file(player) ? strv_new(S.wine, player, "WindowsLogon", NULL) : NULL;
+    g_free(player);
     ScreenConfig c = { .prefix = S.prefix, .ipc = S.ipc, .logs = S.state, .env = S.env, .saver_command = saver,
                        .idle_command = idle_command, .lock_command = lock, .logind_command = logind,
-                       .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .win7 = S.win7, .batteries = -1 };
+                       .agent_command = agent, .dpms = S.compositor ? 0 : S.dpms, .standby = S.xp, .switch_sound_command = switch_sound,
+                       .return_sound_command = return_sound, .win7 = S.win7, .batteries = -1,
+                       .logon_config = S.xp ? "/etc/win4wine/greeter.json" : NULL,
+                       .lock_switches = S.xp && welcome_screen(), .no_switch = (S.xp || S.win7) && !user_switching() };
     S.guard = screen_new(&c);
     screen_start(S.guard);
+    g_strfreev(switch_sound);
+    g_strfreev(return_sound);
     g_strfreev(saver);
     g_strfreev(idle_command);
     g_strfreev(agent);
@@ -2100,8 +2272,8 @@ static bool end_requested(Proc *shell)
     wait_welcome(5);
     wait_for_update();
     /* Exit Windows' sound when shutting down or restarting, as XP and Windows 7
-     * play them; Windows 2000 plays it at a log off too. */
-    Proc *sound = play_sound(!strcmp(request, "logoff") && !S.win2k ? "WindowsLogoff" : "SystemExit");
+     * play them; XP and Windows 2000 play it at a log off too. */
+    Proc *sound = play_sound(!strcmp(request, "logoff") && !S.win2k && !S.xp ? "WindowsLogoff" : "SystemExit");
     proc_wait(shell, 30); /* let wineboot end the applications first */
     if (sound)
         proc_wait(sound, 10); /* the log off sound ends before the session */
@@ -2340,7 +2512,13 @@ static void run(void)
         fatal("w4w %s failed (%d)", S.shell->stage[0], staged);
     if (!all_users)
         use_template("prepare"); /* with what the stage brought, after an update */
+    if (S.xp || S.win7)
+        share_picture();
     hold_update(); /* before the session's first Wine program there */
+    /* Windows 7's Start menu reads the same policies. XP's User Accounts sets
+     * them: without XP's logon screen there is nothing to follow. */
+    if (S.xp || (S.win7 && is_file("/etc/win4wine/greeter.json")))
+        set_logon_type();
     check_language(locale);
     if (layout && !proc_wait(layout, 30))
         halt1(layout);
@@ -2385,6 +2563,8 @@ static void run(void)
                 char *extra = g_strdup_printf(",\n  \"attempt\": %d", attempt);
                 status_write("xp-shell", extra);
                 g_free(extra);
+                if (!S.compositor)
+                    wait_desktop(1.5);
                 hide_welcome();
                 if (attempt == 1)
                     play_logon_sound();
@@ -2416,6 +2596,8 @@ static void run(void)
                 break;
             /* While the shell starts, its taskbar may get its class or size
              * without an event this client sees; check every second. */
+            if (S.guard && S.xp && screen_logon_changed(S.guard))
+                apply_logon_options();
             double next_due = run_due();
             Proc *procs[] = { S.wm, im, frames, proxy, shell };
             wait_for(procs, 5, ready && missing < 0 ? next_due : 1);

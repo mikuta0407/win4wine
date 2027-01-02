@@ -174,11 +174,14 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
   `AccountProvider` に登録します。Windows 7 では全員が Users に入り（Power Users は空）、「標準ユーザー」は sudo に入っていない
   人、「管理者」は sudo の人です（sudo のグループが無い Arch や Fedora では wheel）。アカウントの一覧（Wine の `netapi32-win7-user-accounts`）、パスワードの有無（`advapi32-win7-logon-user`）、自分と他の人のパスワードの変更と
   ヒント、名前、画像（shacct.dll の SAM、`samlib-win7-account-provider`。ヒントと画像は `HKLM\Software\win4wine\SAM\<RID>`）、種類の変更、
-  作成（ログインできないロックされたアカウント。後でパスワードを付けられます）、削除（`userenv-win7-delete-profile`、`winsta-win7-console-session`、`winbio-no-units`。ホームは残ります）が
+  作成（パスワードを付けるまでログオンできない、ロックされたアカウント。付ければ Linux にもログオンできます）、削除（`userenv-win7-delete-profile`、`winsta-win7-console-session`、`winbio-no-units`。ホームは root だけが読めるフォルダとして残ります）が
   Linux に反映され、管理者の権限が要るときは Windows 7 の見た目のパスワードの画面が出ます（polkit。setup.sh が
   XP と同じく `account-setup` を入れます）。盾の付いたリンクは昇格のモニカー（`ole32-win7-elevation-moniker`）で開きます。**既知の制限**: パスワードの
-  削除は Windows のポリシーのメッセージで断ります（Linux に空のパスワードは作りません）。Guest アカウントは Linux に無いので
-  オンにできません（「オン」を押しても変わりません）。画像は Linux の AccountsService には伝えません。左側の「環境変数の変更」は
+  削除は Windows のポリシーのメッセージで断ります（`scripts/setup.sh --retain-xp-insecure-behaviors` を使わない限り、Linux に空のパスワードは作りません）。Guest アカウントは Linux に無いので
+  オンにできません（「オン」を押しても変わりません）。画像は Linux の AccountsService には伝えません。セッションの利用者自身の画像は XP のシェル、ログオン画面とロック画面、`~/.face` と共有し、
+  ほかで選んだ画像は Windows 7 にも出ます。管理者がほかのアカウントに付けた画像も、管理者のパスワードを入れればログオン画面と XP に出て、
+  その利用者の次のセッションから使われます。パスワードを入れなければ、この Windows 7 の中だけに残ります（もう一度は聞きません）。XP で
+  ほかのアカウントに付けた画像は、次のセッション開始で Windows 7 の「ユーザー アカウント」にも出ます（architecture.md の「proxy」）。左側の「環境変数の変更」は
   開きますが、「パスワード リセット ディスクの作成」（keymgr.dll のウィザードが Wine に無い）、「オンライン ID をリンク」、
   「ファイル暗号化証明書の管理」（rekeywiz.exe。EFS は Linux に無い）、「ユーザー プロファイルの詳細プロパティの構成」は開きません。
   「ユーザー アカウント制御設定の変更」は Windows 7 の画面を開き（`w4w win7 stage` が新しい Windows 7 と同じ既定の値を入れます）、
@@ -342,7 +345,8 @@ Windows 7 の DLL でうまく動かないアプリには、Wine の DLL を使�
   その MUI、メイリオ）、エディションの名前（basebrd.dll）は、メディアのファイルのものです。大きさや位置は authui のレイアウトの
   ファイル（UIFILE）と、Windows 7 SP1 の実機（1024x768 と 1280x800）で測ったものです。パスワードが違うときのメッセージ、
   シャットダウンのボタンと、その横の ▲ のメニュー（再起動、スリープ・休止状態（できる場合）、シャットダウン）があります。
-  利用者の写真は、LightDM（AccountsService）に設定されたものか、Windows 7 の既定の `user.bmp` です。
+  利用者の写真は、ユーザー アカウントで選んだもの（`/var/lib/win4wine/pictures`。Windows 7 で選んだものは 126x126 の大きいほう）、
+  なければ LightDM（AccountsService）に設定されたもの、それもなければ Windows 7 の既定の `user.bmp` です。
 - 利用者が複数いるときは、Windows 7 と同じく、まず利用者の一覧（小さな枠の写真と名前、名前の順、1 行で中央）を出し、
   選んだ利用者の写真とパスワードの欄の下に「ユーザーの切り替え」のボタンを出します。クリックか矢印キーと Enter で選び、
   「ユーザーの切り替え」・Esc・Alt+W で一覧に戻ります。枠の絵（authui.dll）、間隔、位置、ボタンの大きさは実機
@@ -366,6 +370,15 @@ Windows 7 の DLL でうまく動かないアプリには、Wine の DLL を使�
   [architecture.md](architecture.md) の「スクリーンセーバーとロック画面」）。スクリーンセーバーは個人設定の「スクリーン セーバーの設定」で
   選んだ Windows 7 のもの（バブル、ラインアート、リボン、ブランク、写真、3D テキスト）を、XP と同じくセッションが `/s` で起動します。
   「再開時にログオン画面に戻る」ではその後ろにロック画面を出します。
+
+## ユーザーの簡易切り替え
+
+Windows 7 の「ユーザー アカウント」には、簡易切り替えの設定がありません（実機ではグループ ポリシー「ユーザーの簡易切り替えのエントリ
+ポイントを非表示にする」だけです）。win4wine では XP の設定に従います。XP のセッションで「ユーザー アカウント」→「ユーザーのログオンや
+ログオフの方法を変更する」→「ユーザーの簡易切り替えを使う」を変えます（既定はオン。「ようこそ画面を使用する」をオフにしてもオフになります）。
+Windows 7 には次のログオンから効きます。オフのときは、スタート メニューの「ユーザーの切り替え」が灰色になり、ロック画面の
+「ユーザーの切り替え」のボタン（Tab での移動と Alt+W も）がなくなります。実機の Windows 7 SP1（VM）でこのポリシーを設定したときと同じです。
+XP のログオン画面を入れていないマシンでは、常にオンです。
 
 ## セッション
 

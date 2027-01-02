@@ -58,7 +58,10 @@ static void on_complete(void *data)
         return;
     }
     /* LogonUI: "The user name or password is incorrect." with OK, the password cleared. */
-    char *text = w7_string(screen->assets, W7_IDS_WRONG);
+    gboolean japanese = w7_japanese(screen->assets);
+    char *text = no_password_yet(screen->user)
+                     ? g_strconcat(NO_PASSWORD_TITLE(japanese), " ", NO_PASSWORD_TEXT(japanese), NULL)
+                     : w7_string(screen->assets, W7_IDS_WRONG);
     screen->busy = FALSE;
     w7_set_message(screen, text);
     g_free(text);
@@ -363,11 +366,14 @@ static void begin(void)
     const char *hint = ldm_select_user_hint(), *name = "", *picture = NULL;
     for (int i = 0; i < account_count; i++) {
         const LdmUser *u = &g_array_index(sorted, LdmUser, i);
-        listed[i] = (W7User){u->name, u->image};
+        char *chosen = welcome_chosen_picture(u->name);
+        listed[i] = (W7User){u->name, chosen ? chosen : g_strdup(u->image)};
         if (hint && !strcmp(hint, u->name))
-            name = u->name, picture = u->image;
+            name = u->name, picture = listed[i].picture;
     }
     screen = w7_screen_new(assets, name, picture, listed, account_count);
+    for (int i = 0; i < account_count; i++)
+        g_free(listed[i].picture);
 }
 
 int main(int argc, char **argv)

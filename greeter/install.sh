@@ -140,6 +140,8 @@ if [[ ${1:-} == --win7 ]]; then
     sudo install -m644 "$assets"/fonts/* "$share/win7/fonts/"
     printf '{"assets": "%s/win7", "fallback": "lightdm-gtk-greeter"}\n' "$share" |
         sudo install -Dm644 /dev/stdin /etc/win4wine/win7-greeter.json
+    # The pictures that the users choose in User Accounts, as below for XP.
+    sudo install -d -m1777 /var/lib/win4wine/pictures
     sudo install -Dm644 "$root/greeter/win7-greeter.desktop" /usr/share/xgreeters/win7-greeter.desktop
     use_greeter win7 "${3:-windows7-shell}"
     installed 'the Windows 7 logon screen' /etc/win4wine/win7-greeter.json
@@ -224,6 +226,8 @@ done
 shopt -s nullglob
 pictures=("$assets"/pictures/*.bmp)
 [[ ${#pictures[@]} -eq 0 ]] || sudo install -m644 "${pictures[@]}" "$share/assets/pictures/"
+# Where XP's User Accounts puts the pictures the Welcome screen shows: each user writes their own.
+sudo install -d -m1777 /var/lib/win4wine/pictures
 if [[ ! -f /etc/win4wine/greeter.json ]]; then
     printf '{"assets": "%s/assets", "fallback": "lightdm-gtk-greeter"}\n' "$share" |
         sudo install -Dm644 /dev/stdin /etc/win4wine/greeter.json

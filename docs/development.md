@@ -87,6 +87,7 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/wm_monitors.py` | モニター 2 台での WM 単体（それぞれのモニターでの最大化、Win+Shift+矢印の受け渡し）。Wine なし、Xvfb で動かします |
 | `tests/input_method_wake.py` | フォーカスが変わった後、WM が古い fcitx5 を起こすメッセージを送るか。Wine も fcitx5 も使わず、Xvfb で動かします |
 | `tests/nc-activate-flash.c [回数]` と `tests/nc-activate-flash.py [秒]` | 窓の切り替えや題名の変更の間に、クラシックの枠が画面に出ないか（`user32-external-whole-frames`）。前者をセッションの中で、後者を同じ画面で並べて動かします（PASS/FAIL） |
+| `tests/user-picture-event.c [番号]` | XP のスタート メニューが利用者の画像を読み直す拡張イベントを送る（既定は 11。`xp-explorer/helpers/useraccounts.c`）。win4wine では `mshta.exe` という名前で動かします |
 | `tests/os-edition.c` | prefix が答える版: `GetVersionEx` の製品の種類とスイートのマスク、`IsOS` の答え（`shcore-isos-editions`。XP Professional なら PASS） |
 | `tests/wizard-title.c` | PSH_PROPTITLE のウィザードと題の無いページの窓の題（`comctl32-wizard-proptitle`。PASS/FAIL） |
 | `tests/richedit-face.c [riched20]` | 空の RichEdit の EM_GETCHARFORMAT と、空の書体名の EM_SETCHARFORMAT（`riched20-empty-face-name`。XP と同じく Arial なら PASS。XP でも動きます） |
@@ -163,13 +164,14 @@ wlroots は `SOURCE/subprojects/wlroots` に `wayland/patches/wlroots` を当て
 | `tests/update_media.py` | 新しいバージョンが ISO のファイルを追加で使うのに、ISO が前回の場所に無いとき、`setup.sh` が何も変えずに止まり、設定ツールからの更新ではソースも元のバージョンに戻る（仮のリポジトリ。sudo は必ず失敗させる） |
 | `tests/all_users.py` | すべてのユーザー用のインストール: `scripts/system-install.sh` のコピーと古いものの削除、`setup.sh` のオプション、`win4wine-wine` がシェルごとのインストールに渡すこと（仮のフォルダー。root は要らない） |
 | `tests/setup_tool.py` | win4wine の設定の Linux 側: 更新、シェルの追加と切り替え（ログイン画面が入っていないシェルへの切り替えを含む）、中断、1 日 1 回の確認（仮のリポジトリと `setup.sh`、root の代わりの `WIN4WINE_TEST_ROOT`） |
+| `tests/chosen_picture.py` | ようこそ画面が、誰でも書けるフォルダから利用者の画像として受け取るファイル（`greeter/welcome.c`。本人の 48x48・24 ビットのビットマップだけ）、横の `.large-NAME`（126x126）を代わりに使う条件と、その縮小（`greeter/account-picture.h`） |
 | `tests/account_setup.py` | root の補助プログラムと polkit のアクションの導入と削除 |
 | `tests/recovery_integration.py CONFIG.json` | シェルが落ちたときの切り替え |
 | `tests/reactos_session.py CONFIG.json` | ReactOS のシェルのセッション: タスクバーとデスクトップ、`explorer.exe` で開くフォルダ（`explorer-external-folder-shell`）、ログオフ（`user32-external-session-request`） |
 | `tests/greeter_session.py` | ログイン画面が始めるセッション: 画面のシェルのもの。X11 と Wayland は前に使った方（python3-gi-cairo が要ります） |
 | `tests/reactos_greeter.py ASSETS [OUTDIR]` | ReactOS のログイン画面の配置（英語と日本語）、ロック画面の長い名前（枠と欄の外に描かないこと）、起動・ログオフの画面（`greeter/ros-splash.c`）と、Xvfb と LightDM の代わり（`WIN4WINE_GREETER_FAKE`）で動かしたグリーター（`greeter/reactos-greeter.c`）のキーボード・マウス・パスワード・シャットダウン。ASSETS は `w4w extract-reactos` が取り出したもの |
 | `tests/win7_greeter.py ASSETS [OUTDIR]` | Windows 7 のログオン画面の配置（`greeter/w7logon.c`、1024x768 と 1280x800 の実測値）、起動・ログオフの画面（`greeter/w7-splash.c`）、Xvfb と LightDM の代わりで動かしたグリーター（`greeter/win7-greeter.c`）の利用者の一覧（多いときのスクロールも）・キーボード・マウス・パスワード・ユーザーの切り替え・シャットダウンのメニュー。ASSETS は `w4w extract-win7` が取り出したもの |
-| `tests/shell_lock.py WIN7_ASSETS REACTOS_ASSETS` | Windows 7 と ReactOS のロック画面（`greeter/shell-lock.c`）の各状態の絵（X なし）と、ファイルや PAM の設定がないときの終了コード |
+| `tests/shell_lock.py WIN7_ASSETS REACTOS_ASSETS` | Windows 7 と ReactOS のロック画面（`greeter/shell-lock.c`）の各状態の絵（X なし）、簡易切り替えがオフのときに Windows 7 の絵が変わること（`unshare -rm` の中で `/etc/win4wine/greeter.json` を差し替えます。できなければ飛ばします）と、ファイルや PAM の設定がないときの終了コード |
 | `tests/greeter_layout.py ASSETS`, `tests/cursor_theme.py ASSETS` | ようこそ画面の配置（96・120・144 DPI）、カーソル（32 と 64） |
 | `xvfb-run -a python3 tests/xsettings.py` | セッションの XSETTINGS（カーソルテーマ、GTK の倍率）。GTK 3 の Python バインディングがあれば、settings.ini より XSETTINGS が優先されること。`session/xsettings.c` をその場でライブラリにビルドして ctypes で呼びます（`tests/c_build.py`。gcc、pkg-config と開発用のファイルが要ります）。`tests/screen_guard.py`（`screen.c`）、`tests/logoff.py`（`logoff.c`）、`tests/dpi_settings.py`（`dpi.c`）も同じです |
 | `tests/session_wine.py` | セッションの端末からの `win4wine-wine` が、`PATH` の先頭に別の `wine` があっても、セッションの Wine を環境を変えずに起動する（仮の Wine と設定で） |

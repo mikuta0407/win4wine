@@ -3835,6 +3835,30 @@ static LRESULT CALLBACK services_proc(HWND hwnd, UINT message, WPARAM wparam, LP
     return DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+/* Switch User in XP's Log Off dialog sets this event, on which XP's winlogon
+ * shows the Welcome screen (the name is from a WINEDEBUG=+relay trace of XP's
+ * own Explorer under Wine, at that button). There is
+ * no winlogon here: the session's supervisor does it, asked in the file that
+ * LockWorkStation writes too (Wine patch user32-lock-work-station-request). */
+static DWORD WINAPI watch_switch_user(void *unused)
+{
+    WCHAR path[MAX_PATH];
+    DWORD size = GetEnvironmentVariableW(L"WIN4WINE_LOCK_REQUEST", path, ARRAYSIZE(path)), written;
+    HANDLE wanted, file;
+
+    (void)unused;
+    if (!size || size >= ARRAYSIZE(path)) return 0;   /* the session cannot lock */
+    if (!(wanted = CreateEventW(NULL, FALSE, FALSE, L"msgina: ReturnToWelcome"))) return 0;
+    while (WaitForSingleObject(wanted, INFINITE) == WAIT_OBJECT_0)
+    {
+        file = CreateFileW(path, GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+        if (file == INVALID_HANDLE_VALUE) continue;
+        WriteFile(file, "switch\n", 7, &written, NULL);
+        CloseHandle(file);
+    }
+    return 0;
+}
+
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line, int show)
 {
     WNDCLASSW main_class = {.lpfnWndProc = window_proc, .hInstance = instance, .lpszClassName = L"XPTrayHelper"};
@@ -3888,6 +3912,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE previous, WCHAR *command_line,
     }
     scan_drives();
     reconnect_network_drives();
+    {
+        HANDLE thread = CreateThread(NULL, 0, watch_switch_user, NULL, 0, NULL);
+        if (thread) CloseHandle(thread);
+    }
     if (open_connections) PostMessageW(window, WM_OPEN_CONNECTIONS, 0, 0);
     if (open_wireless) PostMessageW(window, WM_OPEN_WIRELESS, 0, 0);
     SetTimer(window, TIMER_FIND, 500, NULL);

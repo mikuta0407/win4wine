@@ -17,6 +17,7 @@
 #include <string.h>
 #include <wctype.h>
 #include "hung.h"
+#include "picture.h"
 
 #define MAX_CLIENTS 2048
 #define MAX_SNAPPED 256
@@ -4381,6 +4382,7 @@ int wmain(int argc, WCHAR **argv)
         if (thread) CloseHandle(thread);
         else fprintf(stderr, "the battery is not followed: %lu\n", GetLastError());
     }
+    if (notice_win7) picture_start();
     for (;;)
     {
         HANDLE waits[1 + ARRAYSIZE(task_process)];

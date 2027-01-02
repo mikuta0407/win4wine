@@ -6,12 +6,17 @@
  * layout, the fonts and most images with the DPI. */
 #define _GNU_SOURCE
 #include "welcome.h"
+#include "account-picture.h"
 
+#include <fcntl.h>
 #include <gdk-pixbuf/gdk-pixbuf.h>
 #include <math.h>
+#include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define TOP 80
 static const int BOTTOM_PARTS[] = {2, 20, 26, 2, 26, 20};   /* each scaled on its own above 96 DPI */
@@ -420,13 +425,72 @@ static Bitmap *bitmap(Assets *a, int number, int key, gboolean alpha, gboolean d
     return assets_bitmap(a, MODULE_LOGONUI, RES_NUMBER(number), key, alpha, dimmed);
 }
 
+/* The picture of SIDE (account-picture.h) in PATH, a file of NAME's in
+ * WELCOME_SHARED (to be freed), or NULL. Every user may write there, and this
+ * is read before anyone has logged on: only a file of the account it is named
+ * after counts, and only the one kind of bitmap, as the root helper checks it
+ * (session/account-root.c is_picture). It is checked as it is read, so that
+ * nothing can take its place in between. */
+static guint8 *shared_picture(const char *name, const char *path, int side)
+{
+    const gsize size = PICTURE_BYTES(side);
+    struct passwd *entry = getpwnam(name);
+    struct stat found;
+    guint8 *data = g_malloc(size + 1);
+    gsize length = 0;
+    gssize n;
+    int fd = entry ? open(path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC) : -1;
+
+    if (fd >= 0) {
+        if (!fstat(fd, &found) && S_ISREG(found.st_mode) && found.st_uid == entry->pw_uid)
+            while (length <= size && (n = read(fd, data + length, size + 1 - length)) > 0)
+                length += n;
+        close(fd);
+    }
+    if (length == size && picture_valid(data, side))
+        return data;
+    g_free(data);
+    return NULL;
+}
+
+/* PATH, a file of WELCOME_SHARED, as XP's User Accounts writes it, or NULL. */
+static guint8 *chosen_picture(const char *path)
+{
+    char *name = g_path_get_basename(path);
+    guint8 *data = shared_picture(name, path, PICTURE_SMALL);
+    g_free(name);
+    return data;
+}
+
+guint8 *welcome_large_picture(const char *path, gsize *size)
+{
+    guint8 *small = g_str_has_prefix(path, WELCOME_SHARED "/") ? chosen_picture(path) : NULL;
+    if (!small)
+        return NULL;
+    char *name = g_path_get_basename(path), *beside = g_strdup_printf("%s/.large-%s", WELCOME_SHARED, name);
+    guint8 *large = shared_picture(name, beside, PICTURE_LARGE), shrunk[PICTURE_BYTES(PICTURE_SMALL)];
+    if (large)
+        picture_shrink(large, shrunk);
+    gboolean same = large && !memcmp(shrunk, small, sizeof(shrunk));
+    *size = PICTURE_BYTES(same ? PICTURE_LARGE : PICTURE_SMALL);
+    g_free(same ? small : large);
+    g_free(beside);
+    g_free(name);
+    return same ? large : small;
+}
+
 Bitmap *assets_picture(Assets *a, const char *path, gboolean dimmed)
 {
     char *cached = g_strdup_printf("picture %s %d", path, dimmed), *data = NULL;
     gsize size;
     Bitmap *b = g_hash_table_lookup(a->bitmaps, cached);
 
-    if (b || !g_file_get_contents(path, &data, &size, NULL)) {
+    if (!b && g_str_has_prefix(path, WELCOME_SHARED "/")) {
+        data = (char *)chosen_picture(path);
+        size = PICTURE_BYTES(PICTURE_SMALL);
+    } else if (!b)
+        g_file_get_contents(path, &data, &size, NULL);
+    if (!data) {
         g_free(cached);
         return b;
     }
@@ -974,6 +1038,35 @@ int welcome_add_user(WelcomeScreen *s, const char *name, const char *display, co
     return s->count++;
 }
 
+char *welcome_chosen_picture(const char *name)
+{
+    char *path = g_build_filename(WELCOME_SHARED, name, NULL);
+    guint8 *data = chosen_picture(path);
+    if (data) {
+        g_free(data);
+        return path;
+    }
+    g_free(path);
+    return NULL;
+}
+
+void welcome_set_programs(WelcomeScreen *s, int user, int count)
+{
+    char *text = assets_string(s->assets, MODULE_LOGONUI, count == 1 ? 29 : 30);
+
+    if (count > 0 && *text) {
+        char *number = g_strdup_printf("%d", count), **parts = g_strsplit(text, "%d", -1);
+        char *note = g_strjoinv(number, parts);
+        welcome_set_note(s, user, note);
+        g_free(note);
+        g_strfreev(parts);
+        g_free(number);
+    } else {
+        welcome_set_note(s, user, "");
+    }
+    g_free(text);
+}
+
 void welcome_set_note(WelcomeScreen *s, int user, const char *note)
 {
     g_free(s->users[user].note);
@@ -1132,6 +1225,8 @@ static Geometry geometry(const WelcomeScreen *s, int width, int height)
         g.area.bar.x = g.right, g.area.bar.w = px(SCROLL_BAR);
         g.top = top_band + px(LIST_PAD) - CLAMP(s->scroll.offset, 0, g.area.content - g.area.bar.h);
     }
+    if (s->mode == MODE_LOGON && s->slide > 0)
+        g.top += (int)lround(s->slide * (g.center - floor_div(px(ITEM) * s->count, 2) + px(ITEM) * g.first - g.top));
     g.list_x = g.divider + px(1 + 26);
     return g;
 }
@@ -1484,14 +1579,14 @@ static void draw_password(WelcomeScreen *s, cairo_t *cr, int width, int height, 
     g_free(label_face);
 }
 
-/* The balloon after a wrong password, over the list and its scroll bar. */
+/* The balloon after a wrong password (or with another reason), over the list and its scroll bar. */
 static void draw_error(WelcomeScreen *s, cairo_t *cr, int width, int height)
 {
     Rect edit, go, view = welcome_scroll_area(s, width, height).bar;
     welcome_password_rects(s, width, height, &edit, &go);
     int y = edit.y + floor_div(edit.h, 2);
     if (!view.w || (y >= view.y && y < view.y + view.h))
-        draw_balloon(s, cr, edit.x + floor_div(edit.w, 2) - 1, y, NULL, NULL, TRUE, -1);
+        draw_balloon(s, cr, edit.x + floor_div(edit.w, 2) - 1, y, s->error_title, s->error_text, TRUE, -1);
 }
 
 /* Blend what was drawn over the area with what was there (UNDER), as AlphaBlend with a constant alpha. */

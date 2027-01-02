@@ -22,6 +22,7 @@ Besides installing packages, `setup.sh` makes these changes.
 |---|---|
 | Login screen | `--greeter` switches to LightDM. Where there is no login screen at all, LightDM is installed without it too |
 | Sessions | each shell's session is registered in `/usr/share/xsessions` and the like |
+| Login screen pictures (XP) | `/var/lib/win4wine/pictures` is made, where every user can put their own picture |
 | Installation for all users (XP) | with `--all-users`, copied to `/opt/win4wine` ([below](#installing-for-all-users-xp)) |
 | Samba (XP) | `/etc/samba/smb.conf` is changed for shared folders (below) |
 | User accounts (XP, 7) | a helper is added with which Windows' windows change Linux accounts |
@@ -50,7 +51,11 @@ Besides installing packages, `setup.sh` makes these changes.
 
 Both ask for an administrator's password. Only switching to the login screen of an installed shell works without one.
 
-Accounts made in User Accounts are for shared folders. They are not on the login screen.
+Accounts made in User Accounts can log in to Linux too. They are locked, and cannot log in, until a password is set. "Remove the password" does not work.
+
+To keep XP behaviour that is insecure, give `scripts/setup.sh` the option `--retain-xp-insecure-behaviors`: accounts without a password can then log in, as on XP. Anyone who can use this machine can then log in to such an account (to Linux too) until it gets a password, and "Remove the password" works. The setting is kept in `/etc/win4wine/retain-xp-insecure-behaviors`, also when you run the script again without the option. Delete the file to go back; give accounts that have no password one first.
+
+The home folder of an account deleted with "Keep Files" stays, as a folder that only root can read.
 
 ### Printers
 
@@ -157,6 +162,7 @@ When you switch shells, the next login exchanges only the shell's own part of th
 | `--build-wine` | build Wine also from a release |
 | `--jobs N` | parallel jobs of the build (the number of CPUs by default) |
 | `--no-shadowfb` | leave a virtual machine's screen setting alone |
+| `--retain-xp-insecure-behaviors` | keep XP behaviour that is insecure: [accounts without a password](#administrators-helpers) can log in |
 | `--box64-libs DIR` | on ARM64, x86-64 libraries to use instead of the downloaded ones |
 
 ## Configuration file

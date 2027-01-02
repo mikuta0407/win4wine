@@ -114,6 +114,15 @@ Wine の上で動く Win32 のプロセスです。Linux の窓 1 つごとに�
 - shell hook（HSHELL_WINDOWCREATED など）は、Wine のパッチ `user32-shell-hook-subscriptions` が記録した登録先に proxy が送ります。
 - 周期的には起きません。IPC ディレクトリの変更通知と、Win32 の WinEvent（前面化、最小化、窓の生成・破棄、題名の変更）で起きます。
 - 起動直後に 1 度だけ、タスクバーに今の大きさの `WM_SIZE` を送り、XP のシェル自身の配置で子の大きさを整えさせます。
+- Windows 7 のシェルだけ、別のスレッド（`bridge-wm/picture.c`）がアカウントの画像を共有します。Windows 7 は画像を
+  `HKLM\Software\win4wine\SAM\<RID>` の `UserTile`（126x126、16 ビット）に持ち、XP のシェル、ログオン画面、Linux はファイル
+  （prefix の User Account Pictures の `NAME.bmp`、`~/.face`、`/var/lib/win4wine/pictures/NAME`。48x48）を使います。
+  起動時と、`SAM` キーの下が変わったとき（`RegNotifyChangeKeyValue`。周期的には調べません）に、Windows 7 で選んだものはファイルに、
+  ほかで選んだものは `UserTile` に写します。最後に共有した中身は同じキーの `SharedPicture`（`UserTile` の値のハッシュと小さい画像）で、
+  どちらで選んだかをこれで見分けます。管理者がほかのアカウントに付けた画像は、48x48 に縮めてアカウントの補助プログラム `account`
+  （`picture`。XP の「ユーザー アカウント」と同じく管理者のパスワードを聞きます）がログオン画面と XP に渡し、その利用者の次のセッションで
+  supervisor の `share_picture()` が受け取ります。断られたものは Windows 7 の中だけに残り、もう一度は聞きません。起動時にはパスワードを
+  聞きません。XP がほかのアカウントに付けた画像は、起動時に `UserTile` に写します。
 
 ## IPC（WM・proxy・tray の間のファイル）
 
@@ -591,6 +600,30 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   Linux と Samba のアカウントを変えます。Windows 7 の「ユーザー アカウント」（usercpl.dll）も同じプロバイダーの 64bit 版
   （`C:\w7\bin`）を使い、Wine の `oleaut32-expand-typelib-path`、`netapi32-win7-user-accounts` から `winbio-no-units` までの 7 本（`wine/patches/win7-control-panel`。一覧、パスワードの確認と変更、shacct.dll の SAM、昇格のモニカー、削除）を通ります
   （windows7.md）。
+- コントロール パネルの「ユーザー アカウント」は、利用者の XP から取り出した nusrmgr.cpl（HTML アプリケーション）です。XP の
+  mshta.exe が Internet Explorer 6 のエンジンで開きます（システム フォルダの `mshta.exe` は、それを起動する
+  `xp-explorer/helpers/mshta.c`）。ページのスクリプトが使う Shell.Users、Shell.User、Shell.LocalMachine は、XP の shgina.dll の
+  代わりに `useraccounts.dll`（`xp-explorer/helpers/useraccounts.c`）が Linux のユーザーで答えます。nusrmgr.cpl には手を加えません。`w4w extras`
+  （`w4w/internal/extras/useraccounts.go`）は、ここにないもの（保存したネットワーク パスワード、パスワード リセット ディスク、
+  パスワードのヒント、暗号化したファイルの警告）を、Internet Explorer のユーザー スタイル シートの設定
+  （`Internet Explorer\Styles`、`C:\xp\useraccounts.css`）で隠します。Guest は、`useraccounts.dll` が有効かどうかを答えないので出ません。
+  nusrmgr.cpl を取り出していないときは、自前の小さなもの（`xp-explorer/helpers/linuxusers.c`）が開きます。
+- 新しいアカウントは Linux にログオンできます（シェルは `/bin/bash`。以前の版が作ったものは `nologin` で共有専用のまま）。
+  パスワードなしで作ったものは、`useradd` が作ったままのロックされた状態で、パスワードを付けるまでログオンできません。
+  「パスワードを削除する」は `NERR_PasswordTooShort` で断り、XP のページがパスワードのポリシーのメッセージを出します。
+  root の補助プログラムは、ロックされたままのアカウントを `/etc/win4wine/no-password-yet` に書き、ログオン画面は失敗のときに
+  「まだパスワードがありません」と出します（`/etc/shadow` のほうが新しければ、一覧を使いません）。
+  `scripts/setup.sh --retain-xp-insecure-behaviors`（`account-setup` が `/etc/win4wine/retain-xp-insecure-behaviors` を作り、root の補助プログラムが
+  それを見ます）では XP と同じく、PAM が許せば（pam_unix の `nullok`）パスワードなしでログオンします。どちらも Samba の共有は開けません。
+  「ファイルの削除」はホームフォルダごと消し、「ファイルの保持」はホームフォルダをその場所に残します（デスクトップには写しません）。
+  残したフォルダは root のもの（0700）にします。Linux は同じ uid を次のアカウントに使うからです。同じ名前のアカウントを
+  また作ると、ホームフォルダは `NAME.000` です。
+- Win+L は、LightDM が XP のログオン画面を出すときだけ、ロックしてからログオン画面へ行きます（ユーザーの簡易切り替え）。
+  ほかのログオン画面では、画面をロックするだけです。
+- ユーザーの簡易切り替えのオン・オフは `/etc/win4wine/greeter.json` の `fast_user_switching`（`classic_logon` が `true` でもオフ）で、
+  XP の「ユーザー アカウント」が書きます。supervisor の `set_logon_type()` が XP のセッションと、このファイルがあれば Windows 7 の
+  セッションで、`NoDisconnect`、`AllowMultipleTSSessions`、`HideFastUserSwitching` をレジストリに書きます。Windows 7 のロック画面
+  （`greeter/shell-lock.c`）も同じファイルを読み、オフならボタンを出しません。Windows 7 には次のログオンから効きます（windows7.md）。
 - 管理者のパスワード: セッションの polkit のエージェント（`session/polkit-agent.c`）が、画面を灰色にした XP の見た目の
   ダイアログ（`greeter/permission.c`）で聞きます（ReactOS のシェルでは ReactOS の見た目、Windows 7 のシェルでは画面を暗くした
   ユーザー アカウント制御の見た目。`greeter/permission-w7.c`、windows7.md）。パスワードは polkit-agent-helper-1 と PAM だけが見ます。
@@ -609,7 +642,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
   （`greeter/xp-lock.c`）は 1 つを隠したまま待たせておき、ロックのときにすぐ出します。Windows 7 と ReactOS のロック画面
   （`greeter/shell-lock.c`。同じやり取り）はロックのときに起動し、ロックしていない間はメモリーを使いません。Windows 7 のものは
   Win+L の画面（利用者のタイル、「ロックしています」、パスワード、「ユーザーの切り替え」。ログオン画面の `greeter/w7logon.c` で
-  描き、実機で測った位置）で、「ユーザーの切り替え」は LightDM のログオン画面をセッションの横に出します（`dm-tool switch-to-greeter`）。
+  描き、実機で測った位置。簡易切り替えがオフならボタンはありません）で、「ユーザーの切り替え」は LightDM のログオン画面をセッションの横に出します（`dm-tool switch-to-greeter`）。
   スタート メニューのシャットダウンの横のメニューにも「ユーザーの切り替え」があり（`ntdll-winsta-win7-switch-user`。Windows 7 の shlwapi が見る
   suite mask と、prefix の複数セッションのライセンスの値）、`WinStationDisconnect` が `lock-request` に `switch` と書き、
   セッションはロックしてから同じくログオン画面を出します。ログオン画面で同じ利用者が入り直すと、LightDM が logind の
@@ -632,7 +665,7 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 - サウンド: XP と Windows 7 のセッションでは、supervisor が `playsound.exe`（`session/playsound.c`）でサウンド スキームの音を
   鳴らします。起動してから最初のログオン（カーネルの boot id を状態のフォルダの `boot-id` と比べます）は起動音（XP は
   `SystemStart`、Windows 7 は `imageres.dll` の起動音）、2 回目からは `WindowsLogon`、ログオフは `WindowsLogoff`、
-  シャットダウンと再起動は `SystemExit` です。メッセージ ボックスと MessageBeep は Wine の `message-beep-sound-scheme` がスキームの音
+  シャットダウンと再起動は `SystemExit` です（XP は毎回の起動音が `SystemStart`、ログオフも `SystemExit` で、`WindowsLogoff` と `WindowsLogon` はユーザーの切り替えとその復帰にだけ鳴り、ロックと解除は無音です）。メッセージ ボックスと MessageBeep は Wine の `message-beep-sound-scheme` がスキームの音
   （`SystemHand` など）にします。ReactOS の prefix にはスキームが無いので、ReactOS は X のベルのままです。
 - XP の部品: XP のセッションでは、`w4w extract` が利用者の CD から次のものも取り出し、`w4w extras` と
   `w4w xp-components` が入れます（LunaticOS から）。Jet 4.0 と ADO（データベースを使う XP の時代のプログラムのため）、
@@ -682,9 +715,13 @@ LunaticOS の開発用の Docker の環境、「the EeePC」は LunaticOS の作
 
 - `xp-greeter`（`greeter/xp-greeter.c`）は LightDM の greeter です。利用者の XP の logonui.exe・msgina.dll・winlogon.exe などから、
   画像と文字列を PE の資源として読みます（コードは動かしません）。画面は `greeter/welcome.c` が cairo と Pango で描きます。
+- 利用者が選んだ画像は、誰でも書ける `/var/lib/win4wine/pictures` の `NAME`（48x48、24 ビットのビットマップ）です。Windows 7 で
+  選んだ画像は、126x126 のものを `.large-NAME` にも置きます。Windows 7 のログオン画面とロック画面は、それを縮めると `NAME` と
+  同じバイト列になる（`greeter/account-picture.h`）ときだけ使うので、あとで XP や管理者が `NAME` を書けばそちらが出ます。どちらも
+  本人の持つ通常のファイルだけを読みます（シンボリック リンクはたどりません）。アカウントを削除すると両方消えます。
 - 必要なファイルが無ければ、LightDM に接続する前に通常の greeter（lightdm-gtk-greeter）に切り替えます。
 - ログオン中とログオフ中の XP の画面は、セッションの中で `xp-splash`（`greeter/xp-splash.c`）が出します。シェルが起動するまでは、
-  XP が起動中に出す大きな「welcome」だけの画面です。greeter を入れていなければ、このチェックアウトの `.local/assets` から描きます。
+  XP と同じく、ログオン画面の最後の絵（「ようこそ」と利用者の画像・名前・winlogon の状態の文）を続けて出します。greeter を入れていなければ、このチェックアウトの `.local/assets` から描きます。
   Windows 7 は `w7-splash`、Windows 2000 は `w2k-splash`、ReactOS は `ros-splash` で、プレフィックスの元のファイルから描きます。
 - XP のカーソルは `greeter/cursors.c`（`.local/bridge/cursor-theme`）が利用者の user32.dll から X のカーソルテーマ（`win4wine-xp`）として作ります。
   セッションは Linux のアプリに `XCURSOR_THEME` で渡し、GTK には XSETTINGS（`session/xsettings.c`。`Gtk/CursorThemeName`）でも
