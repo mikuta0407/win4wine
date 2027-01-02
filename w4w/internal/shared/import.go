@@ -226,6 +226,10 @@ type found struct {
 
 func (p Prefix) importFiles(old string, roots []string, manifest Manifest, system, user *Registry, result *Imported) error {
 	moves, _ := layout(system, user)
+	h, err := p.home()
+	if err != nil {
+		return err
+	}
 	skip := linuxApps(old, system)
 	const installer = "drive_c/windows/installer/"
 	var packages map[int64][]string
@@ -243,6 +247,9 @@ func (p Prefix) importFiles(old string, roots []string, manifest Manifest, syste
 			return nil
 		}
 		to := rename(rel, moves)
+		if h != nil {
+			to = h.stored(to)
+		}
 		info, err := d.Info()
 		if err != nil {
 			return err

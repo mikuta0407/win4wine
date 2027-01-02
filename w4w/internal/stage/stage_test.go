@@ -4,7 +4,10 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+
+	"win4wine/w4w/internal/winerun"
 )
 
 // Quick Launch gets Show Desktop under the name of the prefix's language.
@@ -62,5 +65,40 @@ func TestDisablesMscoree(t *testing.T) {
 		if got := disablesMscoree(prefix); got != want {
 			t.Errorf("%s: %v, want %v", value, got, want)
 		}
+	}
+}
+
+// A folder that is a link to the user's own gets its looks beside it: nothing
+// is written into the Linux folder.
+func TestLinkedFolder(t *testing.T) {
+	prefix, pictures := t.TempDir(), t.TempDir()
+	user := filepath.Join(prefix, "drive_c/users", winerun.LoginName())
+	for _, dir := range []string{user, filepath.Join(user, "Music"), ShellSystem(prefix)} {
+		if err := os.MkdirAll(dir, 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(ShellSystem(prefix), "mydocs.dll"), nil, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(pictures, filepath.Join(user, "Pictures")); err != nil {
+		t.Fatal(err)
+	}
+	wine := filepath.Join(t.TempDir(), "wine")
+	for _, program := range []string{wine, filepath.Join(filepath.Dir(wine), "wineserver")} {
+		if err := os.WriteFile(program, []byte("#!/bin/sh\n"), 0o777); err != nil {
+			t.Fatal(err)
+		}
+	}
+	StageFolders(prefix, wine)
+	text, err := os.ReadFile(filepath.Join(prefix, FolderLooks, "Pictures/desktop.ini"))
+	if err != nil || !strings.Contains(string(text), "Personalized=39") {
+		t.Errorf("%q, %v", text, err)
+	}
+	if _, err := os.Stat(filepath.Join(user, "Music/desktop.ini")); err != nil {
+		t.Error(err)
+	}
+	if entries, _ := os.ReadDir(pictures); len(entries) > 0 {
+		t.Errorf("the Linux folder has %v", entries)
 	}
 }

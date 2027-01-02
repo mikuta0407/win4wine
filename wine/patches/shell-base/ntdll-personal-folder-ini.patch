@@ -1,0 +1,193 @@
+From: Claude <noreply@anthropic.com>
+Subject: [PATCH] ntdll: keep AppData and the desktop.ini of the personal folders in the prefix
+
+Purpose: with the Linux home as the Windows profile (w4w shared), Desktop,
+Pictures and so on are the folders of the Linux desktop. The shells give them
+a name and an icon with a desktop.ini, which would lie in the user's home,
+visible to Linux file managers, and names resources that only one Windows has.
+Windows behavior: Windows 7's shell32 writes the desktop.ini when it
+initializes a known folder (KF_FLAG_INIT); XP's shell reads [DeleteOnCopy]
+and [.ShellClassInfo] from it.
+Wine before: the file was written into the Linux folder. After a Windows 7
+session, 2000 showed a wrong icon for four folders, and XP gave the documents
+the name of the recent documents (the same resource number in its shell32).
+Change: PREFIX/.win4wine/folders/map, which w4w writes, has a line
+"folder<TAB>file" for each folder; opening FOLDER\desktop.ini opens that file
+of the active shell. Folders are compared by device and inode, only when a
+name ends in \desktop.ini.
+The profile's AppData (Application Data, Local Settings) is NAME.WIN4WINE\AppData
+beside it, where the shell folders lead. A program that puts the path together
+from USERPROFILE made ~/AppData and did not find its settings; such a path, by
+the user's name in PREFIX/.win4wine/folders/profile, now leads there too.
+Evidence: sessions of XP, 7, 2000 and ReactOS after one another in a VM: no
+desktop.ini in the personal folders, and each shell shows its own names and
+icons. tests/profile-appdata.c for AppData.
+Scope: only prefixes with these files.
+---
+ dlls/ntdll/unix/file.c | 143 ++++++++++++++++++++++++++++++++++++++++++++++++-
+ 1 file changed, 142 insertions(+), 1 deletion(-)
+
+diff --git a/dlls/ntdll/unix/file.c b/dlls/ntdll/unix/file.c
+index be81ba1454f..84abdc7d80b 100644
+--- a/dlls/ntdll/unix/file.c
++++ b/dlls/ntdll/unix/file.c
+@@ -4443,6 +4443,143 @@ static void remove_trailing_backslash( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *
+     nt_name->Buffer[len - 1] = 0;
+ }
+ 
++/* The user's folders that have their desktop.ini elsewhere (see personal_folder_ini). */
++struct ini_folder { struct ini_folder *next; char *ini; char dir[1]; };
++static struct ini_folder *ini_folders;
++static WCHAR profile_user[64]; /* whose AppData is beside the profile (see profile_redirect) */
++static unsigned int profile_user_len;
++static pthread_once_t personal_once = PTHREAD_ONCE_INIT;
++
++static void init_personal_folders(void)
++{
++    char *path, line[2 * PATH_MAX + 2], *tab, *end;
++    struct ini_folder *folder;
++    FILE *f;
++
++    if (asprintf( &path, "%s/.win4wine/folders/profile", config_dir ) == -1) return;
++    f = fopen( path, "r" );
++    free( path );
++    if (!f) return;
++    if (fgets( line, ARRAY_SIZE(profile_user), f ) && (end = strchr( line, '\n' )))
++        profile_user_len = ntdll_umbstowcs( line, end - line, profile_user, ARRAY_SIZE(profile_user) );
++    fclose( f );
++
++    if (asprintf( &path, "%s/.win4wine/folders/map", config_dir ) == -1) return;
++    f = fopen( path, "r" );
++    free( path );
++    if (!f) return;
++    while (fgets( line, sizeof(line), f ))
++    {
++        if (!(end = strchr( line, '\n' )) || !(tab = strchr( line, '\t' ))) continue;
++        *end = 0;
++        if (!(folder = malloc( sizeof(*folder) + strlen(line) ))) break;
++        strcpy( folder->dir, line );
++        *strchr( folder->dir, '\t' ) = 0;
++        folder->ini = folder->dir + strlen( folder->dir ) + 1;
++        folder->next = ini_folders;
++        ini_folders = folder;
++    }
++    fclose( f );
++}
++
++static unsigned int starts_with_ascii( const WCHAR *name, unsigned int len, const char *start )
++{
++    unsigned int i;
++
++    for (i = 0; start[i]; i++)
++        if (i == len || (name[i] | (name[i] >= 'A' && name[i] <= 'Z' ? 0x20 : 0)) != start[i]) return 0;
++    return i;
++}
++
++/***********************************************************************
++ *           profile_redirect
++ *
++ * The profile is the Linux home then, and what Windows programs keep in it is
++ * in NAME.WIN4WINE beside it, where the shell folders lead. A program that
++ * puts the path together by itself from USERPROFILE, and the settings and
++ * shortcuts from before, get there too.
++ */
++static BOOL profile_redirect( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *redir )
++{
++    static const char * const roots[] = { "\\??\\c:\\users\\", "\\??\\c:\\documents and settings\\" };
++    static const char * const names[] = { "\\appdata", "\\application data", "\\local settings" };
++    static const WCHAR storeW[] = {'.','W','I','N','4','W','I','N','E'};
++    const WCHAR *name = attr->ObjectName->Buffer;
++    unsigned int i, pos = 0, n, len = attr->ObjectName->Length / sizeof(WCHAR);
++
++    if (attr->RootDirectory) return FALSE;
++    for (i = 0; i < ARRAY_SIZE(roots) && !pos; i++) pos = starts_with_ascii( name, len, roots[i] );
++    if (!pos) return FALSE;
++    pthread_once( &personal_once, init_personal_folders );
++    if (!profile_user_len || len - pos <= profile_user_len || wcsnicmp( name + pos, profile_user, profile_user_len ))
++        return FALSE;
++    pos += profile_user_len;
++    for (i = 0; i < ARRAY_SIZE(names); i++)
++    {
++        n = starts_with_ascii( name + pos, len - pos, names[i] );
++        if (n && (len - pos == n || name[pos + n] == '\\')) break;
++    }
++    if (i == ARRAY_SIZE(names)) return FALSE;
++
++    redir->Length = len * sizeof(WCHAR) + sizeof(storeW);
++    redir->MaximumLength = redir->Length + sizeof(WCHAR);
++    if (!(redir->Buffer = malloc( redir->MaximumLength ))) return FALSE;
++    memcpy( redir->Buffer, name, pos * sizeof(WCHAR) );
++    memcpy( redir->Buffer + pos, storeW, sizeof(storeW) );
++    memcpy( redir->Buffer + pos + ARRAY_SIZE(storeW), name + pos, (len - pos) * sizeof(WCHAR) );
++    redir->Buffer[redir->Length / sizeof(WCHAR)] = 0;
++    attr->ObjectName = redir;
++    return TRUE;
++}
++
++/***********************************************************************
++ *           personal_folder_ini
++ *
++ * With the Linux home as the Windows profile (w4w shared), Desktop, Pictures
++ * and so on are the folders of the Linux desktop. The desktop.ini that gives
++ * them a name and an icon is not kept in there but in the prefix, one for each
++ * shell: they name resources that only their own Windows has.
++ */
++static void personal_folder_ini( OBJECT_ATTRIBUTES *attr, UINT disposition, char **unix_name, NTSTATUS *status )
++{
++    static const WCHAR iniW[] = {'\\','d','e','s','k','t','o','p','.','i','n','i'};
++    UNICODE_STRING dir_name = *attr->ObjectName, true_name;
++    OBJECT_ATTRIBUTES dir_attr = *attr;
++    struct ini_folder *folder;
++    struct stat st, dir_st;
++    char *dir = NULL;
++
++    if (attr->RootDirectory || dir_name.Length <= sizeof(iniW)) return;
++    dir_name.Length -= sizeof(iniW);
++    if (wcsnicmp( dir_name.Buffer + dir_name.Length / sizeof(WCHAR), iniW, ARRAY_SIZE(iniW) )) return;
++    if (*status && *status != STATUS_NO_SUCH_FILE && *status != STATUS_OBJECT_NAME_NOT_FOUND &&
++        *status != STATUS_OBJECT_NAME_COLLISION) return;
++    pthread_once( &personal_once, init_personal_folders );
++    if (!ini_folders) return;
++
++    dir_attr.ObjectName = &dir_name;
++    true_name.Buffer = NULL;
++    if (!nt_to_unix_file_name( &dir_attr, &true_name, &dir, FILE_OPEN, FALSE ) && !stat( dir, &dir_st ))
++    {
++        for (folder = ini_folders; folder; folder = folder->next)
++        {
++            if (stat( folder->dir, &st ) || st.st_dev != dir_st.st_dev || st.st_ino != dir_st.st_ino) continue;
++            free( *unix_name );
++            *unix_name = NULL;
++            if (!stat( folder->ini, &st ))
++                *status = disposition == FILE_CREATE ? STATUS_OBJECT_NAME_COLLISION : STATUS_SUCCESS;
++            else
++                *status = disposition == FILE_OPEN || disposition == FILE_OVERWRITE ? STATUS_OBJECT_NAME_NOT_FOUND
++                                                                                    : STATUS_NO_SUCH_FILE;
++            if (!*status || *status == STATUS_NO_SUCH_FILE) *unix_name = strdup( folder->ini );
++            break;
++        }
++    }
++    free( dir );
++    free( true_name.Buffer );
++}
++
++
+ /***********************************************************************
+  *           get_nt_and_unix_names
+  *
+@@ -4487,10 +4624,14 @@ NTSTATUS get_nt_and_unix_names( OBJECT_ATTRIBUTES *attr, UNICODE_STRING *nt_name
+     }
+     else
+     {
++        if (!profile_redirect( attr, nt_name ))
++        {
+ #ifndef _WIN64
+-        get_redirect( attr, nt_name );
++            get_redirect( attr, nt_name );
+ #endif
++        }
+         status = nt_to_unix_file_name( attr, nt_name, unix_name_ret, disposition, open_reparse );
++        personal_folder_ini( attr, disposition, unix_name_ret, &status );
+     }
+ 
+     if (!status || status == STATUS_NO_SUCH_FILE)

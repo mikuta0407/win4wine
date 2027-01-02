@@ -143,6 +143,7 @@ compile "$out/caption-glyph-dpi-test.exe" -s "$root/tests/caption-glyph-dpi.c" -
 compile "$out/theme-sys96-test.exe" -s "$root/tests/theme-sys96.c" -luxtheme -lgdi32 -luser32
 compile "$out/window-metrics-dpi-test.exe" -s "$root/tests/window-metrics-dpi.c" -ladvapi32 -lgdi32 -luser32
 
+compile "$out/profile-appdata-test.exe" "$root/tests/profile-appdata.c" -lshell32 -luser32
 compile "$out/dpi-stretch-test.exe" -s "$root/tests/dpi-stretch.c" -lgdi32 -luser32
 "${MINGW_WINDRES:-i686-w64-mingw32-windres}" -I "$root/tests" "$root/tests/dpi-stretch.rc" "$out/dpi-stretch-res.o"
 compile "$out/dpi-stretch-aware-test.exe" -s "$root/tests/dpi-stretch.c" "$out/dpi-stretch-res.o" -lgdi32 -luser32

@@ -237,6 +237,7 @@ LunaticOS から取り込んだもの、Windows 2000 のシェルのために足
 | `user32-wineboot-external-ask-before-session-end` | user32、wineboot: ログオフ・終了・再起動の前に、画面を残したままアプリに `WM_QUERYENDSESSION` で尋ねる。保存の確認が前に出て（最小化した窓は戻す）、「キャンセル」でセッションが続く。全部のアプリが応じてから、要求をセッションに知らせる。応答しないプログラムには「待機中」を窓の題名つきで出す。シェルとセッション自身の道具には尋ねない。前はすぐにログオフの画面で覆い、保存していない文書が確認なしで失われた | `WIN4WINE_SESSION_REQUEST` |
 | `wineboot-no-update-window` | wineboot: 環境変数 `WIN4WINE_NO_UPDATE_WINDOW` があると「Wine 設定を更新しています」の窓を出さない。更新後の最初のログインで「ようこそ」の上に出ていた。待ち受け画面のあるセッションが設定する | 環境変数があるとき |
 | `dlls-external-layered-clicks` | win32u・server: 半透明のレイヤード ウィンドウの薄い画素も、そのウィンドウがクリックを受け取る（アルファが 0 でない画素。Windows と同じ）。コンポジターの無い X では `win32u-external-layered-shadow` が薄い画素を出さないので、クリックが所有者の窓に渡っていた。重なっているレイヤード ウィンドウを、所有者を隠すものとして数えない。Windows 7 の Windows Media Player で、動画の上の再生ボタンとシークがこれで効く | あり |
+| `ntdll-personal-folder-ini` | ntdll: 個人用フォルダー（Linux のデスクトップ、ピクチャなど）の desktop.ini を、Linux のフォルダーではなく、プレフィックスの中のシェルごとの場所（`.win4wine/folders`）に置く。`%USERPROFILE%\AppData` を直接使うプログラムも、ホームの外の AppData に導く | `.win4wine/folders/map` があるプレフィックス |
 
 ### `display`: bridge、X11、Wayland、複数モニター
 

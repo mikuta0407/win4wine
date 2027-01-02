@@ -134,6 +134,40 @@ With `--all-users`, XP's X11 session runs from a copy, in `/opt/win4wine`, of wh
 
    Other users also delete `~/.config/win4wine/session.json`. `/srv/shared-documents` has everyone's files: look before you delete it.
 
+### The Windows user folder
+
+In a new installation, your Linux home is the user folder of Windows (`%USERPROFILE%`, `C:\users\you`).
+
+| In Windows | Where it is |
+|---|---|
+| Desktop, Documents, Pictures, Music, Videos, Downloads | the same Linux folders (as `~/.config/user-dirs.dirs` says; made if missing) |
+| `AppData`, Favorites and so on | outside of your home (`C:\users\you.WIN4WINE` in the prefix) |
+
+- There is no drive `H:`. `C:\users\you` is the same folder.
+- Windows programs also see the settings of Linux ones, such as `~/.gitconfig` and `~/.ssh`.
+- Deleting the prefix does not delete the files in your home.
+- While one of the folders cannot be used, such as a link to a disk that is not mounted, the login goes on without it. It works again when the disk is back.
+
+An installation from before stays as it is after an update. The next time you run `setup.sh` in a terminal, it asks once whether to change. To change later, run:
+
+```sh
+scripts/setup.sh --shell xp --linux-home   # the shell you use; it is for all shells
+```
+
+With an installation for all users, this changes only the environment of the person who runs `setup.sh`. The others run this, each for themselves:
+
+```sh
+/opt/win4wine/.local/bin/w4w shared home ~/.local/share/win4wine/prefix
+```
+
+While a session runs, the change waits for the next login.
+
+- Files that were only in the old Desktop, Pictures and so on move to the Linux folders. One whose name is taken becomes `name (2)`.
+- Files and programs' settings right in the old user folder move to your home. Those whose name is taken there stay in `C:\users\you.WIN4WINE`.
+- My Documents is then your Linux documents folder, not the whole home.
+- Drive `H:` goes away. If a program's settings or a shortcut have a path in `H:\`, change it to `C:\users\you\`.
+- **There is no command to go back.** If the installation matters to you, copy `.local/shared` first.
+
 ### Files and sessions
 
 | Shell | Template | Configuration file (`~/.config/win4wine/`) | Session |

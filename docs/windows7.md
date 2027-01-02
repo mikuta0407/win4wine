@@ -92,7 +92,7 @@ Windows 7 の comdlg32 の部品が登録する `FileOpenDialog`（シェルの�
 - 見た目: ClearType（Windows 7 の既定。色の付き方も Windows 7 と同じ: Wine の `win32u-external-win7-cleartype`）、Aero のテーマ（`prefix/theme-settings.c`）。テーマのフォント（メイリオ 9pt）を利用者の
   フォントとして保存します（`prefix/theme-fonts.c`。Windows でテーマを当てたときと同じ。日本語のフォント名はテーマの MUI にあるので、
   prefix の言語で動かします）。壁紙は Windows 7 と同じく `TranscodedWallpaper.bmp` に変換して使います。
-- 「ドキュメント」は Linux のホーム（`H:`）です（XP のシェルと同じ）。
+- 「ドキュメント」は Linux のドキュメントのフォルダーです（XP のシェルと同じ。以前からの環境では Linux のホーム、`H:`）。
 - 「デバイスとプリンター」: 上の表の Function Discovery などのファイルを `system32` に置き、`registry-devices.reg` を入れ、
   デバイスのメタデータの置き場（`C:\ProgramData\Microsoft\Windows\DeviceMetadataStore`。無いとプロバイダーが終了します）を作ります
   （`stage` が毎回確かめ、登録はその `.reg` が変わったときだけ入れます）。コンピューター本体、Wine のデバイス（マウス・キーボードなど）、
@@ -398,8 +398,8 @@ session.json（`~/.config/win4wine/win7-session.json`）の `"shell": "win7"` �
   描きます。Wine の `comdlg32-external-win7-item-dialog`）。検索は今のフォルダーの中を名前で絞り込みます（実機は Windows Search の索引を検索しますが、prefix には
   ありません）。最初に開くのは「ドキュメント」フォルダーです（実機はドキュメント ライブラリ。ライブラリの一覧には Windows Search の
   部品が要ります）。Notepad のように古い形のダイアログを使うアプリも、一覧は Windows 7 の
-  ものです（Wine の `comdlg32-view-activate`、`comctl32-foreign-imagelists`）。Linux のアプリ（GTK 3・GTK 4・Qt）はそれぞれのダイアログです。どちらも「ドキュメント」（`H:`）は
-  Linux のホームで、日本語の名前のファイルも開け、保存できます。
+  ものです（Wine の `comdlg32-view-activate`、`comctl32-foreign-imagelists`）。Linux のアプリ（GTK 3・GTK 4・Qt）はそれぞれのダイアログです。どちらも「ドキュメント」は
+  Linux のフォルダーで、日本語の名前のファイルも開け、保存できます。
 - Windows キー、Ctrl+Esc（Linux の窓からも）、Win+R、Win+E、Alt+Tab が使えます。
 - タスクバーを右クリックして「プロパティ」を開くと、実機と同じように「小さいアイコンを使う」（高さ 30 px のタスクバー）と
   「タスク バーのボタン」（常に結合、ラベルを非表示／タスク バーがいっぱいの場合に結合／結合しない）を変えられます。

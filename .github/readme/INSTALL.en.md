@@ -201,7 +201,7 @@ If that does not help, please open an [issue](https://github.com/win4wine/win4wi
    sudo rm -f /usr/local/bin/win4wine-wine
    ```
 
-3. Delete `~/win4wine`. **Your installed Windows programs, their settings and files saved only on the Windows side go with it.** Move what you need first. With the installation for all users they are in each user's `~/.local/share/win4wine`; delete that too.
+3. Delete `~/win4wine`. **Your installed Windows programs, their settings and files saved only on the Windows side go with it.** (The files in your home stay: [The Windows user folder](setup.en.md#the-windows-user-folder).) Move what you need first. With the installation for all users they are in each user's `~/.local/share/win4wine`; delete that too.
 
 These stay; undo them by hand if you like.
 

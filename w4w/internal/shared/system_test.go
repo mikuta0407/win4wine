@@ -31,6 +31,11 @@ func TestSystemTemplate(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(template, "dosdevices"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	for drive, target := range map[string]string{"c:": "../drive_c", "h:": "/home/maker"} {
+		if err := os.Symlink(target, filepath.Join(template, "dosdevices", drive)); err != nil {
+			t.Fatal(err)
+		}
+	}
 	// First a copy, as a checkout makes it, in which the user has files.
 	old := filepath.Join(root, "checkout")
 	put(t, old, files)
@@ -82,6 +87,26 @@ func TestSystemTemplate(t *testing.T) {
 			if got := value(t, p.Dir, "E", `"O"`); got != `"C:\\users\\makers"` {
 				t.Errorf("O: %s", got)
 			}
+		}
+	}
+	// The Linux home as the profile, for a new user.
+	p := Prefix{filepath.Join(root, "profile")}
+	for range 2 {
+		if err := p.Prepare("xp", template); err != nil {
+			t.Fatal(err)
+		}
+		if got, _ := os.Readlink(filepath.Join(p.Dir, "drive_c/users/"+me)); got != home {
+			t.Errorf("the profile is %q", got)
+		}
+		if _, err := os.Lstat(filepath.Join(p.Dir, "dosdevices/h:")); err == nil {
+			t.Error("H: is there")
+		}
+		if got, _ := os.Readlink(filepath.Join(p.Dir, "dosdevices/c:")); got != "../drive_c" {
+			t.Errorf("C: is %q", got)
+		}
+		check(t, p.Dir, "drive_c/users/"+me+".WIN4WINE/AppData/a", big)
+		if got, _ := os.Readlink(filepath.Join(p.Dir, "drive_c/users/"+me+".WIN4WINE/Pictures")); got != filepath.Join(home, "Bilder") {
+			t.Errorf("Pictures is %q", got)
 		}
 	}
 	check(t, home, "Bilder/mine/cat.png", "cat")
