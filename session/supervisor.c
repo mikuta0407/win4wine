@@ -98,7 +98,7 @@ static struct {
     char *linux_font;
     bool linux_menu;
     Json *network_places, *removable;
-    Proc *network, *menu, *daily, *mounter, *drive_watch, *shares, *welcome, *wm;
+    Proc *network, *menu, *daily, *mounter, *drive_watch, *shares, *shutdown_watch, *welcome, *wm;
     GArray *due;
     bool composite;
     bool tear_free;
@@ -996,6 +996,21 @@ static void start_drive_watch(void)
     S.drive_watch = spawn(command, "netdrives");
     g_strfreev(command);
     g_free(watch);
+}
+
+/* Once the shell is up: when Linux shuts down or restarts without the shell
+ * (the power button, "reboot"), the Windows programs are told first, so that
+ * they save what they hold (session/end-programs.c). */
+static void start_shutdown_watch(void)
+{
+    char *watch = bridge("logind-watch"), *program = bridge("end-programs.exe");
+    if (!S.shutdown_watch && is_executable(watch) && is_file(program)) {
+        char **command = strv_new(watch, "--shutdown", S.wine, program, NULL);
+        S.shutdown_watch = spawn(command, "shutdown-watch");
+        g_strfreev(command);
+    }
+    g_free(watch);
+    g_free(program);
 }
 
 /* Once the shell is up: Samba, if folders are shared (linuxshare.dll,
@@ -2250,6 +2265,9 @@ static bool end_requested(Proc *shell)
         return false;
     }
     close_guard();
+    /* wineboot has asked the programs, and the shutdown below is our own. */
+    if (S.shutdown_watch)
+        halt1(S.shutdown_watch);
     show_welcome("logoff");
     wait_welcome(5);
     wait_for_update();
@@ -2552,6 +2570,7 @@ static void run(void)
                     play_logon_sound();
                 start_guard();
                 start_removable();
+                start_shutdown_watch();
                 /* One at a time, while the desktop is already usable */
                 Due tasks[] = { { 5, start_linux_menu }, { 8, start_shell_verbs }, { 9, reconnect_drives },
                                 { 10, start_drive_watch }, { 11, start_autorun },

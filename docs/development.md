@@ -218,7 +218,7 @@ Arch / CachyOS などで、いま使っているデスクトップ（KDE など�
 
 リリースはタグ（`vX.Y.Z`）と GitHub の Releases です。master は開発中で、利用者にはタグを入れてもらいます。
 
-1. README.md、INSTALL.md、`.github/readme/README.en.md`、`.github/readme/INSTALL.en.md` の `git clone --branch` と
+1. README.md、INSTALL.md、`.github/readme/README.ja.md`、`.github/readme/INSTALL.en.md` の `git clone --branch` と
    `git checkout` のタグを新しいバージョンにし、コミットします（`tests/release_tag.py` が、4 つがそろっていて、最新のタグより
    古くないことを確かめます）。
 2. そのコミットに注釈付きのタグを付けて push し、Releases を作ります。

@@ -126,19 +126,27 @@ static gboolean fake_open(const char *file, char **problem)
     return TRUE;
 }
 
-static gboolean fake_prompt(gpointer unused)
-{
-    (void)unused;
-    if (fake_authenticating && callbacks->prompt)
-        callbacks->prompt("Password: ", TRUE, callback_data);
-    return G_SOURCE_REMOVE;
-}
-
 static gboolean fake_complete(gpointer unused)
 {
     (void)unused;
     if (callbacks->complete)
         callbacks->complete(callback_data);
+    return G_SOURCE_REMOVE;
+}
+
+/* A user whose password is empty is not asked for it. */
+static gboolean fake_prompt(gpointer unused)
+{
+    if (!fake_authenticating)
+        return G_SOURCE_REMOVE;
+    for (int i = 0; i < user_count; i++)
+        if (!g_strcmp0(users[i].name, fake_user) && !*fake_passwords[i]) {
+            fake_authenticating = FALSE;
+            fake_authenticated = TRUE;
+            return fake_complete(unused);
+        }
+    if (callbacks->prompt)
+        callbacks->prompt("Password: ", TRUE, callback_data);
     return G_SOURCE_REMOVE;
 }
 
