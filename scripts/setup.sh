@@ -199,14 +199,14 @@ fi
 # lacks_media SHELL: this version wants more files from SHELL's medium than were
 # extracted, and the medium is not where it was; prints that place, or an empty
 # line. (Without the help files of Windows 2000's dialogs, 50, and its boot
-# screen's, 51, the shell does; and without those of Windows 7's, 52.)
+# screen's, 51, the shell does; and without those of Windows 7's, 53.)
 lacks_media() {
     local files=$local/assets-$1 wanted have was=
     [[ -f $files/manifest.json ]] || return 1
     wanted=$(sed -n 's/^const ExtractVersion = //p' "$root/w4w/internal/extract$1/extract$1.go")
     have=$(grep -o '"extract_version": *[0-9]*' "$files/media.json" | grep -o '[0-9]*$') || have=1
     [[ $have != "$wanted" ]] || return 1
-    [[ $1/$have/$wanted != @(win2k/@(49|50)/51|win7/50/52) || $boot_screen == on ]] || return 1
+    [[ $1/$have/$wanted != @(win2k/@(49|50)/51|win7/52/53) || $boot_screen == on ]] || return 1
     [[ ! -f $local/media/$1 ]] || was=$(cat "$local/media/$1")
     [[ ! -e $was ]] || return 1
     printf '%s\n' "$was"
@@ -1413,8 +1413,8 @@ elif [[ $shell == win7 ]]; then
     have=$("$w4w" json-get "$assets/media.json" extract_version 1 2>/dev/null || echo 0)
     if [[ -f $assets/manifest.json && $have == "$wanted" ]]; then
         printf 'Extracted already: %s\n' "$assets"
-    elif [[ -f $assets/manifest.json && -z $media && $have == 50 && $wanted == 52 && $boot_screen != on ]]; then
-        : # 52 only added the boot screen's files.
+    elif [[ -f $assets/manifest.json && -z $media && $have == 52 && $wanted == 53 && $boot_screen != on ]]; then
+        : # 53 only added the boot screen's files.
     else
         need_media
         rm -rf "$assets.new"

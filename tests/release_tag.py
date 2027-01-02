@@ -6,7 +6,7 @@ import subprocess
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-DOCS = ["README.md", "INSTALL.md", ".github/readme/README.en.md", ".github/readme/INSTALL.en.md"]
+DOCS = ["README.md", "INSTALL.md", ".github/readme/README.ja.md", ".github/readme/INSTALL.en.md"]
 TAG = re.compile(r"(?:git clone --branch|git checkout) (v\d+\.\d+\.\d+)\b")
 
 
